@@ -66,7 +66,7 @@ A **node restart** loses everything: the state lives only in memory and the
 request re-enters from the backlog at 0, so a node that restarts alone is
 behind its peers.
 
-Three things are held per node rather than kept per request: (i) the mesh's active set, used to select pre-signatures with shares held by reachable and up-to-date nodes, (ii) dead_ids, a bounded record of the 4096 most recently retired requests, and (iii) the proposer permits, `MAX_CONCURRENT_PROPOSERS` (4) per chain. A posit arriving for a dead id is dropped. Without it, a late message would create an inbox that no task will ever read.
+Three things are held per node rather than kept per request: (i) the mesh's active set, used to select presignatures with shares held by reachable and up-to-date nodes, (ii) dead_ids, a bounded record of the 4096 most recently retired requests, and (iii) the proposer permits, `MAX_CONCURRENT_PROPOSERS` (4) per chain. A posit arriving for a dead id is dropped. Without it, a late message would create an inbox that no task will ever read.
 
 ## 2. Inside Organizing
 
@@ -97,7 +97,7 @@ mesh channel closes.
 The round timeout `round_timeout(r)` is already running while it waits, because
 it started when the round began. If the wait outlasts the round timeout, the
 states after it get no time at all: the proposer's wait for a permit and a
-presignature, and the deliberator's wait for `PROPOSE`, fail on the first poll, and round `r` ends without a
+presignature, and the [deliberator](glossary.md#deliberator)'s wait for `PROPOSE`, fail on the first poll, and round `r` ends without a
 `PROPOSE` going out. The next round restarts the clock, so the cost is one wasted
 round, with a different proposer.
 
