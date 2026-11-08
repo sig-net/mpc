@@ -907,6 +907,7 @@ mod tests {
     use crate::protocol::ProtocolState;
     use crate::protocol::contract::primitives::{ParticipantInfo, Participants};
     use crate::protocol::contract::{ResharingContractState, RunningContractState};
+    use crate::util::cadence::Cadence;
     use mpc_chain_integration_core::GatedPublisher;
     use mpc_chain_integration_core::utils::retry::RpcFailure;
     use mpc_chain_integration_core::utils::test::make_publish_action;
@@ -1331,7 +1332,7 @@ mod tests {
 
     #[tokio::test]
     async fn publish_is_awaited_only_while_its_leg_is_pending() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let sign_id = SignId::new([3u8; 32]);
         let sign = publish_action_for(&mock_sign_request(sign_id, Chain::Solana));
         assert!(!publish_still_awaited(&backlog, &sign).await.unwrap());
@@ -1371,11 +1372,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_started_second_leg_publishes_at_the_cap() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let tx = mock_bidirectional_tx(SignId::new([5u8; 32]), Chain::Midnight);
         let second_leg = publish_action_for(&mock_bidi_response(&tx));
         backlog.insert_mock_final(&tx).await;
-        let interval = crate::backlog::checkpoint_interval(tx.source_chain).unwrap();
+        let interval = Cadence::default()
+            .checkpoint_interval(tx.source_chain)
+            .unwrap();
         for i in 1..=crate::backlog::MAX_PENDING_CHECKPOINTS as u64 {
             backlog
                 .set_processed_block(tx.source_chain, i * interval)
@@ -1392,7 +1395,7 @@ mod tests {
     async fn backlog_awaiter_answers_from_the_backlog() {
         use mpc_chain_midnight::ResponseAwaiter as _;
 
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let sign_id = SignId::new([6u8; 32]);
         let action = publish_action_for(&mock_sign_request(sign_id, Chain::Midnight));
         let awaiter = BacklogAwaiter::new(backlog.clone());
@@ -1405,7 +1408,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn publish_retry_stops_once_the_response_is_observed() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let sign_id = SignId::new([5u8; 32]);
         backlog.insert_mock_sign(sign_id, Chain::Midnight).await;
         let call_count = Arc::new(AtomicUsize::new(0));
@@ -1422,7 +1425,7 @@ mod tests {
 
     #[tokio::test]
     async fn execute_publish_ends_a_terminal_refusal_after_one_attempt() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let sign_id = SignId::new([8u8; 32]);
         backlog.insert_mock_sign(sign_id, Chain::Midnight).await;
         let calls = Arc::new(AtomicUsize::new(0));

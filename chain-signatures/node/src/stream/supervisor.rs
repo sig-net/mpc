@@ -388,6 +388,7 @@ mod tests {
     use crate::storage::checkpoint_storage::CheckpointStorage;
     use crate::stream::test_utils::make_test_stream_context;
     use crate::types::SignCommand;
+    use crate::util::cadence::Cadence;
     use mpc_primitives::SignId;
 
     use k256::ProjectivePoint;
@@ -435,7 +436,7 @@ mod tests {
     #[tokio::test]
     async fn recovery_reports_whether_it_rebased() {
         let chain = Chain::Ethereum;
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let digest = mpc_primitives::reset_checkpoint_digest(chain, 42);
         let (_digest_tx, mut digest_rx) = make_digest(chain, 42, digest);
         let (_mesh_tx, mut mesh) = watch::channel(MeshState::default());
@@ -461,7 +462,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_empty_digest_returns_false() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let chain = Chain::Ethereum;
         let (_tx, mut rx) = watch::channel(None);
 
@@ -471,7 +472,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_matching_consensus_confirms_and_returns_false() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let chain = Chain::Ethereum;
 
         backlog.set_processed_block(chain, 100).await.unwrap();
@@ -498,7 +499,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ahead_with_pending_match_confirms() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let chain = Chain::Ethereum;
 
         backlog.set_processed_block(chain, 100).await.unwrap();
@@ -524,7 +525,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_mismatch_triggers_regression() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let chain = Chain::Ethereum;
 
         backlog.set_processed_block(chain, 100).await.unwrap();
@@ -539,7 +540,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_no_local_returns_false() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let chain = Chain::Ethereum;
 
         let digest = [0x42u8; 32];
@@ -551,7 +552,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_reset_detected_without_a_local_checkpoint() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let chain = Chain::Ethereum;
 
         // "I hold no checkpoint" is not evidence there is nothing to do.
@@ -569,7 +570,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_applied_reset_is_not_a_regression() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let chain = Chain::Ethereum;
 
         // The state a node is left in once it has applied the reset: an empty
@@ -602,7 +603,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_wait_detects_regression_after_consumed() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let chain = Chain::Ethereum;
 
         backlog.set_processed_block(chain, 100).await.unwrap();
@@ -626,7 +627,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_wait_detects_regression_after_change() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let chain = Chain::Ethereum;
 
         backlog.set_processed_block(chain, 100).await.unwrap();
@@ -701,7 +702,7 @@ mod tests {
     #[tokio::test]
     async fn startup_resubmits_pending_checkpoint_votes_once() {
         let chain = Chain::Ethereum;
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let mut expected = Vec::new();
         for height in [100, 200] {
             let checkpoint = backlog.set_processed_block(chain, height).await.unwrap();
@@ -771,7 +772,7 @@ mod tests {
 
         let chain = Chain::Ethereum;
         let storage = CheckpointStorage::in_memory();
-        let backlog = Backlog::persisted(storage.clone());
+        let backlog = Backlog::persisted(storage.clone(), Cadence::default());
         let checkpoint = backlog.set_processed_block(chain, 100).await.unwrap();
         let expected = CheckpointDigest {
             chain,
@@ -813,7 +814,7 @@ mod tests {
 
     #[tokio::test]
     async fn dispatches_events_and_shuts_down_when_run_exits() {
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let (sign_tx, _sign_rx) = mpsc::channel(8);
         let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(backlog.clone(), sign_tx);
 
@@ -845,7 +846,7 @@ mod tests {
             first_cancel: first_cancel.clone(),
         };
         let (sign_tx, _sign_rx) = mpsc::channel(8);
-        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
+        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(Cadence::default()), sign_tx);
 
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -899,7 +900,7 @@ mod tests {
             }
         }
 
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let attempts = Arc::new(AtomicUsize::new(0));
         let rerun_saw_caught_up = Arc::new(Mutex::new(None));
         let indexer = CatchupThenStallIndexer {
@@ -955,7 +956,7 @@ mod tests {
             }
         }
 
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let (sign_tx, _sign_rx) = mpsc::channel(8);
         let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(backlog.clone(), sign_tx);
         let task = tokio::spawn(run_supervised_with_watchdog(
@@ -981,7 +982,7 @@ mod tests {
     #[tokio::test]
     async fn regression_cancels_and_restarts_run() {
         let chain = Chain::Ethereum;
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         backlog.set_processed_block(chain, 100).await.unwrap();
         backlog.checkpoint(chain).await.unwrap();
 
@@ -1051,7 +1052,7 @@ mod tests {
     #[tokio::test]
     async fn reset_cancels_restarts_and_settles_without_peers() {
         let chain = Chain::Ethereum;
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         backlog.set_processed_block(chain, 100).await.unwrap();
         let stale = backlog.checkpoint(chain).await.unwrap();
         assert!(
@@ -1158,7 +1159,7 @@ mod tests {
             attempts: attempts.clone(),
         };
         let (sign_tx, _sign_rx) = mpsc::channel(8);
-        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
+        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(Cadence::default()), sign_tx);
 
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -1194,7 +1195,7 @@ mod tests {
         ) -> anyhow::Result<()> {
             let restarted = self.attempts.fetch_add(1, Ordering::SeqCst) > 0;
             events_tx.send(ChainEvent::CatchupCompleted).await?;
-            let interval = crate::backlog::checkpoint_interval(Self::CHAIN).unwrap();
+            let interval = Cadence::default().checkpoint_interval(Self::CHAIN).unwrap();
             let last = MAX_PENDING_CHECKPOINTS as u64 + 1;
             if restarted {
                 // A restart resumes after the processed height.
@@ -1230,7 +1231,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_wait_at_the_cap_ends_in_one_catch_up() {
         let chain = Chain::Ethereum;
-        let backlog = Backlog::new();
+        let backlog = Backlog::new(Cadence::default());
         let attempts = Arc::new(AtomicUsize::new(0));
         let indexer = RunIntoCapIndexer {
             attempts: attempts.clone(),
@@ -1250,7 +1251,6 @@ mod tests {
         while backlog.checkpoints().has_slot(chain) {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-
         tokio::time::sleep(TEST_WATCHDOG * 4).await;
         assert_eq!(
             attempts.load(Ordering::SeqCst),
@@ -1258,7 +1258,7 @@ mod tests {
             "blocks keep the watchdog quiet"
         );
         assert!(!backlog.is_caught_up(chain), "behind at the cap");
-        let interval = crate::backlog::checkpoint_interval(chain).unwrap();
+        let interval = Cadence::default().checkpoint_interval(chain).unwrap();
         assert_eq!(
             backlog.get_processed_block(chain).await,
             Some(MAX_PENDING_CHECKPOINTS as u64 * interval),
@@ -1334,7 +1334,7 @@ mod tests {
             started: started.clone(),
         };
         let (sign_tx, _sign_rx) = mpsc::channel(8);
-        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
+        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(Cadence::default()), sign_tx);
 
         let task = tokio::spawn(run_supervised_with_watchdog(
             indexer,
@@ -1386,7 +1386,7 @@ mod tests {
             started: started.clone(),
         };
         let (sign_tx, _sign_rx) = mpsc::channel(8);
-        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
+        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(Cadence::default()), sign_tx);
 
         let task = tokio::spawn(run_supervised_with_watchdog(
             indexer,
@@ -1440,7 +1440,7 @@ mod tests {
             started: started.clone(),
         };
         let (sign_tx, _sign_rx) = mpsc::channel(8);
-        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
+        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(Cadence::default()), sign_tx);
 
         let task = tokio::spawn(run_supervised_with_watchdog(
             indexer,

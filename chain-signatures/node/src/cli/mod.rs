@@ -26,12 +26,11 @@ use crate::storage::triple_storage::{TriplePair, TripleStorage};
 use crate::stream::{StreamContext, supervisor::run_supervised};
 use crate::types::SignCommand;
 use crate::{logs, storage, web};
-#[cfg(feature = "test-feature")]
-pub use args::ethereum::mock_indexer_config;
 pub use args::{
     canton::CantonArgs, ethereum::EthArgs, midnight::MidnightArgs, solana::SolArgs, tron::TronArgs,
 };
 
+use crate::util::cadence::Cadence;
 use anyhow::Context as _;
 use clap::Parser;
 use deadpool_redis::{Hook, Runtime};
@@ -123,6 +122,10 @@ pub enum Cli {
         /// Logging options
         #[command(flatten)]
         log_options: logs::Options,
+        /// test cadence flag, if true cadence is faster for test
+        #[cfg(feature = "test-feature")]
+        #[arg(long)]
+        test_cadence: bool,
     },
 }
 
@@ -231,6 +234,8 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             my_address,
             storage_options,
             log_options,
+            #[cfg(feature = "test-feature")]
+            test_cadence,
         } => {
             let _guard = logs::setup(env, account_id.as_str(), &log_options).await;
             let _span = tracing::trace_span!("cli").entered();
@@ -238,6 +243,15 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             // is an orderly exit rather than the OS default.
             let shutdown = shutdown_signal();
             crate::metrics::init_metrics(&account_id);
+
+            #[cfg(feature = "test-feature")]
+            let cadence = Arc::new(if test_cadence {
+                Cadence::test()
+            } else {
+                Cadence::default()
+            });
+            #[cfg(not(feature = "test-feature"))]
+            let cadence = Arc::new(Cadence::default());
 
             let cipher_pk_hex = hex::encode(cipher_sk.public_key().to_bytes());
 
@@ -251,7 +265,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
                 presignature_storage,
                 backlog,
                 midnight_dust,
-            } = StorageHandles::new(&account_id, &storage_options).await?;
+            } = StorageHandles::new(&account_id, &storage_options, Arc::clone(&cadence)).await?;
 
             // NEAR as a source chain exists for the integration tests only, and the
             // test harness builds this binary with `test-feature`.
@@ -276,8 +290,10 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
                 sync_report_tx,
             } = MeshHandles::new(&account_id);
 
-            let stack = ChainStack::new(ChainConfigs::from_args(eth, sol, canton, midnight, tron)?)
-                .with_midnight_dust(midnight_dust);
+            let stack = ChainStack::new(ChainConfigs::from_args(
+                eth, sol, canton, midnight, tron, &cadence,
+            )?)
+            .with_midnight_dust(midnight_dust);
             let network = NetworkConfig {
                 cipher_sk: cipher_sk.into_inner(),
                 sign_sk: sign_sk.into_inner(),
@@ -347,6 +363,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
                 .mesh_state(mesh_state.clone())
                 .rpc_channel(rpc_channel.clone())
                 .sync_report_tx(sync_report_tx)
+                .cadence(Arc::clone(&cadence))
                 .build()
                 .await;
 
@@ -485,9 +502,10 @@ impl ChainConfigs {
         canton: CantonArgs,
         midnight: MidnightArgs,
         tron: TronArgs,
+        cadence: &Cadence,
     ) -> anyhow::Result<Self> {
         Ok(Self {
-            eth: eth.into_config()?,
+            eth: eth.into_config(cadence.eth_refresh())?,
             sol: sol.into_config(),
             canton: canton.into_config(),
             midnight: midnight.into_config()?,
@@ -754,15 +772,16 @@ impl StorageHandles {
     async fn new(
         account_id: &AccountId,
         storage_options: &storage::Options,
+        cadence: Arc<Cadence>,
     ) -> anyhow::Result<Self> {
         let keystore = Keystore::init(storage_options, account_id).await?;
         let redis_pool = redis_pool(Url::parse(storage_options.redis_url.expose_secret())?)?;
         let triple_storage = TriplePair::storage(&redis_pool, account_id);
         let presignature_storage = Presignature::storage(&redis_pool, account_id);
-        let backlog = Backlog::persisted(CheckpointStorage::Redis(
-            redis_pool.clone(),
-            account_id.clone(),
-        ));
+        let backlog = Backlog::persisted(
+            CheckpointStorage::Redis(redis_pool.clone(), account_id.clone()),
+            cadence,
+        );
         let midnight_dust = Arc::new(MidnightDustStorage::new(redis_pool, account_id));
         Ok(Self {
             keystore,
@@ -799,6 +818,7 @@ impl ProtocolHandles {
         mesh_state: watch::Receiver<MeshState>,
         rpc_channel: RpcChannel,
         sync_report_tx: SyncReportSender,
+        cadence: Arc<Cadence>,
     ) -> Self {
         let (config_tx, config_rx) = Config::channel();
         let (checkpoints_tx, checkpoints_rx) = checkpoint_watchers();
@@ -820,6 +840,7 @@ impl ProtocolHandles {
             .msg(message_channel.clone())
             .rpc(rpc_channel)
             .sync_report_tx(sync_report_tx)
+            .cadence(cadence)
             .build();
         let sign_task = SignatureSpawnerTask::run(spawner, sign_rx, config_rx.clone());
         let protocol = MpcSignProtocol {
@@ -1049,6 +1070,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::util::cadence::Cadence;
 
     /// No error echoes what the operator typed: every flag meets every way a
     /// secret can land in the input.
@@ -1200,6 +1222,7 @@ mod tests {
             CantonArgs::parse_from(["test"]),
             MidnightArgs::parse_from(["test"]),
             TronArgs::parse_from(["test"]),
+            &Cadence::default(),
         )
         .unwrap();
 
@@ -1213,7 +1236,7 @@ mod tests {
         );
 
         let publishers = ChainStack::new(chains)
-            .publishers(undialed_near_client(), Backlog::new())
+            .publishers(undialed_near_client(), Backlog::new(Cadence::default()))
             .await
             .unwrap();
 
@@ -1238,6 +1261,7 @@ mod tests {
             CantonArgs::parse_from(["test"]),
             MidnightArgs::parse_from(["test"]),
             TronArgs::parse_from(["test", "--tron-endpoint", "https://api.trongrid.io"]),
+            &Cadence::default(),
         )
         .unwrap();
 
@@ -1272,7 +1296,7 @@ mod tests {
         };
 
         let publishers = ChainStack::new(chains)
-            .publishers(undialed_near_client(), Backlog::new())
+            .publishers(undialed_near_client(), Backlog::new(Cadence::default()))
             .await
             .unwrap();
 
@@ -1318,7 +1342,7 @@ mod tests {
         });
 
         let publishers = stack
-            .publishers(undialed_near_client(), Backlog::new())
+            .publishers(undialed_near_client(), Backlog::new(Cadence::default()))
             .await
             .unwrap();
         let publisher = publishers
