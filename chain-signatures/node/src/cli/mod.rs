@@ -46,7 +46,7 @@ use mpc_chain_near::{NearClient, NearRpcGates};
 use mpc_chain_solana::{SolConfig, SolanaClient, SolanaIndexer};
 use mpc_chain_tron::{TronConfig, TronWatcher};
 use mpc_keys::hpke;
-use mpc_primitives::{Chain, CheckpointDigest};
+use mpc_primitives::{Chain, CheckpointDigest, RequestKind};
 use near_account_id::AccountId;
 use near_crypto::{InMemorySigner, SecretKey};
 use redacted::Redacted;
@@ -244,6 +244,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             // SignCommand channel: sign requests and completions from the
             // indexers/streams into the SignatureSpawner.
             let (sign_tx, sign_rx) = mpsc::channel(MAX_SIGN_COMMANDS);
+            let delay_monitor = crate::stream::DelayMonitor::spawn();
 
             let StorageHandles {
                 keystore,
@@ -258,12 +259,19 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             if cfg!(feature = "test-feature") {
                 let rpc_client = near_fetch::Client::new(near_rpc.as_str());
                 let near_sign_tx = SignCommand::forward_near(sign_tx.clone(), backlog.clone());
+                let monitor = delay_monitor.clone();
                 mpc_chain_near::run(
                     &mpc_contract_id,
                     &account_id,
                     near_sign_tx,
                     rpc_client,
                     backlog.clone(),
+                    move |cmd| match cmd {
+                        mpc_chain_near::SignCommand::Request(req) => monitor.watch(req),
+                        mpc_chain_near::SignCommand::Completion(id) => {
+                            monitor.responded(Chain::NEAR, *id, RequestKind::Sign)
+                        }
+                    },
                 )?;
             }
 
@@ -386,6 +394,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             spawn_indexers()
                 .tasks(&mut tasks)
                 .stack(stack)
+                .delay_monitor(delay_monitor)
                 .sign_tx(sign_tx)
                 .rpc_channel(rpc_channel.clone())
                 .backlog(backlog.clone())
@@ -857,6 +866,7 @@ impl ProtocolHandles {
 async fn spawn_indexers(
     tasks: &mut JoinSet<anyhow::Result<()>>,
     stack: ChainStack,
+    delay_monitor: crate::stream::DelayMonitor,
     sign_tx: mpsc::Sender<SignCommand>,
     rpc_channel: RpcChannel,
     backlog: Backlog,
@@ -915,6 +925,7 @@ async fn spawn_indexers(
         tasks.spawn(run_supervised(
             eth_indexer,
             StreamContext::builder()
+                .delay_monitor(delay_monitor.clone())
                 .backlog(backlog.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())
@@ -941,6 +952,7 @@ async fn spawn_indexers(
         tasks.spawn(run_supervised(
             sol_indexer,
             StreamContext::builder()
+                .delay_monitor(delay_monitor.clone())
                 .backlog(backlog.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())
@@ -968,6 +980,7 @@ async fn spawn_indexers(
         tasks.spawn(run_supervised(
             canton_indexer,
             StreamContext::builder()
+                .delay_monitor(delay_monitor.clone())
                 .backlog(backlog.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())
@@ -989,6 +1002,7 @@ async fn spawn_indexers(
         // a failed core task during the wait still ends the node.
         let mut contract_watcher = contract_watcher.clone();
         let ctx = StreamContext::builder()
+            .delay_monitor(delay_monitor.clone())
             .backlog(backlog.clone())
             .sign_tx(sign_tx.clone())
             .rpc(rpc_channel.clone())
@@ -1030,6 +1044,7 @@ async fn spawn_indexers(
         tasks.spawn(run_supervised(
             watcher,
             StreamContext::builder()
+                .delay_monitor(delay_monitor.clone())
                 .backlog(backlog.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())

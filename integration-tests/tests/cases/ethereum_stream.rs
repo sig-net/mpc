@@ -416,6 +416,7 @@ async fn test_ethereum_stream_resume_starts_after_checkpoint_height() -> Result<
     let run_handle = tokio::spawn(run_supervised(
         indexer,
         StreamContext::builder()
+            .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
             .backlog(backlog.clone())
             .sign_tx(sign_tx.clone())
             .rpc(rpc.clone())
@@ -568,6 +569,7 @@ async fn test_ethereum_stream_linear_catchup_from_checkpoint() -> Result<()> {
     let run_handle = tokio::spawn(run_supervised(
         indexer,
         StreamContext::builder()
+            .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
             .backlog(backlog.clone())
             .sign_tx(sign_tx.clone())
             .rpc(rpc.clone())
@@ -586,7 +588,7 @@ async fn test_ethereum_stream_linear_catchup_from_checkpoint() -> Result<()> {
 
     for _ in 0..8 {
         match next_sign_message_within(&mut sign_rx, Duration::from_secs(20)).await? {
-            SignCommand::Responded { sign_id, .. } if sign_id == resolved_sign_id => {
+            SignCommand::Retire(sign_id) if sign_id == resolved_sign_id => {
                 saw_resolved_completion = true;
             }
             SignCommand::Request(req) if req.sign_id() == execution_sign_id => {
@@ -723,6 +725,7 @@ async fn test_ethereum_stream_backfills_late_execution_watcher_after_catchup() -
     let run_handle = tokio::spawn(run_supervised(
         indexer,
         StreamContext::builder()
+            .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
             .backlog(backlog.clone())
             .sign_tx(sign_tx.clone())
             .rpc(rpc.clone())
