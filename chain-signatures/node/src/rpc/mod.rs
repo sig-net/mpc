@@ -789,9 +789,11 @@ pub async fn execute_publish(
     }
 }
 
-/// Runs one admitted checkpoint vote until the contract answers it, it is
-/// cancelled, or consensus reaches its height. Only an answer keeps the digest
-/// admitted; any other ending releases it.
+/// Runs one admitted checkpoint vote until the contract answers it, it ends
+/// in an error, it is cancelled, or consensus reaches its height. Only an
+/// answer keeps the digest admitted; any other ending — a terminal transport
+/// refusal after one attempt included — releases it, and a later boundary's
+/// checkpoint admits a fresh vote.
 async fn run_checkpoint_vote<Fut>(
     votes: CheckpointVotes,
     checkpoint: CheckpointDigest,
@@ -913,7 +915,7 @@ mod tests {
     use mpc_chain_integration_core::utils::test::make_publish_action;
     use mpc_chain_integration_core::GatedPublisher;
     use mpc_chain_near::test_utils::{
-        malformed_view_envelope, method_mock, warm_client,
+        block_envelope, malformed_view_envelope, method_mock, warm_client,
     };
     use mpc_primitives::{SignId, SignKind};
     use std::sync::{
@@ -1239,6 +1241,72 @@ mod tests {
                 "an answered vote is not resubmitted"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn vote_task_releases_its_digest_when_the_vote_fails() {
+        let votes = CheckpointVotes::default();
+        let checkpoint = checkpoint_digest(Chain::Ethereum, 10, 1);
+        let ticket = votes.admit(checkpoint, None).unwrap();
+
+        run_checkpoint_vote(
+            votes.clone(),
+            checkpoint,
+            ticket,
+            CancellationToken::new(),
+            watch::channel(None).1,
+            async { anyhow::bail!("the endpoint refused the vote") },
+        )
+        .await;
+
+        assert_eq!(votes.ticket(&checkpoint), None);
+        assert_eq!(
+            votes.admit(checkpoint, None),
+            Some(1),
+            "a later boundary admits a fresh vote for the digest"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_vote_releases_the_digest_for_the_next_boundary() {
+        let mut server = mockito::Server::new_async().await;
+        let client = warm_client(&mut server).await;
+        let block = method_mock(&mut server, "block", 200, &block_envelope(), 2).await;
+        let send = method_mock(&mut server, "send_tx", 401, "", 2).await;
+        let near = test_governance_client(client, SharedBackoff::new());
+        let checkpoint = checkpoint_digest(Chain::Ethereum, 10, 1);
+
+        let (tx, mut rx) = mpsc::channel(16);
+        let publishers = HashMap::new();
+        let consensus = no_consensus();
+        let dispatcher = tokio::spawn(async move {
+            RpcExecutor::dispatch_loop(&publishers, None, Some(near), &consensus, &mut rx).await;
+        });
+
+        tx.send(RpcAction::VoteCheckpoint {
+            checkpoint,
+            created_at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        // A retryable failure here would keep the digest locked when the
+        // second action lands, so it must finish terminally first.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        tx.send(RpcAction::VoteCheckpoint {
+            checkpoint,
+            created_at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        dispatcher.await.unwrap();
+        // `#[tokio::test]`'s single-thread runtime: the spawned vote only
+        // progresses while this task yields.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        send.assert_async().await;
+        block.assert_async().await;
     }
 
     #[tokio::test]
