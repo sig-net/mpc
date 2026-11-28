@@ -183,6 +183,9 @@ impl MpcSignProtocol {
 
             crate::metrics::protocols::PROTOCOL_LATENCY_ITER_TOTAL
                 .observe(protocol_time.elapsed().as_secs_f64());
+            // TODO: sleep until the next event or deadline instead of a fixed tick.
+            // First decide what happens to an in-flight send when a new event cancels
+            // it — sends run once per attempt (`NearRpcGates::transact`).
             tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
         }
     }

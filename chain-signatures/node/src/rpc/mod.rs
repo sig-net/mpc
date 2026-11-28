@@ -1108,6 +1108,31 @@ mod tests {
         mock.assert_async().await;
     }
 
+    #[tokio::test]
+    async fn a_parked_candidate_info_refusal_paces_the_joining_tick() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/")
+            .with_status(401)
+            .expect(1)
+            .create_async()
+            .await;
+        let near =
+            test_governance_client(near_fetch::Client::new(&server.url()), SharedBackoff::new());
+        let account_id: AccountId = "candidate.testnet".parse().unwrap();
+
+        // Two Joining ticks, one round trip: the second answers from the park.
+        let refusal = near.candidate_info(&account_id).await.unwrap_err();
+        let parked = near.candidate_info(&account_id).await.unwrap_err();
+        assert!(!is_retryable(&refusal), "401 on a read is terminal");
+        assert_eq!(
+            parked.to_string(),
+            refusal.to_string(),
+            "the parked carrier"
+        );
+        mock.assert_async().await;
+    }
+
     #[test]
     fn checkpoint_votes_admit_each_digest_once() {
         let votes = CheckpointVotes::default();
