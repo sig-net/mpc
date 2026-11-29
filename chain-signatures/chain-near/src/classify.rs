@@ -483,17 +483,15 @@ mod tests {
         }
     }
 
-    /// The vendor's 429 render carries no digits, so only the typed status
-    /// can engage the gate here. Paused clock: the gate's waits fast-forward,
-    /// while `remaining()` keeps its real 5 s window for the assertion.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_throttled_publisher_call_engages_the_gate_and_stays_retryable() {
         let mut server = Server::new_async().await;
         let client = warm_client(&mut server).await;
         let block = method_mock(&mut server, "block", 429, "", 4).await;
         let send = method_mock(&mut server, "send_tx", 200, "", 0).await;
 
-        let gate = SharedBackoff::with_cooldowns(Duration::from_secs(5), Duration::from_secs(60));
+        let gate =
+            SharedBackoff::with_cooldowns(Duration::from_millis(50), Duration::from_millis(200));
         let near = publisher(client, gate.clone());
 
         let err = near.publish_signature(&action()).await.unwrap_err();
@@ -520,6 +518,31 @@ mod tests {
         assert!(gate.remaining().is_zero(), "no gate engagement");
         block.assert_async().await;
         send.assert_async().await;
+    }
+
+    // A connection that is accepted but never answered cannot wedge the
+    // publish: `near_fetch::Client` sets no timeout of its own.
+    #[tokio::test(start_paused = true)]
+    async fn a_never_answering_endpoint_still_ends_the_publish() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        // Holds every accepted socket open, so no response ever arrives.
+        let hold = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let near = publisher(near_fetch::Client::new(&url), SharedBackoff::new());
+
+        let bounded =
+            tokio::time::timeout(Duration::from_secs(200), near.publish_signature(&action())).await;
+
+        let err = bounded
+            .expect("the publish ends within its attempt bound")
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("timed out"), "{err:#}");
+        hold.abort();
     }
 
     /// The validation refusal over HTTP 200: nonce digits must not flip

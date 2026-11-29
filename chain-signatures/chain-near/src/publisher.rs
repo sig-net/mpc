@@ -76,10 +76,11 @@ impl ChainPublisher for NearClient {
         let timestamp = action.timestamp;
         let signature = &action.signature;
         let outcome = retry_rpc!(
-            // TODO: `JsonRpcClient::new_client()` (near-jsonrpc-client 0.22.0) sets no reqwest
-            // timeout and the node passes no custom client, so this bound does not hold; pass
-            // a client with a timeout via `near_fetch::Client::from_client`, or bound an attempt.
-            Duration::MAX,
+            // `JsonRpcClient::new_client()` (near-jsonrpc-client 0.22.0) sets no
+            // reqwest timeout, so the macro bounds each attempt. TODO: pass a
+            // client with a timeout via `near_fetch::Client::from_client` to
+            // bound every call.
+            Duration::from_secs(30),
             NEAR_RESPOND_RETRY,
             self.gates.provider,
             "near_respond",
