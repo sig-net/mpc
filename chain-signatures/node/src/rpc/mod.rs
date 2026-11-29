@@ -813,7 +813,13 @@ async fn run_checkpoint_vote<Fut>(
             tracing::info!(?checkpoint, "consensus reached checkpoint height; dropping vote");
             false
         }
-        outcome = vote => outcome.is_ok(),
+        outcome = vote => match outcome {
+            Ok(_) => true,
+            Err(_) => {
+                tracing::info!(?checkpoint, "checkpoint vote ended in error; releasing the digest");
+                false
+            }
+        },
     };
     if !answered {
         votes.release(&checkpoint, ticket);

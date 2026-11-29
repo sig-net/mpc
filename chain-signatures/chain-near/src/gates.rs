@@ -112,6 +112,7 @@ fn invalid_tx_error(err: &near_fetch::Error) -> Option<&InvalidTxError> {
 mod tests {
     use super::*;
     use mpc_chain_integration_core::utils::retry::{is_provider_throttled, is_retryable};
+    use near_primitives::errors::InvalidAccessKeyError;
     use near_primitives::types::Balance;
 
     fn invalid_transaction(context: InvalidTxError) -> near_fetch::Error {
@@ -131,6 +132,20 @@ mod tests {
     #[test]
     fn classifies_signer_errors() {
         assert!(is_signer_error(&not_enough_balance()));
+        assert!(is_signer_error(&invalid_transaction(
+            InvalidTxError::InvalidAccessKeyError(InvalidAccessKeyError::AccessKeyNotFound {
+                account_id: "node.testnet".parse().unwrap(),
+                public_key: Box::new(near_crypto::PublicKey::from_seed(
+                    near_crypto::KeyType::ED25519,
+                    "test",
+                )),
+            })
+        )));
+        assert!(is_signer_error(&invalid_transaction(
+            InvalidTxError::SignerDoesNotExist {
+                signer_id: "node.testnet".parse().unwrap(),
+            }
+        )));
         assert!(is_signer_error(&invalid_transaction(
             InvalidTxError::LackBalanceForState {
                 signer_id: "node.testnet".parse().unwrap(),
@@ -166,6 +181,14 @@ mod tests {
             ak_nonce: 2,
         })));
         assert!(gates.check_signer().is_ok());
+    }
+
+    #[test]
+    fn the_signer_pause_render_stays_below_the_fallbacks_scan_range() {
+        assert!(
+            SIGNER_PAUSE_MAX.as_secs() < 400,
+            "the pause render's digits must stay below the scanned 4xx codes"
+        );
     }
 
     #[test]

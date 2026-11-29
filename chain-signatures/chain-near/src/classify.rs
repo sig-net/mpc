@@ -11,10 +11,10 @@ use near_jsonrpc_primitives::types::blocks::RpcBlockError;
 use near_jsonrpc_primitives::types::query::RpcQueryError;
 use std::error::Error as StdError;
 
-/// The carrier for a refused call. Its message is the near error's chain
-/// render — call sites match contract-panic text on it — and its verdict is
-/// the typed status under `partition`, or statusless retryable: carrier
-/// presence alone suppresses the text fallback in `is_provider_throttled`.
+/// The error for a refused call. Its verdict is the typed status under
+/// `partition`, or retryable when the call carried no status. Its message is
+/// the near error's full render: `vote_checkpoint`'s first match arms still
+/// read panic text from it. The carrier also stops the text fallback.
 fn status_carrier(
     error: NearFetchError,
     partition: fn(StatusCode, String) -> RpcFailure,
@@ -115,8 +115,11 @@ mod tests {
     use mpc_chain_integration_core::utils::test::make_publish_action;
     use mpc_chain_integration_core::{ChainPublisher as _, NoopPublisherTelemetry};
     use mpc_primitives::{Chain, SignId, SignKind};
-    use near_jsonrpc_client::errors::{JsonRpcError, JsonRpcServerError};
+    use near_jsonrpc_client::errors::{
+        JsonRpcError, JsonRpcServerError, JsonRpcTransportSendError, RpcTransportError,
+    };
     use near_jsonrpc_client::methods::send_tx::RpcTransactionError;
+    use near_jsonrpc_primitives::errors::{RpcError, RpcRequestValidationErrorKind};
     use near_jsonrpc_primitives::types::query::RpcQueryError;
     use near_primitives::errors::{InvalidTxError, TxExecutionError};
     use near_primitives::hash::CryptoHash;
@@ -285,7 +288,7 @@ mod tests {
         assert_eq!(
             with_status.len() + statusless.len(),
             16,
-            "the vendored family gained a member"
+            "the fixtures must enumerate the vendored family; a new member needs a fixture"
         );
         for error in &with_status {
             assert_eq!(
@@ -294,6 +297,59 @@ mod tests {
                 "{error}"
             );
         }
+        for error in &statusless {
+            assert_eq!(near_status(error), None, "{error}");
+        }
+    }
+
+    /// The jsonrpc error families: only `ResponseStatusError` carries a
+    /// status, the rest fall to the default arm.
+    #[test]
+    fn every_jsonrpc_error_member_yields_its_status_or_none() {
+        let with_status = [NearFetchError::RpcTransactionError(Box::new(
+            JsonRpcError::ServerError(JsonRpcServerError::ResponseStatusError(
+                JsonRpcServerResponseStatusError::TooManyRequests,
+            )),
+        ))];
+        let statusless = [
+            NearFetchError::RpcTransactionError(Box::new(JsonRpcError::TransportError(
+                RpcTransportError::SendError(JsonRpcTransportSendError::PayloadSerializeError(
+                    std::io::Error::other("x"),
+                )),
+            ))),
+            NearFetchError::RpcTransactionError(Box::new(JsonRpcError::ServerError(
+                JsonRpcServerError::RequestValidationError(
+                    RpcRequestValidationErrorKind::MethodNotFound {
+                        method_name: "tx".into(),
+                    },
+                ),
+            ))),
+            NearFetchError::RpcTransactionError(Box::new(JsonRpcError::ServerError(
+                JsonRpcServerError::HandlerError(RpcTransactionError::TimeoutError),
+            ))),
+            NearFetchError::RpcTransactionError(Box::new(JsonRpcError::ServerError(
+                JsonRpcServerError::InternalError { info: None },
+            ))),
+            NearFetchError::RpcTransactionError(Box::new(JsonRpcError::ServerError(
+                JsonRpcServerError::NonContextualError(RpcError {
+                    error_struct: None,
+                    code: -32000,
+                    message: "x".into(),
+                    data: None,
+                }),
+            ))),
+        ];
+        assert_eq!(
+            with_status.len() + statusless.len(),
+            6,
+            "the fixtures must enumerate the vendored jsonrpc families"
+        );
+        let [refused] = &with_status;
+        assert_eq!(
+            near_status(refused),
+            Some(StatusCode::TOO_MANY_REQUESTS),
+            "{refused}"
+        );
         for error in &statusless {
             assert_eq!(near_status(error), None, "{error}");
         }
