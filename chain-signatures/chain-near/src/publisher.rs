@@ -23,6 +23,12 @@ const NEAR_RESPOND_RETRY: RetryConfig = RetryConfig {
     jitter: true,
 };
 
+/// Bounds one send attempt. The RPC client sets no reqwest timeout
+/// (`JsonRpcClient::new_client()`, near-jsonrpc-client 0.22.0), so a wedged
+/// connection would never return: the publish would hold its in-flight slot
+/// and `execute_publish` (node/src/rpc/mod.rs) would never see the error.
+const NEAR_RESPOND_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[derive(Clone)]
 pub struct NearClient {
     client: near_fetch::Client,
@@ -76,11 +82,9 @@ impl ChainPublisher for NearClient {
         let timestamp = action.timestamp;
         let signature = &action.signature;
         let outcome = retry_rpc!(
-            // `JsonRpcClient::new_client()` (near-jsonrpc-client 0.22.0) sets no
-            // reqwest timeout, so the macro bounds each attempt. TODO: pass a
-            // client with a timeout via `near_fetch::Client::from_client` to
-            // bound every call.
-            Duration::from_secs(30),
+            // TODO: pass a client with a timeout via
+            // `near_fetch::Client::from_client` to bound every call.
+            NEAR_RESPOND_TIMEOUT,
             NEAR_RESPOND_RETRY,
             self.gates.provider,
             "near_respond",
