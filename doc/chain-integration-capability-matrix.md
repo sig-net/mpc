@@ -66,6 +66,16 @@ release.
   `execute_publish` →
   [`ChainPublisher`](../chain-signatures/chain-integration-core/src/publish.rs).
   Publish failover uses the same path.
+- **C5 — checkpoint voting and recovery:** source `ChainEvent::Block` →
+  [`process_block_event`](../chain-signatures/node/src/stream/ops.rs) →
+  [`Backlog::set_processed_block`](../chain-signatures/node/src/backlog/mod.rs) →
+  `CheckpointDigest` →
+  [`RpcExecutor::vote_checkpoint`](../chain-signatures/node/src/rpc/mod.rs) →
+  [governance `vote_checkpoint`](../chain-signatures/contract/src/lib.rs).
+  Settled digests read by `update_contract_data` flow through
+  [`checkpoint_watchers`](../chain-signatures/node/src/cli/mod.rs) /
+  `checkpoints_rx` into supervisor/backlog recovery. See the
+  [checkpoint contract](checkpoints.md#2-digest-and-interfaces).
 
 ## Capability matrices
 
