@@ -2,6 +2,8 @@
 
 Current and planned chain-integration roles and settings ownership. Labels
 apply to each role, not to the chain itself; planned rows list required work.
+Target chains also get a [semantics table](#target-chain-semantics): what a
+target names, signs, proves, and finalizes.
 
 - **Config-gated:** the role is implemented and constructed when its chain
   configuration is present.
@@ -14,12 +16,20 @@ apply to each role, not to the chain itself; planned rows list required work.
   including target signing schemes and `Unviable` support.
 - **D — deployment-wide values:** values shared by every node, including
   contracts/programs, execution networks, [`checkpoint_interval`](checkpoints.md#7-implementation-status),
-  and finality/observation/response expectations.
+  finality/observation/response expectations, and stall/feed-stall budgets.
 - **L — local operations:** endpoints, credentials, enablement, storage, and
-  stall/feed-stall budgets.
+  node-local worker timing/retry policy.
 
-Suffixes show the current source: **· CLI/env** or **· constant**. For **D**,
-CLI/env is a delivery mechanism, not independent ownership.
+The [`ChainConfig`](../chain-signatures/primitives/src/chain.rs) values
+`expected_finality_time_secs`, `expected_observe_latency_secs`,
+`expected_response_time_secs`, `stall_timeout_secs`, and
+`feed_stall_timeout_secs` are **D · constant**: they are chain-wide release
+values, not per-node tuning.
+
+Ownership describes what nodes share; suffixes show only the current delivery
+mechanism: **· CLI/env** or **· constant**. A **D** value supplied through
+CLI/env must still match on every node; a **D · constant** changes with a
+release.
 
 ## Consumer paths
 
@@ -36,7 +46,8 @@ CLI/env is a delivery mechanism, not independent ownership.
   [`to_bidirectional_tx`](../chain-signatures/node/src/sign_bidirectional/mod.rs) /
   [`sign_and_hash_transaction`](../chain-signatures/node/src/sign_bidirectional/signing.rs) →
   execution watch. [Target support](bidirectional-calls.md#8-implementation-status)
-  is static (Ethereum and Tron), independent of watcher configuration.
+  is static (Ethereum and Tron; Zcash planned), independent of watcher
+  configuration.
 - **C3 — execution/final response:** watcher
   [`ExecutionConfirmed`](../chain-signatures/primitives/src/events.rs) →
   [`process_execution_confirmed`](../chain-signatures/node/src/stream/ops.rs) →
@@ -52,15 +63,15 @@ CLI/env is a delivery mechanism, not independent ownership.
 
 ## Matrix
 
-| Chain | Integration role | Request types | Target signing | Unexecutable model (C3) | Execution watcher | Networks / selection | Network-wide settings |
+| Chain | Integration role | Request types | Target semantics | Unexecutable model (C3) | Execution watcher | Networks / selection | Network-wide settings |
 |---|---|---|---|---|---|---|---|
 | **NEAR** | Governance + test-only source | Test-only [plain](glossary.md#plain-sign-request); production not implemented. | Not implemented. | N/A — not a target. | Not implemented. | Implicit: RPC **L** + `mpc_contract_id` **D**; local sandbox in tests. | **S:** `near:mainnet`; no checkpoints. **D · CLI/env:** `mpc_contract_id`. |
-| **Ethereum** | Source + target | Plain | secp256k1/ECDSA; Keccak-256; EIP-155 transaction semantics via C2. | Observed nonce replacement resolves siblings; an unknown nonce taker produces no verdict. | Config-gated; no `EthConfig` also skips the EIP-155 admission check. | Explicit: `EthNetwork` **D · CLI/env** — Mainnet/Sepolia; Anvil in tests. | **S:** `eip155:1` target identity and signing semantics. **D · CLI/env:** `contract_address`. **D · constant:** checkpoints every 20 blocks. |
+| **Ethereum** | Source + target | Plain | Signature-dependent txID; EIP-155 semantics via C2 (see below). | Observed nonce replacement resolves siblings; an unknown nonce taker produces no verdict. | Config-gated; no `EthConfig` also skips the EIP-155 admission check. | Explicit: `EthNetwork` **D · CLI/env** — Mainnet/Sepolia; Anvil in tests. | **S:** `eip155:1` target identity and signing semantics. **D · CLI/env:** `contract_address`. **D · constant:** checkpoints every 20 blocks. |
 | **Solana** | Source-only | Plain + [bidirectional](glossary.md#bidirectional-request) | Not implemented. | N/A — source-only. | Not implemented. | Implicit: RPC **L** + `program_address` **D**; local validator in tests. | **S:** fixed mainnet identity; Borsh responses. **D · CLI/env:** `program_address`. **D · constant:** checkpoints every 1200 slots. |
 | **Canton** | Source-only | Bidirectional only | Not implemented. | N/A — source-only. | Not implemented. | Implicit: ledger APIs **L** + signer IDs **D**; local sandbox in tests. | **S:** synthetic `canton:global`; ABI responses. **D · CLI/env:** `signer_contract_id`, `signer_template_id`. **D · constant:** checkpoints every 50 offsets. |
 | **Midnight** | Source-only | Bidirectional only | Not implemented. | N/A — source-only. | Not implemented. | Node-reported `NetworkId`: Mainnet/Preprod/Preview/Stagenet; `Undeployed` in local tests. | **S:** `midnight:mainnet`; Fab responses, attestation hashing, [`Unviable`](bidirectional-calls.md#2-vocabulary). **D · CLI/env:** `central_address`, `responder_address`. **D · constant:** checkpoints every 120 blocks. |
-| **Tron** | **Target-only; includes Midnight → Tron** | Not implemented. | secp256k1/ECDSA; SHA-256 txID; owner/expiry semantics via C2. | Validity-window expiry via absence walk; spans beyond its 24-hour walk cap receive no verdict. | Config-gated; without it, admitted/signed requests remain `Executing`. | Implicit: endpoint **L**; recorded Nile fixtures, no live local harness. | **S:** `tron:mainnet` target identity and transaction/expiry semantics; no checkpoints. |
-| **Zcash** | **Planned target-only; Midnight → Zcash** | Not implemented. | **TBD:** transaction family, curve/signing scheme, sighash/txID, replay/expiry, and network binding. | **TBD:** spent outpoints and the rule for overlapping input sets. | **Planned:** target watcher and disabled-watcher behavior. | **TBD:** Mainnet/Testnet/local selection. | **S:** CAIP-2 identity TBD. **D:** finality/observation expectations TBD; no source checkpoints. |
+| **Tron** | **Target-only; includes Midnight → Tron** | Not implemented. | Flat txID; owner/expiry semantics via C2 (see below). | Validity-window expiry via absence walk; spans beyond its 24-hour walk cap receive no verdict. | Config-gated; without it, admitted/signed requests remain `Executing`. | Implicit: endpoint **L**; recorded Nile fixtures, TRE in CI for the chain-crate gate (`just test-tron-tre`); no cluster harness. | **S:** `tron:mainnet` target identity and transaction/expiry semantics; no checkpoints. |
+| **Zcash** | **Planned target-only; includes Midnight → Zcash** | Not implemented. | Flat txID (ZIP-244); single-input P2PKH family (see below). | Planned: same-source identical bytes refused at admission; a confirmed same-outpoint sibling with different bytes resolves ours; unknown spenders and cross-source aliases receive no verdict; no validity window. | Planned: config-gated; without it, admitted/signed requests remain `Executing`. | Planned, explicit: `--zcash-network` **D · CLI/env** (required with the endpoint; checked against `chain` and the genesis block) — Mainnet/Testnet/Regtest; Zebrad v7.1.0 (zcashd is end-of-support): self-hosted Mainnet, recorded Testnet fixtures, Regtest in CI with an in-house block producer. | **S:** `bip122:00040fe8ec8471911baa1db1266ea15` identity, ZIP-244 digests, branch-id table NU5–NU7 (grows per network upgrade). **D · constant:** `confirmations = 72` at NU7; no source checkpoints. |
 
 - [Unexecutable outcomes](../chain-signatures/chain-integration-core/src/indexer.rs)
   are **S** target semantics: Midnight sources encode `Unviable`; other sources
@@ -74,5 +85,35 @@ CLI/env is a delivery mechanism, not independent ownership.
   state/config/checkpoints and submits governance/checkpoint votes through
   `RpcExecutor`. It is neither a production source nor a target role.
 - Remaining configuration is **L**: per-node endpoints, credentials, enablement,
-  storage, and worker timing/retry policy. These live in the chain config and
-  chain-crate defaults; Midnight also has node-local DUST storage.
+  storage, and node-local worker timing/retry policy. These live in the chain
+  config and chain-crate defaults; Midnight also has node-local DUST storage.
+
+## Target-chain semantics
+
+How a target names, signs, proves, and finalizes a transaction. All **S**
+unless marked. A *flat* transaction ID is computable from the unsigned bytes:
+known at admission, identical for every signature, and shared by every request
+with those bytes ([Section 2](bidirectional-calls.md#2-vocabulary)). *Finality*
+is what the MPC treats as a final block
+([Section 3.3](bidirectional-calls.md#33-assumptions)); it must be the same on
+every node.
+
+| Target | Transaction family | Transaction ID | Signing | Execution proof | Replay protection | Finality (**D**) | Output |
+|---|---|---|---|---|---|---|---|
+| **Ethereum** | EIP-1559 type 2: `to`, value, calldata, fees, nonce, access list | keccak256 of the signed RLP — one ID per signature | ECDSA over keccak256(unsigned RLP); `v, r, s` travel in the transaction | Receipt of an ID our own signature produced; `status`; return data decodes against the schema | Account nonce | Finalized blocks (~32-slot batches) | `debug_traceTransaction` top frame |
+| **Tron** | `TriggerSmartContract`: reference block, timestamp/expiration, fee limit, contract, value, calldata; owner derived | sha256(raw) — flat: signatures do not change it | ECDSA over the txID; the raw bytes are the preimage; 65-byte `r‖s‖v` appended | Receipt of the flat ID; the owner address is inside the raw bytes, so a hit is this request's transaction; `receipt.result` classification | TaPoS reference block + `expiration` | Solidity router (~60 s) | `contractResult` |
+| **Zcash** (planned) | One P2PKH input (outpoint, amount) + up to two P2PKH outputs + consensus branch id; single input because each input needs its own signature | ZIP-244 txid — flat: excludes `scriptSig` | ECDSA over the ZIP-244 signature digest: the txid tree plus the prevout amount and script, which the transaction does not carry (carrier trailer); DER ‖ `0x01` + pubkey in `scriptSig` | A flat-ID hit is a candidate only: per member, byte-equal unsigned body, derived-P2PKH binding, and a signature that verifies under that member's amount and script | Outpoint | k confirmations — 72 at NU7 (25 s blocks, ≈ 30 min) — with reorg checks (`in_active_chain`, block hash at height) | None: source-schema defaults |
+
+- **Flat IDs and G4.** Tron and Zcash IDs are flat, so a node can look an
+  execution up without its signature — but it registers watches only after the
+  first-leg `Signature` event moves an entry to `Executing`. A shared, tracked
+  discrepancy with [G4](bidirectional-calls.md#32-guarantees); the Zcash wording
+  stays qualified until it is fixed for both.
+- **Why only Zcash proves per member.** Tron signs the bytes the ID covers, so a
+  flat-ID hit is this request's transaction. Zcash's signature digest adds data
+  the ID does not cover (the prevout amount and script), so two requests can
+  share an ID while differing in amount or key; a hit is attested only after the
+  returned `scriptSig` verifies under that member's amount and derived key.
+- **Upgrade cadence.** The Zcash branch-id table changes at every network
+  upgrade; the family itself activates from a coordinated source height, never
+  on deploy.
