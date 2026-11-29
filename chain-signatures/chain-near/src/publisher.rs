@@ -86,6 +86,8 @@ impl ChainPublisher for NearClient {
             "near_respond",
             { self.call_respond(&action.request.id, signature).await }
         )
+        // TODO: increment `multichain_publish_refusals` here
+        // (node/src/metrics/telemetry.rs) with a code per refusal class.
         .context("near rpc error")
         .inspect_err(|err| {
             tracing::error!(
