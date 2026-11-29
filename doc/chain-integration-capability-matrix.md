@@ -1,9 +1,12 @@
 # Chain integration capability and ownership matrix
 
-Current and planned chain-integration roles and settings ownership. Labels
-apply to each role, not to the chain itself; planned rows list required work.
-Target chains also get a [semantics table](#target-chain-semantics): what a
-target names, signs, proves, and finalizes.
+Current and planned chain-integration capabilities, activation, and settings
+ownership. The **chain integration playbook** (follow-up PR) will describe how
+to add an integration.
+
+Labels apply to each role, not to the chain itself; planned rows list required
+work. Target chains also get a [semantics table](#target-chain-semantics):
+what a target names, signs, proves, and finalizes.
 
 - **Config-gated:** the role is implemented and constructed when its chain
   configuration is present.
@@ -83,10 +86,10 @@ Source event production, source response construction/publishing (C4), target
 transaction preparation/signing (C2), and target execution observation (C3)
 vary independently. A chain can appear in both tables.
 
-**Documentation follow-up:** the chain integration playbook (follow-up PR) will
-cover test environments, fixture provenance, CI commands and tiers, live
-validation, and chain-specific tool/vendor versions. The network columns below
-cover only identity and selection.
+**Operational details:** test environments, fixture provenance, CI commands and
+tiers, live validation, and chain-specific tool/vendor versions belong to the
+playbook, not this matrix. The network columns below cover only identity and
+selection.
 
 ### Source capabilities
 
