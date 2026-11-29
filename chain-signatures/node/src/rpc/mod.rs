@@ -868,7 +868,7 @@ where
             tracing::warn!(
                 ?checkpoint,
                 retry_count = attempt,
-                ?err,
+                error = %format_args!("{err:#}"),
                 ?sleep,
                 "failed to vote for checkpoint, retrying"
             );

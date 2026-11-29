@@ -90,7 +90,7 @@ impl ChainPublisher for NearClient {
         .inspect_err(|err| {
             tracing::error!(
                 sign_id = ?action.request.id,
-                ?err,
+                error = %format_args!("{err:#}"),
                 "failed to publish signature",
             );
         })?;
