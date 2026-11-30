@@ -442,6 +442,9 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
                  still land, and a later publisher retry may post the response again"
             ))),
             WatchEnd::TerminalRead(error) => Err(SubmitError::ReadRefused { source: error }),
+            // TODO: the escape lands before the first resend rung, so an
+            // unanswered submit is never resent, the retry should scan for
+            // the unobserved submit before paying again.
             WatchEnd::ThrottledScan(error) => Err(SubmitError::Node { source: error }),
         }
     }
@@ -2112,33 +2115,41 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_early_exit_stops_the_resends_of_an_unanswered_submit() {
-        let client = client_over(
-            managed_dir(|_, bytes| bytes),
-            ScriptedChain::new(10, 20, None)
-                .refusing(SubmitRefusal::Unanswered(anyhow::anyhow!("no answer")))
-                .failing_read_with(13, scan_read_rejected(403)),
-        );
-        let error = client
-            .post(
-                b"tx",
-                LedgerTxHash::from_bytes(TX_HASH),
-                &spent(),
-                10,
-                Timestamp::from_secs(5000),
-                deadline(),
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(error, SubmitError::ReadRefused { .. }),
-            "{error:#}"
-        );
-        tokio::time::sleep(Duration::from_secs(20)).await;
-        assert_eq!(
-            client.chain.submits().len(),
-            1,
-            "the resend task died with the watch, not with the budget"
-        );
+        // Both exits come before the first resend rung (`RESEND_DELAY`, 6 s).
+        for (chain, class) in [
+            (
+                ScriptedChain::new(10, 20, None)
+                    .refusing(SubmitRefusal::Unanswered(anyhow::anyhow!("no answer")))
+                    .failing_read_with(13, scan_read_rejected(403)),
+                "read_refused",
+            ),
+            (
+                ScriptedChain::new(10, 20, None)
+                    .refusing(SubmitRefusal::Unanswered(anyhow::anyhow!("no answer")))
+                    .throttling_every_read(429),
+                "internal",
+            ),
+        ] {
+            let client = client_over(managed_dir(|_, bytes| bytes), chain);
+            let error = client
+                .post(
+                    b"tx",
+                    LedgerTxHash::from_bytes(TX_HASH),
+                    &spent(),
+                    10,
+                    Timestamp::from_secs(5000),
+                    deadline(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), class, "{error:#}");
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            assert_eq!(
+                client.chain.submits().len(),
+                1,
+                "the resend task died with the watch, not with the budget"
+            );
+        }
     }
 
     #[test]
