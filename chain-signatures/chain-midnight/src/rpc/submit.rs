@@ -393,7 +393,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_throttled_events_read_keeps_its_status_through_subxt() {
-        let (address, _calls, server) = http_status_server(429, "Too Many Requests").await;
+        let (address, calls, server) = http_status_server(429, "Too Many Requests").await;
         let transport = connect_http(&http_config(address)).expect("build request-only client");
         let rpc = MidnightPublisherRpc::with_transport(transport);
         rpc.seed_block_client(H256::from(test_at_hash()), captured_metadata());
@@ -401,6 +401,11 @@ mod tests {
             SubmitChain::landing(&rpc, &test_at_hash(), LedgerTxHash::from_bytes([0x42; 32]))
                 .await
                 .expect_err("the events read is refused");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "events().at() makes exactly one wire call"
+        );
         server.abort();
         let _ = server.await;
         assert!(
