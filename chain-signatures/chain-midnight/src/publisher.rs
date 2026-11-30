@@ -916,7 +916,7 @@ mod tests {
             .await
             .unwrap();
         GcsOutputStore::new(
-            &crate::config::OutputStorageConfig::new("outputs".into(), "v1".into(), timeout),
+            &crate::config::OutputStorageConfig::new("outputs".into(), timeout),
             NetworkId::Preprod,
             MidnightAddress::from_hex(CENTRAL).unwrap(),
             client,

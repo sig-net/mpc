@@ -1178,8 +1178,6 @@ mod tests {
             "MPC_MIDNIGHT_FUNDING_SEED",
             "MPC_MIDNIGHT_INDEXER_WS_URL",
             "MPC_MIDNIGHT_OUTPUT_STORAGE_BUCKET",
-            "MPC_MIDNIGHT_OUTPUT_STORAGE_PREFIX",
-            "MPC_MIDNIGHT_OUTPUT_STORAGE_TIMEOUT_SECS",
         ] {
             assert!(
                 std::env::var_os(var).is_none(),
