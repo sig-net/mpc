@@ -227,7 +227,7 @@ mod tests {
         );
         assert_eq!(
             hex::encode(compute_request_id(&record).unwrap()),
-            "e74c66064dc639e473b095dfcf76eba53297df9b580868b14c382e0e2a901a00"
+            "3955fd826eb0e9562e2aa4c47be463dc46492aaa8b32f0419edd30bd95942300"
         );
     }
 

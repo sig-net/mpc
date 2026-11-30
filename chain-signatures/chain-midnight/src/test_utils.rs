@@ -410,7 +410,7 @@ pub(crate) fn tron_record(params: TronTxParams) -> SignBidirectionalRecord {
         signature_dest: MpcDestination::Unused,
         params: [0u8; 64],
         tx_params: TxParams::Tron(params),
-        execution_dest: ascii_padded(b"tron:mainnet"),
+        execution_dest: ascii_padded(b"tron:728126428"),
         output_deserialization_schema: Vec::new(),
         respond_serialization_schema: Vec::new(),
     }
