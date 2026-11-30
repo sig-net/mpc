@@ -1,12 +1,14 @@
 //! The watch over one submitted transaction. It scans the finalized blocks
 //! after its submit until one holds it, its TTL passes, or the budget ends;
-//! a terminal read verdict exits at once. The caller, `NativeIntentClient::post`,
-//! turns the end into reservation and error.
+//! a terminal read verdict exits at once, repeated throttling exits to the
+//! publisher's gate. The caller, `NativeIntentClient::post`, turns the end
+//! into reservation and error.
 
 use std::time::Duration;
 
 use anyhow::Context as _;
 use midnight_base_crypto::time::Timestamp;
+use mpc_chain_integration_core::utils::retry::{is_throttle_status, RpcFailure};
 use tokio::time::Instant;
 
 use crate::rpc::reads::read_verdict;
@@ -14,6 +16,16 @@ use crate::rpc::submit::{Landing, SubmitChain};
 use crate::types::{BlockHash, LedgerTxHash};
 
 pub(crate) const LANDING_POLL: Duration = Duration::from_secs(2);
+
+/// Throttled scans in a row before the watch hands the wait to the
+/// publisher's gate instead of polling the rest of the budget out.
+const THROTTLED_SCANS_TO_EXIT: u32 = 3;
+
+/// Whether the provider throttled the scan: the verdict's status, never the
+/// error text, which carries block numbers.
+fn throttled_scan(verdict: &RpcFailure) -> bool {
+    verdict.status().is_some_and(is_throttle_status)
+}
 
 /// How the watch over one submitted transaction ended.
 #[derive(Debug)]
@@ -26,6 +38,9 @@ pub(crate) enum WatchEnd {
     Budget,
     /// A scan read the transport refused with a classic client error.
     TerminalRead(anyhow::Error),
+    /// The provider throttled [`THROTTLED_SCANS_TO_EXIT`] scans in a row; the
+    /// publisher's gate paces the retry.
+    ThrottledScan(anyhow::Error),
 }
 
 impl std::fmt::Display for WatchEnd {
@@ -35,6 +50,7 @@ impl std::fmt::Display for WatchEnd {
             Self::Expired => write!(f, "Expired"),
             Self::Budget => write!(f, "Budget"),
             Self::TerminalRead(error) => write!(f, "TerminalRead({error:#})"),
+            Self::ThrottledScan(error) => write!(f, "ThrottledScan({error:#})"),
         }
     }
 }
@@ -95,7 +111,8 @@ impl ScanCursor {
 /// Scans each finalized block after `after` for `tx_hash` until one holds it,
 /// until a finalized block past `ttl` holds none of it (`WatchEnd::Expired`),
 /// or until `deadline`, when the outcome is unknown. A terminal read verdict
-/// ends the watch at once.
+/// ends the watch at once; [`THROTTLED_SCANS_TO_EXIT`] throttled scans in a
+/// row end it for the publisher's gate.
 pub(crate) async fn watch_landing<C: SubmitChain>(
     chain: &C,
     tx_hash: LedgerTxHash,
@@ -107,18 +124,25 @@ pub(crate) async fn watch_landing<C: SubmitChain>(
         through: after,
         head: None,
     };
+    let mut throttled_scans = 0;
     loop {
         match tokio::time::timeout_at(deadline, cursor.scan(chain, tx_hash, ttl)).await {
             Ok(Ok(Some(ScanOutcome::Landed(landing)))) => return WatchEnd::Landed(landing),
             Ok(Ok(Some(ScanOutcome::Expired))) => return WatchEnd::Expired,
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) if read_verdict(&error).is_terminal() => {
-                return WatchEnd::TerminalRead(error)
-            }
+            Ok(Ok(None)) => throttled_scans = 0,
             Ok(Err(error)) => {
-                // TODO: three consecutive throttled scans, reset by any other
-                // outcome, escape to the publisher's gate as a retryable end
-                // instead of polling the watch to the budget.
+                let verdict = read_verdict(&error);
+                if verdict.is_terminal() {
+                    return WatchEnd::TerminalRead(error);
+                }
+                if throttled_scan(&verdict) {
+                    throttled_scans += 1;
+                    if throttled_scans >= THROTTLED_SCANS_TO_EXIT {
+                        return WatchEnd::ThrottledScan(error);
+                    }
+                } else {
+                    throttled_scans = 0;
+                }
                 if let Some(count) = mpc_utils::throttle::check("midnight:watch-retry") {
                     tracing::warn!(
                         count,
@@ -146,11 +170,14 @@ mod tests {
     use midnight_base_crypto::time::Timestamp;
     use tokio::time::Instant;
 
+    use mpc_chain_integration_core::utils::retry::is_provider_throttled;
+
     use crate::chain_mock::{scan_read_rejected, LandingRead, ScriptedChain, TX_HASH};
+    use crate::rpc::reads::read_verdict;
     use crate::rpc::submit::Landing;
     use crate::types::LedgerTxHash;
 
-    use super::{watch_landing, WatchEnd, LANDING_POLL};
+    use super::{throttled_scan, watch_landing, WatchEnd, LANDING_POLL};
 
     fn tx_hash() -> LedgerTxHash {
         LedgerTxHash::from_bytes(TX_HASH)
@@ -447,5 +474,109 @@ mod tests {
             [11, 12, 13],
             "no scan follows the terminal read"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_transient_scan_throttle_keeps_polling_the_posted_submit() {
+        // Two throttled scans stay under the limit: the watch re-reads each
+        // failed block and lands the submit.
+        let chain = ScriptedChain::new(10, 13)
+            .failing_read_with(11, scan_read_rejected(429))
+            .failing_read_with(12, scan_read_rejected(429))
+            .landing_at(13, Landing::Applied);
+        let end = watch_landing(
+            &chain,
+            tx_hash(),
+            10,
+            Timestamp::from_secs(5000),
+            far_deadline(),
+        )
+        .await;
+        assert!(matches!(end, WatchEnd::Landed(Landing::Applied)), "{end:?}");
+        assert_eq!(
+            chain
+                .landing_reads
+                .lock()
+                .unwrap()
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [11, 11, 12, 12, 13],
+            "each throttled block is re-read, none escapes"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_non_throttled_scan_resets_the_escape_count() {
+        // 429, 429, 500, 429, 429: the 500 resets the count, so the watch
+        // never exits and still lands.
+        let chain = ScriptedChain::new(10, 16)
+            .failing_read_with(11, scan_read_rejected(429))
+            .failing_read_with(12, scan_read_rejected(429))
+            .failing_read_with(13, scan_read_rejected(500))
+            .failing_read_with(14, scan_read_rejected(429))
+            .failing_read_with(15, scan_read_rejected(429))
+            .landing_at(16, Landing::Applied);
+        let end = watch_landing(
+            &chain,
+            tx_hash(),
+            10,
+            Timestamp::from_secs(5000),
+            far_deadline(),
+        )
+        .await;
+        assert!(matches!(end, WatchEnd::Landed(Landing::Applied)), "{end:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_third_consecutive_throttled_scan_ends_the_watch_for_the_gate() {
+        // 402 counts like 429: the third throttled scan in a row exits with
+        // the carrier the gate reads.
+        let chain = ScriptedChain::new(10, 13)
+            .failing_read_with(11, scan_read_rejected(429))
+            .failing_read_with(12, scan_read_rejected(402))
+            .failing_read_with(13, scan_read_rejected(429));
+        let end = watch_landing(
+            &chain,
+            tx_hash(),
+            10,
+            Timestamp::from_secs(5000),
+            far_deadline(),
+        )
+        .await;
+        let error = match end {
+            WatchEnd::ThrottledScan(error) => error,
+            end => panic!("expected the throttled escape: {end:?}"),
+        };
+        assert!(
+            is_provider_throttled(&error),
+            "the escape carries the throttle for the gate: {error:#}"
+        );
+        assert_eq!(
+            chain
+                .landing_reads
+                .lock()
+                .unwrap()
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [11, 11, 12, 12, 13],
+            "the third throttled scan escapes: block 13 is never re-read"
+        );
+    }
+
+    #[test]
+    fn the_escape_set_couples_to_the_gate_throttle_set() {
+        // For every status: the watch's exit check and the gate's throttle
+        // check agree on the errors the `SubmitChain` boundary produces,
+        // which carry a typed status.
+        for code in 100..=599u16 {
+            let read = scan_read_rejected(code);
+            assert_eq!(
+                throttled_scan(&read_verdict(&read)),
+                is_provider_throttled(&read),
+                "status {code}: the watch's escape set and the gate's throttle set diverge"
+            );
+        }
     }
 }

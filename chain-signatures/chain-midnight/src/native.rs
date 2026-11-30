@@ -409,7 +409,10 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
         let end = watch_landing(self.chain.as_ref(), tx_hash, after, ttl, deadline).await;
         let landed = match &end {
             WatchEnd::Landed(landing) => Some(landing),
-            WatchEnd::Expired | WatchEnd::Budget | WatchEnd::TerminalRead(_) => None,
+            WatchEnd::Expired
+            | WatchEnd::Budget
+            | WatchEnd::TerminalRead(_)
+            | WatchEnd::ThrottledScan(_) => None,
         };
         tracing::info!(
             tx_hash = %tx_hash,
@@ -439,6 +442,7 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
                  still land, and a later publisher retry may post the response again"
             ))),
             WatchEnd::TerminalRead(error) => Err(SubmitError::ReadRefused { source: error }),
+            WatchEnd::ThrottledScan(error) => Err(SubmitError::Node { source: error }),
         }
     }
 }
