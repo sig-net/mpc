@@ -28,7 +28,7 @@ fn to_eip1559(params: &EvmType2TxParams) -> anyhow::Result<TxEip1559> {
 pub fn to_unsigned_tx(record: &SignBidirectionalRecord) -> anyhow::Result<TxEip1559> {
     match &record.tx_params {
         TxParams::EvmType2(params) => to_eip1559(params),
-        TxParams::Tron(_) => anyhow::bail!(
+        TxParams::TronTriggerSmartContract(_) => anyhow::bail!(
             "tx_params is tron, which assembles a TriggerSmartContract raw, not an EVM transaction"
         ),
     }
@@ -52,7 +52,7 @@ pub fn serialized_transaction(
 ) -> anyhow::Result<Vec<u8>> {
     match &record.tx_params {
         TxParams::EvmType2(_) => serialized_evm_tx(record),
-        TxParams::Tron(params) => {
+        TxParams::TronTriggerSmartContract(params) => {
             let owner = TronAddress::from_evm(derive_user_address(root_pk, epsilon));
             to_unsigned_tron_tx(params, owner)
         }

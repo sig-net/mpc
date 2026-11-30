@@ -9,8 +9,8 @@ use crate::hashing::compute_request_id;
 use crate::records::{SignBidirectionalEventNotification, SignBidirectionalRecord};
 use crate::types::MidnightAddress;
 use mpc_primitives::{
-    Calldata, CompactMaybe, EvmAccessListEntry, EvmType2TxParams, TronTxParams, TxParamType,
-    TxParams,
+    Calldata, CompactMaybe, EvmAccessListEntry, EvmType2TxParams, TronTriggerSmartContractTxParams,
+    TxParamType, TxParams,
 };
 
 /// Atoms of an evmType2 record excluding its capacity-scaled vectors. The calldata
@@ -27,7 +27,7 @@ const EVM_TYPE2_TAIL_ATOMS: usize = 5;
 const TRON_FIXED_ATOMS: usize = 20;
 
 /// `key_version` through `calldata.no_words`; the same head shape as evmType2's,
-/// by a different route: five record atoms and ten `TronTxParams` atoms.
+/// by a different route: five record atoms and ten `TronTriggerSmartContractTxParams` atoms.
 const TRON_HEAD_ATOMS: usize = 15;
 
 /// `execution_dest`, reserved destination/params, and the two schemas.
@@ -164,7 +164,7 @@ fn evm_type2_capacities(widths: &[u32]) -> anyhow::Result<EvmType2Capacities> {
 /// the discriminant the record names.
 enum ParamsLayout {
     EvmType2(EvmType2Capacities),
-    Tron { max_calldata_words: usize },
+    TronTriggerSmartContract { max_calldata_words: usize },
 }
 
 /// Read `tx_param_type` before capacity recovery, which is param-type specific:
@@ -206,7 +206,7 @@ fn decode_record_cell(cell: &AlignedValue) -> anyhow::Result<SignBidirectionalRe
     let widths = declared_widths(cell, "request record")?;
     let layout = match tx_param_type {
         TxParamType::EvmType2 => ParamsLayout::EvmType2(evm_type2_capacities(&widths)?),
-        TxParamType::Tron => ParamsLayout::Tron {
+        TxParamType::TronTriggerSmartContract => ParamsLayout::TronTriggerSmartContract {
             max_calldata_words: tron_max_calldata_words(&widths)?,
         },
     };
@@ -568,8 +568,9 @@ fn decode_tx_params(cursor: &mut AtomCursor, layout: &ParamsLayout) -> anyhow::R
         ParamsLayout::EvmType2(capacities) => {
             decode_evm_type2_tx_params(cursor, capacities).map(TxParams::EvmType2)
         }
-        ParamsLayout::Tron { max_calldata_words } => {
-            decode_tron_tx_params(cursor, *max_calldata_words).map(TxParams::Tron)
+        ParamsLayout::TronTriggerSmartContract { max_calldata_words } => {
+            decode_tron_tx_params(cursor, *max_calldata_words)
+                .map(TxParams::TronTriggerSmartContract)
         }
     }
 }
@@ -647,7 +648,7 @@ fn decode_evm_type2_tx_params(
 fn decode_tron_tx_params(
     cursor: &mut AtomCursor,
     max_calldata_words: usize,
-) -> anyhow::Result<TronTxParams> {
+) -> anyhow::Result<TronTriggerSmartContractTxParams> {
     let ref_block_bytes = bytes_n::<2>(cursor, "ref_block_bytes")?;
     let ref_block_hash = bytes_n::<8>(cursor, "ref_block_hash")?;
     let timestamp = uint::<u64>(cursor, 8, "timestamp")?;
@@ -656,7 +657,7 @@ fn decode_tron_tx_params(
     let contract_address = bytes_n::<21>(cursor, "contract_address")?;
     let call_value = uint::<u64>(cursor, 8, "call_value")?;
     let calldata = decode_calldata(cursor, max_calldata_words)?;
-    Ok(TronTxParams {
+    Ok(TronTriggerSmartContractTxParams {
         ref_block_bytes,
         ref_block_hash,
         timestamp,
@@ -1132,12 +1133,12 @@ mod tests {
         // One extra unused word slot: the decode must consume it and the record must
         // carry it, or the trailing atoms would shift under the fixed tail.
         let mut record = sample_tron_record();
-        let TxParams::Tron(tx) = &mut record.tx_params else {
+        let TxParams::TronTriggerSmartContract(tx) = &mut record.tx_params else {
             panic!("expected a tron record")
         };
         tx.calldata.value.words.push([0x77; 32]);
         let decoded = decode_record(&cell_from_record(&record)).unwrap();
-        let TxParams::Tron(decoded_tx) = &decoded.tx_params else {
+        let TxParams::TronTriggerSmartContract(decoded_tx) = &decoded.tx_params else {
             panic!("expected a tron record")
         };
         assert_eq!(decoded_tx.calldata.value.words.len(), 2);
