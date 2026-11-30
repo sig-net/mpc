@@ -316,6 +316,7 @@ impl MidnightContext {
             .request(&serde_json::json!({
                 "op": "initialise",
                 "responsePublicKey": response_public_key,
+                "keyVersion": mpc_primitives::LATEST_MPC_KEY_VERSION,
             }))
             .await
             .context("initialising the Midnight caller with the MPC response key")?;
@@ -632,7 +633,7 @@ fn responder_config(
             .context("decoding Midnight responder address")?,
         publisher: PublisherConfig {
             output_storage,
-            funding_seed: bootstrap.publisher_seeds[0].clone(),
+            funding_seed: bootstrap.publisher_seeds[0].clone().into(),
             indexer_ws_url: endpoints
                 .indexer_ws_url
                 .parse()
