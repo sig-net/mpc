@@ -19,6 +19,9 @@ REDIS_IMAGE="redis:7.4.12@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b
 SOLANA_VERSION="4.2.2"
 ANCHOR_VERSION="0.31.1"
 NEXTEST_VERSION="0.9.145"
+JUST_VERSION="1.54.0"
+CARGO_DENY_VERSION="0.20.2"
+CARGO_MACHETE_VERSION="0.9.2"
 FOUNDRY_VERSION="v1.10.0"
 CANTON_SDK="3.5.1"
 COMPACTC_VERSION="0.36.0"
@@ -62,8 +65,9 @@ check_core() {
     if rustup target list --toolchain "$RUST_VERSION" 2>/dev/null | grep -q "${WASM_TARGET} (installed)"; then ok "${WASM_TARGET} target"; else miss "${WASM_TARGET} target"; hint "rustup target add --toolchain ${RUST_VERSION} ${WASM_TARGET}"; fi
     if cargo near --version 2>/dev/null | grep -qF "$CARGO_NEAR_VERSION"; then ok "cargo-near ${CARGO_NEAR_VERSION}"; else miss "cargo-near ${CARGO_NEAR_VERSION}"; hint "scripts/install-cargo-near.sh"; fi
     if cargo nextest --version 2>/dev/null | grep -qF "$NEXTEST_VERSION"; then ok "cargo-nextest ${NEXTEST_VERSION}"; else miss "cargo-nextest ${NEXTEST_VERSION}"; hint "curl -LsSf https://get.nexte.st/${NEXTEST_VERSION}/linux | tar zxf - -C ~/.cargo/bin (linux-arm, mac for other platforms)"; fi
-    if have cargo-deny; then ok "$(cargo-deny --version 2>/dev/null | head -n 1)"; else miss "cargo-deny"; hint "cargo install cargo-deny --locked"; fi
-    if have just; then ok "just $(just --version)"; else miss "just"; hint "curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to ~/.cargo/bin"; fi
+    if cargo deny --version 2>/dev/null | grep -qF "$CARGO_DENY_VERSION"; then ok "cargo-deny ${CARGO_DENY_VERSION}"; else miss "cargo-deny ${CARGO_DENY_VERSION}"; hint "cargo install cargo-deny --version ${CARGO_DENY_VERSION} --locked"; fi
+    if cargo machete --version 2>/dev/null | grep -qF "$CARGO_MACHETE_VERSION"; then ok "cargo-machete ${CARGO_MACHETE_VERSION}"; else miss "cargo-machete ${CARGO_MACHETE_VERSION}"; hint "cargo install cargo-machete --version ${CARGO_MACHETE_VERSION} --locked"; fi
+    if just --version 2>/dev/null | grep -qF "$JUST_VERSION"; then ok "just ${JUST_VERSION}"; else miss "just ${JUST_VERSION}"; hint "curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --tag ${JUST_VERSION} --to ~/.cargo/bin"; fi
     if have git; then ok "git"; else miss "git"; fi
     if have curl; then ok "curl"; else miss "curl"; fi
     if have pkg-config; then ok "pkg-config"; else miss "pkg-config"; fi
@@ -138,8 +142,13 @@ ensure_cargo_near() {
 }
 
 ensure_cargo_deny() {
-    have cargo-deny && return 0
-    cargo install cargo-deny --locked
+    cargo deny --version 2>/dev/null | grep -qF "$CARGO_DENY_VERSION" && return 0
+    cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
+}
+
+ensure_cargo_machete() {
+    cargo machete --version 2>/dev/null | grep -qF "$CARGO_MACHETE_VERSION" && return 0
+    cargo install cargo-machete --version "$CARGO_MACHETE_VERSION" --locked
 }
 
 ensure_foundry() {
@@ -256,6 +265,7 @@ case "$MODE" in
         ensure_nextest
         ensure_cargo_near
         ensure_cargo_deny
+        ensure_cargo_machete
         ensure_node
         ensure_foundry
         ensure_docker || true
