@@ -818,6 +818,9 @@ impl<G: Governance> ConsensusProtocol<G> for JoiningState {
                 let candidacy = match gov.candidate_info(&ctx.my_account_id).await {
                     Ok(candidacy) => candidacy,
                     Err(err) => {
+                        // TODO: the client parks the failing call, but this warning
+                        // still prints once per second. Give `JoiningState` a retry
+                        // deadline so the loop sleeps longer after each failure.
                         tracing::warn!(
                             ?err,
                             "joining(running): failed to fetch candidate status, retrying"

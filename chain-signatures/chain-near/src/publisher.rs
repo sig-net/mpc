@@ -8,6 +8,7 @@ use mpc_chain_integration_core::utils::retry::{retry_rpc, RetryConfig};
 use mpc_chain_integration_core::{ChainPublisher, PublishAction, PublisherTelemetry};
 use mpc_primitives::{SignId, Signature};
 
+use anyhow::Context as _;
 use near_account_id::AccountId;
 use near_crypto::InMemorySigner;
 use near_fetch::result::ExecutionFinalResult;
@@ -21,6 +22,12 @@ const NEAR_RESPOND_RETRY: RetryConfig = RetryConfig {
     max_times: 3,
     jitter: true,
 };
+
+/// Bounds one send attempt. The RPC client sets no reqwest timeout
+/// (`JsonRpcClient::new_client()`, near-jsonrpc-client 0.22.0), so a wedged
+/// connection would never return: the publish would hold its in-flight slot
+/// and `execute_publish` (node/src/rpc/mod.rs) would never see the error.
+const NEAR_RESPOND_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct NearClient {
@@ -75,17 +82,21 @@ impl ChainPublisher for NearClient {
         let timestamp = action.timestamp;
         let signature = &action.signature;
         let outcome = retry_rpc!(
-            Duration::MAX, // the RPC's own timeout bounds a send
+            // TODO: pass a client with a timeout via
+            // `near_fetch::Client::from_client` to bound every call.
+            NEAR_RESPOND_TIMEOUT,
             NEAR_RESPOND_RETRY,
             self.gates.provider,
             "near_respond",
             { self.call_respond(&action.request.id, signature).await }
         )
-        .map_err(|e| anyhow::anyhow!("near rpc error: {e}"))
+        // TODO: increment `multichain_publish_refusals` here
+        // (node/src/metrics/telemetry.rs) with a code per refusal class.
+        .context("near rpc error")
         .inspect_err(|err| {
             tracing::error!(
                 sign_id = ?action.request.id,
-                ?err,
+                error = %format_args!("{err:#}"),
                 "failed to publish signature",
             );
         })?;
