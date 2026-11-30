@@ -82,8 +82,9 @@ sha2.workspace = true                                # M1
 
 ## Checks
 
-The `Dependency Audit` job runs on every PR and merge-queue run. `just audit`
-runs the same locally.
+The `Dependency Audit` job runs on every PR and merge-queue run, except PRs
+into `testnet` and `mainnet`: they promote what `develop` already passed, and
+a new advisory must not block a release. `just audit` runs the same locally.
 
 - **C1. [`cargo deny check`](https://embarkstudios.github.io/cargo-deny/)**,
   configured in `deny.toml`: known vulnerabilities from
