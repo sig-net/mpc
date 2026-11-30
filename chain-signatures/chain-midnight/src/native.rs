@@ -616,7 +616,9 @@ mod tests {
         ContractAction, ContractCall, Intent, ProofPreimageMarker, Signature, INITIAL_PARAMETERS,
     };
     use midnight_transient_crypto::commitment::PedersenRandomness;
-    use mpc_chain_integration_core::utils::retry::{is_provider_throttled, is_retryable, RpcFailure};
+    use mpc_chain_integration_core::utils::retry::{
+        is_provider_throttled, is_retryable, RpcFailure,
+    };
 
     use super::*;
     use crate::chain_mock::scan_read_rejected;
@@ -2049,7 +2051,9 @@ mod tests {
 
         // The first attempt's reservation must stay held to its original
         // lifetime — the retry neither releases nor extends it.
-        let fresh = vec![DustNullifier(midnight_transient_crypto::curve::Fr::from(8u64))];
+        let fresh = vec![DustNullifier(midnight_transient_crypto::curve::Fr::from(
+            8u64,
+        ))];
         let error = client
             .post(
                 b"tx",
