@@ -480,6 +480,9 @@ fn report_submit<W: FeePayer>(wallet: &W, submitted: &Result<Submitted, SubmitEr
         // `post` reported the strike itself; a conflict before paying strikes nothing.
         Err(SubmitError::WalletUnsynced(_) | SubmitError::StateConflict(_)) => {}
         Err(error) if error.stuck_restored_state() => wallet.stuck(),
+        // TODO: a throttled exit implicates neither wallet nor chain; give it
+        // a no-report arm instead of `failed`, which restarts the replay for
+        // nothing.
         Err(_) => wallet.failed(),
     }
 }
@@ -2071,10 +2074,17 @@ mod tests {
             client.wallet.released.lock().unwrap().is_empty(),
             "the reservation is held"
         );
-        assert!(
-            client.wallet.reports.lock().unwrap().is_empty(),
-            "a throttle strikes and reports nothing"
+        let submitted = Err(error);
+        report_submit(&client.wallet, &submitted);
+        assert_eq!(
+            *client.wallet.reports.lock().unwrap(),
+            [Report::Failed],
+            "post strikes nothing; submit reports failed"
         );
+        let error = match submitted {
+            Err(error) => error,
+            Ok(_) => unreachable!("the post failed"),
+        };
         let published = SubmitError::into_publish_error(error);
         assert!(is_retryable(&published), "{published:#}");
         assert!(
@@ -2100,8 +2110,11 @@ mod tests {
             .await
             .unwrap_err();
         let published = SubmitError::into_publish_error(error);
-        assert!(is_provider_throttled(&published), "{published:#}");
-        assert_eq!(client.chain.submits().len(), 2, "each attempt posts again");
+        assert!(
+            is_provider_throttled(&published),
+            "a second post under the same throttle ends alike: {published:#}"
+        );
+        assert_eq!(client.chain.submits().len(), 2, "one submit per post");
         assert_eq!(
             *client.wallet.reserved_until.lock().unwrap(),
             vec![
