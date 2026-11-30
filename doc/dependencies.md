@@ -82,9 +82,10 @@ sha2.workspace = true                                # M1
 
 ## Checks
 
-The `Dependency Audit` job runs on every PR and merge-queue run, except PRs
-into `testnet` and `mainnet`: they promote what `develop` already passed, and
-a new advisory must not block a release. `just audit` runs the same locally.
+The `Dependency Audit` job runs on every PR and merge-queue run, except
+promotion PRs (`promote/*` branches): they carry what `develop` already passed,
+and a new advisory must not block a release. Hotfix PRs run it. `just audit`
+runs the same locally.
 
 - **C1. [`cargo deny check`](https://embarkstudios.github.io/cargo-deny/)**,
   configured in `deny.toml`: known vulnerabilities from
@@ -100,11 +101,11 @@ a new advisory must not block a release. `just audit` runs the same locally.
 
 An update is a `chore(deps)` PR with nothing else in it.
 
-- **U1. Security first.** A new advisory fails C1 on every open PR, so its
-  fix goes before them: an update, or an entry on the `ignore` list in
-  `deny.toml` when no fixed version can be taken or our code cannot reach
-  the vulnerable part. The entry's `reason` says which, and what has to
-  change to drop it; the PR that removes the blocker removes the entry.
+- **U1. Security first.** A new advisory fails C1 on every open PR except
+  promotions, so its fix goes before them: an update, or an entry on the
+  `ignore` list in `deny.toml` when no fixed version can be taken or our code
+  cannot reach the vulnerable part. The entry's `reason` says which, and what
+  has to change to drop it; the PR that removes the blocker removes the entry.
   *(review)*
 - **U2. Routine, once per release.** One PR runs `cargo update` and moves
   images to their latest patch release. *(review)*
