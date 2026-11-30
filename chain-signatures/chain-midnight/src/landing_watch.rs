@@ -27,6 +27,36 @@ fn throttled_scan(verdict: &RpcFailure) -> bool {
     verdict.status().is_some_and(is_throttle_status)
 }
 
+/// How a scan ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanClass {
+    /// Finished, or the head stood — nothing failed.
+    Completed,
+    /// The provider throttled the scan.
+    Throttled,
+    /// The scan failed for another reason.
+    Failed,
+}
+
+/// Counts throttled scans in a row; any other class resets the count.
+struct ThrottleEscape(u32);
+
+impl ThrottleEscape {
+    /// True when the throttled scans in a row reach the threshold.
+    fn record(&mut self, class: ScanClass) -> bool {
+        match class {
+            ScanClass::Throttled => {
+                self.0 += 1;
+                self.0 >= THROTTLED_SCANS_TO_EXIT
+            }
+            ScanClass::Completed | ScanClass::Failed => {
+                self.0 = 0;
+                false
+            }
+        }
+    }
+}
+
 /// How the watch over one submitted transaction ended.
 #[derive(Debug)]
 pub(crate) enum WatchEnd {
@@ -124,24 +154,26 @@ pub(crate) async fn watch_landing<C: SubmitChain>(
         through: after,
         head: None,
     };
-    let mut throttled_scans = 0;
+    let mut escape = ThrottleEscape(0);
     loop {
         match tokio::time::timeout_at(deadline, cursor.scan(chain, tx_hash, ttl)).await {
             Ok(Ok(Some(ScanOutcome::Landed(landing)))) => return WatchEnd::Landed(landing),
             Ok(Ok(Some(ScanOutcome::Expired))) => return WatchEnd::Expired,
-            Ok(Ok(None)) => throttled_scans = 0,
+            Ok(Ok(None)) => {
+                escape.record(ScanClass::Completed);
+            }
             Ok(Err(error)) => {
                 let verdict = read_verdict(&error);
                 if verdict.is_terminal() {
                     return WatchEnd::TerminalRead(error);
                 }
-                if throttled_scan(&verdict) {
-                    throttled_scans += 1;
-                    if throttled_scans >= THROTTLED_SCANS_TO_EXIT {
-                        return WatchEnd::ThrottledScan(error);
-                    }
+                let class = if throttled_scan(&verdict) {
+                    ScanClass::Throttled
                 } else {
-                    throttled_scans = 0;
+                    ScanClass::Failed
+                };
+                if escape.record(class) {
+                    return WatchEnd::ThrottledScan(error);
                 }
                 if let Some(count) = mpc_utils::throttle::check("midnight:watch-retry") {
                     tracing::warn!(
@@ -177,7 +209,8 @@ mod tests {
     use crate::rpc::submit::Landing;
     use crate::types::LedgerTxHash;
 
-    use super::{throttled_scan, watch_landing, WatchEnd, LANDING_POLL};
+    use super::ScanClass::*;
+    use super::{throttled_scan, watch_landing, ScanClass, ThrottleEscape, WatchEnd, LANDING_POLL};
 
     fn tx_hash() -> LedgerTxHash {
         LedgerTxHash::from_bytes(TX_HASH)
@@ -529,6 +562,37 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_completed_scan_resets_the_escape_count() {
+        // A scan completes between throttles — the flapping-provider reset.
+        let chain = ScriptedChain::new(10, 20)
+            .stepping(2)
+            .failing_read_with(11, scan_read_rejected(429))
+            .failing_read_with(15, scan_read_rejected(429))
+            .failing_read_with(17, scan_read_rejected(429))
+            .landing_at(20, Landing::Applied);
+        let end = watch_landing(
+            &chain,
+            tx_hash(),
+            10,
+            Timestamp::from_secs(5000),
+            far_deadline(),
+        )
+        .await;
+        assert!(matches!(end, WatchEnd::Landed(Landing::Applied)), "{end:?}");
+        assert_eq!(
+            chain
+                .landing_reads
+                .lock()
+                .unwrap()
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [11, 11, 12, 13, 14, 15, 15, 16, 17, 17, 18, 19, 20],
+            "each throttled block is re-read once the head moves past it"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_third_consecutive_throttled_scan_ends_the_watch_for_the_gate() {
         // 402 counts like 429: the third throttled scan in a row exits with
         // the carrier the gate reads.
@@ -563,6 +627,33 @@ mod tests {
             [11, 11, 12, 12, 13],
             "the third throttled scan escapes: block 13 is never re-read"
         );
+    }
+
+    #[test]
+    fn the_escape_fires_only_on_three_throttled_scans_in_a_row() {
+        // Every 5-scan script: the escape fires exactly at the first run of
+        // three throttled scans. A shorter script can miss a broken reset arm.
+        let classes = [Throttled, Failed, Completed];
+        for digits in 0..3u32.pow(5) {
+            let mut rest = digits;
+            let script: Vec<ScanClass> = (0..5)
+                .map(|_| {
+                    let class = classes[(rest % 3) as usize];
+                    rest /= 3;
+                    class
+                })
+                .collect();
+            let first_escape = (2..script.len())
+                .find(|&end| script[end - 2..=end].iter().all(|class| *class == Throttled));
+            let mut escape = ThrottleEscape(0);
+            for (at, class) in script.iter().enumerate() {
+                let fired = escape.record(*class);
+                assert_eq!(fired, first_escape == Some(at), "{script:?}");
+                if fired {
+                    break;
+                }
+            }
+        }
     }
 
     #[test]
