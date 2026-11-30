@@ -643,8 +643,11 @@ mod tests {
                     class
                 })
                 .collect();
-            let first_escape = (2..script.len())
-                .find(|&end| script[end - 2..=end].iter().all(|class| *class == Throttled));
+            let first_escape = (2..script.len()).find(|&end| {
+                script[end - 2..=end]
+                    .iter()
+                    .all(|class| *class == Throttled)
+            });
             let mut escape = ThrottleEscape(0);
             for (at, class) in script.iter().enumerate() {
                 let fired = escape.record(*class);

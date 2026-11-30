@@ -1923,12 +1923,30 @@ mod tests {
             "{error:#}"
         );
 
+        // The throttled-scan escape settles the same way, naming its class.
+        let client = client_over(
+            managed_dir(|_, bytes| bytes),
+            ScriptedChain::new(10, 20, None).throttling_every_read(429),
+        );
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &spent(),
+                10,
+                Timestamp::from_secs(5000),
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
+
         let settles: Vec<RecordedFields> = recorder
             .snapshot()
             .into_iter()
             .filter(|fields| fields.contains_key("settled"))
             .collect();
-        assert_eq!(settles.len(), 5, "{settles:?}");
+        assert_eq!(settles.len(), 6, "{settles:?}");
         for (fields, landed, outcome) in [
             (&settles[0], "Some(Applied)", "Landed(Applied)"),
             (
@@ -1962,6 +1980,19 @@ mod tests {
             ),
             "{:?}",
             settles[4]
+        );
+        assert_eq!(
+            settles[5].get("landed").map(String::as_str),
+            Some("None"),
+            "{:?}",
+            settles[5]
+        );
+        assert!(
+            settles[5].get("outcome").is_some_and(
+                |outcome| outcome.starts_with("ThrottledScan") && outcome.contains("429")
+            ),
+            "{:?}",
+            settles[5]
         );
     }
 
