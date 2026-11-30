@@ -59,8 +59,8 @@ pub(crate) enum SubmitError {
         #[source]
         source: anyhow::Error,
     },
-    /// A post-submit scan read refused with a classic client error; terminal,
-    /// unlike the throttled escape (`NativeIntentClient::post`).
+    /// A post-submit scan read refused with a classic client error; terminal
+    /// via its verdict, unlike the throttled escape (`NativeIntentClient::post`).
     #[error("[read_refused] a post-submit scan read failed")]
     ReadRefused {
         #[source]
