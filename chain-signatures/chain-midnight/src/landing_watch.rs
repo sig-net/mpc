@@ -94,8 +94,8 @@ struct ScanCursor {
     head: Option<BlockHash>,
 }
 
-/// What one scan concluded. Never `Budget` or `TerminalRead`: only the loop
-/// around the scans can conclude those.
+/// What one scan concluded. Never `Budget`, `TerminalRead` or `ThrottledScan`:
+/// only the loop around the scans can conclude those.
 enum ScanOutcome {
     Landed(Landing),
     Expired,
@@ -359,6 +359,7 @@ mod tests {
         // Budget whichever verdict the dropped read was carrying.
         for verdict in [
             LandingRead::Fail(scan_read_rejected(403)),
+            LandingRead::Fail(scan_read_rejected(429)),
             LandingRead::Found(Landing::Applied),
         ] {
             let chain =
@@ -600,6 +601,7 @@ mod tests {
             .failing_read_with(11, scan_read_rejected(429))
             .failing_read_with(12, scan_read_rejected(402))
             .failing_read_with(13, scan_read_rejected(429));
+        let started = Instant::now();
         let end = watch_landing(
             &chain,
             tx_hash(),
@@ -608,6 +610,11 @@ mod tests {
             far_deadline(),
         )
         .await;
+        assert!(
+            started.elapsed() < LANDING_POLL * 3,
+            "three scans, two polls: {:?}",
+            started.elapsed()
+        );
         let error = match end {
             WatchEnd::ThrottledScan(error) => error,
             end => panic!("expected the throttled escape: {end:?}"),
@@ -661,9 +668,8 @@ mod tests {
 
     #[test]
     fn the_escape_set_couples_to_the_gate_throttle_set() {
-        // For every status: the watch's exit check and the gate's throttle
-        // check agree on the errors the `SubmitChain` boundary produces,
-        // which carry a typed status.
+        // Both predicates read the raw scan error here; the carrier hop to
+        // the gate is pinned in `a_standing_read_throttle_reposts_per_attempt`.
         for code in 100..=599u16 {
             let read = scan_read_rejected(code);
             assert_eq!(

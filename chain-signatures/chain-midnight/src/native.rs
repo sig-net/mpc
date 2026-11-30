@@ -622,9 +622,7 @@ mod tests {
         ContractAction, ContractCall, Intent, ProofPreimageMarker, Signature, INITIAL_PARAMETERS,
     };
     use midnight_transient_crypto::commitment::PedersenRandomness;
-    use mpc_chain_integration_core::utils::retry::{
-        is_provider_throttled, is_retryable, RpcFailure,
-    };
+    use mpc_chain_integration_core::utils::retry::{is_retryable, RpcFailure, SharedBackoff};
 
     use super::*;
     use crate::chain_mock::scan_read_rejected;
@@ -2088,7 +2086,9 @@ mod tests {
         let published = SubmitError::into_publish_error(error);
         assert!(is_retryable(&published), "{published:#}");
         assert!(
-            is_provider_throttled(&published),
+            SharedBackoff::new()
+                .engage_if_throttled(&published)
+                .is_some(),
             "the exit engages the publisher's gate: {published:#}"
         );
         assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
@@ -2098,6 +2098,7 @@ mod tests {
         let fresh = vec![DustNullifier(midnight_transient_crypto::curve::Fr::from(
             8u64,
         ))];
+        *client.chain.throttling.lock().unwrap() = Some(402);
         let error = client
             .post(
                 b"tx",
@@ -2111,8 +2112,10 @@ mod tests {
             .unwrap_err();
         let published = SubmitError::into_publish_error(error);
         assert!(
-            is_provider_throttled(&published),
-            "a second post under the same throttle ends alike: {published:#}"
+            SharedBackoff::new()
+                .engage_if_throttled(&published)
+                .is_some(),
+            "a second post throttled with 402 ends alike: {published:#}"
         );
         assert_eq!(client.chain.submits().len(), 2, "one submit per post");
         assert_eq!(
