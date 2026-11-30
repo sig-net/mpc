@@ -616,7 +616,7 @@ mod tests {
         ContractAction, ContractCall, Intent, ProofPreimageMarker, Signature, INITIAL_PARAMETERS,
     };
     use midnight_transient_crypto::commitment::PedersenRandomness;
-    use mpc_chain_integration_core::utils::retry::{is_retryable, RpcFailure};
+    use mpc_chain_integration_core::utils::retry::{is_provider_throttled, is_retryable, RpcFailure};
 
     use super::*;
     use crate::chain_mock::scan_read_rejected;
@@ -738,6 +738,8 @@ mod tests {
         landing_reads: Mutex<VecDeque<u64>>,
         /// When set, the landing read at that height fails once with this error.
         failing_read: Mutex<Option<(u64, anyhow::Error)>>,
+        /// When set, every landing read fails with this HTTP status.
+        throttling: Mutex<Option<u16>>,
         /// A block whose first time read fails.
         failing_time: Mutex<Option<u64>>,
     }
@@ -756,6 +758,7 @@ mod tests {
                 landing,
                 landing_reads: Mutex::new(VecDeque::new()),
                 failing_read: Mutex::new(None),
+                throttling: Mutex::new(None),
                 failing_time: Mutex::new(None),
             }
         }
@@ -774,6 +777,11 @@ mod tests {
 
         fn failing_read_with(self, number: u64, error: anyhow::Error) -> Self {
             *self.failing_read.lock().unwrap() = Some((number, error));
+            self
+        }
+
+        fn throttling_every_read(self, status: u16) -> Self {
+            *self.throttling.lock().unwrap() = Some(status);
             self
         }
 
@@ -864,6 +872,9 @@ mod tests {
             assert_eq!(tx_hash, LedgerTxHash::from_bytes(TX_HASH));
             let number = block_number_of(at);
             self.landing_reads.lock().unwrap().push_back(number);
+            if let Some(status) = *self.throttling.lock().unwrap() {
+                return Err(scan_read_rejected(status));
+            }
             let mut failing = self.failing_read.lock().unwrap();
             if let Some((_, error)) = failing.take_if(|(at, _)| *at == number) {
                 return Err(error);
@@ -2000,6 +2011,68 @@ mod tests {
             StatusCode::from_u16(403).ok(),
             "{published:#}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_standing_read_throttle_reposts_per_attempt() {
+        let client = client_over(
+            managed_dir(|_, bytes| bytes),
+            ScriptedChain::new(10, 30, None).throttling_every_read(429),
+        );
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &spent(),
+                10,
+                Timestamp::from_secs(5000),
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
+        assert!(
+            client.wallet.released.lock().unwrap().is_empty(),
+            "the reservation is held"
+        );
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "a throttle strikes and reports nothing"
+        );
+        let published = SubmitError::into_publish_error(error);
+        assert!(is_retryable(&published), "{published:#}");
+        assert!(
+            is_provider_throttled(&published),
+            "the exit engages the publisher's gate: {published:#}"
+        );
+        assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
+
+        // The first attempt's reservation must stay held to its original
+        // lifetime — the retry neither releases nor extends it.
+        let fresh = vec![DustNullifier(midnight_transient_crypto::curve::Fr::from(8u64))];
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &fresh,
+                13,
+                Timestamp::from_secs(5000),
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        let published = SubmitError::into_publish_error(error);
+        assert!(is_provider_throttled(&published), "{published:#}");
+        assert_eq!(client.chain.submits().len(), 2, "each attempt posts again");
+        assert_eq!(
+            *client.wallet.reserved_until.lock().unwrap(),
+            vec![
+                Timestamp::from_secs(5000 + FINALITY_SLACK.as_secs()),
+                Timestamp::from_secs(5000 + FINALITY_SLACK.as_secs()),
+            ],
+            "both reservations are held to their original lifetimes"
+        );
+        assert!(client.wallet.released.lock().unwrap().is_empty());
     }
 
     #[tokio::test(start_paused = true)]

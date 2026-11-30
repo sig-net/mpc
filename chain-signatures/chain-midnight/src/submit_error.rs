@@ -333,4 +333,31 @@ mod tests {
         assert!(!is_retryable(&terminal), "{terminal:#}");
         assert!(!is_provider_throttled(&terminal), "{terminal:#}");
     }
+
+    #[test]
+    fn both_node_forms_classify_alike_over_every_status() {
+        // `Node`'s two producer shapes agree at every status: carrier-less
+        // (`SubmitRefusal::Unsent`) and carrier-carrying (`scan_read_rejected`,
+        // the shape `landing_watch`'s scan reads return).
+        for code in 100..=599u16 {
+            let bare = SubmitError::Node {
+                source: rejected_http(code),
+            }
+            .into_publish_error();
+            let carried = SubmitError::Node {
+                source: crate::chain_mock::scan_read_rejected(code),
+            }
+            .into_publish_error();
+            assert_eq!(
+                is_retryable(&bare),
+                is_retryable(&carried),
+                "status {code}: {bare:#} vs {carried:#}"
+            );
+            assert_eq!(
+                is_provider_throttled(&bare),
+                is_provider_throttled(&carried),
+                "status {code}: {bare:#} vs {carried:#}"
+            );
+        }
+    }
 }
