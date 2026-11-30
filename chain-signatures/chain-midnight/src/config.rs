@@ -54,6 +54,8 @@ pub struct OutputStorageConfig {
 }
 
 impl OutputStorageConfig {
+    /// Bounds each connect and upload attempt. A publish awaits the upload
+    /// before posting the response, so this caps the delay a hung bucket adds.
     pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
     pub fn new(bucket: String, timeout: Duration) -> Self {
@@ -274,7 +276,7 @@ mod tests {
         config.publisher.funding_seed = seed.into();
         config.publisher.output_storage = Some(OutputStorageConfig {
             emulator_endpoint: Some(endpoint.to_string()),
-            ..OutputStorageConfig::new("outputs".into(), Duration::from_secs(30))
+            ..OutputStorageConfig::new("outputs".into(), OutputStorageConfig::DEFAULT_TIMEOUT)
         });
 
         let rendered = format!("{config:?}");

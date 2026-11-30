@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn output_storage_configuration_rejects_empty_buckets_and_invalid_tuning() {
-        let mut config = OutputStorageConfig::new(" ".into(), Duration::from_secs(30));
+        let mut config = OutputStorageConfig::new(" ".into(), OutputStorageConfig::DEFAULT_TIMEOUT);
         assert!(config.validate().is_err());
         config.bucket = "outputs".into();
         config.validate().unwrap();
