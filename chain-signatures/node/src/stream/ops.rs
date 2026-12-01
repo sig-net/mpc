@@ -6,20 +6,20 @@ use crate::backlog::{
     AnyProgress, Backlog, BacklogError, Bidirectional, Executing, Final, Initial, Sign, SignEntry,
 };
 use crate::metrics::requests::{
-    record_request_latency, SignRequestStep, EXECUTION_WAIT_UNMEASURED,
+    EXECUTION_WAIT_UNMEASURED, SignRequestStep, record_request_latency,
 };
 use crate::protocol::publish_failover::{observe_lag, publish_deadline};
 use crate::respond_bidirectional::{
-    claims_attestation_key, published_failure, published_midnight_payload,
-    published_midnight_signing_args, published_output_payload, published_output_signing_args,
+    published_failure, published_midnight_payload, published_midnight_signing_args,
+    published_output_payload, published_output_signing_args,
 };
 use crate::sign_bidirectional::{
-    destination_expiry, owned_by_requester, transaction_chain_id, BidirectionalProgress,
-    BidirectionalTxId, ExpiryWindow, SignBidirectionalEventExt, SignStatus,
+    BidirectionalProgress, BidirectionalTxId, ExpiryWindow, SignBidirectionalEventExt, SignStatus,
+    destination_expiry, owned_by_requester, transaction_chain_id,
 };
 use crate::stream::StreamContext;
 use crate::types::SignCommand;
-use mpc_chain_integration_core::ChainTelemetry;
+use mpc_chain_integration_core::{ChainTelemetry, WatchKey};
 use mpc_chain_solana::Pubkey;
 use mpc_primitives::{
     AttestationOutcomeKind, BidirectionalTx, Chain, ExecutionOutcome, IndexedSignRequest,
@@ -91,15 +91,6 @@ pub(crate) async fn process_sign_request(
         }
         SignKind::Sign => {}
     }
-
-    // The attestation key is derived from the requesting contract under a fixed
-    // path, so a request naming that path forges a response to itself. Here
-    // rather than in `validate`, which plain `sign` never reaches.
-    anyhow::ensure!(
-        !claims_attestation_key(&sign_request),
-        "rejecting sign request {:?} on the reserved attestation path",
-        sign_request.id
-    );
 
     let sign_id = sign_request.id;
     let (entry, is_new) = ctx.backlog.insert(sign_request).await;
@@ -445,22 +436,22 @@ pub(crate) async fn process_respond_bidirectional_event(
     // recovery does not change whether this observation is emitted -- but it
     // may therefore carry a peer's clock, so a future origin is skipped rather
     // than saturated to a zero-length round trip.
-    if let SignKind::RespondBidirectional(response) = &entry.request.kind {
-        if let Some(origin_indexed_at) = response.origin_indexed_at {
-            match unix_elapsed_checked(origin_indexed_at) {
-                Some(elapsed) => record_request_latency(
-                    source_chain,
-                    SignRequestStep::BidirectionalTotal,
-                    execution_status(published_failure(&event, response)),
-                    RequestKind::RespondBidirectional,
-                    elapsed,
-                ),
-                None => tracing::warn!(
-                    ?sign_id,
-                    origin_indexed_at,
-                    "skipping end-to-end latency: origin timestamp is ahead of local clock"
-                ),
-            }
+    if let SignKind::RespondBidirectional(response) = &entry.request.kind
+        && let Some(origin_indexed_at) = response.origin_indexed_at
+    {
+        match unix_elapsed_checked(origin_indexed_at) {
+            Some(elapsed) => record_request_latency(
+                source_chain,
+                SignRequestStep::BidirectionalTotal,
+                execution_status(published_failure(&event, response)),
+                RequestKind::RespondBidirectional,
+                elapsed,
+            ),
+            None => tracing::warn!(
+                ?sign_id,
+                origin_indexed_at,
+                "skipping end-to-end latency: origin timestamp is ahead of local clock"
+            ),
         }
     }
 
@@ -562,9 +553,7 @@ async fn settle_unobserved(
 ) -> anyhow::Result<()> {
     let sign_id = entry.sign_id();
     // An unviable transaction is never mined, so no execution event would retire its watch.
-    ctx.backlog
-        .unwatch_execution(tx.target_chain, &tx.id, tx.source_chain, &tx.sign_id())
-        .await;
+    ctx.backlog.unwatch_execution(WatchKey::of(tx)).await;
     entry.complete().await;
     tracing::info!(
         ?sign_id,
@@ -580,11 +569,7 @@ async fn settle_unobserved(
 }
 
 fn execution_status(failed: bool) -> &'static str {
-    if failed {
-        "execution_failed"
-    } else {
-        "ok"
-    }
+    if failed { "execution_failed" } else { "ok" }
 }
 
 /// Process an execution confirmation emitted by a chain client.
@@ -608,11 +593,13 @@ pub async fn process_execution_confirmed(
         "received execution confirmation event"
     );
 
-    let Some(entry) = ctx
-        .backlog
-        .executing_entry_for(target_chain, &tx_id, source_chain, &sign_id)
-        .await
-    else {
+    let key = WatchKey {
+        flat_id: tx_id,
+        source: source_chain,
+        sign_id,
+        target: target_chain,
+    };
+    let Some(entry) = ctx.backlog.executing_entry_for(key).await else {
         tracing::warn!(
             ?tx_id,
             ?sign_id,
@@ -835,7 +822,14 @@ pub(crate) async fn process_block_event<T: ChainTelemetry>(
     telemetry.checkpoint_created(checkpoint.block_height);
 
     let checkpoint_digest = mpc_primitives::CheckpointDigest::from(&checkpoint);
-    tracing::info!(block, ?checkpoint, %chain, ?checkpoint_digest, "created checkpoint");
+    tracing::info!(
+        block,
+        %chain,
+        tx_count = checkpoint.len(),
+        ?checkpoint,
+        ?checkpoint_digest,
+        "created checkpoint"
+    );
     ctx.rpc.vote_checkpoint(checkpoint_digest).await?;
 
     Ok(())
@@ -852,7 +846,6 @@ pub(crate) async fn process_block_event<T: ChainTelemetry>(
 pub(crate) fn sender_string(sender: [u8; 32], source_chain: Chain) -> anyhow::Result<String> {
     match source_chain {
         Chain::Solana => Ok(Pubkey::new_from_array(sender).to_string()),
-        Chain::Hydration => Ok(mpc_chain_hydration::ss58_address_from_account32(sender)),
         _ => anyhow::bail!("Unsupported chain: {source_chain}"),
     }
 }

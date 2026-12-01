@@ -1,9 +1,10 @@
 use anyhow::Context as _;
 use futures_util::StreamExt;
 use mpc_chain_integration_core::{
-    utils::retry::{is_retryable, retry_rpc, RetryConfig, RpcFailure, SharedBackoff},
     PublisherTelemetry,
+    utils::retry::{RetryConfig, RpcFailure, SharedBackoff, is_retryable, retry_rpc},
 };
+use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use solana_client::{
@@ -89,10 +90,12 @@ fn classify_transport(e: reqwest::Error) -> anyhow::Error {
 /// `classify_transport`, carrying a `Retry-After` pause read off the
 /// response before `error_for_status()` discards it.
 fn classify_transport_with(e: reqwest::Error, retry_after: Option<Duration>) -> anyhow::Error {
+    // the URL can carry the provider's key, and this message is logged
+    let e = e.without_url();
     let carrier = match e.status() {
         Some(status) => RpcFailure::read_status(status, format!("{e:#}")),
-        // statusless (connection): explicit retryable so the fallback
-        // can't misread a ":429" port
+        // statusless (connection): explicit retryable, so the string
+        // fallback is never asked
         None => RpcFailure::retryable(format!("{e:#}")),
     };
     let carrier = match retry_after {
@@ -184,7 +187,7 @@ fn http_client() -> reqwest::Client {
 impl SolanaClient {
     // TODO: reduce duplication between from_config and for_indexer
     pub fn from_config(sol: &SolConfig, telemetry: Arc<dyn PublisherTelemetry>) -> Self {
-        let keypair = Keypair::from_base58_string(&sol.account_sk);
+        let keypair = Keypair::from_base58_string(sol.account_sk.expose_secret());
         let payer = Arc::new(keypair);
         // Empty ws slot: nothing subscribes (the indexer polls finalized blocks).
         let cluster = anchor_client::Cluster::Custom(sol.rpc_http_url.to_string(), String::new());
@@ -610,8 +613,8 @@ mod tests {
     use super::*;
     use crate::test_utils::{signature_entry, signatures_response};
     use mpc_chain_integration_core::{
-        utils::retry::{is_provider_throttled, is_retryable},
         NoopPublisherTelemetry,
+        utils::retry::{is_provider_throttled, is_retryable},
     };
     use solana_client::rpc_custom_error::{
         JSON_RPC_SERVER_ERROR_BLOCK_CLEANED_UP, JSON_RPC_SERVER_ERROR_BLOCK_NOT_AVAILABLE,
@@ -1459,10 +1462,11 @@ mod tests {
 
     #[tokio::test]
     async fn statusless_failures_are_retryable_and_never_throttled() {
-        // the ":429" port renders in the error; the explicit retryable
-        // carrier keeps the string fallback from reading it as a throttle
+        // the URL, ":429" port included, stays out of the error, and the
+        // explicit retryable carrier keeps the string fallback out of it
         let client = test_client("http://127.0.0.1:429");
         let err = client.get_slot_finalized().await.unwrap_err();
+        assert!(!format!("{err:#}").contains(":429"), "{err:#}");
         assert!(is_retryable(&err), "{err:#}");
         assert!(!is_provider_throttled(&err), "{err:#}");
 

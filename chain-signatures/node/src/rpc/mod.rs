@@ -2,25 +2,25 @@ mod near_governance;
 
 use crate::backlog::{Backlog, Publishing, SignEntry};
 use crate::config::Config;
-use crate::protocol::contract::primitives::{ParticipantMap, Participants};
 use crate::protocol::contract::RunningContractState;
+use crate::protocol::contract::primitives::{ParticipantMap, Participants};
 use crate::protocol::{Chain, IndexedSignRequest, ProtocolState};
 use crate::sign_bidirectional::{BidirectionalProgress, SignStatus};
 use crate::types::CheckpointWatcher;
 use enum_map::EnumMap;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::mem::DropGuard;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use mpc_chain_hydration::HydrationClient;
 pub use near_governance::{CheckpointVoteOutcome, NearGovernanceClient};
 
 use cait_sith::protocol::Participant;
-use dashmap::{mapref::entry::Entry, DashMap, DashSet};
+use dashmap::{DashMap, DashSet, mapref::entry::Entry};
 use k256::AffinePoint;
 use mpc_chain_integration_core::{
-    utils::retry::{retry_op, retry_rpc, RetryConfig, SharedBackoff},
     ChainPublisher, PublishAction,
+    utils::retry::{RetryConfig, SharedBackoff, retry_op, retry_rpc},
 };
 pub use mpc_contract::primitives::{Read, View};
 use mpc_primitives::{CheckpointDigest, RequestKind, SignId, SignKind, Signature};
@@ -125,6 +125,8 @@ async fn publish_still_awaited(backlog: &Backlog, action: &PublishAction) -> any
     if awaited
         && request.request_kind() == RequestKind::RespondBidirectional
         && !backlog.is_caught_up(request.chain)
+        // At the cap only the blocks since the cap are missing, so a started second leg finishes.
+        && backlog.checkpoints().has_slot(request.chain)
     {
         return Err(SourceNotCaughtUp(request.chain).into());
     }
@@ -596,7 +598,11 @@ impl RpcExecutor {
                     let backlog = backlog.clone();
                     let in_flight = in_flight.clone();
                     tokio::spawn(async move {
-                        let _guard = InFlightGuard { in_flight, id: key };
+                        // Releases the `SignId` from the in-flight set however the publish ends,
+                        // including during a panic unwind, so the slot is freed for re-publish.
+                        let _guard = DropGuard::new((in_flight, key), |(in_flight, id)| {
+                            in_flight.remove(&id);
+                        });
                         execute_publish(publisher, backlog, action).await;
                     });
                 }
@@ -671,18 +677,18 @@ async fn update_contract_data(
         }
     }
 
-    if let Some(state) = state_view {
-        if let Ok(protocol_state) = ProtocolState::try_from(state) {
-            contract.send_if_modified(|old_state| {
-                if let Some(old_state) = old_state {
-                    if *old_state == protocol_state {
-                        return false;
-                    }
-                }
-                *old_state = Some(protocol_state);
-                true
-            });
-        }
+    if let Some(state) = state_view
+        && let Ok(protocol_state) = ProtocolState::try_from(state)
+    {
+        contract.send_if_modified(|old_state| {
+            if let Some(old_state) = old_state
+                && *old_state == protocol_state
+            {
+                return false;
+            }
+            *old_state = Some(protocol_state);
+            true
+        });
     }
 
     if let Some(contract_config) = config_view {
@@ -700,19 +706,6 @@ async fn update_contract_data(
                 true
             });
         }
-    }
-}
-
-/// Releases a `SignId` from the dispatch loop's in-flight set when dropped,
-/// including during a panic unwind, so the slot is always freed for re-publish.
-struct InFlightGuard {
-    in_flight: Arc<DashSet<(Chain, SignId, PublishKind)>>,
-    id: (Chain, SignId, PublishKind),
-}
-
-impl Drop for InFlightGuard {
-    fn drop(&mut self) {
-        self.in_flight.remove(&self.id);
     }
 }
 
@@ -766,28 +759,32 @@ pub async fn execute_publish(
         },
         // Try to publish the signature
         {
-            if let Some(backlog) = &backlog {
-                if !publish_still_awaited(backlog, &action).await? {
-                    tracing::info!(
-                        ?sign_id,
-                        ?chain,
-                        elapsed = ?action.timestamp.elapsed(),
-                        "response no longer awaited; dropping publish"
-                    );
-                    return Ok(());
-                }
+            if let Some(backlog) = &backlog
+                && !publish_still_awaited(backlog, &action).await?
+            {
+                tracing::info!(
+                    ?sign_id,
+                    ?chain,
+                    elapsed = ?action.timestamp.elapsed(),
+                    "response no longer awaited; dropping publish"
+                );
+                return Ok(());
             }
             publisher.publish_signature(&action).await
         }
     );
 
     // TODO: Consider adding a metric update for failed publish attempts here, if needed.
-    // Log error if the publish failed after all retries
-    if publish_res.is_err() {
+    // Errors out only on a terminal verdict, on any attempt — `usize::MAX` never
+    // exhausts a retryable one, and backon skips notify for predicate-rejected errors.
+    // TODO: type the retry exit (terminal vs exhausted vs timed out) and match on it,
+    // so the message cannot describe an exit that did not fire.
+    if let Err(error) = publish_res {
         tracing::error!(
             ?sign_id,
+            ?chain,
             elapsed = ?action.timestamp.elapsed(),
-            "exceeded max retries, trashing publish request"
+            "publish refused terminally, leaving it for failover ({error:#})"
         );
     }
 }
@@ -904,18 +901,19 @@ where
 mod tests {
     use super::*;
     use crate::backlog::mock::{
-        mock_bidi_request, mock_bidi_response, mock_bidirectional_tx, mock_sign_request,
-        BacklogTestExt as _,
+        BacklogTestExt as _, mock_bidi_request, mock_bidi_response, mock_bidirectional_tx,
+        mock_sign_request,
     };
+    use crate::protocol::ProtocolState;
     use crate::protocol::contract::primitives::{ParticipantInfo, Participants};
     use crate::protocol::contract::{ResharingContractState, RunningContractState};
-    use crate::protocol::ProtocolState;
-    use mpc_chain_integration_core::utils::test::make_publish_action;
     use mpc_chain_integration_core::GatedPublisher;
+    use mpc_chain_integration_core::utils::retry::RpcFailure;
+    use mpc_chain_integration_core::utils::test::make_publish_action;
     use mpc_primitives::{SignId, SignKind};
     use std::sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
     };
 
     #[tokio::test]
@@ -980,15 +978,15 @@ mod tests {
         let cipher_sk = mpc_keys::hpke::SecretKey::from_bytes(&[0; 32]);
         let my_addr = "http://127.0.0.1:3000".parse().unwrap();
         let contract_id: AccountId = "contract.testnet".parse().unwrap();
-        NearGovernanceClient::new(
-            near_fetch::Client::new(url),
-            &my_addr,
-            &sign_sk,
-            &cipher_sk,
-            &contract_id,
-            signer,
-            mpc_chain_near::NearRpcGates::new(SharedBackoff::new()),
-        )
+        NearGovernanceClient::builder()
+            .client(near_fetch::Client::new(url))
+            .my_addr(&my_addr)
+            .sign_sk(&sign_sk)
+            .cipher_sk(&cipher_sk)
+            .contract_id(&contract_id)
+            .signer(signer)
+            .gates(mpc_chain_near::NearRpcGates::new(SharedBackoff::new()))
+            .build()
     }
 
     #[tokio::test]
@@ -1075,12 +1073,16 @@ mod tests {
     #[test]
     fn checkpoint_votes_admit_a_replacement_digest_at_the_same_height() {
         let votes = CheckpointVotes::default();
-        assert!(votes
-            .admit(checkpoint_digest(Chain::Ethereum, 10, 1), None)
-            .is_some());
-        assert!(votes
-            .admit(checkpoint_digest(Chain::Ethereum, 10, 2), None)
-            .is_some());
+        assert!(
+            votes
+                .admit(checkpoint_digest(Chain::Ethereum, 10, 1), None)
+                .is_some()
+        );
+        assert!(
+            votes
+                .admit(checkpoint_digest(Chain::Ethereum, 10, 2), None)
+                .is_some()
+        );
     }
 
     #[test]
@@ -1307,6 +1309,22 @@ mod tests {
         }
     }
 
+    /// A publisher that refuses every action terminally, as midnight now does
+    /// for malformed inputs.
+    struct TerminalPublisher {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ChainPublisher for TerminalPublisher {
+        async fn publish_signature(&self, _action: &PublishAction) -> anyhow::Result<()> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(anyhow::Error::new(RpcFailure::terminal(
+                "bad input".to_string(),
+            )))
+        }
+    }
+
     fn publish_action_for(request: &IndexedSignRequest) -> PublishAction {
         make_publish_action(request.chain, request.kind.clone(), request.id)
     }
@@ -1351,6 +1369,24 @@ mod tests {
         assert!(publish_still_awaited(&backlog, &second_leg).await.unwrap());
     }
 
+    #[tokio::test]
+    async fn a_started_second_leg_publishes_at_the_cap() {
+        let backlog = Backlog::new();
+        let tx = mock_bidirectional_tx(SignId::new([5u8; 32]), Chain::Midnight);
+        let second_leg = publish_action_for(&mock_bidi_response(&tx));
+        backlog.insert_mock_final(&tx).await;
+        let interval = crate::backlog::checkpoint_interval(tx.source_chain).unwrap();
+        for i in 1..=crate::backlog::MAX_PENDING_CHECKPOINTS as u64 {
+            backlog
+                .set_processed_block(tx.source_chain, i * interval)
+                .await
+                .unwrap();
+        }
+        assert!(!backlog.checkpoints().has_slot(tx.source_chain));
+        assert!(!backlog.is_caught_up(tx.source_chain));
+        assert!(publish_still_awaited(&backlog, &second_leg).await.unwrap());
+    }
+
     /// The Midnight publisher's re-check reads the backlog's own answer.
     #[tokio::test]
     async fn backlog_awaiter_answers_from_the_backlog() {
@@ -1382,6 +1418,31 @@ mod tests {
         execute_publish(publisher, Some(backlog), action).await;
 
         assert_eq!(call_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn execute_publish_ends_a_terminal_refusal_after_one_attempt() {
+        let backlog = Backlog::new();
+        let sign_id = SignId::new([8u8; 32]);
+        backlog.insert_mock_sign(sign_id, Chain::Midnight).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let publisher: Arc<dyn ChainPublisher> = Arc::new(TerminalPublisher {
+            calls: calls.clone(),
+        });
+
+        let action = publish_action_for(&mock_sign_request(sign_id, Chain::Midnight));
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            execute_publish(publisher, Some(backlog.clone()), action.clone()),
+        )
+        .await
+        .expect("a terminal refusal ends the publish without a backoff sleep");
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(
+            publish_still_awaited(&backlog, &action).await.unwrap(),
+            "a refused publish stays in the backlog for the failover sweep"
+        );
     }
 
     fn test_participants() -> Participants {

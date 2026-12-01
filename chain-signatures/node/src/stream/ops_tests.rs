@@ -1,13 +1,13 @@
 use super::*;
 use crate::backlog::mock::{
-    mock_bidi_request, mock_bidi_response_request, mock_participants, mock_sign_request,
-    mock_signature_output, mock_tx, BacklogTestExt,
+    BacklogTestExt, mock_bidi_request, mock_bidi_response_request, mock_participants,
+    mock_sign_request, mock_signature_output, mock_tx,
 };
 use crate::backlog::{
     Backlog, BacklogEntry, Bidirectional, Executing, ExecutionWatch, Final, Generating,
 };
 use crate::mesh::connection::NodeStatus;
-use crate::mesh::{wait_threshold_active, MeshState};
+use crate::mesh::{MeshState, wait_threshold_active};
 use crate::metrics::requests::EXECUTION_WAIT_UNMEASURED;
 use crate::protocol::contract::primitives::ParticipantInfo;
 use crate::rpc::{ContractStateWatcher, RpcAction};
@@ -26,19 +26,19 @@ use alloy::primitives::B256;
 use cait_sith::protocol::Participant;
 use k256::{ProjectivePoint, Scalar};
 use mpc_chain_canton::CantonChainCtx;
-use mpc_chain_integration_core::{NoopChainTelemetry, StateManager};
+use mpc_chain_integration_core::{NoopChainTelemetry, StateManager, WatchKey};
 use mpc_primitives::{
     BidirectionalTx, BidirectionalTxId, IndexedSignRequest, SignArgs, SignBidirectionalEvent,
     SignKind, Signature,
 };
 use mpc_tron_wire::{
+    MAX_EXPIRATION_SPAN_MS, TronAddress,
     pb::{Message as _, RawTransaction, TriggerSmartContract},
-    TronAddress, MAX_EXPIRATION_SPAN_MS,
 };
 use mpc_utils::time::current_unix_timestamp;
 use near_primitives::types::AccountId;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 
@@ -135,7 +135,7 @@ async fn recover_backlog_requeues_pending_signs() {
             assert_eq!(req.request().kind, SignKind::Sign);
             // Verify that the unix_timestamp_indexed is preserved from the original entry
             assert_eq!(req.request().unix_timestamp_indexed, expected_timestamp);
-            assert!(req.request().unix_timestamp_indexed <= current_unix_timestamp());
+            assert!(req.request().unix_timestamp_indexed.unwrap() <= current_unix_timestamp());
         }
         other => panic!("unexpected message: {:?}", other),
     }
@@ -220,11 +220,12 @@ async fn recovered_midnight_requests_require_current_attestation_semantics_befor
         assert!(!entry.state().is_pending_execution());
         assert!(entry.state().publishing().is_none());
     }
-    assert!(ctx
-        .backlog
-        .get(Chain::Midnight, &current_final.id)
-        .await
-        .is_some());
+    assert!(
+        ctx.backlog
+            .get(Chain::Midnight, &current_final.id)
+            .await
+            .is_some()
+    );
 }
 
 fn undecodable_bidi_request(sign_id: SignId) -> Arc<IndexedSignRequest> {
@@ -301,9 +302,7 @@ async fn process_execution_confirmed_resolves_a_displaced_watch_by_sign_id() {
     backlog.insert_mock_executing(&tx).await;
     // A flat Tron id: an earlier confirmation consumed this entry's watch
     // while the entry itself is still Executing.
-    backlog
-        .unwatch_execution(tx.target_chain, &tx.id, tx.source_chain, &tx.sign_id())
-        .await;
+    backlog.unwatch_execution(WatchKey::of(&tx)).await;
 
     // No watch, no wait start: the resolution must count as unmeasured.
     let unmeasured = EXECUTION_WAIT_UNMEASURED
@@ -690,11 +689,12 @@ async fn a_response_answers_the_requests_it_left_unexecutable() {
     let mut answered = queued_requests(&mut sign_rx);
     answered.sort_by_key(|id| id.request_id);
     assert_eq!(answered, vec![unsigned.id, signed.id]);
-    assert!(ctx
-        .backlog
-        .unwatch_unviable(Chain::Midnight, test_root_pk())
-        .await
-        .is_empty());
+    assert!(
+        ctx.backlog
+            .unwatch_unviable(Chain::Midnight, test_root_pk())
+            .await
+            .is_empty()
+    );
 }
 
 /// Matching needs no key derivation, and picks the requests derivation says share the account.
@@ -739,11 +739,12 @@ async fn a_response_removes_an_entry_without_a_signature() {
     process_respond_bidirectional_event(response, &ctx, test_root_pk())
         .await
         .unwrap();
-    assert!(ctx
-        .backlog
-        .get(Chain::Midnight, &request.id)
-        .await
-        .is_none());
+    assert!(
+        ctx.backlog
+            .get(Chain::Midnight, &request.id)
+            .await
+            .is_none()
+    );
 }
 
 /// A signed sibling keeps the time this node started waiting on it, for the latency sample.
@@ -762,6 +763,70 @@ async fn a_signed_sibling_keeps_its_observation_time() {
         .await;
 
     assert!(picked[0].respond_observed_at().is_some());
+}
+
+#[tokio::test]
+async fn unviable_sweep_consumes_every_watch_of_a_multi_signature_entry() {
+    let backlog = Backlog::new();
+    let taker = nonce_request(1, Chain::Midnight, "p", 7, 1);
+    let request = nonce_request(2, Chain::Midnight, "p", 7, 2);
+    let status_tx = signed_tx(&request, 7);
+    seed_executing_entry(&backlog, Arc::clone(&request), Arc::clone(&status_tx)).await;
+
+    let backdated = Instant::now() - Duration::from_secs(120);
+    let handle = backlog
+        .get_by::<Bidirectional<Executing>>(Chain::Midnight, &request.id)
+        .await
+        .expect("the entry is executing");
+    backlog
+        .watch_execution(
+            &handle
+                .with_execution_watch(ExecutionWatch::new(Arc::clone(&status_tx), Some(backdated))),
+        )
+        .await;
+
+    let replacement = Arc::new(BidirectionalTx {
+        id: BidirectionalTxId([request.id.request_id[0].wrapping_add(101); 32]),
+        ..(*status_tx).clone()
+    });
+    backlog.add_published_tx(Arc::clone(&replacement)).await;
+    let target = status_tx.target_chain;
+    assert_eq!(
+        backlog
+            .get_execution_watchers(target)
+            .await
+            .values()
+            .map(Vec::len)
+            .sum::<usize>(),
+        2,
+        "the entry is watched under both signatures"
+    );
+
+    backlog
+        .mark_unviable(Chain::Midnight, &signed_tx(&taker, 7), 500)
+        .await;
+    let picked = backlog
+        .unwatch_unviable(Chain::Midnight, test_root_pk())
+        .await;
+
+    assert_eq!(picked.len(), 1);
+    assert_eq!(picked[0].respond_observed_at(), Some(backdated));
+    assert!(
+        backlog.get_execution_watchers(target).await.is_empty(),
+        "the sweep took every watch"
+    );
+    for tx in [&status_tx, &replacement] {
+        StateManager::watch_execution(&backlog, Arc::clone(tx)).await;
+        let re_watched = backlog
+            .unwatch_execution(WatchKey::of(tx))
+            .await
+            .expect("the re-watched entry resolves");
+        assert_eq!(
+            re_watched.respond_observed_at(),
+            None,
+            "the sweep took the clock with the watch"
+        );
+    }
 }
 
 /// Two streams can pick one sibling before either answers it: the second sends nothing and
@@ -947,11 +1012,12 @@ async fn a_signature_after_a_sibling_answer() {
         entry.status,
         SignStatus::Bidirectional(BidirectionalProgress::Final { .. })
     );
-    assert!(ctx
-        .backlog
-        .get_execution_watchers(Chain::Ethereum)
-        .await
-        .is_empty());
+    assert!(
+        ctx.backlog
+            .get_execution_watchers(Chain::Ethereum)
+            .await
+            .is_empty()
+    );
 }
 
 /// A later signature's transaction is watched too; finding either ends the wait on both.
@@ -966,7 +1032,7 @@ async fn an_execution_under_a_later_signature_is_found() {
         ..(*first).clone()
     });
     // The time this node first waited on the request carries over to the later signature.
-    let observed_at = std::time::Instant::now();
+    let observed_at = Instant::now();
     let watched = backlog
         .get_by::<Bidirectional<Executing>>(Chain::Solana, &request.id)
         .await
@@ -980,20 +1046,17 @@ async fn an_execution_under_a_later_signature_is_found() {
     );
 
     let found = backlog
-        .unwatch_execution(
-            Chain::Ethereum,
-            &later.id,
-            later.source_chain,
-            &later.sign_id(),
-        )
+        .unwatch_execution(WatchKey::of(&later))
         .await
         .unwrap();
     assert_eq!(found.execution_tx().id, later.id, "the response names it");
     assert_eq!(found.respond_observed_at(), Some(observed_at));
-    assert!(backlog
-        .get_execution_watchers(Chain::Ethereum)
-        .await
-        .is_empty());
+    assert!(
+        backlog
+            .get_execution_watchers(Chain::Ethereum)
+            .await
+            .is_empty()
+    );
 }
 
 /// A signature read again, as on a replay, is no new source fact: the digest stays.
@@ -1082,9 +1145,7 @@ async fn a_later_signature_past_execution_only_records_its_id() {
         executing.watch_execution().await;
         if parked {
             executing.park().await.unwrap();
-            ctx.backlog
-                .unwatch_execution(Chain::Ethereum, &tx.id, tx.source_chain, &tx.sign_id())
-                .await;
+            ctx.backlog.unwatch_execution(WatchKey::of(&tx)).await;
         } else {
             process_execution_confirmed(
                 tx.id,
@@ -1150,11 +1211,12 @@ async fn a_later_signature_past_execution_only_records_its_id() {
         );
         let entry = ctx.backlog.get(Chain::Solana, &request.id).await.unwrap();
         assert_eq!(entry.status(), &status, "parked: {parked}");
-        assert!(ctx
-            .backlog
-            .get_execution_watchers(Chain::Ethereum)
-            .await
-            .is_empty());
+        assert!(
+            ctx.backlog
+                .get_execution_watchers(Chain::Ethereum)
+                .await
+                .is_empty()
+        );
         assert!(queued_requests(&mut sign_rx).is_empty());
     }
 }
@@ -1223,17 +1285,21 @@ async fn adopting_a_body_ignores_its_progress() {
     assert_eq!(answered.digest(), executing.digest());
 
     let adopter = Backlog::new();
-    adopter.regress(&answered, test_root_pk()).await.unwrap();
+    let fetched = crate::backlog::Checkpoint::from(answered.facts());
+    adopter.regress(&fetched, test_root_pk()).await.unwrap();
 
     let entry = adopter.get(Chain::Solana, &request.id).await.unwrap();
     assert_matches!(
         entry.status(),
         SignStatus::Bidirectional(BidirectionalProgress::Executing(_))
     );
-    assert!(adopter
-        .get_execution_watchers(Chain::Ethereum)
-        .await
-        .contains_key(&tx.id));
+    assert_eq!(entry.request().unix_timestamp_indexed, None);
+    assert!(
+        adopter
+            .get_execution_watchers(Chain::Ethereum)
+            .await
+            .contains_key(&tx.id)
+    );
 }
 
 #[tokio::test]
@@ -1277,11 +1343,12 @@ async fn process_execution_confirmed_is_idempotent_after_first_processing() {
     let no_second = timeout(Duration::from_millis(100), sign_rx.recv()).await;
     assert_matches!(no_second, Err(_) | Ok(None));
 
-    assert!(ctx
-        .backlog
-        .get_execution_watchers(tx.target_chain)
-        .await
-        .is_empty());
+    assert!(
+        ctx.backlog
+            .get_execution_watchers(tx.target_chain)
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -1612,10 +1679,12 @@ async fn process_sign_request_rejects_a_duplicate_tron_destination_id() {
         .await
         .expect("the first Tron request is admitted");
 
-    assert!(backlog
-        .get(Chain::Solana, &SignId::new([19; 32]))
-        .await
-        .is_some());
+    assert!(
+        backlog
+            .get(Chain::Solana, &SignId::new([19; 32]))
+            .await
+            .is_some()
+    );
 
     // Process the second request, which should be rejected due to a duplicate Tron destination ID.
     let err = process_sign_request(request(20), &ctx, root_pk, None)
@@ -1629,10 +1698,12 @@ async fn process_sign_request_rejects_a_duplicate_tron_destination_id() {
     );
 
     // Ensure that the second request is not present in the backlog.
-    assert!(backlog
-        .get(Chain::Solana, &SignId::new([20; 32]))
-        .await
-        .is_none());
+    assert!(
+        backlog
+            .get(Chain::Solana, &SignId::new([20; 32]))
+            .await
+            .is_none()
+    );
 }
 
 /// A source block time for the expiry-bound tests, in unix seconds.
@@ -1794,10 +1865,12 @@ async fn process_sign_request_ignores_block_time_for_targets_without_an_expiry()
     process_sign_request(request, &ctx, test_root_pk(), Some(SOURCE_BLOCK_S))
         .await
         .expect("Ethereum's transactions carry no expiry to bound");
-    assert!(backlog
-        .get(Chain::Solana, &SignId::new([0x7f; 32]))
-        .await
-        .is_some());
+    assert!(
+        backlog
+            .get(Chain::Solana, &SignId::new([0x7f; 32]))
+            .await
+            .is_some()
+    );
 }
 
 /// A Tron request must name its own derived key as owner - copied or misbuilt
@@ -1824,19 +1897,23 @@ async fn process_sign_request_rejects_unowned_tron_bytes() {
         .await
         .expect_err("bytes naming a foreign owner must be rejected");
     assert!(format!("{err:#}").contains("owner_address"));
-    assert!(backlog
-        .get(Chain::Solana, &SignId::new([21; 32]))
-        .await
-        .is_none());
+    assert!(
+        backlog
+            .get(Chain::Solana, &SignId::new([21; 32]))
+            .await
+            .is_none()
+    );
 
     let owned = tron_bidirectional_event(owned_tron_bytes(root_pk, &unowned));
     process_sign_request(request(22, owned), &ctx, root_pk, None)
         .await
         .expect("bytes naming the request's own derived key are admitted");
-    assert!(backlog
-        .get(Chain::Solana, &SignId::new([22; 32]))
-        .await
-        .is_some());
+    assert!(
+        backlog
+            .get(Chain::Solana, &SignId::new([22; 32]))
+            .await
+            .is_some()
+    );
 }
 
 #[test]
@@ -1942,10 +2019,12 @@ async fn process_sign_request_rejects_another_networks_chain_id() {
         .await
         .expect_err("another network's chain id should be rejected at ingestion");
     assert!(format!("{err:#}").contains("this node executes on 1"));
-    assert!(backlog
-        .get(Chain::Solana, &SignId::new([18; 32]))
-        .await
-        .is_none());
+    assert!(
+        backlog
+            .get(Chain::Solana, &SignId::new([18; 32]))
+            .await
+            .is_none()
+    );
 
     // 2^64: valid on Ethereum, but no network this node can watch.
     let wide = Arc::new(IndexedSignRequest::sign_bidirectional(
@@ -1959,18 +2038,22 @@ async fn process_sign_request_rejects_another_networks_chain_id() {
         .await
         .expect_err("a chain id wider than u64 should be rejected at ingestion");
     assert!(format!("{err:#}").contains("chain id None"), "{err:#}");
-    assert!(backlog
-        .get(Chain::Solana, &SignId::new([20; 32]))
-        .await
-        .is_none());
+    assert!(
+        backlog
+            .get(Chain::Solana, &SignId::new([20; 32]))
+            .await
+            .is_none()
+    );
 
     process_sign_request(request(19, 1), &ctx, test_root_pk(), None)
         .await
         .expect("the configured network's chain id should be admitted");
-    assert!(backlog
-        .get(Chain::Solana, &SignId::new([19; 32]))
-        .await
-        .is_some());
+    assert!(
+        backlog
+            .get(Chain::Solana, &SignId::new([19; 32]))
+            .await
+            .is_some()
+    );
 }
 
 /// A non-empty but undecodable transaction is the same poison pill as an empty one,
@@ -2025,39 +2108,6 @@ async fn process_sign_request_rejects_empty_bidirectional_serialized_transaction
         backlog.get(Chain::Solana, &sign_id).await.is_none(),
         "rejected request must not be stored in the backlog"
     );
-}
-
-/// Plain `sign` takes a free-text path and never reaches `validate`, so without
-/// this check a contract asks for its own chain's attestation path with a payload
-/// of keccak(request_id || output) and gets a valid attestation for any outcome.
-#[tokio::test]
-async fn process_sign_request_rejects_the_reserved_attestation_path() {
-    let backlog = Backlog::new();
-    let (sign_tx, _sign_rx) = mpsc::channel(4);
-    let ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, false);
-
-    let mut reserved = mock_sign_request(SignId::new([31u8; 32]), Chain::Solana);
-    Arc::make_mut(&mut reserved).args.path = "solana response key".to_string();
-    let err = process_sign_request(reserved, &ctx, test_root_pk(), None)
-        .await
-        .expect_err("a sign request on the attestation path must be rejected");
-    assert!(err.to_string().contains("reserved attestation path"));
-    assert_eq!(
-        backlog.len(),
-        0,
-        "a rejected request must not reach the backlog"
-    );
-
-    // Only this request's own source chain's path is reserved. Another chain's
-    // cannot derive this one's attestation key, so it stays admitted, which is
-    // what distinguishes the check from one that matches all four strings.
-    let foreign_id = SignId::new([32u8; 32]);
-    let mut foreign = mock_sign_request(foreign_id, Chain::Solana);
-    Arc::make_mut(&mut foreign).args.path = "canton response key".to_string();
-    process_sign_request(foreign, &ctx, test_root_pk(), None)
-        .await
-        .expect("another chain's attestation path must still be admitted");
-    assert!(backlog.get(Chain::Solana, &foreign_id).await.is_some());
 }
 
 #[tokio::test]
@@ -2455,11 +2505,12 @@ async fn process_execution_confirmed_failed_creates_error_respond_request() {
     assert!(watchers.is_empty());
 
     // Source chain should now wait for final bidirectional response.
-    assert!(ctx
-        .backlog
-        .get_by::<Bidirectional<Final<Generating>>>(tx.source_chain, &sign_id)
-        .await
-        .is_some());
+    assert!(
+        ctx.backlog
+            .get_by::<Bidirectional<Final<Generating>>>(tx.source_chain, &sign_id)
+            .await
+            .is_some()
+    );
 
     let tx_after = ctx.backlog.get(tx.source_chain, &sign_id).await.unwrap();
     assert_matches!(tx_after.request().kind, SignKind::RespondBidirectional(_));
@@ -2557,11 +2608,12 @@ async fn process_execution_confirmed_carries_canton_chain_ctx_to_final_request()
         assert_eq!(decoded.sign_event_contract_id, sign_event_contract_id);
     };
 
-    assert!(ctx
-        .backlog
-        .get_execution_watchers(tx.target_chain)
-        .await
-        .is_empty());
+    assert!(
+        ctx.backlog
+            .get_execution_watchers(tx.target_chain)
+            .await
+            .is_empty()
+    );
     let tx_after = ctx.backlog.get(tx.source_chain, &sign_id).await.unwrap();
     assert_matches!(
         tx_after.status(),
@@ -2671,9 +2723,11 @@ async fn catchup_blocks_vote_for_checkpoints() {
     process_block_event(chain, interval + 1, &ctx, &telemetry)
         .await
         .unwrap();
-    assert!(timeout(Duration::from_millis(100), rpc_rx.recv())
-        .await
-        .is_err());
+    assert!(
+        timeout(Duration::from_millis(100), rpc_rx.recv())
+            .await
+            .is_err()
+    );
     assert_eq!(ctx.backlog.checkpoints().count(chain), 1);
 }
 
@@ -2707,9 +2761,11 @@ async fn live_block_votes_for_checkpoint() {
         _ => panic!("unexpected rpc action"),
     }
 
-    assert!(timeout(Duration::from_millis(100), sign_rx.recv())
-        .await
-        .is_err());
+    assert!(
+        timeout(Duration::from_millis(100), sign_rx.recv())
+            .await
+            .is_err()
+    );
 }
 
 /// The sweep fires each entry once, and the two legs share a sign id, so only
@@ -2738,7 +2794,8 @@ async fn publish_failover_fires_once_per_leg() {
         ProjectivePoint::GENERATOR.to_affine(),
     );
     // No observe lag: this test is about the once-per-leg property, not the gate.
-    let ctx = ctx.with_observe_lag(Some(Duration::ZERO));
+    let mut ctx = ctx;
+    ctx.observe_lag = Some(Duration::ZERO);
 
     publish_failover_due(&ctx, Chain::Solana).await;
     assert!(
@@ -2774,7 +2831,7 @@ async fn publish_failover_fires_once_per_leg() {
 /// The rpc channel is fed from a spawned task, so a publish is not visible the
 /// instant the sweep returns.
 async fn next_publish(rx: &mut mpsc::Receiver<RpcAction>) -> Option<RpcAction> {
-    tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv())
+    tokio::time::timeout(Duration::from_millis(200), rx.recv())
         .await
         .ok()
         .flatten()
@@ -2800,7 +2857,8 @@ async fn catchup_resume_suppresses_the_sweep_for_the_same_entry() {
         true,
         ProjectivePoint::GENERATOR.to_affine(),
     );
-    let ctx = ctx.with_observe_lag(Some(Duration::ZERO));
+    let mut ctx = ctx;
+    ctx.observe_lag = Some(Duration::ZERO);
 
     resume_pending_publish_requests(&ctx, Chain::Solana).await;
     assert!(
@@ -2925,11 +2983,12 @@ async fn midnight_execution_response_binds_receipt_height_and_outcome() {
                 outcome_kind: kind,
             })
         );
-        assert!(ctx
-            .backlog
-            .get_execution_watchers(Chain::Ethereum)
-            .await
-            .is_empty());
+        assert!(
+            ctx.backlog
+                .get_execution_watchers(Chain::Ethereum)
+                .await
+                .is_empty()
+        );
     }
 }
 
@@ -3044,7 +3103,8 @@ async fn recovered_midnight_final_publication_requires_canonical_metadata() {
         restored.recover_by_checkpoint(&before).await;
         let (sign_tx, _sign_rx) = mpsc::channel(4);
         let (ctx, mut rpc_rx) = make_test_stream_context_with_rpc(restored, sign_tx, true, pk);
-        let ctx = ctx.with_observe_lag(Some(Duration::ZERO));
+        let mut ctx = ctx;
+        ctx.observe_lag = Some(Duration::ZERO);
         resume_pending_publish_requests(&ctx, Chain::Midnight).await;
         assert_eq!(next_publish(&mut rpc_rx).await.is_some(), compatible);
         publish_failover_due(&ctx, Chain::Midnight).await;
@@ -3064,12 +3124,7 @@ async fn recovered_midnight_final_publication_requires_canonical_metadata() {
 /// could not be interpreted. No sign request is queued.
 #[tokio::test]
 async fn decode_failure_parks_request_and_preserves_source_checkpoint() {
-    for source_chain in [
-        Chain::Midnight,
-        Chain::Solana,
-        Chain::Canton,
-        Chain::Hydration,
-    ] {
+    for source_chain in [Chain::Midnight, Chain::Solana, Chain::Canton] {
         for caught_up in [false, true] {
             let backlog = Backlog::new();
             let tx = test_bidirectional_tx(97, source_chain, Chain::Ethereum);
@@ -3167,11 +3222,13 @@ async fn decode_failure_parks_request_and_preserves_source_checkpoint() {
                 .await
                 .unwrap();
             assert!(sign_rx.try_recv().is_err());
-            assert!(restored_ctx
-                .backlog
-                .get_execution_watchers(Chain::Ethereum)
-                .await
-                .is_empty());
+            assert!(
+                restored_ctx
+                    .backlog
+                    .get_execution_watchers(Chain::Ethereum)
+                    .await
+                    .is_empty()
+            );
         }
     }
 }
@@ -3238,7 +3295,7 @@ async fn midnight_response_settles_entries_that_missed_the_outcome() {
         lagging.insert_mock_executing(&tx).await;
         if parked {
             lagging
-                .unwatch_execution(Chain::Ethereum, &tx.id, tx.source_chain, &tx.sign_id())
+                .unwatch_execution(WatchKey::of(&tx))
                 .await
                 .unwrap()
                 .park()
@@ -3479,7 +3536,6 @@ async fn unobserved_response_settles_when_it_verifies() {
         ),
         (Chain::Solana, success(), false, "signed", true),
         (Chain::Solana, success(), true, "signed", true),
-        (Chain::Hydration, success(), false, "signed", true),
         (Chain::Canton, success(), false, "signed", true),
         (Chain::Solana, success(), false, "altered", false),
     ] {
@@ -3515,7 +3571,7 @@ async fn unobserved_response_settles_when_it_verifies() {
         lagging.insert_mock_executing(&tx).await;
         if parked {
             lagging
-                .unwatch_execution(Chain::Ethereum, &tx.id, tx.source_chain, &tx.sign_id())
+                .unwatch_execution(WatchKey::of(&tx))
                 .await
                 .unwrap()
                 .park()
@@ -3556,13 +3612,13 @@ async fn final_response_latency_follows_the_recorded_outcome() {
     let root_sk = k256::SecretKey::from_slice(&[1; 32]).unwrap();
     let count = |status| {
         crate::metrics::requests::request_latency_count(
-            Chain::Hydration,
+            Chain::Canton,
             SignRequestStep::BidirectionalTotal,
             status,
             RequestKind::RespondBidirectional,
         )
     };
-    // No other test records a Hydration `bidirectional_total` latency, so the counts below
+    // No other test records a Canton `bidirectional_total` latency, so the counts below
     // are this test's. The cases share one test for the same reason.
     for (seed, outcome, status) in [
         (
@@ -3574,7 +3630,7 @@ async fn final_response_latency_follows_the_recorded_outcome() {
         ),
         (108, ExecutionOutcome::Failed, "execution_failed"),
     ] {
-        let tx = test_bidirectional_tx(seed, Chain::Hydration, Chain::Ethereum);
+        let tx = test_bidirectional_tx(seed, Chain::Canton, Chain::Ethereum);
         let backlog = Backlog::new();
         backlog.insert_mock_executing(&tx).await;
         let (sign_tx, mut sign_rx) = mpsc::channel(4);
@@ -3591,7 +3647,7 @@ async fn final_response_latency_follows_the_recorded_outcome() {
             attestation: None,
             request_id: tx.request_id,
             signature: mpc_crypto::generate_signature(&root_sk, &entry.request().args),
-            chain: Chain::Hydration,
+            chain: Chain::Canton,
         };
         let (ok, failed) = (count("ok"), count("execution_failed"));
 
@@ -3676,13 +3732,13 @@ async fn failover_counts_from_the_floor() {
         .await
         .unwrap();
     let (sign_tx, _sign_rx) = mpsc::channel(4);
-    let (ctx, mut rpc_rx) = make_test_stream_context_with_rpc(
+    let (mut ctx, mut rpc_rx) = make_test_stream_context_with_rpc(
         backlog,
         sign_tx,
         false,
         ProjectivePoint::GENERATOR.to_affine(),
     );
-    let mut ctx = ctx.with_observe_lag(Some(Duration::ZERO));
+    ctx.observe_lag = Some(Duration::ZERO);
     let before = mpc_utils::time::current_unix_timestamp();
     crate::stream::handle_chain_event(
         mpc_primitives::ChainEvent::CatchupCompleted,

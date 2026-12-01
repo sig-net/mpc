@@ -14,11 +14,11 @@ use alloy::eips::BlockNumberOrTag;
 use alloy::network::TransactionResponse;
 use alloy::primitives::{Address, B256};
 use alloy::rpc::types::{Block, BlockId, BlockTransactions, TransactionReceipt};
-use futures_util::{stream, StreamExt};
+use futures_util::{StreamExt, stream};
 use mpc_chain_integration_core::{
     ChainTelemetry, ExtractionFailure, StateManager, WatchedExecution,
 };
-use mpc_evm_common::{build_serialized_output, is_contract_call, TraceOutput};
+use mpc_evm_common::{TraceOutput, build_serialized_output, is_contract_call};
 use mpc_primitives::{
     BidirectionalTx, BidirectionalTxId, Chain, ChainConfig as _, ChainEvent, ExecutionOutcome,
     SignId,
@@ -210,12 +210,12 @@ impl<'a, S: StateManager, T: ChainTelemetry> ExecutionWatcher<'a, S, T> {
             Ok(None) => {
                 return Err(ExtractionFailure::Retryable(anyhow::anyhow!(
                     "transaction {tx_id:?} not found by the rpc endpoint"
-                )))
+                )));
             }
             Err(err) => {
                 return Err(ExtractionFailure::Retryable(
                     err.context(format!("failed to fetch transaction {tx_id:?}")),
-                ))
+                ));
             }
         };
 
@@ -249,7 +249,7 @@ impl<'a, S: StateManager, T: ChainTelemetry> ExecutionWatcher<'a, S, T> {
                 Err(err) => {
                     return Err(ExtractionFailure::Retryable(
                         err.context(format!("debug_traceTransaction failed for {tx_id:?}")),
-                    ))
+                    ));
                 }
             }
         } else {
@@ -611,8 +611,8 @@ mod tests {
     use mockito::{Matcher, Server};
     use mpc_chain_integration_core::StateManager;
     use mpc_primitives::{
-        BidirectionalTx, BidirectionalTxId, Chain, ChainEvent, ExecutionOutcome, SignId,
-        LATEST_MPC_KEY_VERSION,
+        BidirectionalTx, BidirectionalTxId, Chain, ChainEvent, ExecutionOutcome,
+        LATEST_MPC_KEY_VERSION, SignId,
     };
     use serde_json::json;
     use std::collections::HashMap;
@@ -707,10 +707,7 @@ mod tests {
         let tx = test_watcher_tx(tx_hash, from_address, 0);
 
         let harness = test_utils::WatcherHarness::new(&server.url()).await;
-        harness
-            .state_manager
-            .watch_execution_as(Chain::Ethereum, sign_id, tx)
-            .await;
+        harness.state_manager.watch_execution_as(sign_id, tx).await;
 
         // Construct mock block at height 10 (triggers modulo 10 check)
         let mut block: Block = Block::default();
@@ -796,7 +793,6 @@ mod tests {
         harness
             .state_manager
             .watch_execution_as(
-                Chain::Ethereum,
                 SignId::new([0; 32]),
                 test_watcher_tx(tx_hash_0, from_address, 0),
             )
@@ -804,7 +800,6 @@ mod tests {
         harness
             .state_manager
             .watch_execution_as(
-                Chain::Ethereum,
                 SignId::new([1; 32]),
                 test_watcher_tx(tx_hash_1, from_address, 1),
             )
@@ -812,7 +807,6 @@ mod tests {
         harness
             .state_manager
             .watch_execution_as(
-                Chain::Ethereum,
                 SignId::new([2; 32]),
                 test_watcher_tx(tx_hash_2, from_address, 2),
             )
@@ -888,10 +882,7 @@ mod tests {
         let tx = test_watcher_tx(tx_hash, from_address, 0);
 
         let harness = test_utils::WatcherHarness::new(&server.url()).await;
-        harness
-            .state_manager
-            .watch_execution_as(Chain::Ethereum, sign_id, tx)
-            .await;
+        harness.state_manager.watch_execution_as(sign_id, tx).await;
 
         // Block height 5 (NOT a modulo 10 block), but contains tx_hash in block.transactions
         let mut block: Block = Block::default();
@@ -965,7 +956,6 @@ mod tests {
         harness
             .state_manager
             .watch_execution_as(
-                Chain::Ethereum,
                 SignId::new([1; 32]),
                 test_watcher_tx(tx_hash_ok, from_address, 0),
             )
@@ -973,7 +963,6 @@ mod tests {
         harness
             .state_manager
             .watch_execution_as(
-                Chain::Ethereum,
                 SignId::new([2; 32]),
                 test_watcher_tx(tx_hash_err, from_address, 0),
             )
@@ -1047,7 +1036,7 @@ mod tests {
         let harness = test_utils::WatcherHarness::new(&server.url()).await;
         harness
             .state_manager
-            .watch_execution_as(Chain::Ethereum, SignId::new([3; 32]), tx)
+            .watch_execution_as(SignId::new([3; 32]), tx)
             .await;
 
         // Block height 10 triggers the throttled nonce check
@@ -1129,7 +1118,6 @@ mod tests {
         harness
             .state_manager
             .watch_execution_as(
-                Chain::Ethereum,
                 SignId::new([4; 32]),
                 Arc::new(BidirectionalTx {
                     id: BidirectionalTxId(tx_hash.0),
@@ -1222,7 +1210,6 @@ mod tests {
         harness
             .state_manager
             .watch_execution_as(
-                Chain::Ethereum,
                 SignId::new([5; 32]),
                 Arc::new(BidirectionalTx {
                     id: BidirectionalTxId(tx_hash.0),
@@ -1336,7 +1323,6 @@ mod tests {
         harness
             .state_manager
             .watch_execution_as(
-                Chain::Ethereum,
                 SignId::new([6; 32]),
                 Arc::new(BidirectionalTx {
                     id: BidirectionalTxId(tx_hash.0),
@@ -1597,7 +1583,7 @@ mod tests {
                 Arc::make_mut(&mut tx).source_chain = source_chain;
                 harness
                     .state_manager
-                    .watch_execution_as(Chain::Ethereum, SignId::new([0xcc; 32]), tx)
+                    .watch_execution_as(SignId::new([0xcc; 32]), tx)
                     .await;
                 let mut block: Block = Block::default();
                 block.header.number = 5;
@@ -1690,9 +1676,17 @@ mod tests {
                         block.header.number = 6;
                     }
                     let recovered = harness.watcher().collect(&block).await.unwrap();
-                    assert!(matches!(recovered.as_slice(), [ChainEvent::ExecutionConfirmed {
-                    block_height: 3, result: ExecutionOutcome::Success { .. }, ..
-                }]), "{name}: later receipt/trace must recover at the inclusion height: {recovered:?}");
+                    assert!(
+                        matches!(
+                            recovered.as_slice(),
+                            [ChainEvent::ExecutionConfirmed {
+                                block_height: 3,
+                                result: ExecutionOutcome::Success { .. },
+                                ..
+                            }]
+                        ),
+                        "{name}: later receipt/trace must recover at the inclusion height: {recovered:?}"
+                    );
                 }
             }
         }
@@ -1797,7 +1791,6 @@ mod tests {
         harness
             .state_manager
             .watch_execution_as(
-                Chain::Ethereum,
                 SignId::new([9; 32]),
                 empty_output_schema_tx(tx_hash, from_address),
             )
@@ -1895,7 +1888,6 @@ mod tests {
         harness
             .state_manager
             .watch_execution_as(
-                Chain::Ethereum,
                 SignId::new([0xaa; 32]),
                 empty_output_schema_tx(tx_hash, from_address),
             )
@@ -1907,7 +1899,7 @@ mod tests {
         Arc::make_mut(&mut sibling).serialized_transaction = vec![1];
         harness
             .state_manager
-            .watch_execution_as(Chain::Ethereum, SignId::new([0xbb; 32]), sibling)
+            .watch_execution_as(SignId::new([0xbb; 32]), sibling)
             .await;
         server
             .mock("POST", "/")
@@ -2089,7 +2081,6 @@ mod tests {
         harness
             .state_manager
             .watch_execution_as(
-                Chain::Ethereum,
                 SignId::new([0xbb; 32]),
                 empty_output_schema_tx(tx_hash, from_address),
             )

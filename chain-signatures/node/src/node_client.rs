@@ -1,16 +1,16 @@
 use crate::backlog::Checkpoint;
-use crate::protocol::message::cbor_to_bytes;
 use crate::protocol::Chain;
+use crate::protocol::message::cbor_to_bytes;
 use crate::web::{
-    CheckpointResponse, StatusResponse, CHECKPOINT_TIMEOUT, MSG_TIMEOUT, STATUS_TIMEOUT,
-    SYNC_TIMEOUT,
+    CHECKPOINT_TIMEOUT, CheckpointResponse, MSG_TIMEOUT, STATUS_TIMEOUT, SYNC_TIMEOUT,
+    StatusResponse,
 };
 
 use mpc_keys::hpke::Ciphered;
 use reqwest::IntoUrl;
 use reqwest::StatusCode;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use url::Url;
 
 use std::collections::HashMap;
@@ -226,7 +226,7 @@ impl NodeClient {
 
         if status.is_success() {
             let response = decode_checkpoint_response(body.as_ref())?;
-            Ok(response.checkpoints.get(&chain).cloned())
+            Ok(response.adoptable(chain))
         } else {
             let resp = std::str::from_utf8(&body).map_err(RequestError::MalformedResponse)?;
             Err(RequestError::Unsuccessful(status, resp.into(), request_id))
@@ -246,6 +246,7 @@ mod tests {
         let versioned = CheckpointResponse {
             version: crate::CHECKPOINT_VERSION,
             checkpoints: checkpoints.clone(),
+            ..Default::default()
         };
         let mut versioned_body = Vec::new();
         ciborium::into_writer(&versioned, &mut versioned_body).unwrap();
@@ -279,7 +280,7 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let response = CheckpointResponse {
             version: crate::CHECKPOINT_VERSION + 1,
-            checkpoints: HashMap::new(),
+            ..Default::default()
         };
         let mut body = Vec::new();
         ciborium::into_writer(&response, &mut body).unwrap();
