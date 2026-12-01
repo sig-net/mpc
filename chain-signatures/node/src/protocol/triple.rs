@@ -1,6 +1,9 @@
 use super::MpcSignProtocol;
 use super::message::{MessageChannel, PositProtocolId, TripleMessage};
-use super::posit::{PositAction, PositInternalAction, Posits};
+use super::posit::{
+    INACTIVE_WARN_INTERVAL, POSIT_DELIBERATOR_EXTRA_TIME, POSIT_EXPIRATION_INTERVAL, POSIT_TIMEOUT,
+    PositAction, PositInternalAction, Posits, STOCKPILE_INTERVAL,
+};
 use crate::config::Config;
 use crate::mesh::MeshState;
 use crate::protocol::{AcceptLimits, should_generate};
@@ -603,9 +606,9 @@ impl TripleSpawner {
         mut cfg: watch::Receiver<Config>,
         ongoing_gen_tx: watch::Sender<usize>,
     ) {
-        let mut stockpile_interval = tokio::time::interval(Duration::from_millis(100));
+        let mut stockpile_interval = tokio::time::interval(STOCKPILE_INTERVAL);
         stockpile_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut expiration_interval = tokio::time::interval(Duration::from_secs(1));
+        let mut expiration_interval = tokio::time::interval(POSIT_EXPIRATION_INTERVAL);
         expiration_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut posits = self.msg.subscribe_triple_posit().await;
 
@@ -619,7 +622,11 @@ impl TripleSpawner {
         loop {
             tokio::select! {
                 _ = expiration_interval.tick() => {
-                    for action in self.posits.expire_and_start(self.threshold, Duration::from_secs(10), Duration::from_secs(2)) {
+                    for action in self.posits.expire_and_start(
+                        self.threshold,
+                        POSIT_TIMEOUT,
+                        POSIT_DELIBERATOR_EXTRA_TIME,
+                    ) {
                         let (id, PositInternalAction::StartProtocol(participants, positor)) = action else {
                             continue;
                         };
@@ -654,7 +661,7 @@ impl TripleSpawner {
                         self.stockpile(&active, &config).await;
                         let _ = ongoing_gen_tx.send(self.ongoing.len());
 
-                    } else if last_active_warn.is_none_or(|i: Instant| i.elapsed() > Duration::from_secs(60)) {
+                    } else if last_active_warn.is_none_or(|i: Instant| i.elapsed() > INACTIVE_WARN_INTERVAL) {
                         tracing::warn!(
                             ?active,
                             threshold = self.threshold,

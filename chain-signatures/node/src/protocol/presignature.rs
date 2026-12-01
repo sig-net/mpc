@@ -1,5 +1,8 @@
 use super::message::{MessageChannel, PositProtocolId, PresignatureMessage};
-use super::posit::{PositAction, Positor, Posits};
+use super::posit::{
+    INACTIVE_WARN_INTERVAL, POSIT_DELIBERATOR_EXTRA_TIME, POSIT_EXPIRATION_INTERVAL, POSIT_TIMEOUT,
+    PositAction, Positor, Posits, STOCKPILE_INTERVAL,
+};
 use super::triple::TripleId;
 use crate::config::Config;
 use crate::mesh::MeshState;
@@ -739,9 +742,9 @@ impl PresignatureSpawner {
         ongoing_gen_tx: watch::Sender<usize>,
     ) {
         let mut last_active_warn: Option<Instant> = None;
-        let mut stockpile_interval = time::interval(Duration::from_millis(100));
+        let mut stockpile_interval = time::interval(STOCKPILE_INTERVAL);
         stockpile_interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-        let mut expiration_interval = tokio::time::interval(Duration::from_secs(1));
+        let mut expiration_interval = tokio::time::interval(POSIT_EXPIRATION_INTERVAL);
         expiration_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut posits = self.msg.subscribe_presignature_posit().await;
 
@@ -754,7 +757,11 @@ impl PresignatureSpawner {
         loop {
             tokio::select! {
                 _ = expiration_interval.tick() => {
-                    for (id, action) in self.posits.expire_and_start(self.threshold, Duration::from_secs(10), Duration::from_secs(2)) {
+                    for (id, action) in self.posits.expire_and_start(
+                        self.threshold,
+                        POSIT_TIMEOUT,
+                        POSIT_DELIBERATOR_EXTRA_TIME,
+                    ) {
                         let PositInternalAction::StartProtocol(participants, positor) = action else {
                             tracing::warn!(
                                 ?id,
@@ -791,7 +798,7 @@ impl PresignatureSpawner {
                         self.stockpile(&active, &protocol).await;
                         let _ = ongoing_gen_tx.send(self.ongoing.len());
 
-                    } else if last_active_warn.is_none_or(|i: Instant| i.elapsed() > Duration::from_secs(60)) {
+                    } else if last_active_warn.is_none_or(|i: Instant| i.elapsed() > INACTIVE_WARN_INTERVAL) {
                         tracing::warn!(
                             ?active,
                             threshold = self.threshold,

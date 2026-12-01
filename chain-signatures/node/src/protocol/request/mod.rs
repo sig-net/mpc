@@ -68,9 +68,11 @@ const ACCEPT_POSIT_TIMEOUT: Duration = Duration::from_millis(500);
 /// gathering, and an accepted deliberator keeps waiting twice
 /// [`ACCEPT_POSIT_TIMEOUT`] no matter what the budget says. Below that, a round
 /// cannot complete and rotating through it is pure churn.
-const ROUND_TIMEOUT_FLOOR: Duration = ACCEPT_POSIT_TIMEOUT
-    .saturating_mul(2)
-    .saturating_add(Duration::from_secs(1));
+const ROUND_TIMEOUT_FLOOR: Duration = DELIBERATOR_MIN_WAIT.saturating_add(Duration::from_secs(1));
+
+/// An accepted deliberator waits at least this long for the proposer's Start,
+/// since the proposer may wait up to [`ACCEPT_POSIT_TIMEOUT`] before sending it.
+const DELIBERATOR_MIN_WAIT: Duration = ACCEPT_POSIT_TIMEOUT.saturating_mul(2);
 
 /// Per-round growth factor of 1.15 (=23/20).
 ///
