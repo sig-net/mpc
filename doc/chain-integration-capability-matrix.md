@@ -67,14 +67,12 @@ bidirectional calls.
 
 ## Capability matrices
 
-Source event production, source response construction/publishing (C4), target
-transaction preparation/signing (C2), and target execution observation (C3)
-vary independently. A chain can appear in both tables.
+A chain can be a source, a target, or both. Source request/response handling
+(C1/C4), target signing (C2), and execution watching (C3) are separate
+capabilities.
 
-**Operational details:** test environments, fixture provenance, CI commands and
-tiers, live validation, and chain-specific tool/vendor versions belong to the
-playbook, not this matrix. The network columns below cover only identity and
-selection.
+> **Note:** The playbook covers test setup, CI, live validation, and tool
+> versions. Network columns here cover identity and selection only.
 
 ### Source capabilities
 
