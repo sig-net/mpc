@@ -94,6 +94,8 @@ impl Chain {
             // open. Must stay byte-identical to the chain-id constant in
             // `@sig-net/midnight`, which integrators derive expected keys with.
             Chain::Midnight => "midnight:mainnet",
+            // ChainAgnostic/namespaces `tron/caip2.md` (Draft): the reference is the
+            // decimal chain id, the genesis block hash's last 4 bytes (TIP-474).
             Chain::Tron => "tron:728126428",
         }
     }
