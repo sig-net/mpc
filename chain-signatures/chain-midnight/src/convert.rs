@@ -81,7 +81,7 @@ pub fn generate_sign_request(
     // so the two cannot drift apart.
     let target = match &record.tx_params {
         TxParams::EvmType2(_) => Chain::Ethereum,
-        TxParams::Tron(_) => Chain::Tron,
+        TxParams::TronTriggerSmartContract(_) => Chain::Tron,
     };
 
     // The node admits and signs under the dest's family, via this same mapping;
