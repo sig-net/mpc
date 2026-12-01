@@ -1,10 +1,21 @@
 //! Ethereum wire encoding for signing: re-encoding unsigned payloads with
 //! the signature fields appended.
 
+use alloy::consensus::constants::EIP1559_TX_TYPE_ID;
 use alloy::primitives::keccak256;
 use rlp::{Rlp, RlpStream};
 
 pub use mpc_chain_integration_core::utils::payload::{derive_user_address, public_key_to_address};
+
+/// Fields of an unsigned EIP-1559 or EIP-155 legacy transaction.
+pub(crate) const UNSIGNED_TX_FIELDS: usize = 9;
+/// Signature fields appended to a signed transaction: `v`/`y_parity`, `r`, `s`.
+const SIGNATURE_FIELDS: usize = 3;
+/// Index of `chain_id` in an unsigned EIP-155 legacy transaction; the fields
+/// before it are kept when signing.
+pub(crate) const LEGACY_CHAIN_ID_INDEX: usize = 6;
+/// EIP-155: `v = chain_id * 2 + 35 + y_parity`.
+const EIP155_V_OFFSET: u64 = 35;
 
 pub(crate) fn sign_and_hash_eip1559_from_unsigned(
     unsigned: &[u8], // may be 0x02||RLP(body) or just RLP(body)
@@ -14,7 +25,7 @@ pub(crate) fn sign_and_hash_eip1559_from_unsigned(
 ) -> anyhow::Result<[u8; 32]> {
     // Strip optional type prefix
     let (_, body) = match unsigned.first().copied() {
-        Some(0x02) => (true, &unsigned[1..]),
+        Some(EIP1559_TX_TYPE_ID) => (true, &unsigned[1..]),
         _ => (false, unsigned),
     };
 
@@ -22,13 +33,13 @@ pub(crate) fn sign_and_hash_eip1559_from_unsigned(
     let rlp = Rlp::new(body);
     anyhow::ensure!(rlp.is_list(), "unsigned 1559 payload must be an RLP list");
     anyhow::ensure!(
-        rlp.item_count()? == 9,
+        rlp.item_count()? == UNSIGNED_TX_FIELDS,
         "unexpected 1559 unsigned field count"
     );
 
     // Re-encode with signature fields appended
-    let mut srlp = EthereumTxRlp::new_list(12);
-    for i in 0..9 {
+    let mut srlp = EthereumTxRlp::new_list(UNSIGNED_TX_FIELDS + SIGNATURE_FIELDS);
+    for i in 0..UNSIGNED_TX_FIELDS {
         srlp.append_raw_field(rlp.at(i)?.as_raw());
     }
     let y: u8 = if y_parity { 1 } else { 0 };
@@ -38,7 +49,7 @@ pub(crate) fn sign_and_hash_eip1559_from_unsigned(
 
     let srlp_body = srlp.as_raw(); // &[u8]
     let mut signed_bytes = Vec::with_capacity(1 + srlp_body.len());
-    signed_bytes.push(0x02);
+    signed_bytes.push(EIP1559_TX_TYPE_ID);
     signed_bytes.extend_from_slice(srlp_body);
 
     let hash = keccak256(&signed_bytes);
@@ -55,12 +66,12 @@ pub(crate) fn sign_and_hash_legacy_from_unsigned(
     let rlp = Rlp::new(unsigned_rlp);
     anyhow::ensure!(rlp.is_list(), "unsigned legacy must be an RLP list");
     anyhow::ensure!(
-        rlp.item_count()? >= 9,
+        rlp.item_count()? >= UNSIGNED_TX_FIELDS,
         "unexpected legacy unsigned field count"
     );
 
-    let mut out = EthereumTxRlp::new_list(9);
-    for i in 0..6 {
+    let mut out = EthereumTxRlp::new_list(UNSIGNED_TX_FIELDS);
+    for i in 0..LEGACY_CHAIN_ID_INDEX {
         out.append_raw_field(rlp.at(i)?.as_raw());
     }
     // Checked: `chain_id` is attacker-controlled bytes (admission runs this decode
@@ -69,7 +80,7 @@ pub(crate) fn sign_and_hash_legacy_from_unsigned(
     let v: u64 = chain_id
         .unwrap_or(0)
         .checked_mul(2)
-        .and_then(|doubled| doubled.checked_add(35 + u64::from(y_parity)))
+        .and_then(|doubled| doubled.checked_add(EIP155_V_OFFSET + u64::from(y_parity)))
         .ok_or_else(|| anyhow::anyhow!("legacy chain_id too large"))?;
     out.append_u64(v);
     out.append_uint_bytes(r);
