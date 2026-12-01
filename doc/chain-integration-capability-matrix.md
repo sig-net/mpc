@@ -76,7 +76,7 @@ capabilities.
 Source indexing and C4 publishing share one config gate on Ethereum, Solana,
 Canton, and Midnight.
 
-| Source | Event production / request types | Response construction / publishing | Absent configuration | Networks / selection | Network-wide settings |
+| Source | Request types | Responses | Without configuration | Network selection | Network-wide settings |
 |---|---|---|---|---|---|
 | **NEAR** (test only) | Test-only [plain](glossary.md#plain-sign-request); production role is governance only. | Integration tests only; publisher always registered. | Not config-gated; test publisher is always-on. | Implicit: RPC **L** + `mpc_contract_id` **D**. | **S:** `near:mainnet`; no checkpoints. **D · CLI/env:** `mpc_contract_id`. |
 | **Ethereum** | Plain | Config-gated publishing. | No source indexer or response publisher. | Explicit: `EthNetwork` **D · CLI/env** — Mainnet/Sepolia. | **S:** `eip155:1` identity. **D · CLI/env:** `contract_address`. **D · constant:** checkpoints every 20 blocks. |
@@ -89,7 +89,7 @@ Canton, and Midnight.
 For transaction identity, signing, execution proof, replay protection,
 finality, and output semantics, see [Target-chain semantics](#target-chain-semantics).
 
-| Target | Transaction preparation / signing (C2) | Unexecutable model (C3) | Execution observation (C3) | Absent configuration | Networks / selection | Network-wide settings |
+| Target | Target signing (C2) | Unexecutable model (C3) | Execution watcher (C3) | Without configuration | Network selection | Network-wide settings |
 |---|---|---|---|---|---|---|
 | **Ethereum** | Implemented; signature-dependent txID; EIP-155 semantics via C2 (see below). | Observed nonce replacement resolves siblings; an unknown nonce taker produces no verdict. | Config-gated with source configuration. | No execution watcher; the EIP-155 admission check is also skipped. | Explicit: `EthNetwork` **D · CLI/env** — Mainnet/Sepolia. | **S:** `eip155:1` target identity and signing semantics. |
 | **Tron** | Implemented; flat txID; owner/expiry semantics via C2 (see below). | Validity-window expiry via absence walk; spans beyond its 24-hour walk cap receive no verdict. | Config-gated separately (watcher only). | Admitted/signed requests remain `Executing` without execution/expiry watch. | Implicit: endpoint **L**. | **S:** `tron:mainnet` target identity and transaction/expiry semantics; no checkpoints. |
