@@ -130,17 +130,3 @@ every node.
 | **Ethereum** | EIP-1559 type 2: `to`, value, calldata, fees, nonce, access list | keccak256 of the signed RLP — one ID per signature | ECDSA over keccak256(unsigned RLP); `v, r, s` travel in the transaction | Receipt of an ID our own signature produced; `status`; return data decodes against the schema | Account nonce | Finalized blocks (~32-slot batches) | `debug_traceTransaction` top frame |
 | **Tron** | `TriggerSmartContract`: reference block, timestamp/expiration, fee limit, contract, value, calldata; owner derived | sha256(raw) — flat: signatures do not change it | ECDSA over the txID; the raw bytes are the preimage; 65-byte `r‖s‖v` appended | Receipt of the flat ID; the owner address is inside the raw bytes, so a hit is this request's transaction; `receipt.result` classification | TaPoS reference block + `expiration` | Solidity router (~60 s) | `contractResult` |
 | **Zcash** (planned) | One P2PKH input (outpoint, amount) + up to two P2PKH outputs + consensus branch id; single input because each input needs its own signature | ZIP-244 txid — flat: excludes `scriptSig` | ECDSA over the ZIP-244 signature digest: the txid tree plus the prevout amount and script, which the transaction does not carry (carrier trailer); DER ‖ `0x01` + pubkey in `scriptSig` | A flat-ID hit is a candidate only: per member, byte-equal unsigned body, derived-P2PKH binding, and a signature that verifies under that member's amount and script | Outpoint | k confirmations — 72 at NU7 (25 s blocks, ≈ 30 min) — with reorg checks (`in_active_chain`, block hash at height) | None: source-schema defaults |
-
-- **Flat IDs and G4.** Tron and Zcash IDs are flat, so a node can look an
-  execution up without its signature — but it registers watches only after the
-  first-leg `Signature` event moves an entry to `Executing`. A shared, tracked
-  discrepancy with [G4](bidirectional-calls.md#32-guarantees); the Zcash wording
-  stays qualified until it is fixed for both.
-- **Why only Zcash proves per member.** Tron signs the bytes the ID covers, so a
-  flat-ID hit is this request's transaction. Zcash's signature digest adds data
-  the ID does not cover (the prevout amount and script), so two requests can
-  share an ID while differing in amount or key; a hit is attested only after the
-  returned `scriptSig` verifies under that member's amount and derived key.
-- **Upgrade cadence.** The Zcash branch-id table changes at every network
-  upgrade; the family itself activates from a coordinated source height, never
-  on deploy.
