@@ -62,11 +62,11 @@ impl std::fmt::Display for KeyPurpose<'_> {
     }
 }
 
-/// The path under which `chain`'s attestation key was a plain key at `key_version`.
-/// Contracts may still trust that key, so no plain request may name the path. Only
-/// below [`MIN_BIDI_KEY_VERSION`]; `None` on chains that are not bidirectional sources.
+/// The path that holds `chain`'s attestation key at `key_version`, which no request
+/// may name. Only below key version 2, where the attestation key is a plain key;
+/// `None` on chains that are not bidirectional sources.
 pub const fn reserved_path(key_version: KeyVersion, chain: Chain) -> Option<&'static str> {
-    if key_version >= MIN_BIDI_KEY_VERSION {
+    if key_version >= MPC_KEY_VERSION_2 {
         return None;
     }
     match chain {
@@ -106,6 +106,9 @@ fn versioned_derivation_path(
         other => Err(DeriveError::UnsupportedKeyVersion(other)),
     }
 }
+
+// The legacy key versions refuse bidirectional and attestation keys below.
+const _: () = assert!(LEGACY_MPC_KEY_VERSION_1 < MIN_BIDI_KEY_VERSION);
 
 /// Key versions 0 and 1 name no purpose in the path, so they hold only plain and system keys.
 fn legacy_derivation_path(
@@ -595,12 +598,13 @@ mod tests {
         );
     }
 
-    /// Below key version 2 a plain request naming the reserved path would derive the
-    /// old attestation key, so it is refused; from key version 2 the path is ordinary.
+    /// Below key version 2 a request naming the reserved path would derive the
+    /// attestation key, so it is refused; from key version 2 the path is ordinary.
     #[test]
     fn requests_below_key_version_2_cannot_name_the_reserved_path() {
         for (chain, path) in [
             (Chain::Solana, "solana response key"),
+            (Chain::Hydration, "hydration response key"),
             (Chain::Canton, "canton response key"),
             (Chain::Midnight, "midnight response key"),
         ] {
@@ -621,8 +625,8 @@ mod tests {
                 derive_epsilon(LEGACY_MPC_KEY_VERSION_1, chain, plain),
                 refused(LEGACY_MPC_KEY_VERSION_1, reserved)
             );
-            assert!(derive_epsilon(MIN_BIDI_KEY_VERSION, chain, plain).is_ok());
-            assert!(derive_epsilon(MIN_BIDI_KEY_VERSION, chain, bidirectional).is_ok());
+            assert!(versioned_derivation_path(MPC_KEY_VERSION_2, chain, plain).is_ok());
+            assert!(versioned_derivation_path(MPC_KEY_VERSION_2, chain, bidirectional).is_ok());
         }
         // Only the chain's own reserved path.
         let other_chains = KeyPurpose::Plain {
@@ -630,6 +634,7 @@ mod tests {
             path: "solana response key",
         };
         assert!(derive_epsilon(LEGACY_MPC_KEY_VERSION_1, Chain::Ethereum, other_chains).is_ok());
+        assert!(derive_epsilon(LEGACY_MPC_KEY_VERSION_1, Chain::Hydration, other_chains).is_ok());
     }
 
     #[test]
@@ -639,6 +644,10 @@ mod tests {
             Some("solana response key")
         );
         assert_eq!(
+            reserved_path(LEGACY_MPC_KEY_VERSION_1, Chain::Hydration),
+            Some("hydration response key")
+        );
+        assert_eq!(
             reserved_path(LEGACY_MPC_KEY_VERSION_1, Chain::Canton),
             Some("canton response key")
         );
@@ -646,7 +655,7 @@ mod tests {
             reserved_path(LEGACY_MPC_KEY_VERSION_1, Chain::Midnight),
             Some("midnight response key")
         );
-        assert_eq!(reserved_path(MIN_BIDI_KEY_VERSION, Chain::Solana), None);
+        assert_eq!(reserved_path(MPC_KEY_VERSION_2, Chain::Solana), None);
         assert_eq!(
             reserved_path(LEGACY_MPC_KEY_VERSION_1, Chain::Ethereum),
             None
