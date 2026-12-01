@@ -2,15 +2,15 @@ use crate::backlog::{self, Generating};
 use crate::config::Config;
 use crate::mesh::MeshState;
 use crate::metrics::requests::{
-    record_request_latency, record_request_latency_since, SignRequestStep, SIGN_REQUEST_LOOPS,
+    SIGN_REQUEST_LOOPS, SignRequestStep, record_request_latency, record_request_latency_since,
 };
+use crate::protocol::Chain;
 use crate::protocol::contract::primitives::intersect_vec;
 use crate::protocol::message::{MessageChannel, PositMessage, PositProtocolId};
 use crate::protocol::posit::{PositAction, PositCounter, PositRejectReason};
 use crate::protocol::presignature::PresignatureId;
 use crate::protocol::signature::{GenerateCtx, SignError, SignGenerator};
 use crate::protocol::sync::{SyncKind, SyncReportSender};
-use crate::protocol::Chain;
 use crate::respond_bidirectional::claims_attestation_key;
 use crate::rpc::{ContractStateWatcher, GovernanceInfo, RpcChannel};
 use crate::storage::presignature_storage::{PresignatureReservation, PresignatureTaken};
@@ -19,7 +19,7 @@ use crate::types::SignCommand;
 
 use mpc_utils::{
     task::JoinMap,
-    time::{unix_elapsed, TimeoutBudget},
+    time::{TimeoutBudget, unix_elapsed},
 };
 
 use cait_sith::protocol::Participant;
@@ -28,10 +28,10 @@ use lru::LruCache;
 use mpc_primitives::{ChainConfig as _, IndexedSignRequest, RequestKind, SignId};
 use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
 mod delay_monitor;
@@ -204,7 +204,9 @@ pub struct SignatureSpawner {
     sync_report_tx: SyncReportSender,
 }
 
+#[bon::bon]
 impl SignatureSpawner {
+    #[builder]
     pub fn new(
         node_account_id: near_account_id::AccountId,
         contract: ContractStateWatcher,
@@ -468,11 +470,11 @@ impl SignatureSpawner {
     fn retire_task(&mut self, sign_id: SignId, kind: RequestKind, reason: &'static str) -> bool {
         self.mark_dead(sign_id, kind);
         let aborted = self.tasks.abort((sign_id, kind));
-        if let Some(tracked) = self.requests.get(&sign_id) {
-            if tracked.entry.request().request_kind() == kind {
-                self.requests.remove(&sign_id);
-                self.delay_monitor.unwatch(sign_id, reason);
-            }
+        if let Some(tracked) = self.requests.get(&sign_id)
+            && tracked.entry.request().request_kind() == kind
+        {
+            self.requests.remove(&sign_id);
+            self.delay_monitor.unwatch(sign_id, reason);
         }
         self.posit_mailboxes.remove(&(sign_id, kind));
         aborted
@@ -711,6 +713,7 @@ mod tests {
 
     use cait_sith::protocol::Participant;
     use deadpool_redis::Runtime;
+    use std::mem::DropGuard;
     use tokio::sync::Notify;
 
     struct SpawnerSetup {
@@ -852,15 +855,15 @@ mod tests {
         let (_mesh_tx, mesh_rx) = watch::channel(MeshState::default());
         let (sync_report_tx, _sync_report_rx) = mpsc::channel(1);
 
-        let spawner = SignatureSpawner::new(
-            account_id,
-            contract,
-            presignatures,
-            mesh_rx,
-            msg_channel,
-            RpcChannel { tx: rpc_tx },
-            sync_report_tx,
-        );
+        let spawner = SignatureSpawner::builder()
+            .node_account_id(account_id)
+            .contract(contract)
+            .presignatures(presignatures)
+            .mesh_state(mesh_rx)
+            .msg(msg_channel)
+            .rpc(RpcChannel { tx: rpc_tx })
+            .sync_report_tx(sync_report_tx)
+            .build();
         let backlog = crate::backlog::Backlog::new();
         let signature_timeout = crate::config::Timeouts::default().signature_generation;
 
@@ -881,13 +884,7 @@ mod tests {
         let probe_id = SignId::new([43u8; 32]);
         let probe_request = crate::backlog::mock::mock_sign_request(probe_id, Chain::Solana);
         let dropped = Arc::new(Notify::new());
-        struct DropProbe(Arc<Notify>);
-        impl Drop for DropProbe {
-            fn drop(&mut self) {
-                self.0.notify_one();
-            }
-        }
-        let probe = DropProbe(Arc::clone(&dropped));
+        let probe = DropGuard::new(Arc::clone(&dropped), |notify| notify.notify_one());
         let entry = backlog::SignEntry::generating(probe_request, &spawner.backlog);
         spawner.requests.insert(
             probe_id,
@@ -1256,7 +1253,9 @@ mod tests {
         spawner.request_bidi(sign_id, Chain::Solana);
         assert!(spawner.test_tasks_contains(sign_id, RequestKind::SignBidirectional));
         assert!(spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::SignBidirectional));
-        assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional));
+        assert!(
+            !spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional)
+        );
 
         // 2. Deliver a second leg Propose while first leg is still running.
         // It must NOT be routed into first leg's mailbox. It buffers into second leg's mailbox.
@@ -1305,7 +1304,9 @@ mod tests {
         assert!(!spawner.test_tasks_contains(sign_id, RequestKind::SignBidirectional));
         assert!(!spawner.test_requests_contains(&sign_id));
         assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::SignBidirectional));
-        assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional));
+        assert!(
+            !spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional)
+        );
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::SignBidirectional));
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::RespondBidirectional));
         assert_eq!(spawner.test_dead_ids_len(), 1);
@@ -1329,7 +1330,9 @@ mod tests {
         assert!(!spawner.test_tasks_contains(sign_id, RequestKind::SignBidirectional));
         assert!(!spawner.test_requests_contains(&sign_id));
         assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::SignBidirectional));
-        assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional));
+        assert!(
+            !spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional)
+        );
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::SignBidirectional));
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::RespondBidirectional));
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::Sign));
@@ -1379,7 +1382,9 @@ mod tests {
         // All mailboxes must be cleared
         assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::Sign));
         assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::SignBidirectional));
-        assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional));
+        assert!(
+            !spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional)
+        );
         assert_eq!(spawner.test_dead_ids_len(), 1);
 
         // Late posits for any kind must be dropped and cannot reopen a mailbox
@@ -1388,6 +1393,8 @@ mod tests {
         spawner.handle_posit(sign_id, RequestKind::RespondBidirectional, propose(0));
         assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::Sign));
         assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::SignBidirectional));
-        assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional));
+        assert!(
+            !spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional)
+        );
     }
 }
