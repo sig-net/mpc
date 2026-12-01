@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use midnight_base_crypto::time::Timestamp;
-use mpc_chain_integration_core::utils::retry::{is_throttle_status, RpcFailure};
+use mpc_chain_integration_core::utils::retry::{RpcFailure, is_throttle_status};
 use tokio::time::Instant;
 
 use crate::rpc::reads::read_verdict;
@@ -204,13 +204,13 @@ mod tests {
 
     use mpc_chain_integration_core::utils::retry::is_provider_throttled;
 
-    use crate::chain_mock::{scan_read_rejected, LandingRead, ScriptedChain, TX_HASH};
+    use crate::chain_mock::{LandingRead, ScriptedChain, TX_HASH, scan_read_rejected};
     use crate::rpc::reads::read_verdict;
     use crate::rpc::submit::Landing;
     use crate::types::LedgerTxHash;
 
     use super::ScanClass::*;
-    use super::{throttled_scan, watch_landing, ScanClass, ThrottleEscape, WatchEnd, LANDING_POLL};
+    use super::{LANDING_POLL, ScanClass, ThrottleEscape, WatchEnd, throttled_scan, watch_landing};
 
     fn tx_hash() -> LedgerTxHash {
         LedgerTxHash::from_bytes(TX_HASH)
