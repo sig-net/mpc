@@ -1,12 +1,10 @@
-# Chain integration capability and ownership matrix
+# Chain integration capability and settings matrix
 
-Current and planned chain-integration capabilities, activation, and settings
-ownership. The **chain integration playbook** (follow-up PR) will describe how
-to add an integration.
+Current and planned chain-integration capabilities, with settings classified as
+static, deployment-wide, or node-local. The **chain integration playbook**
+(follow-up PR) will describe how to add an integration.
 
-Labels apply to each role, not to the chain itself; planned rows list required
-work. Target chains also get a [semantics table](#target-chain-semantics):
-what a target names, signs, proves, and finalizes.
+The matrices use these labels for role availability and implementation status:
 
 - **Config-gated:** the role is implemented and constructed when its chain
   configuration is present.
@@ -35,7 +33,7 @@ The [`ChainConfig`](../chain-signatures/primitives/src/chain.rs) values
 `feed_stall_timeout_secs` are **D · constant**: they are chain-wide release
 values, not per-node tuning.
 
-Ownership describes what nodes share; suffixes show only the current delivery
+**S/D/L** describe sharing scope; suffixes show only the current delivery
 mechanism: **· CLI/env** or **· constant**. A **D** value supplied through
 CLI/env must still match on every node; a **D · constant** changes with a
 release.
@@ -104,6 +102,9 @@ selection.
 Tron and planned Zcash have no source role.
 
 ### Target capabilities
+
+For transaction identity, signing, execution proof, replay protection,
+finality, and output semantics, see [Target-chain semantics](#target-chain-semantics).
 
 | Target | Transaction preparation / signing (C2) | Unexecutable model (C3) | Execution observation (C3) | Absent configuration | Networks / selection | Network-wide settings |
 |---|---|---|---|---|---|---|
