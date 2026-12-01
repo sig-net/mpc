@@ -156,7 +156,7 @@ async fn recovered_midnight_requests_require_current_attestation_semantics_befor
         Chain::Midnight,
     );
     let metadata = mpc_primitives::AttestationMetadata {
-        key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
+        key_version: current_final.args.key_version,
         block_height: 456,
         outcome_kind: mpc_primitives::AttestationOutcomeKind::Executed,
     };
