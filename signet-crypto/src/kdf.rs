@@ -93,54 +93,51 @@ fn versioned_derivation_path(
     purpose: KeyPurpose<'_>,
 ) -> Result<String, DeriveError> {
     match key_version {
-        LEGACY_MPC_KEY_VERSION_0 => {
-            legacy_derivation_path(key_version, chain, purpose, derivation_path_v0)
+        LEGACY_MPC_KEY_VERSION_0 | LEGACY_MPC_KEY_VERSION_1 => {
+            legacy_derivation_path(key_version, chain, purpose)
         }
-        LEGACY_MPC_KEY_VERSION_1 => {
-            legacy_derivation_path(key_version, chain, purpose, derivation_path_v1)
-        }
-        MPC_KEY_VERSION_2 => Ok(derivation_path_v2(chain, purpose)),
+        MPC_KEY_VERSION_2 => Ok(derivation_path(key_version, chain, purpose)),
         other => Err(DeriveError::UnsupportedKeyVersion(other)),
     }
 }
 
 /// Key versions 0 and 1 name no purpose in the path, so they hold only plain and system
-/// keys, each in the `format` of its key version.
+/// keys. Rejects every other key version.
 fn legacy_derivation_path(
     key_version: KeyVersion,
     chain: Chain,
     purpose: KeyPurpose<'_>,
-    format: fn(Chain, &str, &str) -> String,
 ) -> Result<String, DeriveError> {
-    match purpose {
+    let (sender, path) = match purpose {
         KeyPurpose::Bidirectional { .. } | KeyPurpose::Attestation { .. } => {
-            Err(DeriveError::Refused {
+            return Err(DeriveError::Refused {
                 key_version,
                 reason: "predates bidirectional keys",
-            })
+            });
         }
-        KeyPurpose::Plain { sender, path } => Ok(format(chain, sender, path)),
-        KeyPurpose::System { path } => Ok(format(chain, SYSTEM_SENDER, path)),
+        KeyPurpose::Plain { sender, path } => (sender, path),
+        KeyPurpose::System { path } => (SYSTEM_SENDER, path),
+    };
+    match key_version {
+        // `sig.network v1.0.0 epsilon derivation,{deprecated chain id},{sender},{path}`
+        LEGACY_MPC_KEY_VERSION_0 => {
+            let chain_id = chain.deprecated_chain_id();
+            Ok(format!("{DERIVATION_PREFIX_V0},{chain_id},{sender},{path}"))
+        }
+        // `sig.network v2.0.0 epsilon derivation:{caip2 chain id}:{sender}:{path}`
+        LEGACY_MPC_KEY_VERSION_1 => {
+            let chain_id = chain.caip2_chain_id();
+            Ok(format!("{DERIVATION_PREFIX_V1}:{chain_id}:{sender}:{path}"))
+        }
+        other => Err(DeriveError::UnsupportedKeyVersion(other)),
     }
 }
 
-/// Key version 0: `sig.network v1.0.0 epsilon derivation,{deprecated chain id},{sender},{path}`.
-fn derivation_path_v0(chain: Chain, sender: &str, path: &str) -> String {
-    let chain_id = chain.deprecated_chain_id();
-    format!("{DERIVATION_PREFIX_V0},{chain_id},{sender},{path}")
-}
-
-/// Key version 1: `sig.network v2.0.0 epsilon derivation:{caip2 chain id}:{sender}:{path}`.
-fn derivation_path_v1(chain: Chain, sender: &str, path: &str) -> String {
-    let chain_id = chain.caip2_chain_id();
-    format!("{DERIVATION_PREFIX_V1}:{chain_id}:{sender}:{path}")
-}
-
-/// Key version 2: `sig.network derivation:2:{purpose}:{caip2 chain id}:{fields}`, where the
-/// fields depend on the purpose.
-fn derivation_path_v2(chain: Chain, purpose: KeyPurpose<'_>) -> String {
+/// Key version 2 and later: `sig.network derivation:{key version}:{purpose}:{caip2 chain id}:{fields}`,
+/// where the fields depend on the purpose.
+fn derivation_path(key_version: KeyVersion, chain: Chain, purpose: KeyPurpose<'_>) -> String {
     let head = format!(
-        "{DERIVATION_PREFIX_V2}:{MPC_KEY_VERSION_2}:{purpose}:{}",
+        "{DERIVATION_PREFIX_V2}:{key_version}:{purpose}:{}",
         chain.caip2_chain_id()
     );
     match purpose {
