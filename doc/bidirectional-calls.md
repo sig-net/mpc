@@ -545,10 +545,7 @@ Properties:
   replay protection unnoticed (Section 6). The MPC picks a key's purpose
   from the signing API a request comes on, never from its fields (Distinct
   keys, Section 5). Bidirectional requests need key version 2, the first
-  whose derivation paths name the purpose. Below it the attestation key lay
-  under a reserved path that contracts may still trust, so the MPC refuses
-  a request below key version 2 naming that path on every signing API
-  (account-derivation.md).
+  whose derivation paths name the purpose.
 * M2 The MPC drops a request that is not authentic, that it cannot
   process, or whose rid is already in the backlog, and keeps nothing for
   it. A rid already in the backlog is the same transaction, already being
@@ -739,9 +736,8 @@ a path from B48 through A15; the first at A12 has none.
   request for instance, names only a payload hash, so the MPC could not
   find a transaction it signed. With the same key as a bidirectional
   request, it could use up that request's replay protection and leave it
-  unanswered. Separate purposes (M1) keep the keys apart: bidirectional
-  requests need key version 2, and no key under the bidirectional purpose
-  signed anything earlier.
+  unanswered. Separate purposes (M1) keep the keys apart, since
+  bidirectional requests need key version 2.
 * Agreement has no enforcement point. A change to `authentic`,
   `processable` or the attestation function must apply only to requests
   made at or after a source height the upgrade names; applied to requests
@@ -1148,11 +1144,6 @@ or forged bytes fail verification.
 
 Target chains are Ethereum and Tron (`Chain::supports_bidirectional_signing`).
 Source chains are Midnight, Solana and Canton.
-
-Refusing key versions 0 and 1 at admission applies at once, not from a
-source height (Section 6): a key version 0 or 1 bidirectional request still
-waiting for its response gets none. A deployment confirms none is pending
-before it upgrades to a node that refuses them.
 
 Still to change:
 
