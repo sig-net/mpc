@@ -18,6 +18,9 @@ The matrices use these labels for role availability and implementation status:
 
 ## Settings
 
+Settings are classified by whether they define protocol semantics, describe the
+deployment, or configure one node.
+
 - **S — static protocol semantics:** [chain identity](account-derivation.md#chain-identification),
   reused across dev/test networks, and deterministic request/response rules,
   including target signing schemes and `Unviable` support.
