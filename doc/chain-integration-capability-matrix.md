@@ -56,7 +56,8 @@ bidirectional calls.
   watch. See the [bidirectional MPC flow](bidirectional-calls.md#43-mpc-network).
 - **C3 — execution and final response (bidirectional only):** target
   observations produce execution outcomes; the node constructs the final
-  response for the source chain. See the
+  response for the source chain. Unexecutable outcomes are `Unviable` for
+  Midnight sources and `Failed` for other sources. See the
   [execution and response semantics](bidirectional-calls.md#43-mpc-network).
 - **C4 — publishing:** source responses go through publisher dispatch, retries,
   and failover before submission to the source chain.
@@ -76,13 +77,16 @@ capabilities.
 
 ### Source capabilities
 
+Source indexing and C4 publishing share one config gate on Ethereum, Solana,
+Canton, and Midnight.
+
 | Source | Event production / request types | Response construction / publishing | Absent configuration | Networks / selection | Network-wide settings |
 |---|---|---|---|---|---|
-| **NEAR** (test only) | Test-only [plain](glossary.md#plain-sign-request); production not implemented. | Integration tests only; publisher always registered. | Not config-gated; test publisher is always-on. | Implicit: RPC **L** + `mpc_contract_id` **D**. | **S:** `near:mainnet`; no checkpoints. **D · CLI/env:** `mpc_contract_id`. |
+| **NEAR** (test only) | Test-only [plain](glossary.md#plain-sign-request); production role is governance only. | Integration tests only; publisher always registered. | Not config-gated; test publisher is always-on. | Implicit: RPC **L** + `mpc_contract_id` **D**. | **S:** `near:mainnet`; no checkpoints. **D · CLI/env:** `mpc_contract_id`. |
 | **Ethereum** | Plain | Config-gated publishing. | No source indexer or response publisher. | Explicit: `EthNetwork` **D · CLI/env** — Mainnet/Sepolia. | **S:** `eip155:1` identity. **D · CLI/env:** `contract_address`. **D · constant:** checkpoints every 20 blocks. |
 | **Solana** | Plain + [bidirectional](glossary.md#bidirectional-request) | **S:** Borsh responses; config-gated publishing. | No source indexer or response publisher. | Implicit: RPC **L** + `program_address` **D**. | **S:** fixed mainnet identity. **D · CLI/env:** `program_address`. **D · constant:** checkpoints every 1200 slots. |
 | **Canton** | Bidirectional only | **S:** ABI responses; config-gated publishing. | No source indexer or response publisher. | Implicit: ledger APIs **L** + signer IDs **D**. | **S:** synthetic `canton:global`. **D · CLI/env:** `signer_contract_id`, `signer_template_id`. **D · constant:** checkpoints every 50 offsets. |
-| **Midnight** | Bidirectional only | **S:** Fab responses, attestation hashing, [`Unviable`](bidirectional-calls.md#2-vocabulary); config-gated publishing. | No source indexer or response publisher. | Node-reported `NetworkId`: Mainnet/Preprod/Preview/Stagenet. | **S:** `midnight:mainnet`. **D · CLI/env:** `central_address`, `responder_address`. **D · constant:** checkpoints every 120 blocks. |
+| **Midnight** | Bidirectional only | **S:** Fab responses, attestation hashing, [`Unviable`](bidirectional-calls.md#2-vocabulary); config-gated publishing with node-local DUST storage. | No source indexer or response publisher. | Node-reported `NetworkId`: Mainnet/Preprod/Preview/Stagenet. | **S:** `midnight:mainnet`. **D · CLI/env:** `central_address`, `responder_address`. **D · constant:** checkpoints every 120 blocks. |
 
 ### Target capabilities
 
@@ -91,8 +95,8 @@ finality, and output semantics, see [Target-chain semantics](#target-chain-seman
 
 | Target | Transaction preparation / signing (C2) | Unexecutable model (C3) | Execution observation (C3) | Absent configuration | Networks / selection | Network-wide settings |
 |---|---|---|---|---|---|---|
-| **Ethereum** | Static target support; signature-dependent txID; EIP-155 semantics via C2 (see below). | Observed nonce replacement resolves siblings; an unknown nonce taker produces no verdict. | Config-gated. | No execution watcher; the EIP-155 admission check is also skipped. | Explicit: `EthNetwork` **D · CLI/env** — Mainnet/Sepolia. | **S:** `eip155:1` target identity and signing semantics. |
-| **Tron** | Static target support; flat txID; owner/expiry semantics via C2 (see below). | Validity-window expiry via absence walk; spans beyond its 24-hour walk cap receive no verdict. | Config-gated. | Admitted/signed requests remain `Executing` without execution/expiry watch. | Implicit: endpoint **L**. | **S:** `tron:mainnet` target identity and transaction/expiry semantics; no checkpoints. |
+| **Ethereum** | Static target support; signature-dependent txID; EIP-155 semantics via C2 (see below). | Observed nonce replacement resolves siblings; an unknown nonce taker produces no verdict. | Config-gated with source configuration. | No execution watcher; the EIP-155 admission check is also skipped. | Explicit: `EthNetwork` **D · CLI/env** — Mainnet/Sepolia. | **S:** `eip155:1` target identity and signing semantics. |
+| **Tron** | Static target support; flat txID; owner/expiry semantics via C2 (see below). | Validity-window expiry via absence walk; spans beyond its 24-hour walk cap receive no verdict. | Config-gated separately (watcher only). | Admitted/signed requests remain `Executing` without execution/expiry watch. | Implicit: endpoint **L**. | **S:** `tron:mainnet` target identity and transaction/expiry semantics; no checkpoints. |
 | **Zcash** (planned) | Planned static target support; flat txID (ZIP-244); single-input P2PKH family (see below). | Planned: same-source identical bytes refused at admission; a confirmed same-outpoint sibling with different bytes resolves ours; unknown spenders and cross-source aliases receive no verdict; no validity window. | Planned: config-gated. | Planned: admitted/signed requests remain `Executing` without execution/expiry watch. | Planned, explicit: `--zcash-network` **D · CLI/env** (required with the endpoint; checked against `chain` and the genesis block) — Mainnet/Testnet/Regtest. | **S:** `bip122:00040fe8ec8471911baa1db1266ea15` identity, ZIP-244 digests, branch-id table NU5–NU7 (grows per network upgrade). **D · constant:** `confirmations = 72` at NU7; no source checkpoints. |
 
 
@@ -110,24 +114,6 @@ table, `?` means support is unverified. See
 | **Midnight** | Yes | Yes |
 
 > TODO: clarify non-Midnight admissions to Tron
-
-### Cross-role notes
-
-- [Unexecutable outcomes](../chain-signatures/chain-integration-core/src/indexer.rs)
-  are **S** target semantics: Midnight sources encode `Unviable`; other sources
-  encode `Failed`. This is independent of watcher enablement.
-- Source indexing and C4 publishing share one config gate on Ethereum, Solana,
-  Canton, and Midnight.
-- Ethereum watching also shares the source indexer/config. Tron configures only
-  its watcher.
-- NEAR is only the governance contract chain in production, not a supported
-  production source or target. `NearGovernanceClient` is **always-on**: it reads
-  protocol state/config/checkpoints and submits governance/checkpoint votes
-  through `RpcExecutor`. The always-registered NEAR publisher is used only in
-  integration tests and might be removed soon.
-- Remaining configuration is **L**: per-node endpoints, credentials, enablement,
-  storage, and node-local worker timing/retry policy. These live in the chain
-  config and chain-crate defaults; Midnight also has node-local DUST storage.
 
 ## Target-chain semantics
 
