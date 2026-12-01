@@ -112,14 +112,7 @@ validation. See
 | **Canton** | Yes | ? |
 | **Midnight** | Yes | Yes |
 
-Examples of pair-specific real-stack integration tests:
-
-- Solana → Ethereum:
-  [`test_solana_eth_bidirectional_flow`](../integration-tests/tests/cases/chains.rs).
-- Canton → Ethereum:
-  [`test_canton_eth_bidirectional_flow`](../integration-tests/tests/cases/canton.rs).
-- Midnight → Ethereum:
-  [`midnight_to_ethereum_to_midnight_consumes_caller_response`](../integration-tests/tests/cases/midnight_stream.rs).
+> TODO: clarify non-Midnight admissions to Tron
 
 ### Cross-role notes
 
