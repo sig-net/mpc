@@ -43,42 +43,26 @@ release.
 
 ## Consumer paths
 
-- **C1 — source admission/supervision:**
-  [`spawn_indexers`](../chain-signatures/node/src/cli/mod.rs) →
-  [`run_supervised`](../chain-signatures/node/src/stream/supervisor.rs) →
-  [`handle_chain_event`](../chain-signatures/node/src/stream/mod.rs) →
-  [`process_sign_request`](../chain-signatures/node/src/stream/ops.rs) or a
-  published-response processor.
-- **C2 — target admission/construction:** `process_sign_request` →
-  [`SignBidirectionalEventExt::validate`](../chain-signatures/node/src/sign_bidirectional/mod.rs);
-  first-leg response →
-  [`advance_bidirectional_to_execution`](../chain-signatures/node/src/stream/ops.rs) →
-  [`to_bidirectional_tx`](../chain-signatures/node/src/sign_bidirectional/mod.rs) /
-  [`sign_and_hash_transaction`](../chain-signatures/node/src/sign_bidirectional/signing.rs) →
-  execution watch. [Target support](bidirectional-calls.md#8-implementation-status)
-  is static (Ethereum and Tron; Zcash planned), independent of watcher
-  configuration.
-- **C3 — execution/final response:** watcher
-  [`ExecutionConfirmed`](../chain-signatures/primitives/src/events.rs) →
-  [`process_execution_confirmed`](../chain-signatures/node/src/stream/ops.rs) →
-  `answer_execution` →
-  [`respond_bidirectional::CompletedTx`](../chain-signatures/node/src/respond_bidirectional.rs) →
-  final source-chain sign request.
-- **C4 — publishing:**
-  [`ChainStack::publishers`](../chain-signatures/node/src/cli/mod.rs) →
-  [`RpcExecutor::dispatch_loop`](../chain-signatures/node/src/rpc/mod.rs) →
-  `execute_publish` →
-  [`ChainPublisher`](../chain-signatures/chain-integration-core/src/publish.rs).
-  Publish failover uses the same path.
-- **C5 — checkpoint voting and recovery:** source `ChainEvent::Block` →
-  [`process_block_event`](../chain-signatures/node/src/stream/ops.rs) →
-  [`Backlog::set_processed_block`](../chain-signatures/node/src/backlog/mod.rs) →
-  `CheckpointDigest` →
-  [`RpcExecutor::vote_checkpoint`](../chain-signatures/node/src/rpc/mod.rs) →
-  [governance `vote_checkpoint`](../chain-signatures/contract/src/lib.rs).
-  Settled digests read by `update_contract_data` flow through
-  [`checkpoint_watchers`](../chain-signatures/node/src/cli/mod.rs) /
-  `checkpoints_rx` into supervisor/backlog recovery. See the
+The matrices use **C1–C5** for the node-side consumer paths below. C1 and C4
+cover plain and bidirectional source flows; C2 and C3 apply only to
+bidirectional calls.
+
+- **C1 — source admission and supervision:** source indexers emit normalized
+  requests and response observations; supervised streams admit requests and
+  track their progress.
+- **C2 — target admission and construction (bidirectional only):** admission
+  validates the target, transaction, and schemas; after the first-leg response,
+  the node constructs the signed target transaction and registers its execution
+  watch. See the [bidirectional MPC flow](bidirectional-calls.md#43-mpc-network).
+- **C3 — execution and final response (bidirectional only):** target
+  observations produce execution outcomes; the node constructs the final
+  response for the source chain. See the
+  [execution and response semantics](bidirectional-calls.md#43-mpc-network).
+- **C4 — publishing:** source responses go through publisher dispatch, retries,
+  and failover before submission to the source chain.
+- **C5 — checkpoint voting and recovery:** Ethereum, Solana, Canton, and
+  Midnight source streams produce checkpoint votes; settled checkpoints feed
+  backlog recovery and supervision. See the
   [checkpoint contract](checkpoints.md#2-digest-and-interfaces).
 
 ## Capability matrices
