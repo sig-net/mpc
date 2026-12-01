@@ -748,8 +748,7 @@ mod tests {
         .unwrap();
         // A plain transfer synthesizes a default: bool -> true, ABI-encoded as
         // a 32-byte word.
-        let mut expected = vec![0u8; 32];
-        expected[31] = 1;
+        let expected = abi_bool(true).to_vec();
         assert_eq!(out, expected);
     }
 
@@ -797,8 +796,7 @@ mod tests {
             bool_schema,
         )
         .unwrap();
-        let mut expected = vec![0u8; 32];
-        expected[31] = 1;
+        let expected = abi_bool(true).to_vec();
         assert_eq!(out, expected);
     }
 
@@ -813,8 +811,7 @@ mod tests {
             bool_schema,
         )
         .unwrap();
-        let mut expected = vec![0u8; 32];
-        expected[31] = 1;
+        let expected = abi_bool(true).to_vec();
         assert_eq!(out, expected);
     }
 
@@ -889,8 +886,7 @@ mod tests {
             bool_schema,
         )
         .unwrap();
-        let mut expected = vec![0u8; 32];
-        expected[31] = 1;
+        let expected = abi_bool(true).to_vec();
         assert_eq!(out, expected);
     }
 

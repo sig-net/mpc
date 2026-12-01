@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn report_success_keeps_escalation_while_window_active() {
-        let gate = SharedBackoff::with_cooldowns(Duration::from_secs(1), Duration::from_secs(60));
+        let gate = SharedBackoff::with_cooldowns(RATE_LIMIT_BASE_COOLDOWN, RATE_LIMIT_MAX_COOLDOWN);
         let base = gate.extend_cooldown();
 
         gate.report_success();
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn report_success_resets_escalation_after_window_elapses() {
-        let gate = SharedBackoff::with_cooldowns(Duration::from_secs(1), Duration::from_secs(60));
+        let gate = SharedBackoff::with_cooldowns(RATE_LIMIT_BASE_COOLDOWN, RATE_LIMIT_MAX_COOLDOWN);
         let base = gate.extend_cooldown();
         gate.extend_cooldown();
 

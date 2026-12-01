@@ -57,7 +57,7 @@ async fn test_web_server_serves_checkpoint() {
     let query_url = format!("{url}/checkpoint?query=Ethereum:0x{hex_digest}");
     let resp = client
         .get(&query_url)
-        .timeout(Duration::from_secs(5))
+        .timeout(mpc_node::web::CHECKPOINT_TIMEOUT)
         .send()
         .await
         .expect("HTTP request should succeed");

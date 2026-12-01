@@ -337,7 +337,7 @@ mod tests {
             serde_json::from_value(json!({"err": {"InstructionError": [0, {"Custom": 0}]}}))
                 .unwrap();
         let err = anchor_wrapped(ClientErrorKind::RpcError(RpcError::RpcResponseError {
-            code: -32002,
+            code: solana_client::rpc_custom_error::JSON_RPC_SERVER_ERROR_SEND_TRANSACTION_PREFLIGHT_FAILURE,
             message: "Transaction simulation failed".to_string(),
             data: RpcResponseErrorData::SendTransactionPreflightFailure(sim),
         }));

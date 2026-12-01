@@ -328,7 +328,7 @@ impl Redis {
                         .with_host_config_modifier(|config| {
                             config.publish_all_ports = Some(false);
                             config.port_bindings = Some(HashMap::from([(
-                                "6379/tcp".to_string(),
+                                format!("{}/tcp", Self::DEFAULT_REDIS_PORT),
                                 Some(vec![PortBinding {
                                     host_ip: Some("127.0.0.1".to_string()),
                                     host_port: Some(String::new()),

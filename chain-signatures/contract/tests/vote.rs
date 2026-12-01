@@ -3,6 +3,7 @@ use common::{init_env, init_env_with_participant_count};
 
 use serde_json::json;
 
+use mpc_contract::REQUIRED_JOIN_DEPOSIT;
 use mpc_contract::primitives::CandidateEntry;
 use near_workspaces::result::ExecutionFinalResult;
 use near_workspaces::types::NearToken;
@@ -40,13 +41,13 @@ async fn join_with(
     Ok(tx.transact().await?)
 }
 
-/// `join` with the standard url and the required 1 NEAR deposit.
+/// `join` with the standard url and the required deposit.
 async fn join(account: &Account, contract: &Contract) -> anyhow::Result<ExecutionFinalResult> {
     join_with(
         account,
         contract,
         JOIN_URL.to_owned(),
-        Some(NearToken::from_near(1)),
+        Some(REQUIRED_JOIN_DEPOSIT),
     )
     .await
 }
@@ -99,7 +100,7 @@ async fn test_join_rejects_oversized_url() -> anyhow::Result<()> {
         &alice,
         &contract,
         "a".repeat(mpc_contract::MAX_JOIN_URL_LEN + 1),
-        Some(NearToken::from_near(1)),
+        Some(REQUIRED_JOIN_DEPOSIT),
     )
     .await?;
 
@@ -117,19 +118,21 @@ async fn test_join_refunds_excess_deposit() -> anyhow::Result<()> {
         &alice,
         &contract,
         JOIN_URL.to_owned(),
-        Some(NearToken::from_near(2)),
+        Some(REQUIRED_JOIN_DEPOSIT.saturating_mul(2)),
     )
     .await?;
     assert!(execution.is_success());
 
     let new_balance = alice.view_account().await?.balance;
     let spent = balance.as_millinear() - new_balance.as_millinear();
+    let required = REQUIRED_JOIN_DEPOSIT.as_millinear();
+    // Gas for the call stays under 100 milliNEAR.
     assert!(
-        spent < 1100,
+        spent < required + 100,
         "excess deposit should be refunded; spent {spent} milliNEAR"
     );
     assert!(
-        spent >= 1000,
+        spent >= required,
         "required join deposit should remain with the contract; spent {spent} milliNEAR"
     );
 

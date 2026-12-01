@@ -20,7 +20,6 @@ use near_crypto::InMemorySigner;
 use near_fetch::ops::AsyncTransactionStatus;
 use near_fetch::ops::Function;
 use near_workspaces::Account;
-use near_workspaces::types::NearToken;
 use wait_for::{SignatureError, WaitForError};
 
 use std::time::Duration;
@@ -50,8 +49,10 @@ pub async fn request_batch_random_sign(
             .args_json(serde_json::json!({
                 "request": request,
             }))
-            .gas(near_primitives::types::Gas::from_teragas(50))
-            .deposit(NearToken::from_yoctonear(1));
+            .gas(near_primitives::types::Gas::from_gas(
+                sign::SIGN_GAS.as_gas(),
+            ))
+            .deposit(sign::SIGN_DEPOSIT);
         tx = tx.call(function);
     }
 
@@ -84,8 +85,10 @@ pub async fn request_batch_duplicate_sign(
             .args_json(serde_json::json!({
                 "request": request,
             }))
-            .gas(near_primitives::types::Gas::from_teragas(50))
-            .deposit(NearToken::from_yoctonear(1));
+            .gas(near_primitives::types::Gas::from_gas(
+                sign::SIGN_GAS.as_gas(),
+            ))
+            .deposit(sign::SIGN_DEPOSIT);
         tx = tx.call(function);
     }
 
