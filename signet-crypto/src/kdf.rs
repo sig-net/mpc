@@ -15,7 +15,7 @@ const DERIVATION_PREFIX_V0: &str = "sig.network v1.0.0 epsilon derivation";
 /// Prefix of a derivation path at key version 1.
 const DERIVATION_PREFIX_V1: &str = "sig.network v2.0.0 epsilon derivation";
 /// Prefix of a derivation path from key version 2, which names the version itself.
-const DERIVATION_PREFIX_V2: &str = "sig.network derivation";
+const DERIVATION_PREFIX: &str = "sig.network derivation";
 
 /// The sender a system account derives with below key version 2.
 const SYSTEM_SENDER: &str = "%admin#";
@@ -24,15 +24,12 @@ const SYSTEM_SENDER: &str = "%admin#";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum DeriveError {
-    /// Above `LATEST_MPC_KEY_VERSION`, or a version with no derivation format.
+    /// Above `LATEST_MPC_KEY_VERSION`.
     #[error("key version {0} is not supported")]
     UnsupportedKeyVersion(KeyVersion),
-    /// The key version does not have this key.
-    #[error("key version {key_version}: {reason}")]
-    Refused {
-        key_version: KeyVersion,
-        reason: &'static str,
-    },
+    /// Key versions below `MIN_BIDI_KEY_VERSION` have no bidirectional or attestation keys.
+    #[error("key version {0} has no bidirectional keys")]
+    NoBidirectionalKeys(KeyVersion),
 }
 
 /// What a key signs, with the fields its derivation path holds
@@ -68,6 +65,17 @@ pub fn derive_epsilon(
     chain: Chain,
     purpose: KeyPurpose<'_>,
 ) -> Result<Scalar, DeriveError> {
+    let derivation_path = versioned_derivation_path(key_version, chain, purpose)?;
+    Ok(hash_derivation_path(chain, derivation_path))
+}
+
+/// The derivation path of the key for `purpose` on `chain` at `key_version`
+/// (doc/account-derivation.md).
+fn versioned_derivation_path(
+    key_version: KeyVersion,
+    chain: Chain,
+    purpose: KeyPurpose<'_>,
+) -> Result<String, DeriveError> {
     if key_version > LATEST_MPC_KEY_VERSION {
         return Err(DeriveError::UnsupportedKeyVersion(key_version));
     }
@@ -76,51 +84,23 @@ pub fn derive_epsilon(
         KeyPurpose::Bidirectional { .. } | KeyPurpose::Attestation { .. }
     );
     if bidirectional && key_version < MIN_BIDI_KEY_VERSION {
-        return Err(DeriveError::Refused {
-            key_version,
-            reason: "predates bidirectional keys",
-        });
+        return Err(DeriveError::NoBidirectionalKeys(key_version));
     }
-    let derivation_path = versioned_derivation_path(key_version, chain, purpose)?;
-    Ok(hash_derivation_path(chain, derivation_path))
-}
-
-/// Each key version is pinned to one format; unknown versions are rejected.
-/// Ignores `LATEST_MPC_KEY_VERSION`, so formats are testable before they are served.
-fn versioned_derivation_path(
-    key_version: KeyVersion,
-    chain: Chain,
-    purpose: KeyPurpose<'_>,
-) -> Result<String, DeriveError> {
-    match key_version {
-        LEGACY_MPC_KEY_VERSION_0 | LEGACY_MPC_KEY_VERSION_1 => {
-            legacy_derivation_path(key_version, chain, purpose)
-        }
-        MPC_KEY_VERSION_2 => Ok(derivation_path_v2(chain, purpose)),
-        other => Err(DeriveError::UnsupportedKeyVersion(other)),
+    if key_version >= MPC_KEY_VERSION_2 {
+        return Ok(derivation_path(key_version, chain, purpose));
     }
-}
-
-/// Key versions 0 and 1 name no purpose in the path, so they hold only plain and system keys.
-fn legacy_derivation_path(
-    key_version: KeyVersion,
-    chain: Chain,
-    purpose: KeyPurpose<'_>,
-) -> Result<String, DeriveError> {
-    let format = if key_version == LEGACY_MPC_KEY_VERSION_0 {
-        derivation_path_v0
-    } else {
-        derivation_path_v1
-    };
-    match purpose {
+    // Legacy paths name no purpose, so they hold only plain and system keys.
+    let (sender, path) = match purpose {
+        KeyPurpose::Plain { sender, path } => (sender, path),
+        KeyPurpose::System { path } => (SYSTEM_SENDER, path),
         KeyPurpose::Bidirectional { .. } | KeyPurpose::Attestation { .. } => {
-            Err(DeriveError::Refused {
-                key_version,
-                reason: "predates bidirectional keys",
-            })
+            return Err(DeriveError::NoBidirectionalKeys(key_version));
         }
-        KeyPurpose::Plain { sender, path } => Ok(format(chain, sender, path)),
-        KeyPurpose::System { path } => Ok(format(chain, SYSTEM_SENDER, path)),
+    };
+    match key_version {
+        LEGACY_MPC_KEY_VERSION_0 => Ok(derivation_path_v0(chain, sender, path)),
+        LEGACY_MPC_KEY_VERSION_1 => Ok(derivation_path_v1(chain, sender, path)),
+        other => Err(DeriveError::UnsupportedKeyVersion(other)),
     }
 }
 
@@ -136,11 +116,11 @@ fn derivation_path_v1(chain: Chain, sender: &str, path: &str) -> String {
     format!("{DERIVATION_PREFIX_V1}:{chain_id}:{sender}:{path}")
 }
 
-/// Key version 2: `sig.network derivation:2:{purpose}:{caip2 chain id}:{fields}`, where the
-/// fields depend on the purpose.
-fn derivation_path_v2(chain: Chain, purpose: KeyPurpose<'_>) -> String {
+/// From key version 2: `sig.network derivation:{key version}:{purpose}:{caip2 chain id}:{fields}`,
+/// where the fields depend on the purpose.
+fn derivation_path(key_version: KeyVersion, chain: Chain, purpose: KeyPurpose<'_>) -> String {
     let head = format!(
-        "{DERIVATION_PREFIX_V2}:{MPC_KEY_VERSION_2}:{purpose}:{}",
+        "{DERIVATION_PREFIX}:{key_version}:{purpose}:{}",
         chain.caip2_chain_id()
     );
     match purpose {
@@ -281,7 +261,7 @@ mod tests {
         assert_eq!(x_coordinate(&PublicKey::GENERATOR), expected);
     }
 
-    fn derivation_path(key_version: KeyVersion, chain: Chain, purpose: KeyPurpose<'_>) -> String {
+    fn path_at(key_version: KeyVersion, chain: Chain, purpose: KeyPurpose<'_>) -> String {
         versioned_derivation_path(key_version, chain, purpose).unwrap()
     }
 
@@ -293,47 +273,47 @@ mod tests {
     #[test]
     fn test_derivation_path_stays_the_same() {
         assert_eq!(
-            derivation_path(LEGACY_MPC_KEY_VERSION_0, Chain::Ethereum, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_0, Chain::Ethereum, PLAIN),
             "sig.network v1.0.0 epsilon derivation,0x1,sender,path"
         );
         assert_eq!(
-            derivation_path(LEGACY_MPC_KEY_VERSION_1, Chain::Ethereum, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_1, Chain::Ethereum, PLAIN),
             "sig.network v2.0.0 epsilon derivation:eip155:1:sender:path"
         );
         assert_eq!(
-            derivation_path(LEGACY_MPC_KEY_VERSION_0, Chain::Solana, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_0, Chain::Solana, PLAIN),
             "sig.network v1.0.0 epsilon derivation,0x800001f5,sender,path"
         );
         assert_eq!(
-            derivation_path(LEGACY_MPC_KEY_VERSION_1, Chain::Solana, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_1, Chain::Solana, PLAIN),
             "sig.network v2.0.0 epsilon derivation:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:sender:path"
         );
         assert_eq!(
-            derivation_path(LEGACY_MPC_KEY_VERSION_0, Chain::NEAR, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_0, Chain::NEAR, PLAIN),
             "sig.network v1.0.0 epsilon derivation,0x18d,sender,path"
         );
         assert_eq!(
-            derivation_path(LEGACY_MPC_KEY_VERSION_1, Chain::NEAR, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_1, Chain::NEAR, PLAIN),
             "sig.network v2.0.0 epsilon derivation:near:mainnet:sender:path"
         );
         assert_eq!(
-            derivation_path(LEGACY_MPC_KEY_VERSION_0, Chain::Bitcoin, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_0, Chain::Bitcoin, PLAIN),
             "sig.network v1.0.0 epsilon derivation,bip122:000000000019d6689c085ae165831e93,sender,path"
         );
         assert_eq!(
-            derivation_path(LEGACY_MPC_KEY_VERSION_1, Chain::Bitcoin, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_1, Chain::Bitcoin, PLAIN),
             "sig.network v2.0.0 epsilon derivation:bip122:000000000019d6689c085ae165831e93:sender:path"
         );
         assert_eq!(
-            derivation_path(LEGACY_MPC_KEY_VERSION_0, Chain::Canton, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_0, Chain::Canton, PLAIN),
             "sig.network v1.0.0 epsilon derivation,canton:global,sender,path"
         );
         assert_eq!(
-            derivation_path(LEGACY_MPC_KEY_VERSION_1, Chain::Canton, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_1, Chain::Canton, PLAIN),
             "sig.network v2.0.0 epsilon derivation:canton:global:sender:path"
         );
         assert_eq!(
-            derivation_path(
+            path_at(
                 LEGACY_MPC_KEY_VERSION_1,
                 Chain::Ethereum,
                 KeyPurpose::System { path: "path" }
@@ -447,9 +427,7 @@ mod tests {
         );
     }
 
-    /// `versioned_derivation_path` pins each version to a format by hand, so a
-    /// bump of `LATEST_MPC_KEY_VERSION` without a new match arm would reject every
-    /// request at the new version.
+    /// The latest key version has a key for every purpose.
     #[test]
     fn the_latest_key_version_has_a_format() {
         let (sender, path) = ("sender", "path");
@@ -471,7 +449,7 @@ mod tests {
     fn key_version_2_derivation_paths() {
         let (sender, path) = ("sender", "path");
         assert_eq!(
-            derivation_path(
+            path_at(
                 MPC_KEY_VERSION_2,
                 Chain::Ethereum,
                 KeyPurpose::Plain { sender, path }
@@ -479,7 +457,7 @@ mod tests {
             "sig.network derivation:2:plain:eip155:1:sender:path"
         );
         assert_eq!(
-            derivation_path(
+            path_at(
                 MPC_KEY_VERSION_2,
                 Chain::Ethereum,
                 KeyPurpose::Bidirectional { sender, path }
@@ -487,7 +465,7 @@ mod tests {
             "sig.network derivation:2:bidirectional:eip155:1:sender:path"
         );
         assert_eq!(
-            derivation_path(
+            path_at(
                 MPC_KEY_VERSION_2,
                 Chain::Solana,
                 KeyPurpose::Attestation { sender }
@@ -495,7 +473,7 @@ mod tests {
             "sig.network derivation:2:attestation:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:sender"
         );
         assert_eq!(
-            derivation_path(
+            path_at(
                 MPC_KEY_VERSION_2,
                 Chain::Ethereum,
                 KeyPurpose::System { path }
@@ -511,7 +489,7 @@ mod tests {
     }
 
     fn v2_epsilon(chain: Chain, purpose: KeyPurpose<'_>) -> Scalar {
-        hash_derivation_path(chain, derivation_path(MPC_KEY_VERSION_2, chain, purpose))
+        hash_derivation_path(chain, path_at(MPC_KEY_VERSION_2, chain, purpose))
     }
 
     /// Expected values are keccak-256 (sha3-256 on NEAR) of the derivation paths
@@ -547,19 +525,12 @@ mod tests {
         );
     }
 
-    fn refused(key_version: KeyVersion, reason: &'static str) -> Result<Scalar, DeriveError> {
-        Err(DeriveError::Refused {
-            key_version,
-            reason,
-        })
-    }
-
     /// Below `MIN_BIDI_KEY_VERSION` there are only plain and system keys.
     #[test]
     fn legacy_key_versions_have_no_bidirectional_or_attestation_key() {
         let (sender, path) = ("sender", "path");
         for key_version in [LEGACY_MPC_KEY_VERSION_0, LEGACY_MPC_KEY_VERSION_1] {
-            let refusal = refused(key_version, "predates bidirectional keys");
+            let refusal = Err(DeriveError::NoBidirectionalKeys(key_version));
             let bidirectional = KeyPurpose::Bidirectional { sender, path };
             let attestation = KeyPurpose::Attestation { sender };
             assert_eq!(
