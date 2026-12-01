@@ -1,5 +1,5 @@
-use k256::elliptic_curve::sec1::{FromEncodedPoint as _, ToEncodedPoint as _};
 use k256::elliptic_curve::PrimeField as _;
+use k256::elliptic_curve::sec1::{FromEncodedPoint as _, ToEncodedPoint as _};
 use k256::{AffinePoint, EncodedPoint, Scalar};
 use redis::{RedisError, RedisResult, RedisWrite, Value};
 use serde::de::{self, DeserializeOwned};
@@ -21,43 +21,32 @@ pub(crate) fn write_cbor_redis_arg<T: Serialize, W: ?Sized + RedisWrite>(
     }
 }
 
-/// Deserializes a Redis value by trying compact CBOR (`C`) first, then falling back to legacy JSON (`T`).
-pub(crate) fn read_cbor_or_json<C, T>(
+/// Deserializes a Redis `BulkString` value from compact CBOR (`C`) into `T`.
+pub(crate) fn read_cbor_redis_value<C, T>(
     v: &Value,
     type_name: &str,
     from_cbor: impl FnOnce(C) -> T,
 ) -> RedisResult<T>
 where
     C: DeserializeOwned,
-    T: DeserializeOwned,
 {
-    let mut curr = v;
-    while let Value::Attribute { data, .. } = curr {
-        curr = data.as_ref();
-    }
-    let bytes = match curr {
-        Value::BulkString(bytes) => bytes.as_slice(),
-        Value::SimpleString(s) => s.as_bytes(),
-        Value::VerbatimString { text, .. } => text.as_bytes(),
-        _ => {
-            return Err(RedisError::from((
-                redis::ErrorKind::TypeError,
-                "Failed to deserialize artifact: response type not byte compatible",
-                type_name.to_string(),
-            )));
-        }
+    let Value::BulkString(bytes) = v else {
+        return Err(RedisError::from((
+            redis::ErrorKind::TypeError,
+            "Failed to deserialize artifact: expected BulkString",
+            type_name.to_string(),
+        )));
     };
 
-    match ciborium::from_reader::<C, _>(bytes) {
-        Ok(cbor_val) => Ok(from_cbor(cbor_val)),
-        Err(cbor_err) => serde_json::from_slice(bytes).map_err(|json_err| {
+    ciborium::from_reader::<C, _>(bytes.as_slice())
+        .map(from_cbor)
+        .map_err(|cbor_err| {
             RedisError::from((
                 redis::ErrorKind::TypeError,
-                "Failed to deserialize artifact (tried CBOR and JSON)",
-                format!("{type_name}: cbor error: {cbor_err}; json error: {json_err}"),
+                "Failed to deserialize artifact as CBOR",
+                format!("{type_name}: {cbor_err}"),
             ))
-        }),
-    }
+        })
 }
 
 /// CBOR serializer for `k256::Scalar` using a CBOR byte string (major type 2).

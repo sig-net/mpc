@@ -2,11 +2,11 @@ use deadpool_redis::Pool;
 use near_sdk::AccountId;
 use redis::{FromRedisValue, RedisWrite, ToRedisArgs};
 
-use cait_sith::protocol::Participant;
 use cait_sith::PresignOutput;
+use cait_sith::protocol::Participant;
 
 use super::cbor::{
-    read_cbor_or_json, write_cbor_redis_arg, CborPoint, CborPointRef, CborScalar, CborScalarRef,
+    CborPoint, CborPointRef, CborScalar, CborScalarRef, read_cbor_redis_value, write_cbor_redis_arg,
 };
 use super::protocol_storage::{
     ArtifactReservation, ArtifactSlot, ArtifactTaken, ArtifactTakenDropper, Initializing,
@@ -96,12 +96,12 @@ impl ToRedisArgs for Presignature {
 
 impl FromRedisValue for Presignature {
     fn from_redis_value(v: &redis::Value) -> redis::RedisResult<Self> {
-        read_cbor_or_json::<CborPresignature, Self>(v, "Presignature", |c| Self {
+        read_cbor_redis_value::<CborPresignature, Self>(v, "Presignature", |c| Self {
             id: c.0,
             output: PresignOutput {
-                big_r: c.1 .0,
-                k: c.2 .0,
-                sigma: c.3 .0,
+                big_r: c.1.0,
+                k: c.2.0,
+                sigma: c.3.0,
             },
             participants: c.4,
             holders: None,
@@ -148,21 +148,6 @@ mod tests {
         let redis_val = redis::Value::BulkString(out[0].clone());
         let deserialized = Presignature::from_redis_value(&redis_val).unwrap();
 
-        assert_eq!(deserialized.id, original.id);
-        assert_eq!(deserialized.participants, original.participants);
-        assert_eq!(deserialized.output.big_r, original.output.big_r);
-        assert_eq!(deserialized.output.k, original.output.k);
-        assert_eq!(deserialized.output.sigma, original.output.sigma);
-    }
-
-    #[test]
-    fn test_presignature_json_backwards_compatible() {
-        let original = test_presignature(99);
-
-        let json_str = serde_json::to_string(&original).unwrap();
-        let redis_val = redis::Value::BulkString(json_str.into_bytes());
-
-        let deserialized = Presignature::from_redis_value(&redis_val).unwrap();
         assert_eq!(deserialized.id, original.id);
         assert_eq!(deserialized.participants, original.participants);
         assert_eq!(deserialized.output.big_r, original.output.big_r);

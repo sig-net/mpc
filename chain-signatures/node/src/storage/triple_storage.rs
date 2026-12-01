@@ -9,7 +9,7 @@ use cait_sith::triples::{TriplePub, TripleShare};
 use crate::protocol::triple::{Triple, TripleId};
 
 use super::cbor::{
-    read_cbor_or_json, write_cbor_redis_arg, CborPoint, CborPointRef, CborScalar, CborScalarRef,
+    CborPoint, CborPointRef, CborScalar, CborScalarRef, read_cbor_redis_value, write_cbor_redis_arg,
 };
 use super::protocol_storage::{
     ArtifactReservation, ArtifactSlot, ArtifactTaken, ArtifactTakenDropper, Initializing,
@@ -113,14 +113,14 @@ impl From<CborTriple> for Triple {
     fn from(c: CborTriple) -> Self {
         Self {
             share: TripleShare {
-                a: c.0 .0,
-                b: c.1 .0,
-                c: c.2 .0,
+                a: c.0.0,
+                b: c.1.0,
+                c: c.2.0,
             },
             public: TriplePub {
-                big_a: c.3 .0,
-                big_b: c.4 .0,
-                big_c: c.5 .0,
+                big_a: c.3.0,
+                big_b: c.4.0,
+                big_c: c.5.0,
                 participants: c.6,
                 threshold: c.7,
             },
@@ -148,7 +148,7 @@ impl ToRedisArgs for TriplePair {
 
 impl FromRedisValue for TriplePair {
     fn from_redis_value(v: &redis::Value) -> redis::RedisResult<Self> {
-        read_cbor_or_json::<CborTriplePair, Self>(v, "TriplePair", |c| Self {
+        read_cbor_redis_value::<CborTriplePair, Self>(v, "TriplePair", |c| Self {
             id: c.0,
             triple0: c.1.into(),
             triple1: c.2.into(),
@@ -230,26 +230,6 @@ mod tests {
         assert_eq!(
             deserialized.triple0.public.threshold,
             original.triple0.public.threshold
-        );
-    }
-
-    #[test]
-    fn test_triple_pair_json_backwards_compatible() {
-        let original = test_triple_pair(99);
-
-        let json_str = serde_json::to_string(&original).unwrap();
-        let redis_val = redis::Value::BulkString(json_str.into_bytes());
-
-        let deserialized = TriplePair::from_redis_value(&redis_val).unwrap();
-        assert_eq!(deserialized.id, original.id);
-        assert_eq!(deserialized.triple0.share.a, original.triple0.share.a);
-        assert_eq!(
-            deserialized.triple0.public.big_b,
-            original.triple0.public.big_b
-        );
-        assert_eq!(
-            deserialized.triple0.public.participants,
-            original.triple0.public.participants
         );
     }
 

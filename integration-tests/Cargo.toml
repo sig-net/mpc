@@ -2,7 +2,7 @@
 name = "integration-tests"
 default-run = "integration-tests"
 version = "0.1.0"
-edition = "2021"
+edition.workspace = true
 publish = false
 
 
@@ -14,6 +14,7 @@ async-trait.workspace = true
 backon.workspace = true
 bollard = "0.21"
 borsh.workspace = true
+bon.workspace = true
 bs58.workspace = true
 ciborium.workspace = true
 clap.workspace = true
