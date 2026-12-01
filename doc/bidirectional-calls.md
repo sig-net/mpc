@@ -813,8 +813,8 @@ The single append-only enum has at most 256 variants and assigns these indices:
 | `evmType2TxAccessEntry` | 4 |
 | `evmType2TxStorageKey` | 5 |
 | `attestedOutput` | 6 |
-| `tronTxHeader` | 7 |
-| `tronTxWord` | 8 |
+| `tronTriggerSmartContractTxHeader` | 7 |
+| `tronTriggerSmartContractTxWord` | 8 |
 
 `E` must preserve the leading tag: inputs with different tags must have
 different encodings, including when their remaining tuple shapes differ.
@@ -856,7 +856,7 @@ stay out.
 | `respondSerializationSchema` | `bytes` | no | no longer used where the MPC derives the response encoding from `outputDeserializationSchema` and the source chain's types; integrations not yet migrated still read it |
 
 Enums: `MPCSignatureAlgorithm { ecdsa, reserved }`,
-`MPCDestination { unused, reserved }`, `TxParamType { evmType2, tron }`.
+`MPCDestination { unused, reserved }`, `TxParamType { evmType2, tronTriggerSmartContract }`.
 
 `RequestId` is `bytes(32)`. `Signature` is the MPC's ECDSA signature:
 `bigR`, an affine point `{ x: bytes(32), y: bytes(32) }`, `s: bytes(32)`
@@ -978,7 +978,8 @@ request's derived key. They neither fill nor refresh any field and read
 nothing from Tron. The signed digest is sha256 of those bytes, which is
 also the transaction ID (Section 2).
 
-The transaction for `txParamType = tron`, a `TriggerSmartContract` call.
+The transaction for `txParamType = tronTriggerSmartContract`, a
+`TriggerSmartContract` call.
 
 | field | type | meaning |
 |---|---|---|
@@ -1002,7 +1003,7 @@ selector = calldata present ? calldata.selector : bytes(4) of zero
 require noWords <= w
 
 acc = H(E[
-    HashDomain.tronTxHeader: u8,
+    HashDomain.tronTriggerSmartContractTxHeader: u8,
     refBlockBytes: bytes(2),
     refBlockHash: bytes(8),
     timestamp: u64,
@@ -1017,7 +1018,7 @@ acc = H(E[
 
 for each calldata word at index < noWords, in order:
     acc = H(E[
-        HashDomain.tronTxWord: u8,
+        HashDomain.tronTriggerSmartContractTxWord: u8,
         acc: hash,
         word: bytes(32)
     ])
@@ -1027,8 +1028,9 @@ D = bytes32(acc)
 
 The request id of a Tron request is 7.2 with
 `txParamsDigest = D_tron(txParams)`. `txParamType` names the type of
-`txParams`, so a request whose `txParams` is a `TronTxParams` must have
-`txParamType = tron`, and is refused otherwise.
+`txParams`, so a request whose `txParams` is a
+`TronTriggerSmartContractTxParams` must have
+`txParamType = tronTriggerSmartContract`, and is refused otherwise.
 
 ### 7.5 Responses
 
@@ -1127,7 +1129,7 @@ supports the required recovery method. For example, EVM RPC providers often
 make `debug_traceTransaction` available only on paid tiers.
 
 A node configured to provide this cache writes the serialised output to
-`<prefix>/<networkId>/<signetContractAddress>/<requestId>.bin` before posting
+`v1/<networkId>/<signetContractAddress>/<requestId>.bin` before posting
 the attestation to the source chain. Here `networkId` identifies the source
 network and `signetContractAddress` its signet contract (on Midnight, the
 singleton, not the responder). Clients can fetch
