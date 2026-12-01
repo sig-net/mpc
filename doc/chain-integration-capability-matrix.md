@@ -104,8 +104,6 @@ table, `?` means support is unverified. See
 | **Canton** | Yes | ? |
 | **Midnight** | Yes | Yes |
 
-> TODO: clarify non-Midnight admissions to Tron
-
 ## Target-chain semantics
 
 How a target names, signs, proves, and finalizes a transaction. All **S**
