@@ -8,11 +8,11 @@ It serves as the hub for the operational docs under [`doc/`](README.md#operation
 
 - **One size does not fit all.** Operational handling depends on what changes: node-only logic, contract/wire schemas, deterministic consensus inputs (like entropy), local durable state, or partner-facing interfaces.
 - **Today**, we have a disciplined biweekly release flow, contract-first rolling upgrades, expand-and-contract compatibility, and `Prod Compatibility Tests` ([releasing.md](releasing.md)), alongside protocol-level recovery primitives ([checkpoints.md](checkpoints.md), [state-sync.md](state-sync.md)).
-- **The main gaps** are around *non-code* operational complexity: local storage migrations and rollback rules, operator upgrade SLAs, partner change/deprecation timelines, external chain/RPC & funding operations, SLOs/alerting, and incident/compromise playbooks.
+- **The main gaps** are around *non-code* operational complexity: local storage migrations and rollback rules, operator upgrade SLAs, partner change/deprecation timelines, rebuilding pending checkpoints across deterministic rule changes, documenting where external infra/SLO definitions live, and incident/compromise playbooks.
 
 **Contents:**
 - [1. Today vs. Ideal Target](#1-today-vs-ideal-target)
-- [2. Case-by-Case Change Classification](#2-case-by-case-change-classification)
+- [2. Change & Event Decision Matrix](#2-change--event-decision-matrix)
 - [3. Operational Dimensions & Gaps](#3-operational-dimensions--gaps)
 - [4. Operational Doc Map](#4-operational-doc-map)
 
@@ -23,53 +23,27 @@ It serves as the hub for the operational docs under [`doc/`](README.md#operation
 | Dimension | Today | Ideal Target (Gaps to Close) |
 |---|---|---|
 | **Releasing & Versioning** | SemVer, GitLab flow (`develop` -> `testnet` -> `mainnet`), biweekly Tuesday cadence, upstream-first hotfixes ([releasing.md](releasing.md)). | Same cadence, plus automated release readiness checks (soak health gate, partner compatibility sign-off) before mainnet promotion. |
-| **Upgrades & Compatibility** | Contract upgraded first, then rolling node upgrades. Expand-and-contract across $N \to N+1$ enforced by `Prod Compatibility Tests` ([releasing.md](releasing.md)). | Explicit compatibility matrix covering **contract ↔ node**, **node ↔ node**, **node ↔ local storage**, and **node ↔ partner** across supported versions. |
+| **Upgrades & Compatibility** | Contract upgraded first, then rolling node upgrades. Expand-and-contract across $N \to N+1$ enforced by `Prod Compatibility Tests` ([releasing.md](releasing.md)). | Explicit compatibility matrix covering **contract ↔ node**, **node ↔ node**, **node ↔ local storage**, and **node ↔ partner** across supported versions; clean pending-checkpoint rebuilds for determinism changes (i.e., [PR #1735](https://github.com/sig-net/mpc/pull/1735)). |
 | **Migrations & Rollback** | Wire/contract compatibility is tested, but local durable state (DB schemas, key-share stores) and rollback boundaries are handled ad hoc. | Every release classifies its DB/state migrations as *backward-compatible (rollback-safe)* or *one-way*; documented restore/resync procedures when rollback is impossible. |
 | **Operator & Governance Coordination** | Governance parameters live on-chain (`GovernanceInfo`); contract changes take effect on poll without restart ([node-configuration.md](node-configuration.md), [system-model.md](system-model.md)). | Defined operator upgrade windows/SLAs, automated version-skew monitoring across the committee, and rehearsed runbooks for joins, kicks, threshold updates, and pauses. |
 | **Partner Interoperability** | Coordinated ad hoc per partner/chain integration. | Versioned partner interfaces, minimum deprecation windows, staging parity, and agreed response/change SLAs so partner timelines never block critical security or liveness fixes. |
-| **Network Liveness & Availability** | Protocol tolerates $f$ faults ($n \ge 3f + 1$) and asynchronous delays for safety, with $\delta$-synchrony for liveness ([system-model.md](system-model.md)); nodes use [mesh.md](mesh.md), [checkpoints.md](checkpoints.md), and [state-sync.md](state-sync.md). | Active capacity & pool headroom management (presignatures/triples), automated RPC failover/diversity checks, upstream chain fork/upgrade tracking, and funded wallet alerting (e.g. [midnight-publisher.md](midnight-publisher.md)). |
-| **Observability & Incident Response** | Structured log policy ([logging.md](logging.md)) and `/metrics` endpoint ([node-configuration.md](node-configuration.md)). | Defined SLIs/SLOs (signing latency, active set size, checkpoint lag, pool depth), tiered alerts, severity levels, and tested degraded-mode / key-compromise playbooks. |
+| **Network Liveness & Availability** | Protocol tolerates $f$ faults ($n \ge 3f + 1$) and asynchronous delays for safety, with $\delta$-synchrony for liveness ([system-model.md](system-model.md)); nodes use [mesh.md](mesh.md), [checkpoints.md](checkpoints.md), and [state-sync.md](state-sync.md). RPC failover, chain ops, and funding alerts are defined outside this repo. | Documented index in this repo pointing to where external RPC, chain-fork, and funding-wallet configs/alerts live. |
+| **Observability & Incident Response** | Structured log policy ([logging.md](logging.md)) and `/metrics` endpoint ([node-configuration.md](node-configuration.md)). SLIs/SLOs are defined outside this repo. | Index pointing to external SLI/SLO definitions, plus **in-repo** degraded-mode incident playbooks and key-compromise response runbooks. |
 
 ---
 
-## 2. Case-by-Case Change Classification
+## 2. Change & Event Decision Matrix
 
-How we ship or respond to an operational event depends on its **blast radius** and **coupling**:
+How we ship or respond to an operational event depends on its **blast radius** and **coupling**. If a change spans multiple rows (e.g., a contract change that also affects a partner API), apply the stricter requirements from each matching row.
 
-```mermaid
-flowchart TD
-    A["Proposed change or event"] --> B{"Touches partner API<br/>or external contract?"}
-    B -- Yes --> C["Case E: Partner-coupled<br/>Versioned interface + deprecation window + SLA"]
-    B -- No --> D{"Changes deterministic<br/>signing/checkpoint inputs?"}
-    D -- Yes --> E["Case C: Height-activated /<br/>Coordinated activation"]
-    D -- No --> F{"Changes wire, contract,<br/>or local DB schema?"}
-    F -- "Wire or contract" --> G["Case B: Two-phase<br/>Expand-and-contract (N -> N+1)"]
-    F -- "Local DB / state" --> H["Case D: Storage migration<br/>Verify rollback or resync path"]
-    F -- No --> I{"Urgent prod bug<br/>or hard break?"}
-    I -- "Hotfix" --> J["Case F: Hotfix or<br/>coordinated pause"]
-    I -- "Routine" --> K["Case A: Standard rolling<br/>node release"]
-```
-
-### Summary of Operational Cases
-
-- **Case A — Node-only, backward-compatible change**
-  - *Examples:* Internal bug fixes, performance improvements, logging/metrics, constant tuning ([node-configuration.md](node-configuration.md)).
-  - *Handling:* Standard biweekly release -> testnet soak -> rolling mainnet node upgrade ([releasing.md](releasing.md)).
-- **Case B — Contract or node-to-node wire change**
-  - *Examples:* New contract views/methods, modified peer message payloads.
-  - *Handling:* Two-phase expand-and-contract across releases $N$ and $N+1$. Contract upgrades first; `Prod Compatibility Tests` must pass ([releasing.md](releasing.md)).
-- **Case C — Consensus / determinism-sensitive change**
-  - *Examples:* Entropy derivation changes ([delta-derivation.md](delta-derivation.md)), checkpoint digest format ([checkpoints.md](checkpoints.md)).
-  - *Handling:* **Never** a naive rolling upgrade. Must activate at a fixed block height or via coordinated transition; otherwise nodes diverge on digests and stall.
-- **Case D — Local durable state / storage migration** *(Target / Gap)*
-  - *Examples:* On-disk DB schema changes, key-share store format updates.
-  - *Handling:* Must be dual-readable/rollback-safe during the soak and rollout window, or explicitly flagged as one-way with a verified snapshot/resync fallback ([state-sync.md](state-sync.md), [checkpoints.md](checkpoints.md)).
-- **Case E — Partner-coupled change** *(Target / Gap)*
-  - *Examples:* Changes affecting downstream/upstream callers, cross-chain contracts, or partner-operated relayers/indexers.
-  - *Handling:* Versioned interfaces with a defined deprecation window, pre-release testing in a shared staging/testnet environment, and explicit partner acknowledgment before removing legacy behavior.
-- **Case F — Emergency / Hotfix / Hard break**
-  - *Examples:* Critical liveness or security bug in production, or an intentional non-rolling protocol break.
-  - *Handling:* Upstream-first hotfix ([releasing.md](releasing.md)), or—if rolling compatibility cannot be preserved—coordinated governance pause (`Running` -> paused), synchronized upgrade, and `Prod Compatibility Tests` exception with team alignment.
+| Change / Event | Examples | Rollout / Response Strategy | Compatibility & Verification | Reference |
+|---|---|---|---|---|
+| **Node-only, backward-compatible** | Bug fixes, perf work, logging/metrics, constant tuning | Standard biweekly release -> testnet soak -> rolling mainnet node upgrade | Existing CI + soak | [releasing.md](releasing.md), [node-configuration.md](node-configuration.md) |
+| **Contract or node-to-node wire** | New contract views/methods, modified peer payloads | Two-phase **expand-and-contract** ($N \to N+1$); contract upgrades first, then rolling node upgrade | `Prod Compatibility Tests` | [releasing.md](releasing.md) |
+| **Consensus / determinism-sensitive** | Entropy derivation, checkpoint digest format | **Today:** Cannot be a naive rolling upgrade (currently calls for fixed-height activation).<br>**Target:** Lower the pending checkpoint cap and rebuild the latest pending checkpoint across the upgrade instead of tracking per-chain heights in perpetuity. | Mixed-version digest & checkpoint recovery tests (i.e., [PR #1735](https://github.com/sig-net/mpc/pull/1735)) | [delta-derivation.md](delta-derivation.md), [checkpoints.md](checkpoints.md) |
+| **Local durable state / DB migration** *(Target / Gap)* | On-disk DB schema changes, key-share store format updates | Dual-readable / rollback-safe during soak & rollout, or explicitly marked one-way with snapshot/resync fallback | Downgrade test or verified restore/resync | [state-sync.md](state-sync.md), [checkpoints.md](checkpoints.md) |
+| **Partner-coupled** *(Target / Gap)* | Downstream/upstream caller changes, cross-chain contracts, partner relayers/indexers | Versioned interfaces, minimum deprecation window, and partner sign-off before removing legacy behavior | Shared staging/testnet validation | — |
+| **Emergency / Hotfix / Hard break** | Critical prod bug or intentional non-rolling break | Upstream-first hotfix; or, if rolling compatibility cannot hold, coordinated governance pause (`Running` -> paused) and synchronized upgrade | Hotfix CI or explicit `Prod Compatibility Tests` exception | [releasing.md](releasing.md) |
 
 ---
 
@@ -102,16 +76,14 @@ flowchart TD
   - **Contract/API versioning & staging parity:** How partner integrations are validated on testnet before mainnet promotion.
 
 ### 3.5 Network Liveness, Availability & External Chain Dependencies
-- **Current state:** Protocol safety holds under asynchrony and liveness holds under $\delta$-synchrony with $n \ge 3f + 1$ ([system-model.md](system-model.md)). Each node relies on its own chain indexers and RPC providers; some chains also require node-side funding wallets (e.g., [midnight-publisher.md](midnight-publisher.md)).
+- **Current state:** Protocol safety holds under asynchrony and liveness holds under $\delta$-synchrony with $n \ge 3f + 1$ ([system-model.md](system-model.md)). Each node relies on its own chain indexers and RPC providers; some chains also require node-side funding wallets (e.g., [midnight-publisher.md](midnight-publisher.md)). RPC diversity/failover, upstream chain monitoring, and funding/resource budget alerting are already defined outside this repository.
 - **Target / Gap:**
-  - **RPC diversity & failover:** Avoid correlated failures where multiple nodes share the same misleading or down RPC provider (which counts against $f$ in [system-model.md](system-model.md)).
-  - **Upstream chain lifecycle:** Playbook for supported-chain hard forks, finality changes, or RPC deprecations.
-  - **Funding & resource budgets:** Monitoring and automated alerting for publisher/relayer gas balances and triple/presignature pool depletion.
+  - **External ops index:** Add a pointer document (or section) in this repo outlining where RPC diversity/failover configs, upstream chain lifecycle handling, and funding/resource alerts live.
 
 ### 3.6 Observability, SLOs & Incident / Security Response
-- **Current state:** [logging.md](logging.md) defines log levels and [secret-management.md](secret-management.md) defines in-memory secret hygiene.
+- **Current state:** [logging.md](logging.md) defines log levels and [secret-management.md](secret-management.md) defines in-memory secret hygiene. SLIs and SLOs are already defined outside this repository.
 - **Target / Gap:**
-  - **SLIs & SLOs:** Define concrete healthy/degraded/critical thresholds (signing success rate and latency, mesh active set size, checkpoint lag, triple/presignature pool headroom).
+  - **External SLO index:** Document where the SLI/SLO definitions and dashboards live alongside the external ops index above.
   - **Incident & degraded-mode playbooks:** What to do when active nodes approach $n - f$, when checkpoints stall, or when a chain indexer falls behind.
   - **Security compromise response:** Playbook for suspected key-share or node compromise (immediate isolation/kick + reshare, RPC rotation, or contract pause).
 
@@ -128,4 +100,5 @@ Existing operational docs:
 Planned spoke docs to extract as each gap is formalized *(not yet created)*:
 - **Migrations & Recovery** — local storage compatibility, rollback rules, backup/restore, and resync procedures.
 - **Partner Interoperability** — versioning, deprecation windows, staging validation, and partner SLAs.
-- **SLOs & Incident Playbooks** — alerting thresholds, degraded-mode operations, governance emergency actions, and key-compromise response.
+- **External Ops & SLO Index** — where RPC failover, chain lifecycle, funding alerts, and SLI/SLO definitions live outside this repo.
+- **Incident & Compromise Playbooks** — degraded-mode operations, governance emergency actions, and key-compromise response.
