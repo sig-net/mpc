@@ -62,9 +62,8 @@ impl std::fmt::Display for KeyPurpose<'_> {
     }
 }
 
-/// The path that holds `chain`'s attestation key at `key_version`, which no request
-/// may name. Only below key version 2, where the attestation key is a plain key;
-/// `None` on chains that are not bidirectional sources.
+/// The path no plain request on `chain` may name at `key_version`: `<chain> response key`,
+/// below key version 2. `None` on chains that are not bidirectional sources.
 pub const fn reserved_path(key_version: KeyVersion, chain: Chain) -> Option<&'static str> {
     if key_version >= MPC_KEY_VERSION_2 {
         return None;
@@ -598,8 +597,8 @@ mod tests {
         );
     }
 
-    /// Below key version 2 a request naming the reserved path would derive the
-    /// attestation key, so it is refused; from key version 2 the path is ordinary.
+    /// Below key version 2 no plain request may name the reserved path; from key
+    /// version 2 the path is ordinary.
     #[test]
     fn requests_below_key_version_2_cannot_name_the_reserved_path() {
         for (chain, path) in [
