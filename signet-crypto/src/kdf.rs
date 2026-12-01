@@ -15,7 +15,7 @@ const DERIVATION_PREFIX_V0: &str = "sig.network v1.0.0 epsilon derivation";
 /// Prefix of a derivation path at key version 1.
 const DERIVATION_PREFIX_V1: &str = "sig.network v2.0.0 epsilon derivation";
 /// Prefix of a derivation path from key version 2, which names the version itself.
-const DERIVATION_PREFIX_V2: &str = "sig.network derivation";
+const DERIVATION_PREFIX: &str = "sig.network derivation";
 
 /// The sender a system account derives with below key version 2.
 const SYSTEM_SENDER: &str = "%admin#";
@@ -137,7 +137,7 @@ fn legacy_derivation_path(
 /// where the fields depend on the purpose.
 fn derivation_path(key_version: KeyVersion, chain: Chain, purpose: KeyPurpose<'_>) -> String {
     let head = format!(
-        "{DERIVATION_PREFIX_V2}:{key_version}:{purpose}:{}",
+        "{DERIVATION_PREFIX}:{key_version}:{purpose}:{}",
         chain.caip2_chain_id()
     );
     match purpose {
