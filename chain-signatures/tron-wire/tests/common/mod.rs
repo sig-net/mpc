@@ -1,13 +1,15 @@
 //! Shared test assembly: raw transactions from structured parameters.
 
-use mpc_tron_wire::pb::{Contract, ContractType, Message, RawTransaction, TriggerSmartContract};
+use mpc_tron_wire::pb::{
+    Contract, ContractType, Message, RawTransaction, TRIGGER_SMART_CONTRACT_TYPE_URL,
+    TriggerSmartContract,
+};
 use mpc_tron_wire::{NowBlock, TronAddress};
 use prost_types::Any;
 
 /// Validity window and energy-fee cap; observed on recorded transfers.
 pub const EXPIRATION_MS: i64 = 300_000;
 pub const FEE_LIMIT_SUN: i64 = 50_000_000;
-const TRIGGER_SMART_CONTRACT_TYPE_URL: &str = "type.googleapis.com/protocol.TriggerSmartContract";
 
 /// Test-local assembly of raw transactions from structured parameters.
 pub fn build_raw(

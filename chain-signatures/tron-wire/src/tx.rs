@@ -8,11 +8,11 @@
 //! txID = sha256(raw_data), ref-block fields, and the 65-byte
 //! `[r ‖ s ‖ v]` signature with v ∈ {0,1}.
 
-use crate::TronAddress;
 use crate::pb::{
     Contract, ContractType, Message, RawTransaction, TRIGGER_SMART_CONTRACT_TYPE_URL, Transaction,
     TriggerSmartContract,
 };
+use crate::{TRON_ADDRESS_PREFIX, TronAddress};
 use anyhow::Context as _;
 use mpc_primitives::{Calldata, CompactMaybe, TronTriggerSmartContractTxParams};
 use prost_types::Any;
@@ -131,8 +131,8 @@ impl Contract {
             ("contract_address", &trigger.contract_address),
         ] {
             anyhow::ensure!(
-                address.len() == 21 && address.first() == Some(&0x41),
-                "{name} must be 21 bytes with the 0x41 prefix"
+                address.len() == 21 && address.first() == Some(&TRON_ADDRESS_PREFIX),
+                "{name} must be 21 bytes with the {TRON_ADDRESS_PREFIX:#x} prefix"
             );
         }
         Ok(())
