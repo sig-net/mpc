@@ -93,25 +93,25 @@ fn versioned_derivation_path(
     purpose: KeyPurpose<'_>,
 ) -> Result<String, DeriveError> {
     match key_version {
-        LEGACY_MPC_KEY_VERSION_0 | LEGACY_MPC_KEY_VERSION_1 => {
-            legacy_derivation_path(key_version, chain, purpose)
+        LEGACY_MPC_KEY_VERSION_0 => {
+            legacy_derivation_path(key_version, chain, purpose, derivation_path_v0)
+        }
+        LEGACY_MPC_KEY_VERSION_1 => {
+            legacy_derivation_path(key_version, chain, purpose, derivation_path_v1)
         }
         MPC_KEY_VERSION_2 => Ok(derivation_path_v2(chain, purpose)),
         other => Err(DeriveError::UnsupportedKeyVersion(other)),
     }
 }
 
-/// Key versions 0 and 1 name no purpose in the path, so they hold only plain and system keys.
+/// Key versions 0 and 1 name no purpose in the path, so they hold only plain and system
+/// keys, each in the `format` of its key version.
 fn legacy_derivation_path(
     key_version: KeyVersion,
     chain: Chain,
     purpose: KeyPurpose<'_>,
+    format: fn(Chain, &str, &str) -> String,
 ) -> Result<String, DeriveError> {
-    let format = if key_version == LEGACY_MPC_KEY_VERSION_0 {
-        derivation_path_v0
-    } else {
-        derivation_path_v1
-    };
     match purpose {
         KeyPurpose::Bidirectional { .. } | KeyPurpose::Attestation { .. } => {
             Err(DeriveError::Refused {
