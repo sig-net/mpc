@@ -6,11 +6,11 @@ use crate::node_client::NodeClient;
 use crate::rpc::{ContractStateWatcher, RpcAction};
 use crate::sign_bidirectional::{SDK_ALGO, SDK_DEST, SDK_PARAMS};
 use crate::storage::checkpoint_storage::CheckpointStorage;
+use crate::stream::StreamContext;
 use crate::stream::test_utils::{
     run_stream_with_two_node_mesh, signature_responded_event, test_bidirectional_tx,
     test_rpc_channel, test_sign_args,
 };
-use crate::stream::StreamContext;
 use crate::types::SignCommand;
 use async_trait::async_trait;
 use cait_sith::protocol::Participant;

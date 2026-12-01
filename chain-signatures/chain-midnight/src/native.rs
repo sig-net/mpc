@@ -31,7 +31,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::funding::{FeePayer, SealedTx, UnprovenTx, dust_deficit};
 use crate::intent::{IntentRequest, RespondCircuit, Submitted};
-use crate::landing_watch::{watch_landing, WatchEnd};
+use crate::landing_watch::{WatchEnd, watch_landing};
 use crate::publisher::IntentClient;
 use crate::rpc::submit::{SubmitChain, SubmitRefusal};
 use crate::submit_error::SubmitError;
@@ -612,18 +612,18 @@ mod tests {
         ContractAction, ContractCall, INITIAL_PARAMETERS, Intent, ProofPreimageMarker, Signature,
     };
     use midnight_transient_crypto::commitment::PedersenRandomness;
-    use mpc_chain_integration_core::utils::retry::{is_retryable, RpcFailure};
+    use mpc_chain_integration_core::utils::retry::{RpcFailure, is_retryable};
 
     use super::*;
     use crate::chain_mock::scan_read_rejected;
-    use crate::emissions::{emissions_of_call, Emission, EmissionKind, MISC_PAYLOAD_LEN};
+    use crate::emissions::{Emission, EmissionKind, MISC_PAYLOAD_LEN, emissions_of_call};
     use crate::funding::tests::{base, funded_key, replayed};
-    use crate::funding::{plan_fee, FeePlan};
+    use crate::funding::{FeePlan, plan_fee};
     use crate::landing_watch::LANDING_POLL;
     use crate::rpc::publisher::PinnedReads;
     use crate::rpc::submit::Landing;
     use crate::submit_error::refusal_code;
-    use crate::test_utils::{rejected_http, EventRecorder, RecordedFields};
+    use crate::test_utils::{EventRecorder, RecordedFields, rejected_http};
     use minocrab_publisher::{Attestation, EcdsaSignature};
 
     /// The responder's initial state with the package's verifier keys
@@ -2428,7 +2428,7 @@ mod live {
     use super::*;
     use crate::config::{MidnightConfig, PublisherConfig};
     use crate::dust_feed::IndexerDustEvents;
-    use crate::funding::{dust_secret_key, parse_seed, FundingWallet};
+    use crate::funding::{FundingWallet, dust_secret_key, parse_seed};
     use crate::rpc::publisher::{MidnightPublisherRpc, PinnedReads};
     use crate::types::MidnightAddress;
     use minocrab_publisher::{Attestation, EcdsaSignature};
