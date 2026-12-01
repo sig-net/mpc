@@ -14,6 +14,9 @@ use rand::thread_rng;
 use std::time::Duration;
 use tokio::sync::watch;
 
+/// How long to wait before asking peers again when none has the checkpoint.
+const CHECKPOINT_QUERY_RETRY_DELAY: Duration = Duration::from_secs(3);
+
 /// Returns None if we are aligned, Some(<new_height>) if we have regressed.
 pub async fn align_backlog_with_consensus(
     chain: Chain,
@@ -217,8 +220,11 @@ pub(crate) async fn find_consensus_checkpoint(
                 let Some(checkpoint) = checkpoint else {
                     // this should not happen in normal circumstances, but just in case
                     // all nodes do not have the checkpoint.
-                    tracing::warn!("all nodes do not have the checkpoint, retrying in 3 seconds");
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    tracing::warn!(
+                        retry_in = ?CHECKPOINT_QUERY_RETRY_DELAY,
+                        "all nodes do not have the checkpoint, retrying"
+                    );
+                    tokio::time::sleep(CHECKPOINT_QUERY_RETRY_DELAY).await;
                     continue;
                 };
                 break Some(checkpoint);
