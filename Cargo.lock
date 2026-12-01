@@ -2281,6 +2281,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "bon"
+version = "3.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a05442cd7005532d0cfedec676b5b9333d2b4c7c3afabe2b1a9ce2742fbe2ee6"
+dependencies = [
+ "bon-macros",
+]
+
+[[package]]
+name = "bon-macros"
+version = "3.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93833e97ac7c46ba97045afcf247238c27057538fcf2f06344662ddd5f567be6"
+dependencies = [
+ "darling 0.24.1",
+ "ident_case",
+ "prettyplease 0.3.0",
+ "proc-macro2",
+ "quote 1.0.47",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "borsh"
 version = "1.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5385,6 +5408,7 @@ dependencies = [
  "bip32",
  "bip39",
  "bollard",
+ "bon",
  "borsh",
  "bs58 0.5.1",
  "cait-sith",
@@ -5419,6 +5443,7 @@ dependencies = [
  "rand 0.8.8",
  "reqwest 0.12.28",
  "rlp",
+ "secrecy",
  "serde",
  "serde_json",
  "serial_test",
@@ -6998,7 +7023,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-chain-canton"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "alloy",
  "anyhow",
@@ -7013,6 +7038,7 @@ dependencies = [
  "mpc-utils",
  "oauth2",
  "reqwest 0.12.28",
+ "secrecy",
  "serde",
  "serde-aux",
  "serde_json",
@@ -7026,7 +7052,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-chain-ethereum"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "alloy",
  "anyhow",
@@ -7051,7 +7077,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-chain-integration-core"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "alloy",
  "anyhow",
@@ -7075,7 +7101,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-chain-midnight"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "alloy",
  "anyhow",
@@ -7110,6 +7136,7 @@ dependencies = [
  "mpc-utils",
  "rand 0.8.8",
  "rustls",
+ "secrecy",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -7128,7 +7155,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-chain-near"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7150,7 +7177,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-chain-solana"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "alloy",
  "anchor-client",
@@ -7165,6 +7192,7 @@ dependencies = [
  "mpc-primitives",
  "mpc-utils",
  "reqwest 0.12.28",
+ "secrecy",
  "serde",
  "serde_json",
  "sha3 0.10.9",
@@ -7183,7 +7211,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-chain-tron"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "alloy",
  "anyhow",
@@ -7198,6 +7226,7 @@ dependencies = [
  "mpc-tron-wire",
  "prost-types",
  "reqwest 0.12.28",
+ "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -7210,7 +7239,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-compact-hashing"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "hex",
  "midnight-transient-crypto 3.1.0",
@@ -7220,7 +7249,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-contract"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "anyhow",
  "borsh",
@@ -7245,7 +7274,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-crypto"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "alloy",
  "anyhow",
@@ -7261,7 +7290,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-evm-common"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "alloy",
  "anyhow",
@@ -7274,7 +7303,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-keys"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "hex",
  "hpke",
@@ -7284,7 +7313,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-midnight-respond-codec"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "alloy",
  "anyhow",
@@ -7296,7 +7325,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-node"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "alloy",
  "anyhow",
@@ -7305,6 +7334,7 @@ dependencies = [
  "axum-extra",
  "backon",
  "base64 0.22.1",
+ "bon",
  "borsh",
  "cait-sith",
  "chrono",
@@ -7373,7 +7403,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-primitives"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "borsh",
  "ciborium",
@@ -7388,7 +7418,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-tron-wire"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "alloy",
  "anyhow",
@@ -7405,7 +7435,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-utils"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "tokio",
  "tokio-util",
@@ -7479,7 +7509,7 @@ dependencies = [
  "convert_case 0.5.0",
  "near-abi-client-impl",
  "near-abi-client-macros",
- "prettyplease",
+ "prettyplease 0.1.25",
  "quote 1.0.47",
  "syn 1.0.109",
 ]
@@ -9004,6 +9034,16 @@ checksum = "6c8646e95016a7a6c4adea95bafa8a16baab64b583356217f2c85db4a39d9a86"
 dependencies = [
  "proc-macro2",
  "syn 1.0.109",
+]
+
+[[package]]
+name = "prettyplease"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
+dependencies = [
+ "proc-macro2",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -10819,7 +10859,7 @@ dependencies = [
 
 [[package]]
 name = "signet-crypto"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "getrandom 0.2.17",
  "hex",
@@ -10841,7 +10881,7 @@ dependencies = [
 
 [[package]]
 name = "signet-primitives"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "borsh",
  "enum-map",

@@ -7,6 +7,8 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod attestation;
+#[cfg(test)]
+mod chain_mock;
 mod config;
 mod convert;
 mod dust_feed;
@@ -15,6 +17,7 @@ mod funding;
 mod hashing;
 mod indexer;
 mod intent;
+mod landing_watch;
 mod native;
 mod output_storage;
 mod publisher;
@@ -33,6 +36,7 @@ pub use attestation::validate_attestation_response;
 pub use config::{IndexerConfig, MidnightConfig, OutputStorageConfig, PublisherConfig, RpcConfig};
 pub use funding::DustCheckpointStore;
 pub use indexer::MidnightIndexer;
+pub use output_storage::OUTPUT_OBJECT_PREFIX;
 pub use publisher::{RecoveringMidnightPublisher, ResponseAwaiter};
 #[cfg(feature = "sandbox")]
 pub use rpc::reads::probe_network_id;
