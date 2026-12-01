@@ -1,13 +1,13 @@
 use crate::KeyVersion;
 use k256::{
-    ecdsa::{RecoveryId, VerifyingKey},
-    elliptic_curve::{point::AffineCoordinates, sec1::ToEncodedPoint, CurveArithmetic},
     AffinePoint, Scalar, Secp256k1,
+    ecdsa::{RecoveryId, VerifyingKey},
+    elliptic_curve::{CurveArithmetic, point::AffineCoordinates, sec1::ToEncodedPoint},
 };
 use sha3::{Digest, Keccak256, Sha3_256};
 use signet_primitives::{
-    Chain, PublicKey, ScalarExt, Signature, LATEST_MPC_KEY_VERSION, LEGACY_MPC_KEY_VERSION_0,
-    LEGACY_MPC_KEY_VERSION_1, MPC_KEY_VERSION_2,
+    Chain, LATEST_MPC_KEY_VERSION, LEGACY_MPC_KEY_VERSION_0, LEGACY_MPC_KEY_VERSION_1,
+    MPC_KEY_VERSION_2, PublicKey, ScalarExt, Signature,
 };
 
 /// Prefix of a derivation path at key version 0.
@@ -670,18 +670,22 @@ mod tests {
             ),
             refused(LEGACY_MPC_KEY_VERSION_0, "predates bidirectional signing")
         );
-        assert!(derive_epsilon(
-            LEGACY_MPC_KEY_VERSION_0,
-            Chain::Solana,
-            KeyPurpose::Plain { sender, path }
-        )
-        .is_ok());
-        assert!(derive_epsilon(
-            LEGACY_MPC_KEY_VERSION_0,
-            Chain::Ethereum,
-            KeyPurpose::System { path }
-        )
-        .is_ok());
+        assert!(
+            derive_epsilon(
+                LEGACY_MPC_KEY_VERSION_0,
+                Chain::Solana,
+                KeyPurpose::Plain { sender, path }
+            )
+            .is_ok()
+        );
+        assert!(
+            derive_epsilon(
+                LEGACY_MPC_KEY_VERSION_0,
+                Chain::Ethereum,
+                KeyPurpose::System { path }
+            )
+            .is_ok()
+        );
     }
 
     /// A chain that is not a bidirectional source has an attestation key only from
