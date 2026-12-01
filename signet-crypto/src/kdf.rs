@@ -1,13 +1,13 @@
 use crate::KeyVersion;
 use k256::{
-    ecdsa::{RecoveryId, VerifyingKey},
-    elliptic_curve::{point::AffineCoordinates, sec1::ToEncodedPoint, CurveArithmetic},
     AffinePoint, Scalar, Secp256k1,
+    ecdsa::{RecoveryId, VerifyingKey},
+    elliptic_curve::{CurveArithmetic, point::AffineCoordinates, sec1::ToEncodedPoint},
 };
 use sha3::{Digest, Keccak256, Sha3_256};
 use signet_primitives::{
-    Chain, PublicKey, ScalarExt, Signature, LATEST_MPC_KEY_VERSION, LEGACY_MPC_KEY_VERSION_0,
-    LEGACY_MPC_KEY_VERSION_1, MIN_BIDI_KEY_VERSION, MPC_KEY_VERSION_2,
+    Chain, LATEST_MPC_KEY_VERSION, LEGACY_MPC_KEY_VERSION_0, LEGACY_MPC_KEY_VERSION_1,
+    MIN_BIDI_KEY_VERSION, MPC_KEY_VERSION_2, PublicKey, ScalarExt, Signature,
 };
 
 /// Prefix of a derivation path at key version 0.
@@ -585,12 +585,14 @@ mod tests {
             let system = KeyPurpose::System { path };
             assert!(derive_epsilon(key_version, Chain::Ethereum, system).is_ok());
         }
-        assert!(derive_epsilon(
-            MIN_BIDI_KEY_VERSION,
-            Chain::Solana,
-            KeyPurpose::Bidirectional { sender, path }
-        )
-        .is_ok());
+        assert!(
+            derive_epsilon(
+                MIN_BIDI_KEY_VERSION,
+                Chain::Solana,
+                KeyPurpose::Bidirectional { sender, path }
+            )
+            .is_ok()
+        );
     }
 
     /// Below key version 2 a plain request naming the reserved path would derive the

@@ -2,7 +2,7 @@
 
 use crate::types::MidnightAddress;
 use mpc_chain_integration_core::utils::retry::RetryConfig;
-use std::fmt;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::path::PathBuf;
 use std::time::Duration;
 use url::Url;
@@ -47,8 +47,6 @@ impl Default for IndexerConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutputStorageConfig {
     pub bucket: String,
-    /// Object namespace; use a distinct prefix for deployments that reset chain state.
-    pub prefix: String,
     /// Maximum time for one initialization or upload attempt.
     pub timeout: Duration,
     #[cfg(feature = "sandbox")]
@@ -56,10 +54,13 @@ pub struct OutputStorageConfig {
 }
 
 impl OutputStorageConfig {
-    pub fn new(bucket: String, prefix: String, timeout: Duration) -> Self {
+    /// Bounds each connect and upload attempt. A publish awaits the upload
+    /// before posting the response, so this caps the delay a hung bucket adds.
+    pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+    pub fn new(bucket: String, timeout: Duration) -> Self {
         Self {
             bucket,
-            prefix,
             timeout,
             #[cfg(feature = "sandbox")]
             emulator_endpoint: None,
@@ -72,10 +73,6 @@ impl OutputStorageConfig {
             "midnight config: publisher.output_storage.bucket must not be empty"
         );
         anyhow::ensure!(
-            !self.prefix.trim_matches('/').trim().is_empty(),
-            "midnight config: publisher.output_storage.prefix is required"
-        );
-        anyhow::ensure!(
             !self.timeout.is_zero(),
             "midnight config: publisher.output_storage.timeout must be greater than zero"
         );
@@ -84,13 +81,16 @@ impl OutputStorageConfig {
 }
 
 /// Builds, proves, pays for and posts respond transactions in process.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct PublisherConfig {
     /// Optional output cache. Runtime storage failures warn and do not prevent on-chain responses.
     /// Initialization retries in the background with backoff until the cache is available.
     pub output_storage: Option<OutputStorageConfig>,
     /// Funds respond transactions.
-    pub funding_seed: String,
+    ///
+    /// Carried as a [`SecretString`] so derived `Debug` redacts it; exposed only
+    /// when validated or parsed into a signing key.
+    pub funding_seed: SecretString,
     /// The indexer's GraphQL subscription URL: spendable DUST derives only from the
     /// ledger events it serves.
     pub indexer_ws_url: Url,
@@ -110,7 +110,7 @@ impl Default for PublisherConfig {
     fn default() -> Self {
         Self {
             output_storage: None,
-            funding_seed: String::new(),
+            funding_seed: String::new().into(),
             // Replaced by every real config; the empty funding seed fails validation.
             indexer_ws_url: Url::parse("ws://placeholder.invalid").expect("a valid literal"),
             // Where the node image installs them.
@@ -122,24 +122,8 @@ impl Default for PublisherConfig {
     }
 }
 
-/// Hand-written so `funding_seed` cannot reach the log via `Debug`. Redacted rather
-/// than skipped, so a later `derive(Debug)` cannot silently restore the leak.
-impl fmt::Debug for PublisherConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PublisherConfig")
-            .field("output_storage", &self.output_storage)
-            .field("funding_seed", &"<redacted>")
-            .field("indexer_ws_url", &self.indexer_ws_url)
-            .field("contract_artifacts_dir", &self.contract_artifacts_dir)
-            .field("zk_params_dir", &self.zk_params_dir)
-            .field("build_budget", &self.build_budget)
-            .field("submit_timeout", &self.submit_timeout)
-            .finish()
-    }
-}
-
 /// Midnight chain integration configuration.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct MidnightConfig {
     pub node_url: Url,
     /// Address of the central singleton contract, where clients notify their requests.
@@ -176,7 +160,7 @@ impl PublisherConfig {
 
     fn validate(&self) -> anyhow::Result<()> {
         self.validate_output_storage()?;
-        validate_funding_seed(&self.funding_seed)?;
+        validate_funding_seed(self.funding_seed.expose_secret())?;
         for (field, dir) in [
             (
                 "publisher.contract_artifacts_dir",
@@ -231,7 +215,7 @@ mod tests {
             central_address: MidnightAddress::from_bytes([0xab; 32]),
             responder_address: MidnightAddress::from_bytes([0xcd; 32]),
             publisher: PublisherConfig {
-                funding_seed: "0f".repeat(32),
+                funding_seed: "0f".repeat(32).into(),
                 indexer_ws_url: "ws://127.0.0.1:8088/api/v3/graphql/ws".parse().unwrap(),
                 ..Default::default()
             },
@@ -269,7 +253,7 @@ mod tests {
     fn debug_redacts_the_funding_seed() {
         let seed = "0123456789abcdef0123456789abcdef";
         let mut config = valid_config();
-        config.publisher.funding_seed = seed.to_string();
+        config.publisher.funding_seed = seed.into();
 
         let rendered = format!("{config:?}");
         assert!(
@@ -277,7 +261,7 @@ mod tests {
             "the funding seed reached Debug: {rendered}"
         );
         assert!(
-            rendered.contains("<redacted>"),
+            rendered.contains("[REDACTED]"),
             "the field must render redacted rather than vanish, or a later \
              derive(Debug) reinstates the leak unnoticed: {rendered}"
         );
@@ -289,10 +273,10 @@ mod tests {
         let seed = "0123456789abcdef0123456789abcdef";
         let endpoint = "http://127.0.0.1:4443";
         let mut config = valid_config();
-        config.publisher.funding_seed = seed.to_string();
+        config.publisher.funding_seed = seed.into();
         config.publisher.output_storage = Some(OutputStorageConfig {
             emulator_endpoint: Some(endpoint.to_string()),
-            ..OutputStorageConfig::new("outputs".into(), "v1".into(), Duration::from_secs(30))
+            ..OutputStorageConfig::new("outputs".into(), OutputStorageConfig::DEFAULT_TIMEOUT)
         });
 
         let rendered = format!("{config:?}");
@@ -309,7 +293,7 @@ mod tests {
             "the funding seed reached Debug: {rendered}"
         );
         assert!(
-            rendered.contains("<redacted>"),
+            rendered.contains("[REDACTED]"),
             "the funding seed must remain visibly redacted: {rendered}"
         );
     }
@@ -328,7 +312,6 @@ mod tests {
         let mut configured = valid_config();
         configured.publisher.output_storage = Some(OutputStorageConfig::new(
             "outputs".into(),
-            "v1/test-deployment".into(),
             Duration::from_secs(1),
         ));
         configured
@@ -341,12 +324,6 @@ mod tests {
                 (|config: &mut OutputStorageConfig| {
                     config.bucket = " ".to_string();
                 }) as fn(&mut OutputStorageConfig),
-            ),
-            (
-                "output_storage.prefix",
-                |config: &mut OutputStorageConfig| {
-                    config.prefix = String::new();
-                },
             ),
             (
                 "output_storage.timeout",
@@ -403,7 +380,7 @@ mod tests {
                 }) as fn(&mut MidnightConfig),
             ),
             ("funding_seed", |config: &mut MidnightConfig| {
-                config.publisher.funding_seed = "not hex".to_string();
+                config.publisher.funding_seed = "not hex".into();
             }),
             ("submit_timeout", |config: &mut MidnightConfig| {
                 config.publisher.submit_timeout = Duration::ZERO;
@@ -430,7 +407,7 @@ mod tests {
             format!("0X{}", "AB".repeat(32)),
         ] {
             let mut config = valid_config();
-            config.publisher.funding_seed = valid;
+            config.publisher.funding_seed = valid.into();
             config.validate().expect("the SDK accepts this hex seed");
         }
 
@@ -443,7 +420,7 @@ mod tests {
                 .to_string(),
         ] {
             let mut config = valid_config();
-            config.publisher.funding_seed = invalid.clone();
+            config.publisher.funding_seed = invalid.clone().into();
             let error = config.validate().unwrap_err().to_string();
             assert!(error.contains("funding_seed"), "unexpected error: {error}");
             assert!(
