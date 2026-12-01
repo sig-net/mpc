@@ -229,6 +229,7 @@ mod tests {
     use k256::{AffinePoint, EncodedPoint};
     use mpc_primitives::{
         LATEST_MPC_KEY_VERSION, LEGACY_MPC_KEY_VERSION_0, LEGACY_MPC_KEY_VERSION_1,
+        MIN_BIDI_KEY_VERSION,
     };
 
     /// Recorded mainnet USDT transfer (chain-tron fixture `usdt-transfer-1.json`)
@@ -317,23 +318,23 @@ mod tests {
     /// The key derivation refuses what the request fields only warn about.
     #[test]
     fn validate_refuses_key_versions_without_a_bidirectional_key() {
-        for (chain, key_version, accepted) in [
-            (Chain::Solana, LATEST_MPC_KEY_VERSION, true),
-            (Chain::Solana, LEGACY_MPC_KEY_VERSION_0, false),
-            (Chain::Canton, LEGACY_MPC_KEY_VERSION_0, false),
-            (Chain::Solana, LEGACY_MPC_KEY_VERSION_1, false),
-            (Chain::Canton, LEGACY_MPC_KEY_VERSION_1, false),
-            (Chain::Midnight, LEGACY_MPC_KEY_VERSION_1, false),
-            (Chain::Solana, LATEST_MPC_KEY_VERSION + 1, false),
-        ] {
-            let mut event = solana_event(Chain::Ethereum);
-            event.chain = chain;
-            event.key_version = key_version;
-            assert_eq!(
-                event.validate().is_ok(),
-                accepted,
-                "{chain} at key version {key_version}"
-            );
+        for chain in [Chain::Solana, Chain::Canton, Chain::Midnight] {
+            for (key_version, accepted) in [
+                (LEGACY_MPC_KEY_VERSION_0, false),
+                (LEGACY_MPC_KEY_VERSION_1, false),
+                (MIN_BIDI_KEY_VERSION, true),
+                (LATEST_MPC_KEY_VERSION, true),
+                (LATEST_MPC_KEY_VERSION + 1, false),
+            ] {
+                let mut event = solana_event(Chain::Ethereum);
+                event.chain = chain;
+                event.key_version = key_version;
+                assert_eq!(
+                    event.validate().is_ok(),
+                    accepted,
+                    "{chain} at key version {key_version}"
+                );
+            }
         }
     }
 
