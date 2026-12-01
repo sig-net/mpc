@@ -8,8 +8,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use k256::elliptic_curve::sec1::ToEncodedPoint as _;
 use mpc_chain_midnight::{
-    probe_network_id, MidnightAddress, MidnightConfig, NetworkId, OutputStorageConfig,
-    PublisherConfig,
+    MidnightAddress, MidnightConfig, NetworkId, OUTPUT_OBJECT_PREFIX, OutputStorageConfig,
+    PublisherConfig, probe_network_id,
 };
 use reqwest::Client;
 use serde::de::DeserializeOwned;
@@ -22,7 +22,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
 use crate::cluster::spawner::ClusterSpawner;
-use crate::containers::{start_container_with_network_retry, Container};
+use crate::containers::{Container, start_container_with_network_retry};
 
 const NODE_IMAGE: (&str, &str) = (
     "midnightntwrk/midnight-node",
@@ -335,8 +335,7 @@ impl MidnightContext {
             zk_params_dir()?,
             Some(OutputStorageConfig {
                 bucket: output_storage.bucket.clone(),
-                prefix: format!("integration-tests/{}", uuid::Uuid::new_v4()),
-                timeout: Duration::from_secs(30),
+                timeout: OutputStorageConfig::DEFAULT_TIMEOUT,
                 emulator_endpoint: Some(output_storage.endpoint.clone()),
             }),
         )?;
@@ -543,14 +542,12 @@ impl MidnightContext {
     }
 
     pub async fn stored_output(&self, request_id: [u8; 32]) -> anyhow::Result<Vec<u8>> {
+        anyhow::ensure!(
+            self.config.publisher.output_storage.is_some(),
+            "Midnight output storage is disabled"
+        );
         let object = format!(
-            "{}/{}/{}/{}.bin",
-            self.config
-                .publisher
-                .output_storage
-                .as_ref()
-                .context("Midnight output storage is disabled")?
-                .prefix,
+            "{OUTPUT_OBJECT_PREFIX}/{}/{}/{}.bin",
             self._stack.network_id,
             self.config.central_address.to_hex(),
             hex::encode(request_id),

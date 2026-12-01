@@ -9,10 +9,11 @@ use mockito::Matcher;
 use mpc_chain_integration_core::utils::retry::RetryConfig;
 use mpc_chain_integration_core::{MockStateManager, StateManager};
 use mpc_primitives::{
-    BidirectionalTx, BidirectionalTxId, Calldata, Chain, CompactMaybe, SignId, TronTxParams,
+    BidirectionalTx, BidirectionalTxId, Calldata, Chain, CompactMaybe, SignId,
+    TronTriggerSmartContractTxParams,
 };
 use mpc_tron_wire::pb::RawTransaction;
-use mpc_tron_wire::{to_unsigned_tron_tx, TronAddress};
+use mpc_tron_wire::{TronAddress, to_unsigned_tron_tx};
 use url::Url;
 
 use crate::config::TronConfig;
@@ -55,7 +56,7 @@ fn fixture_raw(calling: bool) -> Vec<u8> {
             },
         }
     };
-    let params = TronTxParams {
+    let params = TronTriggerSmartContractTxParams {
         ref_block_bytes: [0x00, 0x03],
         ref_block_hash: [0x03; 8],
         timestamp: ASSEMBLED_AT,
@@ -317,7 +318,7 @@ pub(crate) fn expiry_tx_assembled_at(
     source: Chain,
     expiration: u64,
 ) -> (BidirectionalTxId, SignId, Arc<BidirectionalTx>) {
-    let params = TronTxParams {
+    let params = TronTriggerSmartContractTxParams {
         ref_block_bytes: [0x00, 0x03],
         ref_block_hash: [0x03; 8],
         timestamp,

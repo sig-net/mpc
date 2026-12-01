@@ -1,16 +1,16 @@
 use super::supervisor::run_supervised;
-use crate::backlog::mock::{mock_sign_request, mock_signature_output, BacklogTestExt};
+use crate::backlog::mock::{BacklogTestExt, mock_sign_request, mock_signature_output};
 use crate::backlog::{Backlog, Bidirectional, Executing};
 use crate::mesh::MeshState;
 use crate::node_client::NodeClient;
 use crate::rpc::{ContractStateWatcher, RpcAction};
 use crate::sign_bidirectional::{SDK_ALGO, SDK_DEST, SDK_PARAMS};
 use crate::storage::checkpoint_storage::CheckpointStorage;
+use crate::stream::StreamContext;
 use crate::stream::test_utils::{
     run_stream_with_two_node_mesh, signature_responded_event, test_bidirectional_tx,
     test_rpc_channel, test_sign_args,
 };
-use crate::stream::StreamContext;
 use crate::types::SignCommand;
 use async_trait::async_trait;
 use cait_sith::protocol::Participant;
@@ -135,12 +135,14 @@ async fn a_supervised_restart_publishes_a_stored_signature() {
         "the proposer publishes it"
     );
     assert_eq!(restarted.publishable_requests(chain).await.len(), 1);
-    assert!(storage
-        .load_local(chain)
-        .await
-        .unwrap()
-        .iter()
-        .any(|(id, _)| *id == request.id));
+    assert!(
+        storage
+            .load_local(chain)
+            .await
+            .unwrap()
+            .iter()
+            .any(|(id, _)| *id == request.id)
+    );
 }
 
 #[tokio::test]
