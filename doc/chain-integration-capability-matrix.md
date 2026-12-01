@@ -10,11 +10,7 @@ The matrices use these labels for role availability and implementation status:
   configuration is present.
 - **Always-on:** the runtime role is constructed regardless of optional chain
   configuration.
-- **Static target support:** target preparation/signing remains registered
-  independently of watcher configuration; config-dependent admission checks are
-  called out explicitly.
 - **Planned:** the row describes required work, not production behavior.
-- **Not implemented:** the chain has no production implementation of this role.
 
 ## Settings
 
@@ -95,9 +91,9 @@ finality, and output semantics, see [Target-chain semantics](#target-chain-seman
 
 | Target | Transaction preparation / signing (C2) | Unexecutable model (C3) | Execution observation (C3) | Absent configuration | Networks / selection | Network-wide settings |
 |---|---|---|---|---|---|---|
-| **Ethereum** | Static target support; signature-dependent txID; EIP-155 semantics via C2 (see below). | Observed nonce replacement resolves siblings; an unknown nonce taker produces no verdict. | Config-gated with source configuration. | No execution watcher; the EIP-155 admission check is also skipped. | Explicit: `EthNetwork` **D · CLI/env** — Mainnet/Sepolia. | **S:** `eip155:1` target identity and signing semantics. |
-| **Tron** | Static target support; flat txID; owner/expiry semantics via C2 (see below). | Validity-window expiry via absence walk; spans beyond its 24-hour walk cap receive no verdict. | Config-gated separately (watcher only). | Admitted/signed requests remain `Executing` without execution/expiry watch. | Implicit: endpoint **L**. | **S:** `tron:mainnet` target identity and transaction/expiry semantics; no checkpoints. |
-| **Zcash** (planned) | Planned static target support; flat txID (ZIP-244); single-input P2PKH family (see below). | Planned: same-source identical bytes refused at admission; a confirmed same-outpoint sibling with different bytes resolves ours; unknown spenders and cross-source aliases receive no verdict; no validity window. | Planned: config-gated. | Planned: admitted/signed requests remain `Executing` without execution/expiry watch. | Planned, explicit: `--zcash-network` **D · CLI/env** (required with the endpoint; checked against `chain` and the genesis block) — Mainnet/Testnet/Regtest. | **S:** `bip122:00040fe8ec8471911baa1db1266ea15` identity, ZIP-244 digests, branch-id table NU5–NU7 (grows per network upgrade). **D · constant:** `confirmations = 72` at NU7; no source checkpoints. |
+| **Ethereum** | Implemented; signature-dependent txID; EIP-155 semantics via C2 (see below). | Observed nonce replacement resolves siblings; an unknown nonce taker produces no verdict. | Config-gated with source configuration. | No execution watcher; the EIP-155 admission check is also skipped. | Explicit: `EthNetwork` **D · CLI/env** — Mainnet/Sepolia. | **S:** `eip155:1` target identity and signing semantics. |
+| **Tron** | Implemented; flat txID; owner/expiry semantics via C2 (see below). | Validity-window expiry via absence walk; spans beyond its 24-hour walk cap receive no verdict. | Config-gated separately (watcher only). | Admitted/signed requests remain `Executing` without execution/expiry watch. | Implicit: endpoint **L**. | **S:** `tron:mainnet` target identity and transaction/expiry semantics; no checkpoints. |
+| **Zcash** (planned) | Planned; flat txID (ZIP-244); single-input P2PKH family (see below). | Planned: same-source identical bytes refused at admission; a confirmed same-outpoint sibling with different bytes resolves ours; unknown spenders and cross-source aliases receive no verdict; no validity window. | Planned: config-gated. | Planned: admitted/signed requests remain `Executing` without execution/expiry watch. | Planned, explicit: `--zcash-network` **D · CLI/env** (required with the endpoint; checked against `chain` and the genesis block) — Mainnet/Testnet/Regtest. | **S:** `bip122:00040fe8ec8471911baa1db1266ea15` identity, ZIP-244 digests, branch-id table NU5–NU7 (grows per network upgrade). **D · constant:** `confirmations = 72` at NU7; no source checkpoints. |
 
 
 ### Source → target admission
