@@ -113,7 +113,7 @@ pub(crate) async fn watch_landing<C: SubmitChain>(
             Ok(Ok(Some(ScanOutcome::Expired))) => return WatchEnd::Expired,
             Ok(Ok(None)) => {}
             Ok(Err(error)) if read_verdict(&error).is_terminal() => {
-                return WatchEnd::TerminalRead(error)
+                return WatchEnd::TerminalRead(error);
             }
             Ok(Err(error)) => {
                 // TODO: three consecutive throttled scans, reset by any other
@@ -146,11 +146,11 @@ mod tests {
     use midnight_base_crypto::time::Timestamp;
     use tokio::time::Instant;
 
-    use crate::chain_mock::{scan_read_rejected, LandingRead, ScriptedChain, TX_HASH};
+    use crate::chain_mock::{LandingRead, ScriptedChain, TX_HASH, scan_read_rejected};
     use crate::rpc::submit::Landing;
     use crate::types::LedgerTxHash;
 
-    use super::{watch_landing, WatchEnd, LANDING_POLL};
+    use super::{LANDING_POLL, WatchEnd, watch_landing};
 
     fn tx_hash() -> LedgerTxHash {
         LedgerTxHash::from_bytes(TX_HASH)
