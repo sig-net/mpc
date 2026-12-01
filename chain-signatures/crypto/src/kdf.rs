@@ -219,7 +219,7 @@ mod tests {
     fn derive_ethereum_admin_key() {
         // Define epsilon
         let epsilon = derive_epsilon(
-            0,
+            mpc_primitives::LEGACY_MPC_KEY_VERSION_0,
             Chain::Ethereum,
             KeyPurpose::System {
                 path: "signing_contract_control",
