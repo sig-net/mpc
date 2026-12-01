@@ -266,7 +266,6 @@ mod tests {
     use super::*;
     use crate::primitives::{CandidateInfo, StorageKey};
     use near_sdk::AccountId;
-    use near_sdk::AccountId;
     use near_sdk::test_utils::VMContextBuilder;
     use near_sdk::testing_env;
     use std::str::FromStr;
