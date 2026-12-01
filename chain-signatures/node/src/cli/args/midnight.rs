@@ -1,6 +1,5 @@
 use mpc_chain_midnight::{MidnightAddress, MidnightConfig, OutputStorageConfig, PublisherConfig};
-use secrecy::{ExposeSecret as _, SecretString};
-use std::time::Duration;
+use secrecy::SecretString;
 use url::Url;
 
 /// CLI arguments for the Midnight integration. The node url requires the whole
@@ -65,22 +64,6 @@ pub struct MidnightArgs {
         requires = "midnight_node_url"
     )]
     pub midnight_output_storage_bucket: Option<String>,
-    /// Object prefix within the bucket.
-    #[arg(
-        long,
-        env("MPC_MIDNIGHT_OUTPUT_STORAGE_PREFIX"),
-        default_value = "v1",
-        requires = "midnight_output_storage_bucket"
-    )]
-    pub midnight_output_storage_prefix: String,
-    /// Maximum time for one cache initialization attempt or storing one output, in seconds.
-    #[arg(
-        long,
-        env("MPC_MIDNIGHT_OUTPUT_STORAGE_TIMEOUT_SECS"),
-        default_value_t = 30,
-        requires = "midnight_output_storage_bucket"
-    )]
-    pub midnight_output_storage_timeout_secs: u64,
     /// Local GCS emulator endpoint for integration tests; uses anonymous credentials.
     #[cfg(feature = "test-feature")]
     #[arg(long, requires = "midnight_node_url")]
@@ -120,14 +103,10 @@ impl MidnightArgs {
         // Only test builds override the image's artifact directories.
         #[cfg_attr(not(feature = "test-feature"), allow(unused_mut))]
         let mut publisher = PublisherConfig {
-            funding_seed: funding_seed.expose_secret().to_string(),
+            funding_seed,
             indexer_ws_url,
             output_storage: self.midnight_output_storage_bucket.map(|bucket| {
-                OutputStorageConfig::new(
-                    bucket,
-                    self.midnight_output_storage_prefix,
-                    Duration::from_secs(self.midnight_output_storage_timeout_secs),
-                )
+                OutputStorageConfig::new(bucket, OutputStorageConfig::DEFAULT_TIMEOUT)
             }),
             ..Default::default()
         };
@@ -161,6 +140,7 @@ mod tests {
     use super::*;
     use clap::Parser as _;
     use mpc_chain_midnight::IndexerConfig;
+    use secrecy::ExposeSecret as _;
 
     /// The command line for [`configured`].
     fn configured_argv() -> Vec<String> {
@@ -178,10 +158,6 @@ mod tests {
             "ws://127.0.0.1:8088/api/v3/graphql/ws",
             "--midnight-output-storage-bucket",
             "midnight-results",
-            "--midnight-output-storage-prefix",
-            "staging/testnet",
-            "--midnight-output-storage-timeout-secs",
-            "47",
         ]
         .into_iter()
         .map(String::from)
@@ -200,12 +176,11 @@ mod tests {
             central_address: MidnightAddress::from_bytes([0xab; 32]),
             responder_address: MidnightAddress::from_bytes([0xcd; 32]),
             publisher: PublisherConfig {
-                funding_seed: "0f".repeat(32),
+                funding_seed: "0f".repeat(32).into(),
                 indexer_ws_url: "ws://127.0.0.1:8088/api/v3/graphql/ws".parse().unwrap(),
                 output_storage: Some(OutputStorageConfig::new(
                     "midnight-results".into(),
-                    "staging/testnet".into(),
-                    Duration::from_secs(47),
+                    OutputStorageConfig::DEFAULT_TIMEOUT,
                 )),
                 ..Default::default()
             },
@@ -217,7 +192,7 @@ mod tests {
     #[test]
     fn debug_redacts_the_funding_seed() {
         let config = configured();
-        let funding_seed = config.publisher.funding_seed.clone();
+        let funding_seed = config.publisher.funding_seed.expose_secret().to_string();
         let rendered = format!("{:?}", configured_args());
 
         assert!(
@@ -237,9 +212,30 @@ mod tests {
         crate::cli::tests::assert_midnight_env_unset();
 
         let config = configured_args().into_config().unwrap();
-        assert_eq!(config, Some(configured()));
+        let config = config.expect("configured args produce a MidnightConfig");
+        let expected = configured();
+        assert_eq!(config.node_url, expected.node_url);
+        assert_eq!(config.central_address, expected.central_address);
+        assert_eq!(config.responder_address, expected.responder_address);
+        assert_eq!(config.rpc, expected.rpc);
+        assert_eq!(config.indexer, expected.indexer);
+        assert_eq!(
+            config.publisher.funding_seed.expose_secret(),
+            expected.publisher.funding_seed.expose_secret()
+        );
+        assert_eq!(
+            config.publisher.indexer_ws_url,
+            expected.publisher.indexer_ws_url
+        );
+        assert_eq!(
+            config.publisher.output_storage,
+            expected.publisher.output_storage
+        );
+        assert_eq!(
+            config.publisher.submit_timeout,
+            expected.publisher.submit_timeout
+        );
         // Indexer and submission tuning have no CLI flags.
-        let config = config.unwrap();
         assert_eq!(config.indexer, IndexerConfig::default());
         assert_eq!(
             config.publisher.submit_timeout,
@@ -293,22 +289,6 @@ mod tests {
         assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
-    /// Prefix and timeout only mean something with a bucket; without one they
-    /// used to be dropped silently.
-    #[test]
-    fn output_storage_tuning_requires_the_bucket() {
-        crate::cli::tests::assert_midnight_env_unset();
-        for flag in [
-            "--midnight-output-storage-prefix=v2",
-            "--midnight-output-storage-timeout-secs=5",
-        ] {
-            assert!(
-                MidnightArgs::try_parse_from(["test", flag]).is_err(),
-                "{flag}"
-            );
-        }
-    }
-
     #[test]
     fn the_midnight_flags_are_all_or_nothing() {
         // A publisher flag accepted on its own would let a node carry a funding
@@ -323,8 +303,6 @@ mod tests {
             ("--midnight-funding-seed", "1"),
             ("--midnight-indexer-ws-url", "ws://127.0.0.1:1"),
             ("--midnight-output-storage-bucket", "1"),
-            ("--midnight-output-storage-prefix", "1"),
-            ("--midnight-output-storage-timeout-secs", "1"),
         ] {
             let err = MidnightArgs::try_parse_from(["test", flag, value])
                 .expect_err("clap must reject a publisher flag supplied on its own");
@@ -363,7 +341,7 @@ mod tests {
             .iter()
             .position(|arg| arg == "--midnight-output-storage-bucket")
             .expect("configured Midnight args include the storage bucket");
-        // The bucket, prefix and timeout flags with their values are the last six entries.
+        // The bucket flag and its value are the last two entries.
         argv.truncate(index);
         let parsed =
             MidnightArgs::try_parse_from(argv).expect("Midnight can run without GCS storage");
@@ -374,33 +352,6 @@ mod tests {
             .expect("Midnight remains enabled");
         assert_eq!(config.node_url, configured().node_url);
         assert!(config.publisher.output_storage.is_none());
-    }
-
-    #[test]
-    fn bucket_without_prefix_and_timeout_gets_the_defaults() {
-        crate::cli::tests::assert_midnight_env_unset();
-        let mut argv = configured_argv();
-        for flag in [
-            "--midnight-output-storage-prefix",
-            "--midnight-output-storage-timeout-secs",
-        ] {
-            let index = argv.iter().position(|arg| arg == flag).unwrap();
-            argv.drain(index..=index + 1);
-        }
-
-        let config = MidnightArgs::try_parse_from(argv)
-            .unwrap()
-            .into_config()
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            config.publisher.output_storage,
-            Some(OutputStorageConfig::new(
-                "midnight-results".into(),
-                "v1".into(),
-                Duration::from_secs(30),
-            ))
-        );
     }
 
     #[cfg(not(feature = "test-feature"))]
@@ -440,6 +391,39 @@ mod tests {
             "/opt/signet/zk-params".into(),
         ]);
         let reparsed = MidnightArgs::try_parse_from(argv).unwrap();
-        assert_eq!(reparsed.into_config().unwrap(), Some(cfg));
+        let reparsed = reparsed
+            .into_config()
+            .unwrap()
+            .expect("test-feature args produce a MidnightConfig");
+        assert_eq!(reparsed.node_url, cfg.node_url);
+        assert_eq!(reparsed.central_address, cfg.central_address);
+        assert_eq!(reparsed.responder_address, cfg.responder_address);
+        assert_eq!(reparsed.rpc, cfg.rpc);
+        assert_eq!(reparsed.indexer, cfg.indexer);
+        assert_eq!(
+            reparsed.publisher.funding_seed.expose_secret(),
+            cfg.publisher.funding_seed.expose_secret()
+        );
+        assert_eq!(
+            reparsed.publisher.indexer_ws_url,
+            cfg.publisher.indexer_ws_url
+        );
+        assert_eq!(
+            reparsed.publisher.output_storage,
+            cfg.publisher.output_storage
+        );
+        assert_eq!(
+            reparsed.publisher.contract_artifacts_dir,
+            cfg.publisher.contract_artifacts_dir
+        );
+        assert_eq!(
+            reparsed.publisher.zk_params_dir,
+            cfg.publisher.zk_params_dir
+        );
+        assert_eq!(reparsed.publisher.build_budget, cfg.publisher.build_budget);
+        assert_eq!(
+            reparsed.publisher.submit_timeout,
+            cfg.publisher.submit_timeout
+        );
     }
 }
