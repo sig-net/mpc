@@ -1127,7 +1127,7 @@ supports the required recovery method. For example, EVM RPC providers often
 make `debug_traceTransaction` available only on paid tiers.
 
 A node configured to provide this cache writes the serialised output to
-`<prefix>/<networkId>/<signetContractAddress>/<requestId>.bin` before posting
+`v1/<networkId>/<signetContractAddress>/<requestId>.bin` before posting
 the attestation to the source chain. Here `networkId` identifies the source
 network and `signetContractAddress` its signet contract (on Midnight, the
 singleton, not the responder). Clients can fetch

@@ -1,6 +1,5 @@
 use mpc_chain_midnight::{MidnightAddress, MidnightConfig, OutputStorageConfig, PublisherConfig};
 use secrecy::SecretString;
-use std::time::Duration;
 use url::Url;
 
 /// CLI arguments for the Midnight integration. The node url requires the whole
@@ -65,22 +64,6 @@ pub struct MidnightArgs {
         requires = "midnight_node_url"
     )]
     pub midnight_output_storage_bucket: Option<String>,
-    /// Object prefix within the bucket.
-    #[arg(
-        long,
-        env("MPC_MIDNIGHT_OUTPUT_STORAGE_PREFIX"),
-        default_value = "v1",
-        requires = "midnight_output_storage_bucket"
-    )]
-    pub midnight_output_storage_prefix: String,
-    /// Maximum time for one cache initialization attempt or storing one output, in seconds.
-    #[arg(
-        long,
-        env("MPC_MIDNIGHT_OUTPUT_STORAGE_TIMEOUT_SECS"),
-        default_value_t = 30,
-        requires = "midnight_output_storage_bucket"
-    )]
-    pub midnight_output_storage_timeout_secs: u64,
     /// Local GCS emulator endpoint for integration tests; uses anonymous credentials.
     #[cfg(feature = "test-feature")]
     #[arg(long, requires = "midnight_node_url")]
@@ -123,11 +106,7 @@ impl MidnightArgs {
             funding_seed,
             indexer_ws_url,
             output_storage: self.midnight_output_storage_bucket.map(|bucket| {
-                OutputStorageConfig::new(
-                    bucket,
-                    self.midnight_output_storage_prefix,
-                    Duration::from_secs(self.midnight_output_storage_timeout_secs),
-                )
+                OutputStorageConfig::new(bucket, OutputStorageConfig::DEFAULT_TIMEOUT)
             }),
             ..Default::default()
         };
@@ -179,10 +158,6 @@ mod tests {
             "ws://127.0.0.1:8088/api/v3/graphql/ws",
             "--midnight-output-storage-bucket",
             "midnight-results",
-            "--midnight-output-storage-prefix",
-            "staging/testnet",
-            "--midnight-output-storage-timeout-secs",
-            "47",
         ]
         .into_iter()
         .map(String::from)
@@ -205,8 +180,7 @@ mod tests {
                 indexer_ws_url: "ws://127.0.0.1:8088/api/v3/graphql/ws".parse().unwrap(),
                 output_storage: Some(OutputStorageConfig::new(
                     "midnight-results".into(),
-                    "staging/testnet".into(),
-                    Duration::from_secs(47),
+                    OutputStorageConfig::DEFAULT_TIMEOUT,
                 )),
                 ..Default::default()
             },
@@ -315,22 +289,6 @@ mod tests {
         assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
-    /// Prefix and timeout only mean something with a bucket; without one they
-    /// used to be dropped silently.
-    #[test]
-    fn output_storage_tuning_requires_the_bucket() {
-        crate::cli::tests::assert_midnight_env_unset();
-        for flag in [
-            "--midnight-output-storage-prefix=v2",
-            "--midnight-output-storage-timeout-secs=5",
-        ] {
-            assert!(
-                MidnightArgs::try_parse_from(["test", flag]).is_err(),
-                "{flag}"
-            );
-        }
-    }
-
     #[test]
     fn the_midnight_flags_are_all_or_nothing() {
         // A publisher flag accepted on its own would let a node carry a funding
@@ -345,8 +303,6 @@ mod tests {
             ("--midnight-funding-seed", "1"),
             ("--midnight-indexer-ws-url", "ws://127.0.0.1:1"),
             ("--midnight-output-storage-bucket", "1"),
-            ("--midnight-output-storage-prefix", "1"),
-            ("--midnight-output-storage-timeout-secs", "1"),
         ] {
             let err = MidnightArgs::try_parse_from(["test", flag, value])
                 .expect_err("clap must reject a publisher flag supplied on its own");
@@ -385,7 +341,7 @@ mod tests {
             .iter()
             .position(|arg| arg == "--midnight-output-storage-bucket")
             .expect("configured Midnight args include the storage bucket");
-        // The bucket, prefix and timeout flags with their values are the last six entries.
+        // The bucket flag and its value are the last two entries.
         argv.truncate(index);
         let parsed =
             MidnightArgs::try_parse_from(argv).expect("Midnight can run without GCS storage");
@@ -396,33 +352,6 @@ mod tests {
             .expect("Midnight remains enabled");
         assert_eq!(config.node_url, configured().node_url);
         assert!(config.publisher.output_storage.is_none());
-    }
-
-    #[test]
-    fn bucket_without_prefix_and_timeout_gets_the_defaults() {
-        crate::cli::tests::assert_midnight_env_unset();
-        let mut argv = configured_argv();
-        for flag in [
-            "--midnight-output-storage-prefix",
-            "--midnight-output-storage-timeout-secs",
-        ] {
-            let index = argv.iter().position(|arg| arg == flag).unwrap();
-            argv.drain(index..=index + 1);
-        }
-
-        let config = MidnightArgs::try_parse_from(argv)
-            .unwrap()
-            .into_config()
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            config.publisher.output_storage,
-            Some(OutputStorageConfig::new(
-                "midnight-results".into(),
-                "v1".into(),
-                Duration::from_secs(30),
-            ))
-        );
     }
 
     #[cfg(not(feature = "test-feature"))]
