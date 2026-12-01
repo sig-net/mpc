@@ -71,7 +71,7 @@ A chain can be a source, a target, or both. Source request/response handling
 (C1/C4), target signing (C2), and execution watching (C3) are separate
 capabilities.
 
-> **Note:** The playbook covers test setup, CI, live validation, and tool
+> **Note:** The playbook will cover test setup, CI, live validation, and tool
 > versions. Network columns here cover identity and selection only.
 
 ### Source capabilities
@@ -84,8 +84,6 @@ capabilities.
 | **Canton** | Bidirectional only | **S:** ABI responses; config-gated publishing. | No source indexer or response publisher. | Implicit: ledger APIs **L** + signer IDs **D**. | **S:** synthetic `canton:global`. **D · CLI/env:** `signer_contract_id`, `signer_template_id`. **D · constant:** checkpoints every 50 offsets. |
 | **Midnight** | Bidirectional only | **S:** Fab responses, attestation hashing, [`Unviable`](bidirectional-calls.md#2-vocabulary); config-gated publishing. | No source indexer or response publisher. | Node-reported `NetworkId`: Mainnet/Preprod/Preview/Stagenet. | **S:** `midnight:mainnet`. **D · CLI/env:** `central_address`, `responder_address`. **D · constant:** checkpoints every 120 blocks. |
 
-Tron and planned Zcash have no source role.
-
 ### Target capabilities
 
 For transaction identity, signing, execution proof, replay protection,
@@ -97,7 +95,6 @@ finality, and output semantics, see [Target-chain semantics](#target-chain-seman
 | **Tron** | Static target support; flat txID; owner/expiry semantics via C2 (see below). | Validity-window expiry via absence walk; spans beyond its 24-hour walk cap receive no verdict. | Config-gated. | Admitted/signed requests remain `Executing` without execution/expiry watch. | Implicit: endpoint **L**. | **S:** `tron:mainnet` target identity and transaction/expiry semantics; no checkpoints. |
 | **Zcash** (planned) | Planned static target support; flat txID (ZIP-244); single-input P2PKH family (see below). | Planned: same-source identical bytes refused at admission; a confirmed same-outpoint sibling with different bytes resolves ours; unknown spenders and cross-source aliases receive no verdict; no validity window. | Planned: config-gated. | Planned: admitted/signed requests remain `Executing` without execution/expiry watch. | Planned, explicit: `--zcash-network` **D · CLI/env** (required with the endpoint; checked against `chain` and the genesis block) — Mainnet/Testnet/Regtest. | **S:** `bip122:00040fe8ec8471911baa1db1266ea15` identity, ZIP-244 digests, branch-id table NU5–NU7 (grows per network upgrade). **D · constant:** `confirmations = 72` at NU7; no source checkpoints. |
 
-NEAR, Solana, Canton, and Midnight have no target role.
 
 ### Source → target admission
 
