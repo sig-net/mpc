@@ -6,23 +6,9 @@ use mpc_contract::primitives::{PendingRequest, SignRequest};
 use near_sdk::{CurveType, PublicKey};
 use near_workspaces::types::NearToken;
 use serde_json::json;
-use signet_primitives::SignId;
 use signet_primitives::LATEST_MPC_KEY_VERSION;
+use signet_primitives::SignId;
 use std::str::FromStr;
-#[tokio::test]
-async fn test_key_version() -> anyhow::Result<()> {
-    let (_, contract, _, _) = init_env().await;
-
-    let version: u32 = contract
-        .view("latest_key_version")
-        .await
-        .unwrap()
-        .json()
-        .unwrap();
-    assert_eq!(version, 1);
-    Ok(())
-}
-
 #[tokio::test]
 async fn test_public_key() -> anyhow::Result<()> {
     let (_, contract, _, _) = init_env().await;

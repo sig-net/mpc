@@ -3,14 +3,14 @@ use super::posit::{PositAction, Positor, Posits};
 use super::triple::TripleId;
 use crate::config::Config;
 use crate::mesh::MeshState;
+use crate::protocol::MpcSignProtocol;
 use crate::protocol::contract::primitives::intersect_vec;
 use crate::protocol::posit::{PositInternalAction, PositRejectReason};
-use crate::protocol::MpcSignProtocol;
-use crate::protocol::{should_generate, AcceptLimits};
+use crate::protocol::{AcceptLimits, should_generate};
+use crate::storage::TripleStorage;
 use crate::storage::presignature_storage::{PresignatureSlot, PresignatureStorage};
 use crate::storage::protocol_storage::StockCounts;
 use crate::storage::triple_storage::{TriplesReserved, TriplesTaken, TriplesTakenDropper};
-use crate::storage::TripleStorage;
 use crate::types::{PresignatureProtocol, SecretKeyShare};
 use mpc_chain_near::AffinePointExt as _;
 use mpc_utils::task::JoinMap;
@@ -330,8 +330,9 @@ pub struct PresignatureSpawner {
     posits_debug_view: crate::web::debug::DebugPageTaskHandle,
 }
 
+#[bon::bon]
 impl PresignatureSpawner {
-    #[allow(clippy::too_many_arguments)]
+    #[builder]
     pub fn new(
         me: Participant,
         threshold: usize,
@@ -851,17 +852,17 @@ impl PresignatureSpawnerTask {
         public_key: &PublicKey,
     ) -> Self {
         let (ongoing_gen_tx, ongoing_gen_rx) = watch::channel(0);
-        let spawner = PresignatureSpawner::new(
-            me,
-            threshold,
-            epoch,
-            private_share,
-            public_key,
-            &ctx.triple_storage.to_ready(me),
-            &ctx.presignature_storage.to_ready(me),
-            ctx.msg_channel.clone(),
-            ctx.my_account_id.to_string(),
-        );
+        let spawner = PresignatureSpawner::builder()
+            .me(me)
+            .threshold(threshold)
+            .epoch(epoch)
+            .private_share(private_share)
+            .public_key(public_key)
+            .triples(&ctx.triple_storage.to_ready(me))
+            .presignatures(&ctx.presignature_storage.to_ready(me))
+            .msg(ctx.msg_channel.clone())
+            .node_account_id(ctx.my_account_id.to_string())
+            .build();
 
         Self {
             ongoing_gen_rx,
@@ -934,8 +935,8 @@ impl PendingTriples {
 
 #[cfg(test)]
 mod tests {
-    use cait_sith::{protocol::Participant, PresignOutput};
-    use k256::{elliptic_curve::CurveArithmetic, Secp256k1};
+    use cait_sith::{PresignOutput, protocol::Participant};
+    use k256::{Secp256k1, elliptic_curve::CurveArithmetic};
 
     use crate::protocol::presignature::Presignature;
 

@@ -4,28 +4,28 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use url::Url;
 
+use crate::NodeConfig;
 use crate::cluster::spawner::ClusterSpawner;
 use crate::utils::{pick_preferred_or_unused_port, pick_preferred_or_unused_port_block};
-use crate::NodeConfig;
 
-use anchor_client::anchor_lang::{solana_program::system_program, InstructionData, ToAccountMetas};
-use anyhow::{anyhow, Context};
+use anchor_client::anchor_lang::{InstructionData, ToAccountMetas, solana_program::system_program};
+use anyhow::{Context, anyhow};
 use async_process::{Child, Command};
 use backon::{ExponentialBuilder, Retryable};
+use bollard::Docker;
 use bollard::errors::Error as DockerError;
 use bollard::models::{Ipam, Network, NetworkCreateRequest, PortBinding};
 use bollard::query_parameters::{
     ListContainersOptions, ListNetworksOptionsBuilder, RemoveContainerOptions,
 };
-use bollard::Docker;
 use cait_sith::protocol::Participant;
 use cait_sith::triples::{TriplePub, TripleShare};
 use deadpool_redis::redis;
 use deadpool_redis::{Config as RedisPoolConfig, Pool as RedisPool, Runtime as RedisRuntime};
 use elliptic_curve::rand_core::OsRng;
 use k256::Secp256k1;
-use mpc_chain_solana::solana_signet_program::client::{accounts, args};
 use mpc_chain_solana::SolConfig;
+use mpc_chain_solana::solana_signet_program::client::{accounts, args};
 use mpc_contract::primitives::Participants;
 use mpc_node::protocol::presignature::Presignature;
 use mpc_node::protocol::triple::Triple;
@@ -41,12 +41,12 @@ use solana_sdk::pubkey::Pubkey as SolanaPubkey;
 use solana_sdk::signature::Keypair as SolanaKeypair;
 use solana_sdk::signature::{EncodableKey as _, Signature as SolanaSignature};
 use solana_sdk::signer::{SeedDerivable as _, Signer as _};
-use testcontainers::core::error::{ClientError, TestcontainersError};
 use testcontainers::ContainerAsync;
+use testcontainers::core::error::{ClientError, TestcontainersError};
 use testcontainers::{
+    GenericImage, ImageExt,
     core::{IntoContainerPort, WaitFor},
     runners::AsyncRunner,
-    GenericImage, ImageExt,
 };
 use tokio::runtime::Builder;
 use tokio::time::sleep;
@@ -308,7 +308,7 @@ impl Redis {
         let password = enable_debug.then(|| uuid::Uuid::new_v4().simple().to_string());
         let container = start_container_with_network_retry(
             || {
-                let container = GenericImage::new("redis", "7.4.12")
+                let container = GenericImage::new("redis", "7.4.12@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90")
                     .with_exposed_port(Self::DEFAULT_REDIS_PORT.tcp())
                     .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
                     .with_network(&spawner.network);
@@ -521,7 +521,10 @@ impl EthereumSandbox {
 
         let container = start_container_with_network_retry(
             || {
-                GenericImage::new("ghcr.io/foundry-rs/foundry", "v1.10.0")
+                GenericImage::new(
+                    "ghcr.io/foundry-rs/foundry",
+                    "v1.10.0@sha256:03ca6dc0accb53b6f67278b5a1c70bef984d5a2a2bcb197298c3b6f3b929c798",
+                )
                     .with_exposed_port(Self::RPC_PORT.tcp())
                     .with_network(&spawner.network)
                     .with_cmd(vec![command.clone()])
@@ -911,7 +914,9 @@ impl Solana {
 
     pub fn get_config(&self, program_address: SolanaPubkey) -> SolConfig {
         SolConfig {
-            account_sk: bs58::encode(self.payer_keypair.to_bytes()).into_string(),
+            account_sk: bs58::encode(self.payer_keypair.to_bytes())
+                .into_string()
+                .into(),
             rpc_http_url: self.rpc_address.clone(),
             program_address,
             indexer: Default::default(),
@@ -1333,7 +1338,7 @@ impl Solana {
                             Ok(status.slot)
                         }
                         None => anyhow::bail!("duplicate initialize unexpectedly succeeded"),
-                    }
+                    };
                 }
                 None => tokio::time::sleep(Duration::from_millis(500)).await,
             }
