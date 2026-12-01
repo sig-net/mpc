@@ -4,10 +4,11 @@
 use anyhow::Context as _;
 use subxt::backend::legacy::rpc_methods::NumberOrHex;
 use subxt::ext::codec::DecodeAll as _;
-use subxt::ext::subxt_rpcs::{rpc_params, Error as RawRpcError};
+use subxt::ext::subxt_rpcs::{Error as RawRpcError, rpc_params};
 use subxt::utils::H256;
 
-use super::publisher::{recall, remember, MidnightPublisherRpc};
+use super::publisher::{MidnightPublisherRpc, PinnedReads, recall, remember};
+use super::reads::attach_read_carrier;
 use super::statics::{TxApplied, TxPartialSuccess};
 use crate::types::{BlockHash, LedgerTxHash};
 
@@ -17,8 +18,6 @@ pub enum Landing {
     Applied,
     /// Applied but for a fallible segment; readers still read its guaranteed events.
     PartialSuccess,
-    /// A finalized block is past the transaction's TTL, so it can no longer land.
-    Expired,
 }
 
 /// Why `author_submitExtrinsic` did not take a transaction.
@@ -33,6 +32,28 @@ pub enum SubmitRefusal {
     /// The call is not in the node's runtime metadata: this node cannot carry
     /// the transaction, whatever its state.
     Mismatch(anyhow::Error),
+}
+
+/// What the submit path needs from the node, beyond the pinned reads. Read
+/// errors carry a read-partition verdict carrier like [`PinnedReads`]' do,
+/// `submit` classifies its own refusals, and `landing`'s `Ok(None)` wraps a
+/// verdict-less miss.
+#[async_trait::async_trait]
+pub trait SubmitChain: PinnedReads {
+    async fn block_number(&self, at: &BlockHash) -> anyhow::Result<u64>;
+    async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>>;
+    /// The block's `Timestamp::Now`, in whole seconds.
+    async fn block_time(
+        &self,
+        at: &BlockHash,
+    ) -> anyhow::Result<midnight_base_crypto::time::Timestamp>;
+    async fn submit(&self, transaction: &[u8]) -> Result<(), SubmitRefusal>;
+    /// The status the block reports for the ledger transaction `tx_hash`, if it holds it.
+    async fn landing(
+        &self,
+        at: &BlockHash,
+        tx_hash: LedgerTxHash,
+    ) -> anyhow::Result<Option<Landing>>;
 }
 
 /// The pool's "already imported" answer: the transaction is in it.
@@ -61,14 +82,12 @@ fn classify_submit_reply(
     }
 }
 
-#[async_trait::async_trait]
-impl crate::native::SubmitChain for MidnightPublisherRpc {
-    async fn block_number(&self, at: &BlockHash) -> anyhow::Result<u64> {
-        let header = self.header(H256::from(*at)).await?;
-        Ok(u64::from(header.number))
+impl MidnightPublisherRpc {
+    async fn number_at(&self, at: &BlockHash) -> anyhow::Result<u64> {
+        Ok(u64::from(self.header(H256::from(*at)).await?.number))
     }
 
-    async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
+    async fn hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
         Ok(self
             .legacy
             .chain_get_block_hash(Some(NumberOrHex::Number(number)))
@@ -77,7 +96,7 @@ impl crate::native::SubmitChain for MidnightPublisherRpc {
             .map(BlockHash::from))
     }
 
-    async fn block_time(
+    async fn time_at(
         &self,
         at: &BlockHash,
     ) -> anyhow::Result<midnight_base_crypto::time::Timestamp> {
@@ -110,6 +129,54 @@ impl crate::native::SubmitChain for MidnightPublisherRpc {
         Ok(time)
     }
 
+    async fn landing_at(
+        &self,
+        at: &BlockHash,
+        tx_hash: LedgerTxHash,
+    ) -> anyhow::Result<Option<Landing>> {
+        let at_h256 = H256::from(*at);
+        let events = self
+            .client_for_block(at_h256)
+            .await?
+            .events()
+            .at(at_h256)
+            .await
+            .context("failed to fetch midnight block events")?;
+        for event in events.iter() {
+            let event = event.context("Midnight block events did not match metadata")?;
+            if let Some(TxApplied(details)) = event.as_event::<TxApplied>()?
+                && details.tx_hash == *tx_hash.as_bytes()
+            {
+                return Ok(Some(Landing::Applied));
+            }
+            if let Some(TxPartialSuccess(details)) = event.as_event::<TxPartialSuccess>()?
+                && details.tx_hash == *tx_hash.as_bytes()
+            {
+                return Ok(Some(Landing::PartialSuccess));
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[async_trait::async_trait]
+impl SubmitChain for MidnightPublisherRpc {
+    async fn block_number(&self, at: &BlockHash) -> anyhow::Result<u64> {
+        self.number_at(at).await.map_err(attach_read_carrier)
+    }
+
+    async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
+        self.hash_at(number).await.map_err(attach_read_carrier)
+    }
+
+    /// The block's `Timestamp::Now`, in whole seconds.
+    async fn block_time(
+        &self,
+        at: &BlockHash,
+    ) -> anyhow::Result<midnight_base_crypto::time::Timestamp> {
+        self.time_at(at).await.map_err(attach_read_carrier)
+    }
+
     async fn submit(&self, transaction: &[u8]) -> Result<(), SubmitRefusal> {
         let client = self
             .client_at(None)
@@ -136,49 +203,31 @@ impl crate::native::SubmitChain for MidnightPublisherRpc {
         )
     }
 
+    /// The status the block reports for the ledger transaction `tx_hash`, if it holds it.
     async fn landing(
         &self,
         at: &BlockHash,
         tx_hash: LedgerTxHash,
     ) -> anyhow::Result<Option<Landing>> {
-        let at_h256 = H256::from(*at);
-        let events = self
-            .client_for_block(at_h256)
-            .await?
-            .events()
-            .at(at_h256)
+        self.landing_at(at, tx_hash)
             .await
-            .context("failed to fetch midnight block events")?;
-        for event in events.iter() {
-            let event = event.context("Midnight block events did not match metadata")?;
-            if let Some(TxApplied(details)) = event.as_event::<TxApplied>()? {
-                if details.tx_hash == *tx_hash.as_bytes() {
-                    return Ok(Some(Landing::Applied));
-                }
-            }
-            if let Some(TxPartialSuccess(details)) = event.as_event::<TxPartialSuccess>()? {
-                if details.tx_hash == *tx_hash.as_bytes() {
-                    return Ok(Some(Landing::PartialSuccess));
-                }
-            }
-        }
-        Ok(None)
+            .map_err(attach_read_carrier)
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rpc::support::*;
     use crate::submit_error::SubmitError;
     use jsonrpsee::server::ServerBuilder;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use jsonrpsee::RpcModule;
     use mpc_chain_integration_core::utils::retry::{is_provider_throttled, is_retryable};
     use serde_json::json;
 
-    use crate::native::SubmitChain as _;
     use crate::rpc::reads::rejected_http_status;
     use crate::rpc::transport::connect_http;
     use http::StatusCode;
@@ -216,8 +265,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_submit_whose_runtime_cannot_be_read_is_never_sent() {
-        use crate::native::SubmitChain as _;
-
         let server = ServerBuilder::default().build("127.0.0.1:0").await.unwrap();
         let transport = connect_http(&http_config(server.local_addr().unwrap())).unwrap();
         let submits = Arc::new(AtomicUsize::new(0));

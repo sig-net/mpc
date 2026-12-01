@@ -6,7 +6,9 @@ use midnight_transient_crypto::repr::FieldRepr as _;
 use mpc_compact_hashing::HashDomain;
 
 use crate::records::SignBidirectionalRecord;
-use mpc_primitives::{Calldata, CompactMaybe, EvmType2TxParams, TronTxParams, TxParams};
+use mpc_primitives::{
+    Calldata, CompactMaybe, EvmType2TxParams, TronTriggerSmartContractTxParams, TxParams,
+};
 
 /// Hash `RequestIdPreimageV1`, after its domain tag, from an already decoded
 /// record. The transaction enters as its type's digest of used entries,
@@ -14,7 +16,7 @@ use mpc_primitives::{Calldata, CompactMaybe, EvmType2TxParams, TronTxParams, TxP
 pub(crate) fn compute_request_id(record: &SignBidirectionalRecord) -> anyhow::Result<[u8; 32]> {
     let tx_params_digest = match &record.tx_params {
         TxParams::EvmType2(tx) => compute_evm_type2_tx_params_digest_v1(tx)?,
-        TxParams::Tron(tx) => compute_tron_tx_params_digest(tx)?,
+        TxParams::TronTriggerSmartContract(tx) => compute_tron_tx_params_digest(tx)?,
     };
     let preimage = (
         HashDomain::RequestId as u8,
@@ -110,10 +112,13 @@ fn compute_evm_type2_tx_params_digest_v1(tx: &EvmType2TxParams) -> anyhow::Resul
     Ok(upgrade_from_transient(hash).0)
 }
 
-/// Mirror `calculateTronTxParamsDigestV1` (§7.4): one header fold, then one fold
-/// per used calldata word, the evmType2 shape over the TriggerSmartContract fields.
+/// Mirror `calculateTronTriggerSmartContractTxParamsDigestV1` (§7.4): one header
+/// fold, then one fold per used calldata word, the evmType2 shape over the
+/// TriggerSmartContract fields.
 /// There is no access list, so the fold chain ends with the words.
-fn compute_tron_tx_params_digest(tx: &TronTxParams) -> anyhow::Result<[u8; 32]> {
+fn compute_tron_tx_params_digest(
+    tx: &TronTriggerSmartContractTxParams,
+) -> anyhow::Result<[u8; 32]> {
     let selector = if tx.calldata.is_some {
         tx.calldata.value.selector
     } else {
@@ -127,7 +132,7 @@ fn compute_tron_tx_params_digest(tx: &TronTxParams) -> anyhow::Result<[u8; 32]> 
     let no_words = used.len() as u16;
     let mut hash = transient_hash(
         &(
-            HashDomain::TronTxHeader as u8,
+            HashDomain::TronTriggerSmartContractTxHeader as u8,
             tx.ref_block_bytes,
             tx.ref_block_hash,
             tx.timestamp,
@@ -142,7 +147,14 @@ fn compute_tron_tx_params_digest(tx: &TronTxParams) -> anyhow::Result<[u8; 32]> 
             .field_vec(),
     );
     for word in used {
-        hash = transient_hash(&(HashDomain::TronTxWord as u8, hash, *word).field_vec());
+        hash = transient_hash(
+            &(
+                HashDomain::TronTriggerSmartContractTxWord as u8,
+                hash,
+                *word,
+            )
+                .field_vec(),
+        );
     }
     Ok(upgrade_from_transient(hash).0)
 }
@@ -418,10 +430,12 @@ mod tests {
                 expected
             );
             tx.calldata.value.words.push([0x11; 32]);
-            assert!(compute_evm_type2_tx_params_digest_v1(&tx)
-                .unwrap_err()
-                .to_string()
-                .contains("calldata capacity"));
+            assert!(
+                compute_evm_type2_tx_params_digest_v1(&tx)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("calldata capacity")
+            );
         }
     }
 
@@ -456,10 +470,12 @@ mod tests {
                 expected
             );
             tx.access_list.push(entry);
-            assert!(compute_evm_type2_tx_params_digest_v1(&tx)
-                .unwrap_err()
-                .to_string()
-                .contains("access-list capacity"));
+            assert!(
+                compute_evm_type2_tx_params_digest_v1(&tx)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("access-list capacity")
+            );
         }
     }
 
@@ -493,10 +509,12 @@ mod tests {
                 expected
             );
             tx.access_list[0].storage_keys.push([0x22; 32]);
-            assert!(compute_evm_type2_tx_params_digest_v1(&tx)
-                .unwrap_err()
-                .to_string()
-                .contains("storage-key capacity"));
+            assert!(
+                compute_evm_type2_tx_params_digest_v1(&tx)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("storage-key capacity")
+            );
             tx.access_list_entry_count = 0;
             assert_eq!(
                 hex::encode(compute_evm_type2_tx_params_digest_v1(&tx).unwrap()),
