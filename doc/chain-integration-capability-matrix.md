@@ -77,7 +77,7 @@ Canton, and Midnight; without it, both are disabled.
 | **Ethereum** | Plain | Config-gated publishing. | Explicit: `EthNetwork` **D · CLI/env** — Mainnet/Sepolia. | **S:** `eip155:1` identity. **D · CLI/env:** `contract_address`. **D · constant:** checkpoints every 20 blocks. |
 | **Solana** | Plain + [bidirectional](glossary.md#bidirectional-request) | **S:** Borsh responses; config-gated publishing. | Implicit: RPC **L** + `program_address` **D**. | **S:** fixed mainnet identity. **D · CLI/env:** `program_address`. **D · constant:** checkpoints every 1200 slots. |
 | **Canton** | Bidirectional only | **S:** ABI responses; config-gated publishing. | Implicit: ledger APIs **L** + signer IDs **D**. | **S:** synthetic `canton:global`. **D · CLI/env:** `signer_contract_id`, `signer_template_id`. **D · constant:** checkpoints every 50 offsets. |
-| **Midnight** | Bidirectional only | **S:** Fab responses, attestation hashing, [`Unviable`](bidirectional-calls.md#2-vocabulary); config-gated publishing with node-local DUST storage. | Node-reported `NetworkId`: Mainnet/Preprod/Preview/Stagenet. | **S:** `midnight:mainnet`. **D · CLI/env:** `central_address`, `responder_address`. **D · constant:** checkpoints every 120 blocks. |
+| **Midnight** | Bidirectional only | **S:** Fab responses, attestation hashing, [`Unviable`](bidirectional-calls.md#2-vocabulary); config-gated publishing. | Node-reported `NetworkId`: Mainnet/Preprod/Preview/Stagenet. | **S:** `midnight:mainnet`. **D · CLI/env:** `central_address`, `responder_address`. **D · constant:** checkpoints every 120 blocks. |
 
 ### Target capabilities
 
