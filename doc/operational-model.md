@@ -14,7 +14,8 @@ It serves as the hub for the operational docs under [`doc/`](README.md#operation
 - [1. Today vs. Ideal Target](#1-today-vs-ideal-target)
 - [2. Change & Event Decision Matrix](#2-change--event-decision-matrix)
 - [3. Operational Dimensions & Gaps](#3-operational-dimensions--gaps)
-- [4. Operational Doc Map](#4-operational-doc-map)
+- [4. Enforcement & Automation](#4-enforcement--automation)
+- [5. Operational Doc Map](#5-operational-doc-map)
 
 ---
 
@@ -89,7 +90,31 @@ How we ship or respond to an operational event depends on its **blast radius** a
 
 ---
 
-## 4. Operational Doc Map
+## 4. Enforcement & Automation
+
+### Implemented Today
+- **PR metadata & design gate:** [lint-pr-title.yml](../.github/workflows/lint-pr-title.yml) checks Conventional Commit titles against `## Breaking changes` and ensures `## Design` has no leftover placeholder.
+- **Wire & contract compatibility:** [test-prod-compatibility.yml](../.github/workflows/test-prod-compatibility.yml) runs `Prod Compatibility Tests` against the latest release tag.
+
+### Planned Automations *(Target / Gap)*
+
+**In-repo CI & release gates:**
+- **Path-aware PR checks** *(extends `lint-pr-title.yml`)*:
+  - *Storage/DB changes:* Require a migration classification (rollback-safe vs. one-way + resync path).
+  - *Determinism-sensitive changes:* Require explicit acknowledgment of how pending checkpoints/digests are handled across the upgrade.
+  - *Partner-facing interfaces:* Flag external ABI or response-codec changes for partner compatibility and deprecation review.
+- **Storage upgrade & rollback test** *(extends `test-prod-compatibility.yml`)*: Seed local durable state on release $N$, upgrade to $N+1$, and verify downgrade/rollback safety (or the documented one-way resync path).
+- **Expand-and-contract deprecation tracker:** Compare `origin/mainnet` version against `#[deprecated]` compatibility shims to flag legacy code ready for removal in $N+1$.
+- **Promotion & release-gate checks** *(for `promote/*-mainnet` PRs)*: Verify the branch matches `origin/testnet`, enforce minimum soak age, and block if open regression/blocker issues exist.
+- **Docs integrity check:** Verify all relative links/anchors in `doc/*.md` resolve and every doc is indexed in [doc/README.md](README.md).
+
+**External ops / infra automations** *(outside this repo)*:
+- **Committee version-skew monitor:** Alert when any validator lags $>1$ release behind `mainnet`, threatening the $N \to N+1$ compatibility window.
+- **Automated soak health gate:** Check external SLO dashboards (signing success/latency, checkpoint lag, active set size, pool headroom, publisher gas balances) before promoting `testnet` $\to$ `mainnet`.
+
+---
+
+## 5. Operational Doc Map
 
 Existing operational docs:
 - [Releasing](releasing.md) — branches, SemVer, rolling upgrades, expand-and-contract, release cadence, hotfixes.
