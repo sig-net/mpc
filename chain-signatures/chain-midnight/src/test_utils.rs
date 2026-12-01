@@ -10,7 +10,8 @@ use midnight_onchain_state::state::StateValue;
 use midnight_storage::DefaultDB;
 use midnight_storage::storage::{Array, HashMap};
 use mpc_primitives::{
-    Calldata, CompactMaybe, EvmAccessListEntry, EvmType2TxParams, TronTxParams, TxParams,
+    Calldata, CompactMaybe, EvmAccessListEntry, EvmType2TxParams, TronTriggerSmartContractTxParams,
+    TxParams,
 };
 use subxt::ext::subxt_rpcs::Error as RawRpcError;
 
@@ -135,7 +136,7 @@ pub(crate) fn atoms_from_record(record: &SignBidirectionalRecord) -> Vec<Vec<u8>
                 }
             }
         }
-        TxParams::Tron(tx) => {
+        TxParams::TronTriggerSmartContract(tx) => {
             atoms.push(trim(&tx.ref_block_bytes));
             atoms.push(trim(&tx.ref_block_hash));
             atoms.push(trim(&tx.timestamp.to_le_bytes()));
@@ -196,7 +197,7 @@ pub(crate) fn widths_from_record(record: &SignBidirectionalRecord) -> Vec<u32> {
                 widths.extend(std::iter::repeat_n(32, entry.storage_keys.len()));
             }
         }
-        TxParams::Tron(tx) => {
+        TxParams::TronTriggerSmartContract(tx) => {
             widths.extend([
                 2,  // ref_block_bytes
                 8,  // ref_block_hash
@@ -375,8 +376,8 @@ pub(crate) fn sample_record() -> SignBidirectionalRecord {
 }
 
 /// The canonical Tron transaction parameters the unit tests build on.
-pub(crate) fn sample_tron_params() -> TronTxParams {
-    TronTxParams {
+pub(crate) fn sample_tron_params() -> TronTriggerSmartContractTxParams {
+    TronTriggerSmartContractTxParams {
         ref_block_bytes: [0x27, 0x10],
         ref_block_hash: [0x42; 8],
         timestamp: 1_728_000_000_000,
@@ -401,7 +402,7 @@ pub(crate) fn sample_tron_params() -> TronTxParams {
 
 /// The tron counterpart of [`sample_record`], with `execution_dest` naming
 /// Tron and empty schemas.
-pub(crate) fn tron_record(params: TronTxParams) -> SignBidirectionalRecord {
+pub(crate) fn tron_record(params: TronTriggerSmartContractTxParams) -> SignBidirectionalRecord {
     SignBidirectionalRecord {
         sender: MidnightAddress::from_bytes([0xab; 32]),
         key_version: 1,
@@ -409,7 +410,7 @@ pub(crate) fn tron_record(params: TronTxParams) -> SignBidirectionalRecord {
         algo: MpcSignatureAlgorithm::Ecdsa,
         signature_dest: MpcDestination::Unused,
         params: [0u8; 64],
-        tx_params: TxParams::Tron(params),
+        tx_params: TxParams::TronTriggerSmartContract(params),
         execution_dest: ascii_padded(b"tron:mainnet"),
         output_deserialization_schema: Vec::new(),
         respond_serialization_schema: Vec::new(),

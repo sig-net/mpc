@@ -6,7 +6,7 @@
 mod common;
 
 use common::build_raw;
-use mpc_primitives::{Calldata, CompactMaybe, TronTxParams};
+use mpc_primitives::{Calldata, CompactMaybe, TronTriggerSmartContractTxParams};
 use mpc_tron_wire::pb::{
     Message, RawTransaction, TRIGGER_SMART_CONTRACT_TYPE_URL, Transaction, TriggerSmartContract,
 };
@@ -118,7 +118,7 @@ fn tron_tx_params_rebuild_the_recorded_raw_byte_identically() {
         let data = trigger.data.clone();
         assert_eq!((data.len() - 4) % 32, 0, "{path}: non-word calldata");
 
-        let params = TronTxParams {
+        let params = TronTriggerSmartContractTxParams {
             ref_block_bytes: raw.ref_block_bytes.clone().try_into().unwrap(),
             ref_block_hash: raw.ref_block_hash.clone().try_into().unwrap(),
             timestamp: raw.timestamp as u64,

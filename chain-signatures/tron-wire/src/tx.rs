@@ -14,7 +14,7 @@ use crate::pb::{
     TriggerSmartContract,
 };
 use anyhow::Context as _;
-use mpc_primitives::{Calldata, CompactMaybe, TronTxParams};
+use mpc_primitives::{Calldata, CompactMaybe, TronTriggerSmartContractTxParams};
 use prost_types::Any;
 use sha2::{Digest, Sha256};
 
@@ -145,7 +145,10 @@ impl Contract {
 /// [`RawTransaction::parse`], so the txID names exactly what is returned.
 /// Byte-exact assembly is pinned by the golden fixtures; the
 /// unrepresentable-param branches are unit-tested below.
-pub fn to_unsigned_tron_tx(params: &TronTxParams, owner: TronAddress) -> anyhow::Result<Vec<u8>> {
+pub fn to_unsigned_tron_tx(
+    params: &TronTriggerSmartContractTxParams,
+    owner: TronAddress,
+) -> anyhow::Result<Vec<u8>> {
     let trigger = TriggerSmartContract {
         owner_address: owner.as_bytes().to_vec(),
         contract_address: params.contract_address.to_vec(),
@@ -193,8 +196,8 @@ mod tests {
     use super::*;
     use alloy::primitives::Address;
 
-    fn params() -> TronTxParams {
-        TronTxParams {
+    fn params() -> TronTriggerSmartContractTxParams {
+        TronTriggerSmartContractTxParams {
             ref_block_bytes: [0x27, 0x10],
             ref_block_hash: [0x42; 8],
             timestamp: 1_728_000_000_000,
