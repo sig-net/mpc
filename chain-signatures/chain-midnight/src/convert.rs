@@ -317,7 +317,7 @@ mod tests {
     fn reserved_response_key_path_is_rejected_exactly() {
         let reserved = "midnight response key";
         let mut record = caller_record();
-        record.key_version = u8::try_from(mpc_primitives::LEGACY_MPC_KEY_VERSION_1).unwrap();
+        record.key_version = record_key_version(mpc_primitives::LEGACY_MPC_KEY_VERSION_1);
         record.path = ascii_padded(reserved.as_bytes());
         let error = generate_sign_request(
             &record,

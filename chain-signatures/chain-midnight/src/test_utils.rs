@@ -409,7 +409,7 @@ pub(crate) fn sample_tron_params() -> TronTriggerSmartContractTxParams {
 /// vectors were generated.
 pub(crate) fn legacy_sample_record() -> SignBidirectionalRecord {
     SignBidirectionalRecord {
-        key_version: u8::try_from(mpc_primitives::LEGACY_MPC_KEY_VERSION_1).unwrap(),
+        key_version: record_key_version(mpc_primitives::LEGACY_MPC_KEY_VERSION_1),
         ..sample_record()
     }
 }
