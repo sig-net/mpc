@@ -30,16 +30,16 @@ deployment, or configure one node.
 - **L — local operations:** endpoints, credentials, enablement, storage, and
   node-local worker timing/retry policy.
 
-The [`ChainConfig`](../chain-signatures/primitives/src/chain.rs) values
-`expected_finality_time_secs`, `expected_observe_latency_secs`,
-`expected_response_time_secs`, `stall_timeout_secs`, and
-`feed_stall_timeout_secs` are **D · constant**: they are chain-wide release
-values, not per-node tuning.
-
 **S/D/L** describe sharing scope; suffixes show only the current delivery
 mechanism: **· CLI/env** or **· constant**. A **D** value supplied through
 CLI/env must still match on every node; a **D · constant** changes with a
 release.
+
+> **Example:** [`ChainConfig`](../chain-signatures/primitives/src/chain.rs) fields
+> `expected_finality_time_secs`,
+> `expected_observe_latency_secs`,
+> `expected_response_time_secs`, `stall_timeout_secs`, and
+> `feed_stall_timeout_secs` are **D · constant**: chain-wide release values, not per-node tuning.
 
 ## Consumer paths
 
