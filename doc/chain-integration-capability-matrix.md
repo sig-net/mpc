@@ -37,30 +37,25 @@ release.
 > `expected_response_time_secs`, `stall_timeout_secs`, and
 > `feed_stall_timeout_secs` are **D · constant**: chain-wide release values, not per-node tuning.
 
-## Consumer paths
+## Processing paths
 
-The matrices use **C1–C5** for the node-side consumer paths below. C1 and C4
-cover plain and bidirectional source flows; C2 and C3 apply only to
-bidirectional calls.
+The matrices use **C1–C5** for these processing paths. C1 and C4 cover plain
+and bidirectional source flows; C2 and C3 belong to the
+[bidirectional MPC flow](bidirectional-calls.md#43-mpc-network).
 
-- **C1 — source admission and supervision:** source indexers emit normalized
-  requests and response observations; supervised streams admit requests and
-  track their progress.
-- **C2 — target admission and construction (bidirectional only):** admission
-  validates the target, transaction, and schemas; after the first-leg response,
-  the node constructs the signed target transaction and registers its execution
-  watch. See the [bidirectional MPC flow](bidirectional-calls.md#43-mpc-network).
-- **C3 — execution and final response (bidirectional only):** target
-  observations produce execution outcomes; the node constructs the final
-  response for the source chain. Unexecutable outcomes are `Unviable` for
-  Midnight sources and `Failed` for other sources. See the
-  [execution and response semantics](bidirectional-calls.md#43-mpc-network).
-- **C4 — publishing:** source responses go through publisher dispatch, retries,
-  and failover before submission to the source chain.
+- **C1 — source admission and supervision:** source indexers emit requests and
+  response observations; supervised streams admit requests and track progress.
+- **C2 — target admission and construction:** validate the target, transaction,
+  and schemas, then construct the signed transaction and register its execution
+  watch after the first-leg response.
+- **C3 — execution and final response:** produce the final source response from
+  target observations; unexecutable outcomes are `Unviable` for Midnight sources
+  and `Failed` elsewhere.
+- **C4 — publishing:** publish source responses with dispatch, retries, and
+  failover.
 - **C5 — checkpoint voting and recovery:** Ethereum, Solana, Canton, and
-  Midnight source streams produce checkpoint votes; settled checkpoints feed
-  backlog recovery and supervision. See the
-  [checkpoint contract](checkpoints.md#2-digest-and-interfaces).
+  Midnight vote on checkpoints; settled checkpoints drive backlog recovery and
+  supervision ([checkpoint contract](checkpoints.md#2-digest-and-interfaces)).
 
 ## Capability matrices
 
