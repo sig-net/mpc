@@ -54,15 +54,6 @@ pub fn generate_sign_request(
         )),
     };
 
-    // The SDK reserves these bytes below key version 2; the key derivation only sees
-    // their hex rendering, so it cannot refuse them itself.
-    let mut response_key_path = [0; 32];
-    response_key_path[..21].copy_from_slice(b"midnight response key");
-    anyhow::ensure!(
-        key_version >= mpc_primitives::MPC_KEY_VERSION_2 || record.path != response_key_path,
-        "path is reserved for the MPC response key"
-    );
-
     // The contract declares path as 32 opaque bytes (a raw commitment is the common
     // case), so the rendering must accept any of them: full-width lowercase hex, never
     // trimmed, or `0xab..00` and `0xab..` would derive the same key.
@@ -311,51 +302,6 @@ mod tests {
         assert_eq!(event.params, "", "params is reserved and travels blank");
         assert_eq!(event.chain, Chain::Midnight);
         assert_eq!(event.chain_ctx, None);
-    }
-
-    #[test]
-    fn reserved_response_key_path_is_rejected_exactly() {
-        let reserved = "midnight response key";
-        let mut record = caller_record();
-        record.key_version = record_key_version(mpc_primitives::LEGACY_MPC_KEY_VERSION_1);
-        record.path = ascii_padded(reserved.as_bytes());
-        let error = generate_sign_request(
-            &record,
-            &READ_ADDRESS,
-            REQUEST_ID,
-            BLOCK_HASH,
-            INDEXED_TS,
-            test_root_pk(),
-        )
-        .expect_err("SDK constructor reserves the exact padded response key path");
-        assert!(error.to_string().contains("path is reserved"));
-
-        // From key version 2 the bytes are an ordinary path.
-        record.path = ascii_padded(reserved.as_bytes());
-        record.key_version = record_key_version(mpc_primitives::MPC_KEY_VERSION_2);
-        let request = generate_sign_request(
-            &record,
-            &READ_ADDRESS,
-            REQUEST_ID,
-            BLOCK_HASH,
-            INDEXED_TS,
-            test_root_pk(),
-        )
-        .unwrap();
-        let path = hex::encode(record.path);
-        assert_eq!(request.args.path, path);
-        assert_eq!(
-            request.args.epsilon,
-            signet_crypto::derive_epsilon(
-                mpc_primitives::MPC_KEY_VERSION_2,
-                Chain::Midnight,
-                signet_crypto::KeyPurpose::Bidirectional {
-                    sender: &READ_ADDRESS.to_hex(),
-                    path: &path,
-                },
-            )
-            .unwrap(),
-        );
     }
 
     #[test]
