@@ -71,6 +71,16 @@ pub fn derive_epsilon(
     if key_version > LATEST_MPC_KEY_VERSION {
         return Err(DeriveError::UnsupportedKeyVersion(key_version));
     }
+    let bidirectional = matches!(
+        purpose,
+        KeyPurpose::Bidirectional { .. } | KeyPurpose::Attestation { .. }
+    );
+    if bidirectional && key_version < MIN_BIDI_KEY_VERSION {
+        return Err(DeriveError::Refused {
+            key_version,
+            reason: "predates bidirectional keys",
+        });
+    }
     let derivation_path = versioned_derivation_path(key_version, chain, purpose)?;
     Ok(hash_derivation_path(chain, derivation_path))
 }
@@ -90,9 +100,6 @@ fn versioned_derivation_path(
         other => Err(DeriveError::UnsupportedKeyVersion(other)),
     }
 }
-
-// The legacy key versions refuse bidirectional and attestation keys below.
-const _: () = assert!(LEGACY_MPC_KEY_VERSION_1 < MIN_BIDI_KEY_VERSION);
 
 /// Key versions 0 and 1 name no purpose in the path, so they hold only plain and system keys.
 fn legacy_derivation_path(
