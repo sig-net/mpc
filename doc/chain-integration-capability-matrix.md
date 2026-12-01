@@ -98,9 +98,9 @@ finality, and output semantics, see [Target-chain semantics](#target-chain-seman
 
 ### Source → target admission
 
-Admission has no per-pair allowlist: each production bidirectional source can
-target each implemented target, subject to the normal transaction and schema
-validation. See
+Admission does not restrict source → target pairs. The source must still
+support the target's transaction format, and the pair must be tested. In the
+table, `?` means support is unverified. See
 [bidirectional-calls implementation status](bidirectional-calls.md#8-implementation-status).
 
 | Source | Ethereum target | Tron target |
