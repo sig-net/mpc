@@ -440,6 +440,7 @@ mod tests {
 
         let event = SignBidirectionalEvent {
             sender: [0u8; 32],
+            key_version: mpc_primitives::MPC_KEY_VERSION_2,
             serialized_transaction: hex::decode(RAW_HEX).unwrap(),
             ..tron_event(Vec::new())
         };
