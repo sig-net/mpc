@@ -164,7 +164,7 @@ fn render_padded_ascii(bytes: &[u8], field: &str) -> anyhow::Result<String> {
 mod tests {
     use super::*;
     use crate::records::SignBidirectionalRecord;
-    use crate::test_utils::{ascii_padded, sample_tron_record, test_root_pk};
+    use crate::test_utils::{ascii_padded, record_key_version, sample_tron_record, test_root_pk};
     use k256::elliptic_curve::bigint::U256;
     use k256::elliptic_curve::ops::Reduce;
     use k256::{FieldBytes, Scalar};
@@ -317,7 +317,7 @@ mod tests {
     fn reserved_response_key_path_is_rejected_exactly() {
         let reserved = "midnight response key";
         let mut record = caller_record();
-        record.key_version = u8::try_from(mpc_primitives::LEGACY_MPC_KEY_VERSION_1).unwrap();
+        record.key_version = record_key_version(mpc_primitives::LEGACY_MPC_KEY_VERSION_1);
         record.path = ascii_padded(reserved.as_bytes());
         let error = generate_sign_request(
             &record,
@@ -332,7 +332,7 @@ mod tests {
 
         // From key version 2 the bytes are an ordinary path.
         record.path = ascii_padded(reserved.as_bytes());
-        record.key_version = u8::try_from(mpc_primitives::MPC_KEY_VERSION_2).unwrap();
+        record.key_version = record_key_version(mpc_primitives::MPC_KEY_VERSION_2);
         let request = generate_sign_request(
             &record,
             &READ_ADDRESS,
@@ -471,7 +471,7 @@ mod tests {
             mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
         ] {
             let mut record = caller_record();
-            record.key_version = u8::try_from(key_version).unwrap();
+            record.key_version = record_key_version(key_version);
             let err = generate_sign_request(
                 &record,
                 &READ_ADDRESS,
@@ -491,7 +491,7 @@ mod tests {
         }
 
         let mut record = caller_record();
-        record.key_version = u8::try_from(mpc_primitives::LATEST_MPC_KEY_VERSION + 1).unwrap();
+        record.key_version = record_key_version(mpc_primitives::LATEST_MPC_KEY_VERSION + 1);
         let err = generate_sign_request(
             &record,
             &READ_ADDRESS,

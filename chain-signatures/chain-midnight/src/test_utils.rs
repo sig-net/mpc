@@ -10,12 +10,17 @@ use midnight_onchain_state::state::StateValue;
 use midnight_storage::DefaultDB;
 use midnight_storage::storage::{Array, HashMap};
 use mpc_primitives::{
-    Calldata, CompactMaybe, EvmAccessListEntry, EvmType2TxParams, TronTriggerSmartContractTxParams,
-    TxParams,
+    Calldata, CompactMaybe, EvmAccessListEntry, EvmType2TxParams, KeyVersion,
+    TronTriggerSmartContractTxParams, TxParams,
 };
 use subxt::ext::subxt_rpcs::Error as RawRpcError;
 
 use crate::reader::Node;
+
+/// `version` as a record's key version, which the Compact contract stores in one byte.
+pub(crate) fn record_key_version(version: KeyVersion) -> u8 {
+    u8::try_from(version).expect("a key version a record can carry")
+}
 
 /// jsonrpsee's `Rejected` wire shape (jsonrpsee-http-client 0.24.10
 /// transport.rs:376), as the node boundary returns it. Callers attach their
@@ -363,7 +368,7 @@ pub(crate) fn sample_evm_params() -> EvmType2TxParams {
 pub(crate) fn sample_record() -> SignBidirectionalRecord {
     SignBidirectionalRecord {
         sender: MidnightAddress::from_bytes([0xab; 32]),
-        key_version: u8::try_from(mpc_primitives::LATEST_MPC_KEY_VERSION).unwrap(),
+        key_version: record_key_version(mpc_primitives::LATEST_MPC_KEY_VERSION),
         path: ascii_padded(b"caller-path"),
         algo: MpcSignatureAlgorithm::Ecdsa,
         signature_dest: MpcDestination::Unused,
@@ -404,7 +409,7 @@ pub(crate) fn sample_tron_params() -> TronTriggerSmartContractTxParams {
 /// vectors were generated.
 pub(crate) fn legacy_sample_record() -> SignBidirectionalRecord {
     SignBidirectionalRecord {
-        key_version: u8::try_from(mpc_primitives::LEGACY_MPC_KEY_VERSION_1).unwrap(),
+        key_version: record_key_version(mpc_primitives::LEGACY_MPC_KEY_VERSION_1),
         ..sample_record()
     }
 }
@@ -414,7 +419,7 @@ pub(crate) fn legacy_sample_record() -> SignBidirectionalRecord {
 pub(crate) fn tron_record(params: TronTriggerSmartContractTxParams) -> SignBidirectionalRecord {
     SignBidirectionalRecord {
         sender: MidnightAddress::from_bytes([0xab; 32]),
-        key_version: u8::try_from(mpc_primitives::LATEST_MPC_KEY_VERSION).unwrap(),
+        key_version: record_key_version(mpc_primitives::LATEST_MPC_KEY_VERSION),
         path: ascii_padded(b"caller-path"),
         algo: MpcSignatureAlgorithm::Ecdsa,
         signature_dest: MpcDestination::Unused,
