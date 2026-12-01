@@ -29,7 +29,7 @@ pub fn to_unsigned_tx(record: &SignBidirectionalRecord) -> anyhow::Result<TxEip1
     match &record.tx_params {
         TxParams::EvmType2(params) => to_eip1559(params),
         TxParams::TronTriggerSmartContract(_) => anyhow::bail!(
-            "tx_params is tron, which assembles a TriggerSmartContract raw, not an EVM transaction"
+            "tx_params is tronTriggerSmartContract, which assembles a TriggerSmartContract raw, not an EVM transaction"
         ),
     }
 }
