@@ -74,7 +74,7 @@ pub(crate) fn published_midnight_payload(
         AttestationError::NonemptyFailureOutput
     );
     let metadata = AttestationMetadata {
-        key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
+        key_version: mpc_primitives::LEGACY_MPC_KEY_VERSION_0,
         block_height: published.block_height,
         outcome_kind: published.outcome_kind,
     };
