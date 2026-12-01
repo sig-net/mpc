@@ -736,9 +736,8 @@ a path from B48 through A15; the first at A12 has none.
   request for instance, names only a payload hash, so the MPC could not
   find a transaction it signed. With the same key as a bidirectional
   request, it could use up that request's replay protection and leave it
-  unanswered. Separate purposes (M1) keep the keys apart: bidirectional
-  requests need key version 2, and no key under the bidirectional purpose
-  signed anything earlier.
+  unanswered. Separate purposes (M1) keep the keys apart, since
+  bidirectional requests need key version 2.
 * Agreement has no enforcement point. A change to `authentic`,
   `processable` or the attestation function must apply only to requests
   made at or after a source height the upgrade names; applied to requests
@@ -1145,11 +1144,6 @@ or forged bytes fail verification.
 
 Target chains are Ethereum and Tron (`Chain::supports_bidirectional_signing`).
 Source chains are Midnight, Solana and Canton.
-
-Refusing key versions 0 and 1 at admission applies at once, not from a
-source height (Section 6): a key version 0 or 1 bidirectional request still
-waiting for its response gets none. A deployment confirms none is pending
-before it upgrades to a node that refuses them.
 
 Still to change:
 

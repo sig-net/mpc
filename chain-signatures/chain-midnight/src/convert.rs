@@ -304,37 +304,6 @@ mod tests {
         assert_eq!(event.chain_ctx, None);
     }
 
-    /// The bytes the SDK reserved for the response key below key version 2 are an
-    /// ordinary path: bidirectional keys exist only from key version 2.
-    #[test]
-    fn the_old_response_key_path_is_ordinary() {
-        let mut record = caller_record();
-        record.path = ascii_padded(b"midnight response key");
-        let request = generate_sign_request(
-            &record,
-            &READ_ADDRESS,
-            REQUEST_ID,
-            BLOCK_HASH,
-            INDEXED_TS,
-            test_root_pk(),
-        )
-        .unwrap();
-        let path = hex::encode(record.path);
-        assert_eq!(request.args.path, path);
-        assert_eq!(
-            request.args.epsilon,
-            signet_crypto::derive_epsilon(
-                mpc_primitives::LATEST_MPC_KEY_VERSION,
-                Chain::Midnight,
-                signet_crypto::KeyPurpose::Bidirectional {
-                    sender: &READ_ADDRESS.to_hex(),
-                    path: &path,
-                },
-            )
-            .unwrap(),
-        );
-    }
-
     #[test]
     fn generate_sign_request_forwards_schemas_without_changing_request_id_bytes() {
         let output_json = br#"{"type":"bytes"}"#.to_vec();
