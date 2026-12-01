@@ -407,7 +407,7 @@ pub(crate) fn decode_notification(
 /// Maximum ledger-tree path depth the V1 payload carries, matching the
 /// `Vector<4, Uint<8>>` the contract's `constructSignBidirectionalEventNotificationV1`
 /// circuit packs. Depth 1 addresses up to 15 fields, depth 4 up to 15^4.
-const MAX_LEDGER_PATH_DEPTH: u8 = 4;
+pub(crate) const MAX_LEDGER_PATH_DEPTH: u8 = 4;
 
 /// The V1 notification payload, unpacked per its fixed offsets: `caller_address(32) ||
 /// requests_path_depth(1) || requests_path(4) || zeros(91)`, where only the first

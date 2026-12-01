@@ -5,6 +5,7 @@ use anyhow::Context as _;
 use async_trait::async_trait;
 use bytes::Bytes;
 use google_cloud_storage::client::Storage;
+use http::StatusCode;
 use mpc_primitives::AttestationMetadata;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -174,7 +175,9 @@ impl GcsOutputStore {
             .await;
         match result {
             Ok(_) => Ok(()),
-            Err(error) if error.http_status_code() == Some(412) => {
+            Err(error)
+                if error.http_status_code() == Some(StatusCode::PRECONDITION_FAILED.as_u16()) =>
+            {
                 // A lost upload reply or another publisher can create this object first.
                 // Only identical bytes count as a successful cache publication.
                 let mut response = self.client.read_object(&self.bucket, object).send().await?;
