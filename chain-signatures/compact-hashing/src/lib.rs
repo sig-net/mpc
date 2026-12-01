@@ -15,8 +15,8 @@ pub enum HashDomain {
     EvmType2TxAccessEntry = 4,
     EvmType2TxStorageKey = 5,
     AttestedOutput = 6,
-    TronTxHeader = 7,
-    TronTxWord = 8,
+    TronTriggerSmartContractTxHeader = 7,
+    TronTriggerSmartContractTxWord = 8,
 }
 
 /// Matches the SDK's `calculateAttestedOutputHashV1` tuple:
@@ -232,15 +232,17 @@ mod tests {
             AttestationOutcomeKind::Failed,
             AttestationOutcomeKind::Unviable,
         ] {
-            assert!(compute_attestation_hash(
-                &rid,
-                &AttestationMetadata {
-                    outcome_kind: outcome,
-                    ..metadata
-                },
-                &[1]
-            )
-            .is_err());
+            assert!(
+                compute_attestation_hash(
+                    &rid,
+                    &AttestationMetadata {
+                        outcome_kind: outcome,
+                        ..metadata
+                    },
+                    &[1]
+                )
+                .is_err()
+            );
         }
     }
 }
