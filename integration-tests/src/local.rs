@@ -2,7 +2,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::{execute, node_args, utils, NodeConfig};
+use crate::{NodeConfig, execute, node_args, utils};
 
 use crate::execute::executable;
 use crate::log_tripwire::TripwireBuilder;

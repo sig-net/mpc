@@ -3,10 +3,10 @@
 #[allow(clippy::disallowed_types)]
 use cait_sith::protocol::{Action, InitializationError, MessageData, Participant, ProtocolError};
 #[allow(clippy::disallowed_types)]
-use cait_sith::{protocol::Protocol, KeygenOutput};
-#[allow(clippy::disallowed_types)]
 use cait_sith::{FullSignature, PresignOutput};
-use k256::{elliptic_curve::CurveArithmetic, Secp256k1};
+#[allow(clippy::disallowed_types)]
+use cait_sith::{KeygenOutput, protocol::Protocol};
+use k256::{Secp256k1, elliptic_curve::CurveArithmetic};
 use mpc_primitives::{Chain, CheckpointDigest, RequestKind, SignId};
 use tokio::sync::watch;
 

@@ -9,8 +9,8 @@
 //! patterns (the secret values themselves) are never included in a hit, an
 //! error, or a panic message.
 
-use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use futures::AsyncReadExt as _;
 use std::fmt;
 use std::io::Write;
@@ -185,23 +185,19 @@ fn decode_secret_string(value: &str) -> Option<Vec<u8>> {
     if value.len() >= MIN_HEX_CHARS
         && value.len().is_multiple_of(2)
         && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && let Ok(bytes) = hex::decode(value)
+        && bytes.len() >= MIN_PATTERN_BYTES
     {
-        if let Ok(bytes) = hex::decode(value) {
-            if bytes.len() >= MIN_PATTERN_BYTES {
-                return Some(bytes);
-            }
-        }
+        return Some(bytes);
     }
     if is_long_string(value)
         && value
             .bytes()
             .all(|byte| matches!(byte, b'1'..=b'9' | b'A'..=b'H' | b'J'..=b'N' | b'P'..=b'Z' | b'a'..=b'k' | b'm'..=b'z'))
+        && let Ok(bytes) = bs58::decode(value).into_vec()
+        && bytes.len() >= MIN_PATTERN_BYTES
     {
-        if let Ok(bytes) = bs58::decode(value).into_vec() {
-            if bytes.len() >= MIN_PATTERN_BYTES {
-                return Some(bytes);
-            }
-        }
+        return Some(bytes);
     }
     None
 }
@@ -341,10 +337,10 @@ impl LogTripwire {
     /// Register only the password of a URL. The host and port (for example
     /// `127.0.0.1:6379`) are public and must never become needles.
     pub fn add_url_password(&self, label: &'static str, url: &str) {
-        if let Ok(parsed) = url::Url::parse(url) {
-            if let Some(password) = parsed.password().filter(|pw| !pw.is_empty()) {
-                self.add_secret_string(label, password);
-            }
+        if let Ok(parsed) = url::Url::parse(url)
+            && let Some(password) = parsed.password().filter(|pw| !pw.is_empty())
+        {
+            self.add_secret_string(label, password);
         }
     }
 }
@@ -390,10 +386,10 @@ impl TripwireBuilder {
     }
 
     pub fn url_password(mut self, label: &'static str, url: &str) -> Self {
-        if let Ok(parsed) = url::Url::parse(url) {
-            if let Some(password) = parsed.password().filter(|pw| !pw.is_empty()) {
-                self.needles.add_string(label, password);
-            }
+        if let Ok(parsed) = url::Url::parse(url)
+            && let Some(password) = parsed.password().filter(|pw| !pw.is_empty())
+        {
+            self.needles.add_string(label, password);
         }
         self
     }
@@ -460,7 +456,7 @@ mod tests {
     use mpc_node::types::SecretKeyShare;
     use mpc_primitives::ScalarExt as _;
     use secrecy::ExposeSecret as _;
-    use solana_sdk::signer::{keypair::Keypair, Signer as _};
+    use solana_sdk::signer::{Signer as _, keypair::Keypair};
     use std::panic::AssertUnwindSafe;
 
     fn assert_leak(wire: &LogTripwire, stream: &'static str, line: &str, label: &'static str) {

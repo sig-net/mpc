@@ -1,8 +1,8 @@
 // Harness binary: setup progress is printed to the operator.
 #![allow(clippy::print_stdout)]
 use clap::Parser;
-use integration_tests::cluster::spawner::ClusterSpawner;
 use integration_tests::NodeConfig;
+use integration_tests::cluster::spawner::ClusterSpawner;
 use mpc_chain_ethereum::EthConfig;
 use tokio::signal;
 

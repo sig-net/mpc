@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::log_tripwire::{drain_async_stream, LogTripwire};
+use crate::log_tripwire::{LogTripwire, drain_async_stream};
 
 pub(crate) const MPC_NODE_PACKAGE: &str = "mpc-node";
 
