@@ -33,10 +33,10 @@ pub enum SignRequestStep {
     /// Bidirectional only: time across both legs, from indexing the initial
     /// request to the final response landing (Status: ok, execution_failed)
     BidirectionalTotal,
-    /// Total time from indexing to responding
+    /// Time from indexing until this node observes the verified response
     /// Status:
-    ///     - in_time: request was delivered in time (expected finality delay + margin)
-    ///     - expired: request was delivered after expiration (expected finality delay + margin)
+    ///     - in_time: response observed before the deadline (expected finality delay + margin)
+    ///     - expired: response observed after the deadline (expected finality delay + margin)
     Total,
 }
 
@@ -135,7 +135,7 @@ pub fn record_indexing_step_reached(chain: Chain, kind: RequestKind) {
 pub(crate) static SIGN_REQUEST_DELAYED: LazyLock<CounterVec> = LazyLock::new(|| {
     try_create_counter_vec_with_node_and_version(
         "multichain_sign_request_delayed",
-        "Number of delayed requests by chain and request kind, reported by the current proposer node.",
+        "Number of request legs without a response by their deadline, by chain and request kind; every node reports the legs it watched.",
         &["chain", "kind"],
     )
     .unwrap()
