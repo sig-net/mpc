@@ -476,9 +476,11 @@ on target chain head at height h finalised on chain target:
         else if txid ignores the signature on target
           and B(e.req.tx) is final at or below h
           and not local[rid].expiry_unsupported:
-            if not supported_expiry(e.req.tx):
+            support = expiry_support(e.req.tx)
+            if support is PermanentlyUnsupported:
                 local[rid].expiry_unsupported = true, log why  // M6
-            else if no block in e.req.tx's packable span includes e.req.tx:
+            else if support is Supported
+              and no block in e.req.tx's packable span includes e.req.tx:
                 attest(rid, (B(e.req.tx), Unviable, empty))    // M6
 
 attest(rid, att):
@@ -505,12 +507,16 @@ on Response { rid, att, sig } finalised on the source chain:
         delete backlog[rid], local[rid]
 ```
 
-On Tron, `B(tx)` is the first final block at or past tx's `expiration` and
-`R(tx)` its TaPoS reference block. The *packable span* is `R(tx)..=B(tx)`.
-The expiry is *supported* when `R(tx)` resolves on the watched final chain
-at or below `B(tx)` and `B(tx) - R(tx) <= 28,800`, approximately 24 hours
-of 3-second slots. The cap bounds evidence collection, not admission or
-Tron validity.
+On Tron, `B(tx)` is the first final block at or past tx's `expiration`.
+`R(tx)` is the at-most-one height in
+`[max(0, B(tx) - 28,800), B(tx)]` congruent to big-endian `refBlockBytes`
+modulo 65,536; it resolves when that canonical block's ID bytes `8..16`
+equal `refBlockHash`. `R(tx)..=B(tx)` is the *packable span*, and the expiry
+is *supported* when `R(tx)` resolves. `expiry_support(tx)` returns
+`Supported` in that case, `PermanentlyUnsupported` when no candidate exists
+or the canonical hash mismatches, and `Deferred` when a required read is
+unavailable or incomplete. The capped interval, approximately 24 hours of
+3-second slots, bounds evidence collection, not admission or Tron validity.
 
 A node is *caught up* on a source chain when it has processed it up to its
 finalised head. A node that is behind, after a restart for instance, does
@@ -520,8 +526,8 @@ tell which of the signatures and attestations it holds are already
 published. Once caught up, it acts on each entry only for what is missing:
 it does not sign an entry that has a published signature, one it holds, or
 an `unviable_at`, and does not attest an entry it holds an attestation for.
-It attests Unviable for an `unviable_at` with no outcome, and at `B(req.tx)`
-for a supported expiry with `B(req.tx)` final and no outcome.
+It attests Unviable for an `unviable_at` with no outcome, and resumes M6
+for an expiry with `B(req.tx)` final and no outcome.
 
 The MPC looks for a request's execution by transaction ID, under every
 signature published for the request, in any final block, so a node that
@@ -786,7 +792,11 @@ a path from B48 through A15; the first at A12 has none.
   before the request was made: then it can never execute, and no later
   transaction takes its place. Nothing bounds the entries nobody clears.
   Tron has no such cancel, so a request with unsupported expiry leaves both
-  entries unless a receipt settles it.
+  entries unless a receipt settles it. For an already-expired request with
+  a supported expiry and `B(req.tx) <= last_seen[target]` when made, the M6
+  Response clears the MPC entry but C3c drops it, leaving the application
+  entry outstanding. Applications requiring settlement must not submit such
+  requests.
 * A Tron transaction carries no chain id, so it commits to no network.
   Its reference block is a validity condition, like the EVM nonce, and
   the MPC signs without reading either. A transaction whose reference
