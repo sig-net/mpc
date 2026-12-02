@@ -2311,7 +2311,7 @@ async fn process_respond_bidirectional_event_duplicate_is_idempotent() {
         .unwrap();
     match first {
         SignCommand::Completion(id) => assert_eq!(id, sign_id),
-        other => panic!("expected the response, got {other:?}"),
+        other => panic!("expected completion, got {other:?}"),
     }
 
     let no_second = timeout(Duration::from_millis(100), sign_rx.recv()).await;
