@@ -9,10 +9,10 @@ use lru::LruCache;
 use mpc_primitives::{Chain, ChainConfig as _, IndexedSignRequest, RequestKind, SignId};
 use mpc_utils::time::unix_elapsed;
 use tokio::sync::watch;
-use tokio::time::{sleep_until, Instant};
+use tokio::time::{Instant, sleep_until};
 
 use crate::metrics::requests::{
-    record_request_latency_since, SignRequestStep, SIGN_REQUEST_DELAYED,
+    SIGN_REQUEST_DELAYED, SignRequestStep, record_request_latency_since,
 };
 
 const MAX_LATE: usize = 8192;
@@ -169,18 +169,18 @@ impl DelayMonitor {
             let next = {
                 let mut state = state.lock().unwrap();
                 let next = state.deadlines.first().copied();
-                if let Some((deadline, leg)) = next {
-                    if deadline <= Instant::now() {
-                        state.deadlines.pop_first();
-                        let watched = state
-                            .watched
-                            .remove(&leg)
-                            .expect("queued deadline has a watch");
-                        state.late.put(leg, watched.indexed);
-                        drop(state);
-                        record_delayed(leg, watched.indexed);
-                        continue;
-                    }
+                if let Some((deadline, leg)) = next
+                    && deadline <= Instant::now()
+                {
+                    state.deadlines.pop_first();
+                    let watched = state
+                        .watched
+                        .remove(&leg)
+                        .expect("queued deadline has a watch");
+                    state.late.put(leg, watched.indexed);
+                    drop(state);
+                    record_delayed(leg, watched.indexed);
+                    continue;
                 }
                 next
             };

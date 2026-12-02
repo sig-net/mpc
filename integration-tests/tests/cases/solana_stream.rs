@@ -3,24 +3,24 @@ use cait_sith::protocol::Participant;
 use integration_tests::containers::Solana;
 use k256::{AffinePoint, Scalar};
 use mpc_chain_integration_core::{
-    utils::{retry::SharedBackoff, test::ChainIndexerStream},
     ChainPublisher, NoopChainTelemetry, NoopPublisherTelemetry, PublishAction, StateManager,
+    utils::{retry::SharedBackoff, test::ChainIndexerStream},
 };
 use mpc_chain_solana::{SolConfig, SolanaClient, SolanaIndexer};
-use mpc_node::backlog::mock::{mock_bidi_response_request, mock_signature_output, BacklogTestExt};
 use mpc_node::backlog::Backlog;
-use mpc_node::mesh::connection::NodeStatus;
+use mpc_node::backlog::mock::{BacklogTestExt, mock_bidi_response_request, mock_signature_output};
 use mpc_node::mesh::MeshState;
+use mpc_node::mesh::connection::NodeStatus;
 use mpc_node::node_client::NodeClient;
 use mpc_node::protocol::contract::primitives::{ParticipantInfo, Participants};
 use mpc_node::rpc::{ContractStateWatcher, RpcAction, RpcChannel};
 
 use mpc_node::storage::checkpoint_storage::CheckpointStorage;
-use mpc_node::stream::{supervisor::run_supervised, StreamContext};
+use mpc_node::stream::{StreamContext, supervisor::run_supervised};
 use mpc_node::types::SignCommand;
 use mpc_primitives::{
-    BidirectionalTxId, Chain, ChainEvent, IndexedSignRequest, ScalarExt, SignId, Signature,
-    LATEST_MPC_KEY_VERSION,
+    BidirectionalTxId, Chain, ChainEvent, IndexedSignRequest, LATEST_MPC_KEY_VERSION, ScalarExt,
+    SignId, Signature,
 };
 use near_primitives::types::AccountId;
 use solana_sdk::signer::Signer;
@@ -28,8 +28,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
-use tokio::time::timeout;
 use tokio::time::Instant;
+use tokio::time::timeout;
 
 use std::time::Duration;
 
@@ -149,16 +149,16 @@ async fn spawn_supervised_stream(
     let run_handle = tokio::spawn(async move {
         run_supervised(
             indexer,
-            StreamContext::new(
-                backlog,
-                mpc_node::stream::DelayMonitor::spawn(),
-                sign_tx,
-                rpc,
-                contract_watcher,
-                mesh_rx,
-                node_client,
-                checkpoints_rx,
-            ),
+            StreamContext::builder()
+                .backlog(backlog)
+                .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
+                .sign_tx(sign_tx)
+                .rpc(rpc)
+                .contract_watcher(contract_watcher)
+                .mesh_state(mesh_rx)
+                .node_client(node_client)
+                .checkpoints_rx(checkpoints_rx)
+                .build(),
             NoopChainTelemetry,
         )
         .await
@@ -223,11 +223,11 @@ async fn test_solana_stream_emits_blocks() -> Result<()> {
     let mut found_block = false;
     let deadline = Instant::now() + FINALIZED_EVENT_TIMEOUT;
     while Instant::now() < deadline {
-        if let Ok(Some(event)) = timeout(Duration::from_secs(1), indexer.next_event()).await {
-            if matches!(event, ChainEvent::Block(_)) {
-                found_block = true;
-                break;
-            }
+        if let Ok(Some(event)) = timeout(Duration::from_secs(1), indexer.next_event()).await
+            && matches!(event, ChainEvent::Block(_))
+        {
+            found_block = true;
+            break;
         }
     }
 
@@ -583,16 +583,16 @@ async fn test_solana_stream_republishes_pending_publish_after_checkpoint_recover
     let run_handle = tokio::spawn(async move {
         run_supervised(
             indexer,
-            StreamContext::new(
-                recovered_backlog.clone(),
-                mpc_node::stream::DelayMonitor::spawn(),
-                sign_tx.clone(),
-                rpc.clone(),
-                contract_watcher.clone(),
-                mesh_rx.clone(),
-                node_client.clone(),
-                checkpoints_rx.clone(),
-            ),
+            StreamContext::builder()
+                .backlog(recovered_backlog.clone())
+                .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
+                .sign_tx(sign_tx.clone())
+                .rpc(rpc.clone())
+                .contract_watcher(contract_watcher.clone())
+                .mesh_state(mesh_rx.clone())
+                .node_client(node_client.clone())
+                .checkpoints_rx(checkpoints_rx.clone())
+                .build(),
             NoopChainTelemetry,
         )
         .await
@@ -615,10 +615,10 @@ async fn test_solana_stream_republishes_pending_publish_after_checkpoint_recover
         .context("rpc channel closed before publish action")?;
 
     while let Ok(Some(message)) = timeout(Duration::from_millis(50), sign_rx.recv()).await {
-        if let SignCommand::Request(req) = &message {
-            if req.sign_id() == sign_id {
-                anyhow::bail!("recovered publish request was incorrectly requeued for signing");
-            }
+        if let SignCommand::Request(req) = &message
+            && req.sign_id() == sign_id
+        {
+            anyhow::bail!("recovered publish request was incorrectly requeued for signing");
         }
     }
 
