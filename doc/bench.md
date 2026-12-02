@@ -14,7 +14,7 @@ The target system rests on six principles:
 2. **Unified harness core & schema:** Every scenario harness shares one `bench-core` contract (workload profiles, open-loop pacing, synchronized `StartingGate`, HDR/raw sample export, runtime/memory probes, and SLA budget assertions).
 3. **Noise-isolated measurement:** Shared cloud CI runners execute **deterministic** gates (instruction counts, heap allocations, retained RSS bounds, message-drop counts, RPC compute units) and paired A/B checks; **pinned bare-metal perf runners** own canonical wall-clock and tail-latency baselines.
 4. **Longitudinal baseline storage, not ephemeral caches:** Results flow into an append-only time-series store indexed by commit, runner, and workload profile—catching slow multi-PR regressions ("death by a thousand +2% cuts") that per-PR thresholds miss and avoiding `actions/cache` eviction.
-5. **Production telemetry calibration:** Live Prometheus metrics (`multichain_*`), GCP logs, and postmortem findings continuously update versioned `devnet`/`testnet`/`mainnet` benchmark profiles, and every P0/P1 performance incident becomes a permanent scenario.
+5. **Production telemetry calibration:** Live Prometheus metrics (`multichain_*`), GCP logs, and postmortem findings continuously update versioned `dev`/`testnet`/`mainnet` benchmark profiles, and every P0/P1 performance incident becomes a permanent scenario.
 6. **Deterministic gates with optional LLM triage co-pilots:** Pure statistics (Mann-Whitney U / confidence intervals + practical delta thresholds) decide pass/fail and alerts; LLMs can optionally be wired in to correlate significant shifts with diffs/profiles, summarize release drift, translate incidents into scenarios, and review benchmark PR quality.
 
 ## Section Map
@@ -36,13 +36,13 @@ The target system rests on six principles:
 |---|---|---|
 | **Storage (`redis-bench`)** | **Implemented:** [`redis_bench.rs`](../integration-tests/src/bin/redis_bench.rs) + [`redis_harness/`](../integration-tests/src/redis_harness/) with 16 `BenchScenario` cases, `LatencySummary`, Redis `SLOWLOG`, `INFO memory`, JSON/CSV export, `just bench-redis`. | Unify onto `bench-core`; add `--warmup`, hypothesis tests / confidence intervals across repeats, CI delta workflow, and persistent baseline history. |
 | **Cluster & Legacy `criterion`** | **Implemented:** [`integration-tests/benches/sign.rs`](../integration-tests/benches/sign.rs), [`store.rs`](../integration-tests/benches/store.rs), [`bench.sh`](../bench.sh), `#[cfg(feature = "bench")]` exact `Histogram` vectors in [`metrics/mod.rs`](../chain-signatures/node/src/metrics/mod.rs). | Boots full Docker/`ClusterSpawner` stacks; slow and noisy for CI; `Histogram::exact` takes a `Mutex<Vec<f64>>` on every observation under `--features bench`. |
-| **Chain Catchup & Proving** | **Implemented (manual):** [`chain-ethereum/src/bench.rs`](../chain-signatures/chain-ethereum/src/bench.rs) (`bench_catchup`, `bench_watchers`), [`chain-solana/src/bench.rs`](../chain-signatures/chain-solana/src/bench.rs) (`bench_catchup`), [`chain-midnight/src/native.rs`](../chain-signatures/chain-midnight/src/native.rs) (`mod bench::proving_cost`). | Manual env-var invocation against live/mock RPCs; needs deterministic RPC replay and automated CU/RPC/proving regression gates in CI. |
+| **Chain Catchup & Proving** | **Implemented (manual):** [`chain-ethereum/src/bench.rs`](../chain-signatures/chain-ethereum/src/bench.rs) and [`chain-solana/src/bench.rs`](../chain-signatures/chain-solana/src/bench.rs) export RPC/timing counters (`rpc_inc`, `add_process_time`, etc.), exercised by runnable examples ([`chain-ethereum/examples/bench_catchup.rs`](../chain-signatures/chain-ethereum/examples/bench_catchup.rs), [`examples/bench_watchers.rs`](../chain-signatures/chain-ethereum/examples/bench_watchers.rs), [`chain-solana/examples/bench_catchup.rs`](../chain-signatures/chain-solana/examples/bench_catchup.rs)); [`chain-midnight/src/native.rs`](../chain-signatures/chain-midnight/src/native.rs) defines `mod bench::proving_cost`. | Manual env-var invocation against live/mock RPCs; needs deterministic RPC replay and automated CU/RPC/proving regression gates in CI. |
 | **L0: Micro-Kernels & Contract Gas** | **Not yet implemented.** | Deterministic `iai-callgrind` / alloc-count microbenches (KDF, CBOR, `Checkpoint::digest`, Cait-Sith `poke`) + NEAR `mpc-contract` WASM gas/storage checks. |
-| **L2: Ingress & Backlog (`ingress-bench`)** | **Not yet implemented.** | Benchmark 25k–50k `Backlog` scale (`snapshot`, `requeueable_requests`, `regress`), stream admission bursts, Bloom lookups, `Checkpoint` CBOR/digest cost, `WatchIndex` scans, and burst KDF. |
+| **L2: Ingress & Backlog (`ingress-bench`)** | **Not yet implemented.** | Benchmark 25k–50k `Backlog` scale (`snapshot`, `requeueable_requests`, `regress`), stream admission bursts, `Checkpoint` CBOR/digest cost, `ExecutionWatchIndex` scans, and burst KDF. |
 | **L3: Protocol & Tokio (`protocol-bench`)** | **Not yet implemented.** | In-process `MpcSignProtocol` scenarios with Tokio runtime scheduling-lag probe, `try_send_lossy` drop tracking, warmup, and statistical CIs; export Tokio lag metrics in `mpc-node`. |
-| **L4: P2P Mesh & WAN (`mesh-bench`)** | **Not yet implemented.** | WAN RTT/straggler/packet-loss/MTU curves, egress bandwidth capping, HTTP/1.1 vs HTTP/2 vs QUIC, `Outbox` compaction tradeoffs, `MSG_TIMEOUT` margin, and SLA budget gates. |
+| **L4: P2P Mesh & WAN (`mesh-bench`)** | **Not yet implemented.** | WAN RTT/straggler/packet-loss/MTU curves, egress bandwidth capping, `Outbox` compaction tradeoffs, `MSG_TIMEOUT` margin, SLA budget gates, and exploratory HTTP/2 / QUIC evaluations alongside current HTTP/1.1 (`reqwest`). |
 | **L5: Chain Egress (`publisher-bench`)** | **Not yet implemented.** | Multi-chain `respond_bidirectional` nonce pipelining, RPC CU/rate-limit bursts, duplicate publish races, and proving turnaround. |
-| **L6: Memory & Release Soak (`memory-bench` + `soak-bench`)** | **Not yet implemented.** | Automated `VmRSS`/`VmHWM`/retained-RSS leak assertions (orphan inbox, posit flood, reorg churn, generator surge, `StateSync`), `jemalloc` stats, and multi-hour `N` vs `N-1` soak gates. |
+| **L6: Memory & Release Soak (`memory-bench` + `soak-bench`)** | **Not yet implemented.** | Automated `VmRSS`/`VmHWM`/retained-RSS leak assertions (orphan inbox, posit flood, reorg churn, generator surge, `SyncTask` / `SyncUpdate`), `jemalloc` stats, and multi-hour `N` vs `N-1` soak gates. |
 | **CI, Baseline Store & LLM Triage** | **Not yet implemented.** | Path-filtered Tier 1 PR delta reporting, pinned single-tenant Tier 2 perf runners, persistent time-series store (avoiding `actions/cache`'s 10 GB cap in [`doc/ci-caching.md`](ci-caching.md)), change-point detection, and gated LLM triage. |
 
 ---
@@ -55,34 +55,34 @@ Benchmark coverage must map directly to the subsystems where latency spikes, unb
 
 - **Head-of-line blocking on Redis's single thread:** Multi-MB `Checkpoint` CBOR writes/reads (`CheckpointStorage`, `storage/checkpoint_storage.rs`) stall concurrent small `ProtocolStorage` operations (`peek_mine`, `take`, `insert`) by an order of magnitude when sharing a Redis instance.
 - **Lua iteration & `ARGV` / `unpack` scaling:** `ProtocolStorage::peek_mine` (`storage/protocol_storage.rs`) scans past exclusion lists (`local_excluded`), degrading during round reorganization churn or near-exhaustion stockpiles. `remove_outdated` and `remove_holder_and_prune` must handle batches crossing Redis Lua's 4,096-element `unpack` boundary without event-loop stalls.
-- **Keyspace proliferation & synchronous `DEL`:** Storing per-artifact holder sets (`:holders:<id>`) and clearing stockpiles during epoch resharing (`clear()`) can block Redis for hundreds of milliseconds if done with synchronous `DEL` loops instead of chunked `UNLINK` or compacted hashes.
+- **Keyspace proliferation & resharing cleanup:** Storing per-artifact holder sets as independent top-level keys (`:holders:<id>`) multiplies Redis dictionary entries. While `clear()` in `storage/protocol_storage.rs` already uses bounded Lua `UNLINK` batches (`BATCH = 1024`) rather than synchronous `DEL`, clearing or pruning large stockpiles (`clear()`, `remove_outdated`, `remove_holder_and_prune`) still drives $O(N)$ per-key work inside Lua.
 - **Connection pool & disk stalls:** `deadpool_redis` checkout serialization under task bursts, `appendfsync` / `BGSAVE` stalls, and `CLIENT KILL` reconnect storms directly translate to `take`/`commit` tail spikes and indeterminate failures.
 
 ### 2.2 Tokio Runtime, Channels & Memory Ceilings (`protocol/`, `web/`, `logs.rs`)
 
 - **Worker-thread starvation:** Synchronous CPU-heavy work (`protocol.poke()`, secp256k1 derivations, multi-MB CBOR serde, synchronous `prometheus::gather()`, unbuffered `std::io::stderr` writes in `logs.rs`, or per-message `tokio::spawn` in `/msg` in `web/mod.rs`) stalls Tokio worker threads.
 - **Lossy inbox drops:** `MAX_MESSAGE_SUB_CHANNEL_SIZE` (`4 * 1024`, `protocol/message/sub.rs`) drops incoming protocol messages under `try_send_lossy` when stalled tasks fail to drain their inboxes, causing deterministic Cait-Sith protocols to time out.
-- **Unbounded buffers & orphan leaks:** Large buffer caps (`MAX_MESSAGE_POSIT_SUB_CHANNEL_SIZE = 1 << 24`), un-evicted `Subscriber::unsubscribed` entries in `MessageInbox`, orphan `posit_mailboxes` once `dead_ids` rolls over, unbounded peer-initiated generator spawning, and `StateSync` full-ID serialization bursts cause multi-GB RSS growth and rolling `OOMKilled` cascades.
+- **Unbounded buffers & orphan leaks:** Large buffer caps (`MAX_MESSAGE_POSIT_SUB_CHANNEL_SIZE = 1 << 24`), un-evicted `Subscriber::unsubscribed` entries in `MessageInbox`, orphan `posit_mailboxes` once `dead_ids` rolls over, unbounded peer-initiated generator spawning, and `SyncTask` / `SyncUpdate` (`protocol/sync/mod.rs`) full-ID serialization bursts cause multi-GB RSS growth and rolling `OOMKilled` cascades.
 - **Allocator fragmentation:** Cross-thread allocate/free patterns across Tokio workers under `glibc` `ptmalloc` retain fragmented arenas over multi-day uptimes unless tracked against `jemalloc` decay tuning (`VmRSS` vs `VmHWM`).
-- **Async scheduling bugs:** `spawn_system_metrics()` (`protocol/mod.rs`) hogging the `spawn_blocking` pool, missing `MissedTickBehavior` on periodic tickers (`outbox`, `mesh`, `sync`), and `tokio::select!` cancellation hazards (`next_governance`).
+- **Async scheduling & pool hazards:** `spawn_system_metrics()` (`protocol/mod.rs`, invoked once in `cli/mod.rs`) permanently occupies one `spawn_blocking` thread for the process lifetime (requiring `rt.shutdown_background()` on shutdown), alongside missing `MissedTickBehavior` on periodic tickers (`outbox`, `mesh`, `sync`) and `tokio::select!` cancellation hazards (`next_governance`).
 
 ### 2.3 Front-of-Pipe Ingress & Backlog (`backlog/`, `stream/`)
 
 - At large backlog depths ($|B| \ge 25{,}000$, e.g., during chain stalls or catchup), previously negligible per-item costs become multi-millisecond executor stalls:
   - `Checkpoint` CBOR encode/decode (multi-MB payloads).
   - `Checkpoint::digest()` per-entry heap allocations + CBOR hashing (`backlog/checkpoints.rs`).
-  - `requeueable_requests()`, `snapshot()`, `regress()`, and `WatchIndex` scans.
+  - `requeueable_requests()`, `snapshot()`, `regress()`, and `ExecutionWatchIndex` (`chain-integration-core/src/state.rs`) scans.
   - Burst `derive_user_address` secp256k1 scalar multiplications across hundreds of events on worker threads, plus `SignLimiter` queue saturation.
 
 ### 2.4 P2P Mesh, WAN Transport & Quorum Scaling (`mesh/`, `protocol/message/`, `web/`)
 
 - **Round-trip amplification & `MSG_TIMEOUT` cliff:** Multi-round protocols (Cait-Sith triple and presignature generation) scale with WAN RTT and pause on the slowest participant in a $t$-of-$n$ quorum. Under packet loss, MTU fragmentation, or constrained egress bandwidth, round latency approaches or breaches `MSG_TIMEOUT` (`1s` in `web/mod.rs`).
-- **Transport head-of-line blocking:** HTTP/1.1 connection stalls under concurrent protocol bursts vs. HTTP/2 multiplexing or QUIC streams, plus the latency/bandwidth Pareto curve of the `Outbox` 10 ms flush ticker.
+- **Transport head-of-line blocking (exploratory evaluation):** Today `mpc-node` uses HTTP/1.1 (`reqwest` built without `http2`, and no QUIC dependency). Evaluating HTTP/2 stream multiplexing and QUIC alongside HTTP/1.1 under concurrent bursts, as well as the latency/bandwidth Pareto curve of the `Outbox` 10 ms flush ticker, tests whether switching transports is worth the migration cost.
 - **Committee scaling ($O(N^2)$):** Scaling $(N, T)$ from $(3, 2)$ through $(8, 6)$ to $(12, 9)$ changes message fan-out, OT traffic, and CPU saturation nonlinearly.
 
 ### 2.5 Chain Ingress Catchup, Egress Publishing & Smart Contract Cost
 
-- **Indexer catchup & RPC CU budgets:** `EthereumIndexer` batch fetching and single-block refetches (`chain-ethereum/src/bench.rs`), `SolanaIndexer` `getSignaturesForAddress` walk-back overhead and inactive-slot marker emission (`chain-solana/src/bench.rs`), and watcher polling under 1,000+ pending `BidirectionalTx` entries (`bench_watchers`).
+- **Indexer catchup & RPC CU budgets:** `EthereumIndexer` `logsBloom` skip gating (`block_may_contain_logs` in `chain-ethereum/src/client.rs`), batch fetching, and single-block refetches (instrumented via `chain-ethereum/src/bench.rs` and `examples/bench_catchup.rs`), `SolanaIndexer` `getSignaturesForAddress` walk-back overhead and inactive-slot marker emission (`chain-solana/src/bench.rs`, `examples/bench_catchup.rs`), and watcher polling under 1,000+ pending `BidirectionalTx` entries (`chain-ethereum/examples/bench_watchers.rs`).
 - **Response publishing & ZK proving (`respond_bidirectional`, `chain-*`):** Nonce pipelining, gas/fee estimation, duplicate attestation publish races, and Midnight ZKIR v2/v3 proving + DUST fee planning (`proving_cost` in `chain-midnight/src/native.rs`).
 - **Contract WASM gas & state:** NEAR `mpc-contract` gas and storage byte growth on `sign`, `respond`, `vote_checkpoint`, and `migration.rs`.
 
@@ -101,11 +101,11 @@ flowchart LR
     end
 
     subgraph Pipeline["MPC Node Production Path"]
-        L2["L2: ingress-bench<br/>Stream, Bloom, Backlog 25k+, SignLimiter"]
+        L2["L2: ingress-bench<br/>Stream, Backlog 25k+, SignLimiter"]
         L1["L1: redis-bench<br/>ProtocolStorage Lua, CheckpointStorage, AOF/BGSAVE"]
         L3["L3: protocol-bench<br/>In-process MpcSignProtocol + TokioLagProbe"]
-        L4["L4: mesh-bench<br/>WAN RTT, Loss, Stragglers, HTTP/2 & QUIC, Egress Cap"]
-        L5["L5: publisher-bench & Chain Catchup<br/>CU/RPC Budgets, Nonces, Midnight ZKIR Proving"]
+        L4["L4: mesh-bench<br/>WAN RTT, Loss, Stragglers, HTTP/1.1 + HTTP/2/QUIC eval"]
+        L5["L5: publisher-bench & Chain Catchup<br/>CU/RPC Budgets, logsBloom, Nonces, Midnight Proving"]
         L2 --> L3
         L1 <--> L3
         L3 <--> L4
@@ -118,7 +118,7 @@ flowchart LR
     end
 
     L0 -. "Feeds CPU/Alloc Ceilings" .-> Pipeline
-    Pipeline -. "Calibrated by" .-> Profiles["profiles/{devnet,testnet,mainnet}.toml"]
+    Pipeline -. "Calibrated by" .-> Profiles["profiles/{dev,testnet,mainnet}.toml"]
     Pipeline --> L6
 ```
 
@@ -128,10 +128,10 @@ flowchart LR
 |---|---|---|---|
 | **L0: Micro** | `criterion` / `iai-callgrind` + contract gas harness | No Docker; single-core deterministic | CPU instructions, L1/LLC misses, heap alloc bytes/count, NEAR TGas |
 | **L1: Storage** | `redis-bench` (`integration-tests`) | Ephemeral `redis:7.4.12` (or pinned local tmpfs Redis) | Operation p50/p95/p99, goodput vs attempts, Redis `SLOWLOG`, fragmentation |
-| **L2: Ingress** | `ingress-bench` (`integration-tests`) | In-process (`Backlog`, `Stream`, `WatchIndex`) | Sort/digest/CBOR p99 at 25k–50k items, bytes/item (`Arc` sharing), admission throughput |
+| **L2: Ingress** | `ingress-bench` (`integration-tests`) | In-process (`Backlog`, `Stream`, `ExecutionWatchIndex`) | Sort/digest/CBOR p99 at 25k–50k items, bytes/item (`Arc` sharing), admission throughput |
 | **L3: Protocol & Runtime** | `protocol-bench` (`integration-tests`) | In-process `mpc-fixture` cluster | End-to-end triple/presig/sign goodput, `TokioLagProbe` p99, `try_send_lossy` drop count |
-| **L4: Mesh & WAN** | `mesh-bench` (`integration-tests`) | Emulated WAN transport / netem + real HTTP/1.1, HTTP/2, QUIC | Latency vs RTT curves, packet-loss cliff, bytes/triple, `MSG_TIMEOUT` margin |
-| **L5: Chain Catchup & Egress** | `publisher-bench` + chain `bench_catchup`/`proving_cost` | Mock/recorded RPC replay (CI) + local Anvil/TRE/sandbox | RPC round-trips, provider Compute Units (CU), blocks/s, publish turnaround, ZKIR prove ms |
+| **L4: Mesh & WAN** | `mesh-bench` (`integration-tests`) | Emulated WAN transport / netem + HTTP/1.1 (prod) & HTTP/2/QUIC (exploratory) | Latency vs RTT curves, packet-loss cliff, bytes/triple, `MSG_TIMEOUT` margin, transport switch evaluation |
+| **L5: Chain Catchup & Egress** | `publisher-bench` + chain `examples/bench_*` / `proving_cost` | Mock/recorded RPC replay (CI) + local Anvil/TRE/sandbox | RPC round-trips, provider Compute Units (CU), blocks/s, publish turnaround, ZKIR prove ms |
 | **L6: Memory & Soak** | `memory-bench` + `soak-bench` | In-process + Redis (short gate) / multi-node release soak | `VmRSS` slope, `VmHWM`, post-teardown retained bytes, ghost-artifact drift (`total - mine`) |
 
 ### 3.2 Shared `bench-core` Abstraction (Target Consolidation)
@@ -192,26 +192,27 @@ flowchart TD
 
 ### 5.1 Three-Tier Execution Cadence
 
-- **Tier 1 — PR Gate (Fast, every PR touching Rust / storage / protocol / chains / Cargo):**
+- **Tier 1 — PR Gate (Fast with warm cache, every PR touching Rust / storage / protocol / chains / Cargo):**
+  - **Build-time budget:** The `< 4 min` target assumes warm `Swatinem/rust-cache` ([`doc/ci-caching.md`](ci-caching.md)), building only the PR head once and comparing against Tier 2's stored baseline. Cold rebuilds take ~7–8 min per binary (per `doc/ci-caching.md`), and running a same-runner paired A/B comparison (building both `base_sha` and `head_sha`) exceeds 4 min—so paired A/B runs should be opt-in (e.g., label/`workflow_dispatch`) or fallback-only when no baseline exists.
   - **Path-to-Suite Impact Matrix** avoids running every heavy scenario on unrelated PRs:
-    - `storage/` → `redis-bench` + storage microbenches + `memory-bench` (`StateSync`).
+    - `storage/` → `redis-bench` + storage microbenches + `memory-bench` (`SyncTask` / `SyncUpdate`).
     - `protocol/` or `web/` or `mesh/` → `protocol-bench` + `mesh-bench` + `memory-bench` + Tokio lag assertions.
     - `backlog/` or `stream/` → `ingress-bench` (25k backlog + heavy-tail) + `redis-bench` (`Checkpoint`).
-    - `chain-*` → deterministic RPC replay CU/round-trip bench (`bench_catchup` / `bench_watchers`) + `publisher-bench` (+ `proving_cost` if `chain-midnight` changes).
+    - `chain-*` → deterministic RPC replay CU/round-trip bench (`examples/bench_catchup.rs` / `examples/bench_watchers.rs`) + `publisher-bench` (+ `proving_cost` if `chain-midnight` changes).
     - `contract/` → NEAR WASM gas & state size check.
     - `Cargo.toml` / `Cargo.lock` / `Dockerfile` → full Tier 1 smoke + allocator check.
   - **PR UX:**
     - Non-blocking for noisy wall-clock deltas until dedicated perf hardware is in place; **blocking** for deterministic structural regressions (memory leak threshold exceeded, dropped P2P messages, RPC CU budget breach, instruction count jump $> 15\%$ without justification).
     - Single sticky PR comment updated in place (matched via a hidden HTML marker), collapsing stable rows inside `<details>` and surfacing only statistically significant shifts at the top.
+  - **External / fork PR degraded mode:** Fork PRs (`github.event.pull_request.head.repo.fork`) run with read-only `GITHUB_TOKEN` and have no access to repository secrets, external telemetry stores, or PR comment writes (consistent with `.github/workflows/test-integration.yml`). On fork PRs, Tier 1 runs local deterministic checks and optional same-runner comparison against `base_sha`, skips store writes/PR comments/optional LLM calls cleanly, and publishes results solely to `$GITHUB_STEP_SUMMARY` and workflow artifacts so CI never blocks on missing permissions.
 
 - **Tier 2 — Post-Merge `develop` & Nightly Suite (Comprehensive, pinned perf runner):**
-  - Runs the full 7-layer matrix against `devnet`, `testnet`, and `mainnet` workload profiles on dedicated single-tenant hardware.
+  - Runs the full 7-layer matrix against `dev`, `testnet`, and `mainnet` workload profiles on dedicated single-tenant hardware.
   - Records canonical baselines and archives differential CPU flamegraphs (`pprof`) and heap profiles (`dhat`).
   - Runs change-point detection (e.g., CUSUM / E-divisive) across the last 30–90 commits to catch gradual creep below PR thresholds.
 
-- **Tier 3 — Release Cut & Soak Gate (Aligned with [`doc/releasing.md`](releasing.md)):**
-  - Runs on release candidate cuts before promoting `develop` → `testnet` → `mainnet`.
-  - Executes multi-hour sustained load alongside mixed-version compatibility (`N` vs `N-1`), asserting:
+- **Tier 3 — Release Cut & Soak Gate (Proposed addition to [`doc/releasing.md`](releasing.md)):**
+  - Today [`doc/releasing.md`](releasing.md) runs `Prod Compatibility Tests` and relies on manual testnet soaking; this design proposes adding an automated multi-hour sustained-load and mixed-version (`N` vs `N-1`) gate on release candidate cuts before `develop` → `testnet` → `mainnet` promotion, asserting:
     - Near-zero RSS slope after warmup (no multi-day OOM drift).
     - Bounded `multichain_num_triples_total - multichain_num_triples_mine` and Redis `DBSIZE` (no ghost artifact accumulation).
     - Zero message loss (`try_send_lossy` drops = 0) under target TPS.
@@ -232,8 +233,8 @@ Synthetic benchmarks drift from reality whenever network sizes, backlog depths, 
 
 ```mermaid
 flowchart LR
-    Prod["Live Networks (Devnet / Testnet / Mainnet)<br/>Prometheus /metrics, GCP Logs, Pod RSS, RTT"] --> Snap["Profile Extractor<br/>Sanitized distributions (N, T, |Backlog|, Checkpoint MB, RTT matrix)"]
-    Snap --> Profiles["profiles/{devnet,testnet,mainnet}.toml<br/>Committed & Versioned in Repo"]
+    Prod["Live Networks (Dev / Testnet / Mainnet)<br/>Prometheus /metrics, GCP Logs, Pod RSS, RTT"] --> Snap["Profile Extractor<br/>Sanitized distributions (N, T, |Backlog|, Checkpoint MB, RTT matrix)"]
+    Snap --> Profiles["profiles/{dev,testnet,mainnet}.toml<br/>Committed & Versioned in Repo"]
     Profiles --> Suites["7-Layer Benchmark Suites"]
     Incidents["Prod Incidents / Grafana Anomalies"] --> NewScen["Permanent Regression Scenario<br/>Added before Postmortem Closes"]
     NewScen --> Suites
@@ -272,7 +273,7 @@ LLM integration is **strictly optional**—all harnesses, CI gates, baseline sto
    - *Trigger:* Manual `/bench-synthesize` or incident follow-up workflow given sanitized Prometheus snapshots, GCP log summaries, and existing scenario code.
    - *Output:* Draft PR updating `profiles/*.toml` parameters or scaffolding a new `BenchScenario` + unit test matching the production anomaly.
 4. **Benchmark Code Quality Reviewer (PR Review Guard):**
-   - *Trigger:* PRs modifying `integration-tests/src/*_harness/`, `benches/`, or `fuzz/`.
+   - *Trigger:* PRs modifying [`integration-tests/src/redis_harness/`](../integration-tests/src/redis_harness/), future `*_harness/` modules, or [`integration-tests/benches/`](../integration-tests/benches/).
    - *Checks:* Flags classic benchmarking pitfalls—missing `std::hint::black_box`, setup/allocation inside timed loops, `#[tokio::test]` single-threaded flavor masking `block_in_place` panics, `Drop` latency leakage, closed-loop coordinated omission, or mocks bypassing real serialization/Lua paths.
 5. **Offline Parameter & Pareto Explorer:**
    - *Trigger:* Scheduled/manual optimization runs on dedicated perf hardware.
