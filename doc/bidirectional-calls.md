@@ -415,9 +415,9 @@ state:
     local: RequestId -> Local
     Local = { issued: Set<Signature>,         // participated in signing
               outcome: Found(att) | Parked,   // read on target chain
-              expiry: Unsupported?,           // permanent M6 refusal
+              expiry_unsupported: bool,       // suppresses only the M6 walk
               attestation: (att, sig) }       // participated in attesting
-    // outcome, expiry and attestation are empty at first
+    // outcome and attestation are empty; expiry_unsupported starts false
     // local may differ between nodes that processed the same height
 
 on SignRequest { rid, req } finalised on the source chain:
@@ -475,9 +475,9 @@ on target chain head at height h finalised on chain target:
                 local[rid].outcome = Parked, log why        // M3
         else if txid ignores the signature on target
           and B(e.req.tx) is final at or below h
-          and not local[rid].expiry:
+          and not local[rid].expiry_unsupported:
             if not supported_expiry(e.req.tx):
-                local[rid].expiry = Unsupported, log why       // M6
+                local[rid].expiry_unsupported = true, log why  // M6
             else if no block in e.req.tx's packable span includes e.req.tx:
                 attest(rid, (B(e.req.tx), Unviable, empty))    // M6
 
