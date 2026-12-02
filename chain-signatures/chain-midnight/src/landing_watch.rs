@@ -205,9 +205,10 @@ mod tests {
     use mpc_chain_integration_core::utils::retry::is_provider_throttled;
 
     use crate::chain_mock::{LandingRead, ScriptedChain, TX_HASH, scan_read_rejected};
+    use crate::rpc::publisher::PinnedReads;
     use crate::rpc::reads::read_verdict;
-    use crate::rpc::submit::Landing;
-    use crate::types::LedgerTxHash;
+    use crate::rpc::submit::{Landing, SubmitChain, SubmitRefusal};
+    use crate::types::{BlockHash, LedgerTxHash, MidnightAddress};
 
     use super::ScanClass::*;
     use super::{LANDING_POLL, ScanClass, ThrottleEscape, WatchEnd, throttled_scan, watch_landing};
@@ -634,6 +635,109 @@ mod tests {
             [11, 11, 12, 12, 13],
             "the third throttled scan escapes: block 13 is never re-read"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_throttle_on_any_scan_read_ends_the_watch_for_the_gate() {
+        // The escape must not depend on which scan read carries the status;
+        // `ScriptedChain::stepping(2)` makes each scan look a block up by
+        // number, and an unscripted landing lets it reach the head's time read.
+        // TODO: drop `OneReadFails` once `chain_mock::ScriptedChain` takes a
+        // per-read failure hook.
+        struct OneReadFails<'a> {
+            inner: &'a ScriptedChain,
+            read: &'static str,
+        }
+
+        #[async_trait::async_trait]
+        impl PinnedReads for OneReadFails<'_> {
+            async fn finalized_head(&self) -> anyhow::Result<BlockHash> {
+                self.fail_or("finalized_head", || self.inner.finalized_head())
+                    .await
+            }
+
+            async fn contract_state(
+                &self,
+                address: &MidnightAddress,
+                at: &BlockHash,
+            ) -> anyhow::Result<Option<Vec<u8>>> {
+                self.inner.contract_state(address, at).await
+            }
+
+            async fn ledger_parameters(&self, at: &BlockHash) -> anyhow::Result<Vec<u8>> {
+                self.inner.ledger_parameters(at).await
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl SubmitChain for OneReadFails<'_> {
+            async fn block_number(&self, at: &BlockHash) -> anyhow::Result<u64> {
+                self.fail_or("block_number", || self.inner.block_number(at))
+                    .await
+            }
+
+            async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
+                self.fail_or("block_hash_at", || self.inner.block_hash_at(number))
+                    .await
+            }
+
+            async fn block_time(
+                &self,
+                at: &BlockHash,
+            ) -> anyhow::Result<midnight_base_crypto::time::Timestamp> {
+                self.fail_or("block_time", || self.inner.block_time(at))
+                    .await
+            }
+
+            async fn submit(&self, transaction: &[u8]) -> Result<(), SubmitRefusal> {
+                self.inner.submit(transaction).await
+            }
+
+            async fn landing(
+                &self,
+                at: &BlockHash,
+                tx_hash: LedgerTxHash,
+            ) -> anyhow::Result<Option<Landing>> {
+                self.fail_or("landing", || self.inner.landing(at, tx_hash))
+                    .await
+            }
+        }
+
+        impl OneReadFails<'_> {
+            async fn fail_or<T, F, Fut>(&self, read: &'static str, call: F) -> anyhow::Result<T>
+            where
+                F: FnOnce() -> Fut,
+                Fut: std::future::Future<Output = anyhow::Result<T>>,
+            {
+                if self.read == read {
+                    Err(scan_read_rejected(429))
+                } else {
+                    call().await
+                }
+            }
+        }
+
+        for read in [
+            "finalized_head",
+            "block_number",
+            "block_hash_at",
+            "block_time",
+            "landing",
+        ] {
+            let inner = ScriptedChain::new(10, 13).stepping(2);
+            let end = watch_landing(
+                &OneReadFails {
+                    inner: &inner,
+                    read,
+                },
+                tx_hash(),
+                10,
+                Timestamp::from_secs(5000),
+                far_deadline(),
+            )
+            .await;
+            assert!(matches!(end, WatchEnd::ThrottledScan(_)), "{read}: {end:?}");
+        }
     }
 
     #[test]
