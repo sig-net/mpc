@@ -230,10 +230,10 @@ pub(crate) async fn find_consensus_checkpoint(
 #[cfg(test)]
 mod tests {
     use crate::backlog::consensus::{align_backlog_with_consensus, query_peers_checkpoint};
-    use crate::backlog::mock::{mock_sign_request, BacklogTestExt};
+    use crate::backlog::mock::{BacklogTestExt, mock_sign_request};
     use crate::backlog::{Backlog, BacklogEntry, Checkpoint};
-    use crate::mesh::connection::NodeStatus;
     use crate::mesh::MeshState;
+    use crate::mesh::connection::NodeStatus;
     use crate::node_client::NodeClient;
     use crate::protocol::ParticipantInfo;
     use cait_sith::protocol::Participant;
@@ -440,10 +440,11 @@ mod tests {
                 let peer_url = s.url();
 
                 let mut response_map = HashMap::new();
-                response_map.insert(chain, peer_checkpoint);
+                response_map.insert(chain, peer_checkpoint.facts());
                 let response = crate::web::CheckpointResponse {
                     version: crate::CHECKPOINT_VERSION,
-                    checkpoints: response_map,
+                    facts: response_map,
+                    ..Default::default()
                 };
                 let mut body = Vec::new();
                 ciborium::into_writer(&response, &mut body).unwrap();
@@ -524,7 +525,8 @@ mod tests {
                         .unwrap()
                         .unwrap();
                     assert_eq!(
-                        latest.digest(), remote_digest.unwrap(),
+                        latest.digest(),
+                        remote_digest.unwrap(),
                         "Test case failed: {}, expected local backlog latest checkpoint digest to match consensus digest",
                         case.name
                     );
@@ -562,7 +564,8 @@ mod tests {
         ciborium::into_writer(
             &crate::web::CheckpointResponse {
                 version: crate::CHECKPOINT_VERSION + 1,
-                checkpoints: [(chain, checkpoint.clone())].into_iter().collect(),
+                facts: [(chain, checkpoint.facts())].into_iter().collect(),
+                ..Default::default()
             },
             &mut newer_body,
         )
@@ -581,7 +584,8 @@ mod tests {
         ciborium::into_writer(
             &crate::web::CheckpointResponse {
                 version: crate::CHECKPOINT_VERSION,
-                checkpoints: [(chain, checkpoint)].into_iter().collect(),
+                facts: [(chain, checkpoint.facts())].into_iter().collect(),
+                ..Default::default()
             },
             &mut current_body,
         )
@@ -623,12 +627,14 @@ mod tests {
         // cursor to match.
         fixture.backlog.set_processed_block(chain, 100).await;
         let stale = fixture.backlog.checkpoint(chain).await.unwrap();
-        assert!(fixture
-            .backlog
-            .checkpoints()
-            .confirm(chain, stale.digest())
-            .await
-            .unwrap());
+        assert!(
+            fixture
+                .backlog
+                .checkpoints()
+                .confirm(chain, stale.digest())
+                .await
+                .unwrap()
+        );
 
         // The contract settles the canonical reset checkpoint for height 42.
         // The mesh is empty, so any attempt to fetch this from a peer would

@@ -7,9 +7,10 @@ use midnight_storage::DefaultDB;
 
 use crate::hashing::compute_request_id;
 use crate::records::{SignBidirectionalEventNotification, SignBidirectionalRecord};
+use crate::types::MidnightAddress;
 use mpc_primitives::{
-    Calldata, CompactMaybe, EvmAccessListEntry, EvmType2TxParams, TronTxParams, TxParamType,
-    TxParams,
+    Calldata, CompactMaybe, EvmAccessListEntry, EvmType2TxParams, TronTriggerSmartContractTxParams,
+    TxParamType, TxParams,
 };
 
 /// Atoms of an evmType2 record excluding its capacity-scaled vectors. The calldata
@@ -26,7 +27,7 @@ const EVM_TYPE2_TAIL_ATOMS: usize = 5;
 const TRON_FIXED_ATOMS: usize = 20;
 
 /// `key_version` through `calldata.no_words`; the same head shape as evmType2's,
-/// by a different route: five record atoms and ten `TronTxParams` atoms.
+/// by a different route: five record atoms and ten `TronTriggerSmartContractTxParams` atoms.
 const TRON_HEAD_ATOMS: usize = 15;
 
 /// `execution_dest`, reserved destination/params, and the two schemas.
@@ -163,7 +164,7 @@ fn evm_type2_capacities(widths: &[u32]) -> anyhow::Result<EvmType2Capacities> {
 /// the discriminant the record names.
 enum ParamsLayout {
     EvmType2(EvmType2Capacities),
-    Tron { max_calldata_words: usize },
+    TronTriggerSmartContract { max_calldata_words: usize },
 }
 
 /// Read `tx_param_type` before capacity recovery, which is param-type specific:
@@ -205,7 +206,7 @@ fn decode_record_cell(cell: &AlignedValue) -> anyhow::Result<SignBidirectionalRe
     let widths = declared_widths(cell, "request record")?;
     let layout = match tx_param_type {
         TxParamType::EvmType2 => ParamsLayout::EvmType2(evm_type2_capacities(&widths)?),
-        TxParamType::Tron => ParamsLayout::Tron {
+        TxParamType::TronTriggerSmartContract => ParamsLayout::TronTriggerSmartContract {
             max_calldata_words: tron_max_calldata_words(&widths)?,
         },
     };
@@ -514,10 +515,13 @@ fn boolean(cursor: &mut AtomCursor, what: &'static str) -> anyhow::Result<bool> 
 }
 
 /// A two-variant Compact enum: one declared byte, and only 0 or 1 is in range.
-fn bounded_enum(cursor: &mut AtomCursor, what: &'static str) -> anyhow::Result<u8> {
+fn one_byte_enum<T>(cursor: &mut AtomCursor, what: &'static str) -> anyhow::Result<T>
+where
+    T: TryFrom<u8>,
+    T::Error: std::error::Error + Send + Sync + 'static,
+{
     let value = uint::<u8>(cursor, 1, what)?;
-    anyhow::ensure!(value <= 1, "{what}: {value} exceeds the maximum 1");
-    Ok(value)
+    T::try_from(value).map_err(anyhow::Error::new)
 }
 
 fn decode_sign_bidirectional(
@@ -535,16 +539,16 @@ fn decode_sign_bidirectional(
     // `decode_tx_params` likewise mirrors the layout the discriminant names.
     let record = SignBidirectionalRecord {
         key_version: uint::<u8>(cursor, 1, "key_version")?,
-        sender: bytes_n::<32>(cursor, "sender")?,
+        sender: MidnightAddress::from_bytes(bytes_n::<32>(cursor, "sender")?),
         path: bytes_n::<32>(cursor, "path")?,
-        algo: bounded_enum(cursor, "algo")?,
+        algo: one_byte_enum(cursor, "algo")?,
         tx_params: {
             // Consume the tx_param_type atom (not used here)
             let _ = uint::<u8>(cursor, 1, "tx_param_type")?;
             decode_tx_params(cursor, layout)?
         },
         execution_dest: bytes_n::<64>(cursor, "execution_dest")?,
-        signature_dest: bounded_enum(cursor, "signature_dest")?,
+        signature_dest: one_byte_enum(cursor, "signature_dest")?,
         params: bytes_n::<64>(cursor, "params")?,
         output_deserialization_schema: bytes_dyn(cursor, "output_deserialization_schema")?,
         respond_serialization_schema: bytes_dyn(cursor, "respond_serialization_schema")?,
@@ -564,8 +568,9 @@ fn decode_tx_params(cursor: &mut AtomCursor, layout: &ParamsLayout) -> anyhow::R
         ParamsLayout::EvmType2(capacities) => {
             decode_evm_type2_tx_params(cursor, capacities).map(TxParams::EvmType2)
         }
-        ParamsLayout::Tron { max_calldata_words } => {
-            decode_tron_tx_params(cursor, *max_calldata_words).map(TxParams::Tron)
+        ParamsLayout::TronTriggerSmartContract { max_calldata_words } => {
+            decode_tron_tx_params(cursor, *max_calldata_words)
+                .map(TxParams::TronTriggerSmartContract)
         }
     }
 }
@@ -643,7 +648,7 @@ fn decode_evm_type2_tx_params(
 fn decode_tron_tx_params(
     cursor: &mut AtomCursor,
     max_calldata_words: usize,
-) -> anyhow::Result<TronTxParams> {
+) -> anyhow::Result<TronTriggerSmartContractTxParams> {
     let ref_block_bytes = bytes_n::<2>(cursor, "ref_block_bytes")?;
     let ref_block_hash = bytes_n::<8>(cursor, "ref_block_hash")?;
     let timestamp = uint::<u64>(cursor, 8, "timestamp")?;
@@ -652,7 +657,7 @@ fn decode_tron_tx_params(
     let contract_address = bytes_n::<21>(cursor, "contract_address")?;
     let call_value = uint::<u64>(cursor, 8, "call_value")?;
     let calldata = decode_calldata(cursor, max_calldata_words)?;
-    Ok(TronTxParams {
+    Ok(TronTriggerSmartContractTxParams {
         ref_block_bytes,
         ref_block_hash,
         timestamp,
@@ -667,8 +672,8 @@ fn decode_tron_tx_params(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emissions::{emissions_in, DecodedTransaction, Emission, EmissionKind};
-    use crate::records::SignBidirectionalEventNotification;
+    use crate::emissions::{DecodedTransaction, Emission, EmissionKind, emissions_in};
+    use crate::records::{RecordDiscriminantError, SignBidirectionalEventNotification};
     use crate::test_utils::{
         aligned_cell, alignment_of, array_of, atoms_from_record, cell_from_atoms, cell_from_record,
         hex_32, key_of, map_of, minimal_record, sample_record,
@@ -751,16 +756,20 @@ mod tests {
         );
 
         // A missing index at any level becomes our error rather than a panic.
-        assert!(signet_field_node_by_path(&nested, &[1, 9])
-            .unwrap_err()
-            .to_string()
-            .contains("out of range"));
+        assert!(
+            signet_field_node_by_path(&nested, &[1, 9])
+                .unwrap_err()
+                .to_string()
+                .contains("out of range")
+        );
 
         // An empty path resolves nothing.
-        assert!(signet_field_node_by_path(&nested, &[])
-            .unwrap_err()
-            .to_string()
-            .contains("empty"));
+        assert!(
+            signet_field_node_by_path(&nested, &[])
+                .unwrap_err()
+                .to_string()
+                .contains("empty")
+        );
 
         // A leaf (non-array) node is addressable only as the whole state at a
         // final [0]; any other step into it is refused.
@@ -769,10 +778,12 @@ mod tests {
             marker_of(signet_field_node_by_path(&single, &[0]).unwrap()),
             9
         );
-        assert!(signet_field_node_by_path(&single, &[1])
-            .unwrap_err()
-            .to_string()
-            .contains("non-array"));
+        assert!(
+            signet_field_node_by_path(&single, &[1])
+                .unwrap_err()
+                .to_string()
+                .contains("non-array")
+        );
     }
 
     #[test]
@@ -977,9 +988,11 @@ mod tests {
         for tag in 0..=2 {
             let mut valid = payload;
             valid[40] = tag;
-            assert!(decode_bidirectional_response_payload(&valid)
-                .response
-                .is_ok());
+            assert!(
+                decode_bidirectional_response_payload(&valid)
+                    .response
+                    .is_ok()
+            );
         }
         for (name, start, end, byte) in [
             ("output kind", 40, 41, 3),
@@ -1089,6 +1102,34 @@ mod tests {
         assert!(err.contains("tx_param_type 2"), "err: {err}");
     }
 
+    /// The refusal keeps its type in the chain: the field names the atom, the typed
+    /// error carries the byte, and both survive the composition.
+    #[test]
+    fn decode_record_refuses_unknown_discriminants_with_the_typed_cause_intact() {
+        let record = sample_record();
+        for (atom, field, typed) in [
+            (3usize, "algo", RecordDiscriminantError::Algo(2)),
+            (
+                atoms_from_record(&record).len() - 4,
+                "signature_dest",
+                RecordDiscriminantError::Destination(2),
+            ),
+        ] {
+            let mut atoms = atoms_from_record(&record);
+            atoms[atom] = vec![2];
+            let err = decode_record(&cell_from_atoms(&atoms, &widths_from_record(&record)))
+                .expect_err("an out-of-family discriminant must not decode");
+            let rendered = format!("{err:#}");
+            assert!(rendered.contains(field), "{rendered}");
+            assert!(rendered.contains("unsupported"), "{rendered}");
+            assert!(
+                err.chain()
+                    .any(|cause| cause.downcast_ref::<RecordDiscriminantError>() == Some(&typed)),
+                "the typed refusal must survive as a cause: {rendered}"
+            );
+        }
+    }
+
     #[test]
     fn decode_record_round_trips_a_tron_record() {
         let record = sample_tron_record();
@@ -1100,12 +1141,12 @@ mod tests {
         // One extra unused word slot: the decode must consume it and the record must
         // carry it, or the trailing atoms would shift under the fixed tail.
         let mut record = sample_tron_record();
-        let TxParams::Tron(tx) = &mut record.tx_params else {
+        let TxParams::TronTriggerSmartContract(tx) = &mut record.tx_params else {
             panic!("expected a tron record")
         };
         tx.calldata.value.words.push([0x77; 32]);
         let decoded = decode_record(&cell_from_record(&record)).unwrap();
-        let TxParams::Tron(decoded_tx) = &decoded.tx_params else {
+        let TxParams::TronTriggerSmartContract(decoded_tx) = &decoded.tx_params else {
             panic!("expected a tron record")
         };
         assert_eq!(decoded_tx.calldata.value.words.len(), 2);

@@ -6,9 +6,14 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use google_cloud_storage::client::Storage;
 use mpc_primitives::AttestationMetadata;
-use mpc_utils::task::AbortOnDrop;
+use tokio_util::task::AbortOnDropHandle;
 
-use crate::config::{MidnightAddress, OutputStorageConfig};
+use crate::config::OutputStorageConfig;
+use crate::types::{MidnightAddress, NetworkId};
+
+/// Leads every object name, `v1/<network>/<central address>/<request id>.bin`;
+/// readers depend on this layout, so a change to it bumps the version.
+pub const OUTPUT_OBJECT_PREFIX: &str = "v1";
 
 #[async_trait]
 pub(crate) trait OutputStore: Send + Sync {
@@ -23,13 +28,13 @@ pub(crate) trait OutputStore: Send + Sync {
 /// Keeps optional caching recoverable without making publishers wait for initialization.
 pub(crate) struct RecoveringOutputStore {
     ready: Arc<OnceLock<GcsOutputStore>>,
-    _initializer: AbortOnDrop,
+    _initializer: AbortOnDropHandle<()>,
 }
 
 impl RecoveringOutputStore {
     pub(crate) fn start(
         config: Option<&OutputStorageConfig>,
-        network_id: &str,
+        network_id: NetworkId,
         central_address: MidnightAddress,
     ) -> anyhow::Result<Option<Self>> {
         let Some(config) = config else {
@@ -37,14 +42,12 @@ impl RecoveringOutputStore {
         };
         config.validate()?;
         let config = config.clone();
-        let network_id = network_id.to_owned();
         Ok(Some(Self::spawn(
             config.bucket.clone(),
             config.timeout,
             move || {
                 let config = config.clone();
-                let network_id = network_id.clone();
-                async move { GcsOutputStore::connect(&config, &network_id, central_address).await }
+                async move { GcsOutputStore::connect(&config, network_id, central_address).await }
             },
         )))
     }
@@ -85,7 +88,7 @@ impl RecoveringOutputStore {
         });
         Self {
             ready,
-            _initializer: AbortOnDrop(initializer),
+            _initializer: AbortOnDropHandle::new(initializer),
         }
     }
 }
@@ -116,7 +119,7 @@ pub(crate) struct GcsOutputStore {
 impl GcsOutputStore {
     async fn connect(
         config: &OutputStorageConfig,
-        network_id: &str,
+        network_id: NetworkId,
         central_address: MidnightAddress,
     ) -> anyhow::Result<Self> {
         #[cfg(feature = "sandbox")]
@@ -130,7 +133,7 @@ impl GcsOutputStore {
     #[cfg(feature = "sandbox")]
     async fn connect_emulator(
         config: &OutputStorageConfig,
-        network_id: &str,
+        network_id: NetworkId,
         central_address: MidnightAddress,
         endpoint: &str,
     ) -> anyhow::Result<Self> {
@@ -144,7 +147,7 @@ impl GcsOutputStore {
 
     pub(crate) fn new(
         config: &OutputStorageConfig,
-        network_id: &str,
+        network_id: NetworkId,
         central_address: MidnightAddress,
         client: Storage,
     ) -> anyhow::Result<Self> {
@@ -153,9 +156,8 @@ impl GcsOutputStore {
             client,
             bucket: format!("projects/_/buckets/{}", config.bucket),
             prefix: format!(
-                "{}/{}/{}",
-                config.prefix.trim_matches('/'),
-                network_id,
+                "{OUTPUT_OBJECT_PREFIX}/{}/{}",
+                network_id.as_str(),
                 central_address.to_hex(),
             ),
             timeout: config.timeout,
@@ -236,12 +238,8 @@ mod tests {
             .await
             .unwrap();
         GcsOutputStore::new(
-            &OutputStorageConfig::new(
-                "outputs".into(),
-                "v1/test-deployment".into(),
-                Duration::from_secs(2),
-            ),
-            "preprod",
+            &OutputStorageConfig::new("outputs".into(), Duration::from_secs(2)),
+            NetworkId::Preprod,
             MidnightAddress::from_bytes([0xab; 32]),
             client,
         )
@@ -249,11 +247,7 @@ mod tests {
     }
 
     fn object_name() -> String {
-        format!(
-            "v1/test-deployment/preprod/{}/{}.bin",
-            "ab".repeat(32),
-            "5c".repeat(32)
-        )
+        format!("v1/preprod/{}/{}.bin", "ab".repeat(32), "5c".repeat(32))
     }
 
     fn upload(server: &mut Server) -> mockito::Mock {
@@ -361,8 +355,8 @@ mod tests {
             .await
             .unwrap();
         let store = GcsOutputStore::new(
-            &OutputStorageConfig::new("outputs".into(), "v1".into(), Duration::from_millis(100)),
-            "preprod",
+            &OutputStorageConfig::new("outputs".into(), Duration::from_millis(100)),
+            NetworkId::Preprod,
             MidnightAddress::from_bytes([0xab; 32]),
             client,
         )
@@ -376,25 +370,29 @@ mod tests {
 
     #[test]
     fn no_bucket_disables_storage_before_client_initialization() {
-        let store =
-            RecoveringOutputStore::start(None, "preprod", MidnightAddress::from_bytes([0xab; 32]))
-                .unwrap();
+        let store = RecoveringOutputStore::start(
+            None,
+            NetworkId::Preprod,
+            MidnightAddress::from_bytes([0xab; 32]),
+        )
+        .unwrap();
         assert!(store.is_none());
     }
 
     #[test]
     fn invalid_configuration_is_rejected_before_spawning_initialization() {
         for config in [
-            OutputStorageConfig::new("".into(), "v1".into(), Duration::from_secs(2)),
-            OutputStorageConfig::new("outputs".into(), "".into(), Duration::from_secs(2)),
-            OutputStorageConfig::new("outputs".into(), "v1".into(), Duration::ZERO),
+            OutputStorageConfig::new("".into(), Duration::from_secs(2)),
+            OutputStorageConfig::new("outputs".into(), Duration::ZERO),
         ] {
-            assert!(RecoveringOutputStore::start(
-                Some(&config),
-                "preprod",
-                MidnightAddress::from_bytes([0xab; 32]),
-            )
-            .is_err());
+            assert!(
+                RecoveringOutputStore::start(
+                    Some(&config),
+                    NetworkId::Preprod,
+                    MidnightAddress::from_bytes([0xab; 32]),
+                )
+                .is_err()
+            );
         }
     }
 
@@ -447,13 +445,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn dropping_storage_cancels_pending_initialization_and_sleeping_retries() {
+        use std::mem::DropGuard;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        struct Attempt(Arc<AtomicUsize>);
-        impl Drop for Attempt {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
         for pending in [true, false] {
             let attempts = Arc::new(AtomicUsize::new(0));
             let dropped = Arc::new(AtomicUsize::new(0));
@@ -462,7 +455,9 @@ mod tests {
             let store =
                 RecoveringOutputStore::spawn("outputs".into(), Duration::from_secs(2), move || {
                     calls.fetch_add(1, Ordering::SeqCst);
-                    let attempt = Attempt(drops.clone());
+                    let attempt = DropGuard::new(drops.clone(), |drops| {
+                        drops.fetch_add(1, Ordering::SeqCst);
+                    });
                     async move {
                         let _attempt = attempt;
                         if pending {
@@ -485,35 +480,35 @@ mod tests {
     #[cfg(feature = "sandbox")]
     #[tokio::test]
     async fn client_initialization_failure_keeps_storage_available_for_retries() {
-        let mut config =
-            OutputStorageConfig::new("outputs".into(), "v1".into(), Duration::from_secs(2));
+        let mut config = OutputStorageConfig::new("outputs".into(), Duration::from_secs(2));
         config.emulator_endpoint = Some("http://[invalid".into());
         let address = MidnightAddress::from_bytes([0xab; 32]);
-        assert!(GcsOutputStore::connect(&config, "preprod", address)
-            .await
-            .is_err());
-        let store = RecoveringOutputStore::start(Some(&config), "preprod", address)
+        assert!(
+            GcsOutputStore::connect(&config, NetworkId::Preprod, address)
+                .await
+                .is_err()
+        );
+        let store = RecoveringOutputStore::start(Some(&config), NetworkId::Preprod, address)
             .unwrap()
             .unwrap();
         tokio::task::yield_now().await;
-        assert!(store
-            .ensure_output(&REQUEST_ID, &METADATA, &[1])
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("initializing"));
+        assert!(
+            store
+                .ensure_output(&REQUEST_ID, &METADATA, &[1])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("initializing")
+        );
     }
 
     #[test]
     fn output_storage_configuration_rejects_empty_buckets_and_invalid_tuning() {
-        let mut config = OutputStorageConfig::new(" ".into(), "v1".into(), Duration::from_secs(30));
+        let mut config = OutputStorageConfig::new(" ".into(), OutputStorageConfig::DEFAULT_TIMEOUT);
         assert!(config.validate().is_err());
         config.bucket = "outputs".into();
         config.validate().unwrap();
         config.timeout = Duration::ZERO;
-        assert!(config.validate().is_err());
-        config.timeout = Duration::from_secs(1);
-        config.prefix = String::new();
         assert!(config.validate().is_err());
     }
 }

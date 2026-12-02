@@ -1,11 +1,11 @@
 //! Tests checkpoint consensus alignment via peer-to-peer HTTP fetch.
 
-use integration_tests::mpc_fixture::{mock_stream::MockStream, MpcFixtureBuilder};
-use mpc_node::backlog::consensus::align_backlog_with_consensus;
-use mpc_node::backlog::mock::{mock_root_pk, BacklogTestExt};
+use integration_tests::mpc_fixture::{MpcFixtureBuilder, mock_stream::MockStream};
 use mpc_node::backlog::Backlog;
-use mpc_node::mesh::connection::NodeStatus;
+use mpc_node::backlog::consensus::align_backlog_with_consensus;
+use mpc_node::backlog::mock::{BacklogTestExt, mock_root_pk};
 use mpc_node::mesh::MeshState;
+use mpc_node::mesh::connection::NodeStatus;
 use mpc_node::node_client::NodeClient;
 use mpc_node::protocol::ParticipantInfo;
 use mpc_node::storage::CheckpointStorage;
@@ -72,7 +72,7 @@ async fn test_web_server_serves_checkpoint() {
     let response: mpc_node::web::CheckpointResponse =
         ciborium::from_reader(body.as_ref()).expect("should deserialize checkpoint");
     assert_eq!(response.version, mpc_node::CHECKPOINT_VERSION);
-    let checkpoints = response.checkpoints;
+    let checkpoints = response.facts;
 
     let retrieved = checkpoints
         .get(&chain)
@@ -82,7 +82,7 @@ async fn test_web_server_serves_checkpoint() {
         "retrieved checkpoint height should match"
     );
     assert_eq!(
-        retrieved.digest(),
+        mpc_node::backlog::Checkpoint::from(retrieved.clone()).digest(),
         digest,
         "retrieved checkpoint digest should match"
     );
@@ -135,7 +135,7 @@ async fn test_consensus_alignment_peer_fetch() {
             ciborium::from_reader(body.as_ref()).unwrap();
         assert_eq!(response.version, mpc_node::CHECKPOINT_VERSION);
         assert!(
-            response.checkpoints.contains_key(&chain),
+            response.facts.contains_key(&chain),
             "web server should serve the checkpoint"
         );
     }
@@ -279,12 +279,14 @@ async fn test_consensus_alignment_consensus_changes_while_fetching() {
         "should return None when consensus digest changes to None"
     );
 
-    assert!(fresh_backlog
-        .checkpoints()
-        .latest(chain)
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        fresh_backlog
+            .checkpoints()
+            .latest(chain)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let persisted = fresh_storage.load_latest(chain).await.unwrap();
     assert!(persisted.is_none());
 }

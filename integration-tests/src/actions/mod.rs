@@ -13,15 +13,14 @@ use k256::{AffinePoint, EncodedPoint, Scalar, Secp256k1};
 use mpc_contract::errors::SignError;
 use mpc_contract::primitives::SignRequest;
 use mpc_crypto::ScalarExt;
-use mpc_crypto::{derive_epsilon_near, derive_key};
+use mpc_crypto::{KeyPurpose, derive_epsilon, derive_key};
 use mpc_node::sign_bidirectional::public_key_to_address;
-use mpc_primitives::LATEST_MPC_KEY_VERSION;
+use mpc_primitives::{Chain, LATEST_MPC_KEY_VERSION};
 use near_crypto::InMemorySigner;
 use near_fetch::ops::AsyncTransactionStatus;
 use near_fetch::ops::Function;
-use near_workspaces::types::NearToken;
 use near_workspaces::Account;
-use rand::Rng;
+use near_workspaces::types::NearToken;
 use wait_for::{SignatureError, WaitForError};
 
 use std::time::Duration;
@@ -39,7 +38,7 @@ pub async fn request_batch_random_sign(
     let mut payloads: Vec<([u8; 32], [u8; 32])> = vec![];
     let mut tx = nodes.rpc_client.batch(&signer, nodes.contract().id());
     for _ in 0..3 {
-        let payload: [u8; 32] = rand::thread_rng().gen();
+        let payload: [u8; 32] = rand::random();
         let payload_hashed: [u8; 32] = *alloy::primitives::keccak256(payload);
         payloads.push((payload, payload_hashed));
         let request = SignRequest {
@@ -72,7 +71,7 @@ pub async fn request_batch_duplicate_sign(
     };
 
     let mut tx = nodes.rpc_client.batch(&signer, nodes.contract().id());
-    let payload: [u8; 32] = rand::thread_rng().gen();
+    let payload: [u8; 32] = rand::random();
     let payload_hashed: [u8; 32] = *alloy::primitives::keccak256(payload);
     let sign_call_cnt = 2;
     for _ in 0..sign_call_cnt {
@@ -103,7 +102,14 @@ pub async fn validate_signature(
 ) -> anyhow::Result<()> {
     let mpc_point = EncodedPoint::from_bytes(mpc_pk_bytes).unwrap();
     let mpc_pk = AffinePoint::from_encoded_point(&mpc_point).unwrap();
-    let epsilon = derive_epsilon_near(LATEST_MPC_KEY_VERSION, account_id, "test")?;
+    let epsilon = derive_epsilon(
+        LATEST_MPC_KEY_VERSION,
+        Chain::NEAR,
+        KeyPurpose::Plain {
+            sender: account_id.as_str(),
+            path: "test",
+        },
+    )?;
     let user_pk = derive_key(mpc_pk, epsilon);
     signature
         .verify(
@@ -166,11 +172,11 @@ mod tests {
     use elliptic_curve::sec1::FromEncodedPoint as _;
     use elliptic_curve::sec1::ToEncodedPoint as _;
     use k256::ecdsa::VerifyingKey;
+    use k256::elliptic_curve::ProjectivePoint;
     use k256::elliptic_curve::ops::{Invert, Reduce};
     use k256::elliptic_curve::point::AffineCoordinates;
-    use k256::elliptic_curve::ProjectivePoint;
     use k256::{AffinePoint, EncodedPoint, Scalar};
-    use mpc_crypto::{derive_epsilon_near, derive_key, ScalarExt as _};
+    use mpc_crypto::{KeyPurpose, ScalarExt as _, derive_epsilon, derive_key};
     use mpc_primitives::LEGACY_MPC_KEY_VERSION_0;
 
     use super::{public_key_to_address, recover_eth_address};
@@ -197,9 +203,15 @@ mod tests {
         let mpc_pk = EncodedPoint::from_bytes(mpc_pk).unwrap();
         let mpc_pk = AffinePoint::from_encoded_point(&mpc_pk).unwrap();
 
-        let account_id = account_id.parse().unwrap();
-        let derivation_epsilon: k256::Scalar =
-            derive_epsilon_near(LEGACY_MPC_KEY_VERSION_0, &account_id, "test").unwrap();
+        let derivation_epsilon: k256::Scalar = derive_epsilon(
+            LEGACY_MPC_KEY_VERSION_0,
+            mpc_primitives::Chain::NEAR,
+            KeyPurpose::Plain {
+                sender: account_id,
+                path: "test",
+            },
+        )
+        .unwrap();
         let user_pk: AffinePoint = derive_key(mpc_pk, derivation_epsilon);
         let user_address_from_pk = public_key_to_address(&user_pk.to_encoded_point(false));
 
@@ -321,11 +333,7 @@ mod tests {
 
         //println!("reduced {reduced:#?}");
 
-        if *r == reduced {
-            Ok(())
-        } else {
-            Err("error")
-        }
+        if *r == reduced { Ok(()) } else { Err("error") }
     }
 
     fn lincomb(

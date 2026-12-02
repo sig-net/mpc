@@ -160,7 +160,7 @@ async fn main() -> anyhow::Result<()> {
         if args.redis_url.is_some() {
             "External Redis instance"
         } else {
-            "Ephemeral Docker Container (redis:7.4.2)"
+            "Ephemeral Docker Container (redis:7.4.12)"
         }
     );
     println!(
@@ -185,14 +185,14 @@ async fn main() -> anyhow::Result<()> {
     println!("=========================================================================\n");
 
     println!("Initializing Redis benchmark harness...");
-    let mut config = RedisHarnessConfig::new(args.participants)
-        .with_pool_size(effective_pool_size)
-        .with_flush_between(should_flush)
-        .with_allow_external_redis(args.allow_external_redis)
-        .with_slowlog_threshold(args.slowlog_threshold);
-    if let Some(ref url) = args.redis_url {
-        config = config.with_redis_url(url);
-    }
+    let config = RedisHarnessConfig::builder()
+        .num_participants(args.participants)
+        .maybe_max_pool_size(effective_pool_size)
+        .flush_between(should_flush)
+        .allow_external_redis(args.allow_external_redis)
+        .slowlog_threshold_us(args.slowlog_threshold)
+        .maybe_redis_url(args.redis_url.clone())
+        .build();
     let harness = RedisHarness::new(config).await?;
     let pool_status = harness.client.status();
     println!("Connected to Redis");
@@ -292,7 +292,9 @@ async fn main() -> anyhow::Result<()> {
             let tasks_per_p = 5;
             let items_per_task = (args.items / tasks_per_p).max(10);
             let spike_ms = args.spike_ms;
-            println!("\n>>> Running Scenario 5: Cascading Saturation & Head-of-Line Blocking (50ms - 6s Grafana conditions)");
+            println!(
+                "\n>>> Running Scenario 5: Cascading Saturation & Head-of-Line Blocking (50ms - 6s Grafana conditions)"
+            );
             println!(
                 "    Simulating {} concurrent tasks across {} participants, one-second stock-count polling, and periodic {}ms Redis blocking spikes (insert + take)...",
                 args.participants * tasks_per_p,
@@ -319,9 +321,15 @@ async fn main() -> anyhow::Result<()> {
 
         if should_run(BenchScenario::Mixed) {
             let items = (args.items / 3).max(50);
-            println!("\n>>> Running Scenario 7: Mixed MPC Storage Workload (Triples + Presigs + Signers)");
-            println!("    Running concurrent triple gen, presig gen, sign requests, and one-second polling on per-node connection pools...");
-            println!("    Signing excludes newly generated local-only presignatures; deliberators hold pre-stocked shares.");
+            println!(
+                "\n>>> Running Scenario 7: Mixed MPC Storage Workload (Triples + Presigs + Signers)"
+            );
+            println!(
+                "    Running concurrent triple gen, presig gen, sign requests, and one-second polling on per-node connection pools..."
+            );
+            println!(
+                "    Signing excludes newly generated local-only presignatures; deliberators hold pre-stocked shares."
+            );
             let results = harness.bench_mixed_pipeline(items).await?;
             harness.report_results(&results).await?;
             record(results);
@@ -519,13 +527,15 @@ mod tests {
         assert!(
             Args::try_parse_from(["redis-bench", "--redis-url", "redis://127.0.0.1/"]).is_err()
         );
-        assert!(Args::try_parse_from([
-            "redis-bench",
-            "--redis-url",
-            "redis://127.0.0.1/",
-            "--allow-external-redis",
-        ])
-        .is_ok());
+        assert!(
+            Args::try_parse_from([
+                "redis-bench",
+                "--redis-url",
+                "redis://127.0.0.1/",
+                "--allow-external-redis",
+            ])
+            .is_ok()
+        );
         assert!(Args::try_parse_from(["redis-bench"]).is_ok());
     }
 }

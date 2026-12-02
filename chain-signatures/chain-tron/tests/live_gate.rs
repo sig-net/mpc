@@ -4,7 +4,9 @@
 //! The recorded-response replay runs in CI; live legs are opt-in via
 //! env vars (see README).
 
-use anyhow::{bail, Context};
+#![allow(clippy::disallowed_methods)]
+
+use anyhow::{Context, bail};
 use k256::ecdsa::SigningKey;
 use mpc_chain_integration_core::{ChainIndexer, MockStateManager, StateManager};
 use mpc_chain_tron::{
@@ -14,9 +16,8 @@ use mpc_primitives::{
     BidirectionalTx, BidirectionalTxId, Chain, ChainEvent, ExecutionOutcome, SignId,
 };
 use mpc_tron_wire::{
-    parse_hex,
+    NowBlock, TronAddress, parse_hex,
     pb::{Contract, ContractType, Message, RawTransaction, TriggerSmartContract},
-    NowBlock, TronAddress,
 };
 use prost_types::Any;
 use sha2::{Digest, Sha256};
@@ -81,12 +82,12 @@ fn bidirectional_tx(
         serialized_transaction,
         source_chain,
         target_chain: Chain::Tron,
-        caip2_id: "tron:nile".to_string(),
+        caip2_id: Chain::Tron.caip2_chain_id().to_string(),
         key_version: 0,
         deposit: 0,
         path: String::new(),
         algo: "secp256k1".to_string(),
-        dest: "tron:nile".to_string(),
+        dest: Chain::Tron.caip2_chain_id().to_string(),
         params: String::new(),
         output_deserialization_schema: br#"[{"name":"ok","type":"bool"}]"#.to_vec(),
         respond_serialization_schema: br#"[{"name":"ok","type":"bool"}]"#.to_vec(),
@@ -191,7 +192,7 @@ impl WatcherRun {
 struct Gate {
     client: TronHttp,
     endpoint: Url,
-    api_key: Option<String>,
+    api_key: Option<secrecy::SecretString>,
     key: SigningKey,
     owner: TronAddress,
     contract: TronAddress,
@@ -277,7 +278,7 @@ impl Gate {
         let deadline = env_secs("TRON_DEADLINE_SECS", 180)?;
         let config = TronConfig {
             endpoint: endpoint.clone(),
-            api_key: std::env::var("TRON_API_KEY").ok(),
+            api_key: std::env::var("TRON_API_KEY").ok().map(Into::into),
             poll_interval: poll,
             ..Default::default()
         };
@@ -403,7 +404,7 @@ impl Gate {
         let expected = accepted.receipt.execution_outcome(&tx)?;
 
         let state = MockStateManager::new();
-        state.watch_execution(Chain::Tron, tx).await;
+        state.watch_execution(tx).await;
         let mut run = spawn_watcher(self.watcher_config(), state)?;
         let deadline = Instant::now() + self.deadline;
         let confirmation = loop {

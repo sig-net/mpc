@@ -20,7 +20,7 @@ jobs:
   test:
     # The branch rulesets require this check by its original name.
     name: Midnight Publisher TS Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: chain-signatures/midnight-devtools
@@ -30,7 +30,7 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "22.23.5"
           cache: 'npm'
           cache-dependency-path: chain-signatures/midnight-devtools/package-lock.json
 

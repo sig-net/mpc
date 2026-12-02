@@ -1,4 +1,5 @@
-use mpc_chain_solana::{Pubkey, SolConfig, SolIndexerConfig};
+use mpc_chain_solana::{Keypair, Pubkey, SolConfig, SolIndexerConfig};
+use secrecy::SecretString;
 use url::Url;
 
 /// Configures Solana indexer.
@@ -11,9 +12,10 @@ pub struct SolArgs {
         long,
         env("MPC_SOL_ACCOUNT_SK"),
         hide_env_values = true,
+        value_parser = parse_account_sk,
         requires_all = ["sol_rpc_http_url", "sol_program_address"]
     )]
-    pub sol_account_sk: Option<String>,
+    pub sol_account_sk: Option<SecretString>,
     /// Solana RPC HTTP URL
     #[arg(
         long,
@@ -25,6 +27,15 @@ pub struct SolArgs {
     /// The program address to watch
     #[arg(long, env("MPC_SOL_PROGRAM_ADDRESS"), requires = "sol_account_sk")]
     pub sol_program_address: Option<Pubkey>,
+}
+
+/// The Solana client loads the key with a call that panics on a malformed key,
+/// so clap checks it first. Keep the parsed key secret, and return a constant
+/// error: base58 decoding errors can quote the offending input.
+fn parse_account_sk(value: &str) -> Result<SecretString, String> {
+    Keypair::try_from_base58_string(value)
+        .map(|_| value.to_owned().into())
+        .map_err(|_| "invalid solana account sk".to_owned())
 }
 
 impl SolArgs {
@@ -42,23 +53,54 @@ impl SolArgs {
 mod tests {
     use super::*;
     use clap::Parser as _;
+    use secrecy::ExposeSecret as _;
 
-    #[test]
-    fn the_cli_rejects_a_malformed_program_address() {
-        let error = SolArgs::try_parse_from([
+    /// The system program id: any valid address will do.
+    const PROGRAM_ADDRESS: &str = "11111111111111111111111111111111";
+
+    fn parse(account_sk: &str, program_address: &str) -> Result<SolArgs, clap::Error> {
+        SolArgs::try_parse_from([
             "test",
             "--sol-account-sk",
-            "sk",
+            account_sk,
             "--sol-rpc-http-url",
             "http://127.0.0.1:8899",
             "--sol-program-address",
-            "not-a-pubkey",
+            program_address,
         ])
-        .unwrap_err()
-        .to_string();
+    }
+
+    #[test]
+    fn the_cli_keeps_the_account_sk_secret() {
+        let account_sk = Keypair::new().to_base58_string();
+        let args = parse(&account_sk, PROGRAM_ADDRESS).unwrap();
+        let parsed = args.sol_account_sk.unwrap();
+        assert_eq!(parsed.expose_secret(), &account_sk);
+    }
+
+    #[test]
+    fn the_cli_rejects_a_malformed_program_address() {
+        let account_sk = Keypair::new().to_base58_string();
+        let error = parse(&account_sk, "not-a-pubkey").unwrap_err().to_string();
         assert!(
             error.contains("--sol-program-address"),
             "unexpected address error: {error}"
         );
+    }
+
+    /// The Solana client panics on a key it cannot load, so the CLI must
+    /// refuse one first.
+    #[test]
+    fn the_cli_rejects_a_malformed_account_sk() {
+        let account_sk = Keypair::new().to_base58_string();
+        assert!(parse(&account_sk, PROGRAM_ADDRESS).is_ok());
+
+        for malformed in ["not-a-keypair", "", &account_sk[1..]] {
+            let error = parse(malformed, PROGRAM_ADDRESS).unwrap_err().to_string();
+            assert!(
+                error.contains("--sol-account-sk"),
+                "unexpected key error: {error}"
+            );
+        }
     }
 }
