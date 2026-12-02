@@ -307,7 +307,7 @@ pub(crate) async fn process_respond_event(
         entry.complete().await;
         // Sent even during catchup: unlike a request, nothing requeues it later.
         ctx.sign_tx
-            .send(SignCommand::Retire(sign_id))
+            .send(SignCommand::Completion(sign_id))
             .await
             .context("sign command channel closed")?;
         return Ok(());
@@ -324,7 +324,7 @@ pub(crate) async fn process_respond_event(
             .await?;
         if !kept {
             ctx.sign_tx
-                .send(SignCommand::Retire(sign_id))
+                .send(SignCommand::Completion(sign_id))
                 .await
                 .context("sign command channel closed")?;
         }
@@ -471,7 +471,7 @@ pub(crate) async fn process_respond_bidirectional_event(
     tracing::info!(?sign_id, "bidirectional tx completed");
     // Sent even during catchup: unlike a request, nothing requeues it later.
     ctx.sign_tx
-        .send(SignCommand::Retire(sign_id))
+        .send(SignCommand::Completion(sign_id))
         .await
         .context("sign command channel closed")?;
 
@@ -582,7 +582,7 @@ async fn settle_unobserved(
     );
     // Sent even during catchup: unlike a request, nothing requeues it later.
     ctx.sign_tx
-        .send(SignCommand::Retire(sign_id))
+        .send(SignCommand::Completion(sign_id))
         .await
         .context("sign command channel closed")?;
 
@@ -756,9 +756,9 @@ async fn answer_execution(
         entry.park().await?;
         // Sent even during catchup: nothing requeues a parked request.
         ctx.sign_tx
-            .send(SignCommand::Retire(sign_id))
+            .send(SignCommand::Completion(sign_id))
             .await
-            .context("failed to retire parked signing task")?;
+            .context("failed to send completion into queue")?;
         return Ok(());
     }
     let execution_failed = matches!(
@@ -798,7 +798,7 @@ async fn answer_execution(
             }
             if ctx
                 .sign_tx
-                .send(SignCommand::Retire(sign_id))
+                .send(SignCommand::Completion(sign_id))
                 .await
                 .is_err()
             {

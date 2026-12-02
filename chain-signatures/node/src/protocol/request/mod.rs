@@ -468,7 +468,7 @@ impl SignatureSpawner {
         signature_timeout: Duration,
     ) {
         match sign {
-            SignCommand::Retire(sign_id) => {
+            SignCommand::Completion(sign_id) => {
                 self.handle_retire(sign_id, "retired");
             }
             SignCommand::LegCompleted { sign_id, kind } => {
@@ -722,7 +722,7 @@ mod tests {
         }
 
         fn retire(&mut self, sign_id: SignId) {
-            self.handle_sign(SignCommand::Retire(sign_id));
+            self.handle_sign(SignCommand::Completion(sign_id));
         }
 
         fn abort_chain(&mut self, chain: Chain) {

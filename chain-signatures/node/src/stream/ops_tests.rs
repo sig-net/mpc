@@ -291,7 +291,7 @@ async fn process_execution_confirmed_failed_advance_parks_the_entry() {
     );
     assert_matches!(
         sign_rx.try_recv(),
-        Ok(SignCommand::Retire(id)) if id == tx.sign_id()
+        Ok(SignCommand::Completion(id)) if id == tx.sign_id()
     );
 }
 
@@ -2299,7 +2299,7 @@ async fn process_respond_bidirectional_event_duplicate_is_idempotent() {
         .unwrap()
         .unwrap();
     match first {
-        SignCommand::Retire(id) => assert_eq!(id, sign_id),
+        SignCommand::Completion(id) => assert_eq!(id, sign_id),
         other => panic!("expected the response, got {other:?}"),
     }
 
@@ -2366,8 +2366,8 @@ async fn process_respond_event_duplicate_ethereum_is_idempotent() {
         .unwrap()
         .unwrap();
     match msg {
-        SignCommand::Retire(id) => assert_eq!(id, sign_id),
-        _ => panic!("expected the response"),
+        SignCommand::Completion(id) => assert_eq!(id, sign_id),
+        _ => panic!("expected completion"),
     }
 
     // Duplicate events should be ignored, not treated as an error.
@@ -2938,7 +2938,7 @@ async fn process_respond_bidirectional_event_sends_completion_before_catchup() {
         .await
         .unwrap()
         .unwrap();
-    assert_matches!(msg, SignCommand::Retire(id) if id == sign_id);
+    assert_matches!(msg, SignCommand::Completion(id) if id == sign_id);
 }
 
 #[tokio::test]
@@ -3149,7 +3149,7 @@ async fn decode_failure_parks_request_and_preserves_source_checkpoint() {
             );
             assert_matches!(
                 sign_rx.try_recv().expect("parked request must stop its signing task"),
-                SignCommand::Retire(id) if id == tx.sign_id()
+                SignCommand::Completion(id) if id == tx.sign_id()
             );
             assert!(sign_rx.try_recv().is_err(), "no response should be signed");
             assert_matches!(
@@ -3334,7 +3334,7 @@ async fn midnight_response_settles_entries_that_missed_the_outcome() {
             assert!(
                 matches!(
                     sign_rx.try_recv(),
-                    Ok(SignCommand::Retire(id)) if id == tx.sign_id()
+                    Ok(SignCommand::Completion(id)) if id == tx.sign_id()
                 ),
                 "{case}, {node}"
             );
@@ -3598,7 +3598,7 @@ async fn unobserved_response_settles_when_it_verifies() {
             "{case}"
         );
         assert_eq!(
-            matches!(sign_rx.try_recv(), Ok(SignCommand::Retire(id)) if id == tx.sign_id()),
+            matches!(sign_rx.try_recv(), Ok(SignCommand::Completion(id)) if id == tx.sign_id()),
             settles,
             "{case}"
         );
@@ -3813,7 +3813,7 @@ async fn indexed_leg_counts_delayed_while_sign_queue_is_full() {
     let chain = Chain::Bitcoin;
     let (sign_tx, _rx) = mpsc::channel(1);
     let id = SignId::new([81; 32]);
-    sign_tx.try_send(SignCommand::Retire(id)).unwrap();
+    sign_tx.try_send(SignCommand::Completion(id)).unwrap();
     let ctx = make_test_stream_context_with_generator_pk(Backlog::new(), sign_tx, true);
     let mut req = mock_sign_request(id, chain);
     Arc::make_mut(&mut req).unix_timestamp_indexed = Some(current_unix_timestamp());
