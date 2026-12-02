@@ -141,11 +141,10 @@ How a request ends, as seen by the application contract:
   there is no rejected ending, and the contract is not told.
 * *Unanswered*: no response is ever accepted, because none is ever
   published (the transaction neither executes nor becomes unviable after
-  the request was made, its output does not decode, the transaction that
-  executes or uses up its replay protection carries a signature that is
-  never published,
-  or the MPC did not admit the request) or because every published one is
-  dropped.
+  the request was made, its expiry is unsupported under M6, its output
+  does not decode, the transaction that executes or uses up its replay
+  protection carries a signature that is never published, or the MPC did
+  not admit the request) or because every published one is dropped.
 
 A request is *outstanding* from the moment it is made until a response to
 it is accepted; the library records it as an entry in `outstanding`
@@ -223,15 +222,14 @@ G1 to G3 are safety, G4 and G5 are liveness. G2 and G4 together give
   response handler fails, or (iii) the transaction's ID depends on its
   signature and that signature is never published.
 * G5 Unviable. If another of your requests takes this one's place and is
-  answered, or your transaction's validity window closes before it runs,
-  you are told that it can never run. Precisely: suppose the MPC admitted
-  req, and either (a) the transaction of another request has the same
-  replay protection as req.tx on the same target chain, the same account
-  and nonce on EVM for instance, is included after req was made, and that
-  request is answered Executed or Failed; or (b) req.tx has an expiry, no
-  block up to the first final target block at or past it includes
-  req.tx, and
-  that block became final after req was made. Then a response to req
+  answered, or your transaction has a supported expiry and expires before
+  it runs, you are told that it can never run. Precisely: suppose the MPC
+  admitted req, and either (a) the transaction of another request has the
+  same replay protection as req.tx on the same target chain, the same
+  account and nonce on EVM for instance, is included after req was made,
+  and that request is answered Executed or Failed; or (b) req.tx has a
+  supported expiry (Section 4.3), no block in its packable span includes
+  req.tx, and `B` became final after req was made. Then a response to req
   saying Unviable is eventually accepted, unless the response handler
   fails.
 
@@ -396,6 +394,11 @@ protocol whose result is what this process outputs, and Section 5 says what
 that rests on. The state below is per source chain, so a rid from one chain
 never meets a rid from another.
 
+Admission is a function of req, its finalised source-chain evidence, the
+backlog at that source height, and the deployment configuration at that
+height. It reads neither wall-clock time nor target-chain state. The
+transaction may already be expired or expire arbitrarily far in the future. Expiry is handled after admission.
+
 ```
 
 state:
@@ -435,8 +438,6 @@ processable(req): bool
       carries that network's chain id; not required on Tron, which has
       none), has replay protection (Section 3.3), and attaching any
       signature yields a well-formed signed transaction
-    req.tx's expiry, where target has one, is after the source block's
-      time and at most target's cap past it (Tron: `expiration`, 24 h)
     req.schema is well formed: it is empty, or it parses and names only
       types the MPC can decode from target and encode for the source chain
     on Midnight, the caller contract's state at the request's block, which
@@ -467,8 +468,8 @@ on target chain block at height h finalised on chain target:
             else:
                 local[rid].outcome = Parked, log why        // M3
         else if txid ignores the signature on target
-          and h is the first block at or past e.req.tx's expiry
-          and no block up to h includes e.req.tx:   // M6
+          and supported_expiry(e.req.tx, h)
+          and no block in e.req.tx's packable span includes e.req.tx: // M6
             attest(rid, (h, Unviable, empty))
 
 attest(rid, att):
@@ -494,6 +495,12 @@ on Response { rid, att, sig } finalised on the source chain:
                     attest(rid', (att.height, Unviable, empty))
         delete backlog[rid], local[rid]
 ```
+
+On Tron, `B` is the first final block at or past `expiration` and `R` the
+TaPoS reference block. `R..=B` is the *packable span*. The expiry is
+*supported* at `h` when `h = B`, `R` resolves on the watched final chain and
+`B - R <= 28,800`, approximately 24 hours of 3-second slots. The cap bounds
+evidence collection, not admission or Tron validity.
 
 A node is *caught up* on a source chain when it has processed it up to its
 finalised head. A node that is behind, after a restart for instance, does
@@ -568,11 +575,9 @@ Properties:
   height.
 * M5 An attestation binds rid, height, kind and data, with data's length
   in the hash, and describes only target chain state final at that height.
-* M6 The MPC attests Unviable for an expired request only where the
-  transaction ID does not depend on the signature, and only if no block
-  up to the first final block at or past the expiry includes req.tx.
-  It
-  attests at that block's height.
+* M6 For a supported expiry, the MPC checks the whole packable span without
+  a signature and attests Unviable at `B` only if no block contains req.tx.
+  An unsupported expiry yields no expiry attestation.
 
 ## 5. Why the guarantees hold (sketch)
 
@@ -665,9 +670,8 @@ a path from B48 through A15; the first at A12 has none.
   same replay protection was included in a final block. The node saw it
   itself, or a response reported it, and that response is true by M3.
   Such a transaction blocks req.tx for good (Section 3.3). For an expired
-  req.tx, M6 attests only when no block up to the first one past the
-  expiry includes it, which a node can check without a signature, and no
-  later block can include it.
+  req.tx, M6 attests only after checking its supported packable span without
+  a signature and finding no inclusion, no later block can include it.
 
 * G4, in three steps.
   1. The execution is above e.known: e.known is a height some accepted
@@ -695,16 +699,11 @@ a path from B48 through A15; the first at A12 has none.
   height is above e.known, as in step 1 of G4, and the library accepts
   the response (C3).
 
-  G5 (b): every correct node sees, without a signature (M6), that no
-  block up to the first one at or past the expiry includes req.tx,
-  and
-  attests Unviable at that block's height — the same one on every
-  node, so they sign the same message. The height is at or past the
-  expiry,
-  a block final after req was made, so the library accepts the
-  response (C3).
-  The premise needs the chains' clocks roughly in step: admission only
-  places the expiry after the source block's time.
+  G5 (b): supported expiry fixes the same `R` and `B` on every node.
+  Checking its packable span needs no signature (M6), so correct nodes
+  attest Unviable at `B`. `B` became final after req was made, so the
+  response is above e.known and the library accepts it (C3). Admission
+  establishes no cross-chain clock relation.
 
 ## 6. Notes
 
@@ -770,15 +769,23 @@ a path from B48 through A15; the first at A12 has none.
   entries (G5), so an application has a way out, unless the request's
   replay protection was used up before the request was made: then it can
   never execute, and no later transaction takes its place. Nothing bounds
-  the entries nobody clears. A Tron request does not add to this: it is
-  answered at its expiration at the latest (G5), which admission caps.
+  the entries nobody clears. A Tron request with unsupported expiry adds
+  to them: admission no longer bounds its lifetime and its entries remain
+  unless a receipt settles it.
 * A Tron transaction carries no chain id, so it commits to no network.
   Its reference block is a validity condition, like the EVM nonce, and
   the MPC signs without reading either. A transaction whose reference
-  block is not on the watched network never executes there and is
-  answered Unviable at expiry, but it can execute on a network that
-  holds that block. This is harmless: every MPC deployment has its own
-  root key, so the derived address holds nothing elsewhere.
+  block is not on the watched network never executes there and has no
+  supported expiry, but it can execute on a network that holds that
+  block. This is harmless: every MPC deployment has its own root key, so
+  the derived address holds nothing elsewhere.
+* Future enhancement: indexed Tron expiry. An authoritative negative
+  result from a full-history transaction-ID index synchronised through a
+  final head past expiry could replace the packable walk, settle
+  unsupported expiries and clear the MPC backlog through normal Response
+  handling. Today's empty response is inconclusive: provider lag, pruning
+  and index completeness need vendor-backed guarantees before it can
+  attest absence.
 
 ## 7. Canonical Protocol Structures
 
@@ -1165,9 +1172,5 @@ Still to change:
 * Signing at key version 2 (account-derivation.md), once the SDKs support
   it: the key derivation and the MPC's choice of purpose are in place.
 * A root key of its own for each key version after 2.
-* Canton: source block time, so §4.3's expiry bound anchors for it
-  too.
-* Tron: Unviable at expiry for packable spans past the 24 h walk cap
-  (the admission bound anchors at the source block, which sits after
-  the TaPoS reference — such windows are admitted but never verdicted).
+* Tron: stateless admission at coordinated source activation heights.
 * Solana and Canton: structures of Section 7, and Unviable.
