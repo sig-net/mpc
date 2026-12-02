@@ -95,6 +95,22 @@ where
                 tracing::debug!(network = %network, attempt, "waiting for docker network to become available");
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
+            Err(TestcontainersError::Client(ClientError::PullImage { descriptor, err })) => {
+                if attempt == ATTEMPTS {
+                    return Err(TestcontainersError::Client(ClientError::PullImage {
+                        descriptor,
+                        err,
+                    }));
+                }
+
+                tracing::warn!(
+                    %descriptor,
+                    %err,
+                    attempt,
+                    "retrying container start after image pull failure"
+                );
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
             Err(e) => return Err(e),
         }
     }
