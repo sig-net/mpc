@@ -46,7 +46,7 @@ use mpc_chain_near::{NearClient, NearRpcGates};
 use mpc_chain_solana::{SolConfig, SolanaClient, SolanaIndexer};
 use mpc_chain_tron::{TronConfig, TronWatcher};
 use mpc_keys::hpke;
-use mpc_primitives::{Chain, CheckpointDigest, RequestKind};
+use mpc_primitives::{Chain, CheckpointDigest};
 use near_account_id::AccountId;
 use near_crypto::{InMemorySigner, SecretKey};
 use redacted::Redacted;
@@ -259,19 +259,12 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             if cfg!(feature = "test-feature") {
                 let rpc_client = near_fetch::Client::new(near_rpc.as_str());
                 let near_sign_tx = SignCommand::forward_near(sign_tx.clone(), backlog.clone());
-                let monitor = delay_monitor.clone();
                 mpc_chain_near::run(
                     &mpc_contract_id,
                     &account_id,
                     near_sign_tx,
                     rpc_client,
                     backlog.clone(),
-                    move |cmd| match cmd {
-                        mpc_chain_near::SignCommand::Request(req) => monitor.watch(req),
-                        mpc_chain_near::SignCommand::Completion(id) => {
-                            monitor.responded(Chain::NEAR, *id, RequestKind::Sign)
-                        }
-                    },
                 )?;
             }
 
