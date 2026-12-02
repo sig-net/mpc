@@ -425,7 +425,7 @@ mod tests {
         monitor.watch_until(
             sign_id(14),
             RequestKind::Sign,
-            Chain::NEAR,
+            Chain::Ethereum,
             0,
             after(60_000),
         );

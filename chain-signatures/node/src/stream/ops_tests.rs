@@ -979,7 +979,7 @@ async fn a_signature_after_a_sibling_answer() {
     assert!(event.validate().is_err());
     let poison = Arc::new(poison);
     backlog.insert_bidirectional(Arc::clone(&poison)).await;
-    let (sign_tx, _sign_rx) = mpsc::channel(8);
+    let (sign_tx, mut sign_rx) = mpsc::channel(8);
     let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
     process_execution_confirmed(
         taker_tx.id,
@@ -1006,6 +1006,17 @@ async fn a_signature_after_a_sibling_answer() {
     }
 
     assert!(ctx.backlog.get(Chain::Solana, &poison.id).await.is_none());
+    let mut completions = Vec::new();
+    while let Ok(command) = sign_rx.try_recv() {
+        if let SignCommand::Completion(id) = command {
+            completions.push(id);
+        }
+    }
+    assert_eq!(
+        completions,
+        vec![poison.id],
+        "only the quarantine stops signing"
+    );
     let entry = ctx.backlog.entry(Chain::Solana, &late.id).await.unwrap();
     assert_eq!(entry.tx_ids.len(), 1);
     assert_matches!(
@@ -3907,8 +3918,10 @@ async fn catchup_watches_all_pending_legs_before_requeue_blocks() {
     assert_eq!((in_time() - before.0, delayed() - before.1), (0, 3));
 }
 
+/// Sibling marking runs before the watch resolves, so a blocked sibling send delays the
+/// report; the report still precedes the leg's own Completion send.
 #[tokio::test(start_paused = true)]
-async fn midnight_counts_response_before_enqueueing_a_nonce_sibling() {
+async fn midnight_counts_response_after_its_nonce_sibling_is_enqueued() {
     let chain = Chain::Midnight;
     let taker = nonce_request(81, chain, "p", 7, 1);
     let backlog = Backlog::new();
@@ -3919,7 +3932,7 @@ async fn midnight_counts_response_before_enqueueing_a_nonce_sibling() {
         .unwrap()
         .cast::<Bidirectional<Executing>>()
         .unwrap();
-    let (tx, _rx) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(1);
     let ctx = make_test_stream_context_with_generator_pk(backlog, tx, true);
     // Creating the taker's final leg fills the queue.
     answer_execution(
@@ -3948,6 +3961,7 @@ async fn midnight_counts_response_before_enqueueing_a_nonce_sibling() {
         &ctx,
         test_root_pk(),
     ));
+    // Blocked on the sibling's queue send: answered, but not yet reported.
     assert!(futures_util::poll!(&mut handling).is_pending());
     assert!(matches!(
         ctx.backlog
@@ -3958,5 +3972,10 @@ async fn midnight_counts_response_before_enqueueing_a_nonce_sibling() {
             .kind,
         SignKind::RespondBidirectional(_)
     ));
+    assert_eq!(count(), before);
+    // One free slot takes the sibling; the taker is reported before its own send blocks.
+    rx.recv().await.unwrap();
+    assert!(futures_util::poll!(&mut handling).is_pending());
     assert!(count() > before);
+    assert!(ctx.backlog.get(chain, &taker.id).await.is_none());
 }
