@@ -507,17 +507,6 @@ on Response { rid, att, sig } finalised on the source chain:
         delete backlog[rid], local[rid]
 ```
 
-On Tron, `B(tx)` is the first final block at or past tx's `expiration`.
-`R(tx)` is the at-most-one height in
-`[max(0, B(tx) - 28,800), B(tx)]` congruent to big-endian `refBlockBytes`
-modulo 65,536; it resolves when that canonical block's ID bytes `8..16`
-equal `refBlockHash`. `R(tx)..=B(tx)` is the *packable span*, and the expiry
-is *supported* when `R(tx)` resolves. `expiry_support(tx)` returns
-`Supported` in that case, `PermanentlyUnsupported` when no candidate exists
-or the canonical hash mismatches, and `Deferred` when a required read is
-unavailable or incomplete. The capped interval, approximately 24 hours of
-3-second slots, bounds evidence collection, not admission or Tron validity.
-
 A node is *caught up* on a source chain when it has processed it up to its
 finalised head. A node that is behind, after a restart for instance, does
 not start to sign, attest or publish while it runs the handlers above: its
@@ -592,11 +581,44 @@ Properties:
   height.
 * M5 An attestation binds rid, height, kind and data, with data's length
   in the hash, and describes only target chain state final at that height.
-* M6 Only where the transaction ID does not depend on the signature: for a
-  supported expiry, the MPC checks the whole packable span and attests
-  Unviable at `B(req.tx)` only if no block in that span contains req.tx. A
-  permanently unsupported expiry is recorded once and never re-walked; read
-  failures defer, and receipt watching continues in either case.
+* M6 The [Tron expiry scan](#tron-expiry-m6) runs only where the
+  transaction ID does not depend on the signature. For a supported expiry,
+  the MPC checks the whole packable span and attests Unviable at `B(req.tx)`
+  only if no block in that span contains req.tx. A permanently unsupported
+  expiry is recorded once and never re-walked; read failures defer, and
+  receipt watching continues in either case.
+
+#### Tron expiry (M6)
+
+On Tron, `B(tx)` is the first final block at or past tx's `expiration`.
+`R(tx)` is the at-most-one height in
+`[max(0, B(tx) - 28,800), B(tx)]` congruent to big-endian `refBlockBytes`
+modulo 65,536; it resolves when that canonical block's ID bytes `8..16`
+equal `refBlockHash`. `R(tx)..=B(tx)` is the *packable span*, and the expiry
+is *supported* when `R(tx)` resolves. `expiry_support(tx)` returns
+`Supported` in that case, `PermanentlyUnsupported` when no candidate exists
+or the canonical hash mismatches, and `Deferred` when a required read is
+unavailable or incomplete. The capped interval, approximately 24 hours of
+3-second slots, bounds evidence collection, not admission or Tron validity.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Watching
+    Watching --> ExecutedOrFailed: receipt found
+    Watching --> SupportCheck: B final at or below head, no receipt
+    SupportCheck --> Watching: Deferred
+    SupportCheck --> ReceiptOnly: PermanentlyUnsupported, set flag
+    SupportCheck --> AbsenceWalk: Supported
+    AbsenceWalk --> Watching: Included or Deferred
+    AbsenceWalk --> Unviable: complete Absent at B
+    ReceiptOnly --> ExecutedOrFailed: receipt found
+    ExecutedOrFailed --> [*]
+    Unviable --> [*]
+```
+
+Catch-up resumes the same scan. The head only gates it; an Unviable
+attestation always carries `B`. Terminal states are MPC outcomes, before
+source-chain Response handling and application acceptance.
 
 ## 5. Why the guarantees hold (sketch)
 
