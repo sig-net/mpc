@@ -1,3 +1,5 @@
+// Benchmark harness: the total time is printed to the operator.
+#![allow(clippy::print_stdout)]
 use criterion::measurement::ValueFormatter;
 use criterion::Criterion;
 use criterion::{measurement::Measurement, Throughput};

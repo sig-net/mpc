@@ -75,6 +75,8 @@ impl MessageOutbox {
     /// Encrypt all the messages in the outbox and return a map of participant to encrypted messages.
     ///
     /// Messages to unknown participants or that fail to encrypt are intentionally dropped.
+    // The signing key is used to sign messages, never printed (rule 4).
+    #[allow(clippy::disallowed_types)]
     pub fn encrypt(
         &mut self,
         sign_sk: &near_crypto::SecretKey,
@@ -186,6 +188,8 @@ impl MessageOutbox {
     }
 
     /// Publish messages to other nodes
+    // The signing key is used to sign messages, never printed (rule 4).
+    #[allow(clippy::disallowed_types)]
     async fn publish(
         &mut self,
         client: &NodeClient,
@@ -203,6 +207,8 @@ impl MessageOutbox {
             .await;
     }
 
+    // The signing key is used to sign messages, never printed (rule 4).
+    #[allow(clippy::disallowed_types)]
     pub async fn run(
         mut self,
         client: NodeClient,

@@ -2181,6 +2181,7 @@ mod bench {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs MIDNIGHT_BENCH_ARTIFACTS and MIDNIGHT_BENCH_ZK_PARAMS"]
+    #[allow(clippy::print_stdout)] // ignored bench helper: prints a JSON timing record
     async fn proving_cost() {
         let runs: usize = std::env::var("MIDNIGHT_BENCH_RUNS")
             .map(|runs| runs.parse().unwrap())
@@ -2283,6 +2284,7 @@ mod live {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs a running Midnight stack named by MIDNIGHT_LIVE_*"]
+    #[allow(clippy::print_stdout)] // ignored live helper: reports where each intent landed
     async fn a_respond_and_a_bidirectional_respond_land_and_apply() {
         let _ = tracing_subscriber::fmt().with_env_filter("info").try_init();
         let config = MidnightConfig {

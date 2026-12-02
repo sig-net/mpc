@@ -3,6 +3,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 use std::time::Duration;
 use url::Url;
 
+// Compile-time guard (secret-management rules 2 and 5).
+static_assertions::assert_not_impl_any!(TronConfig: std::fmt::Display, serde::Serialize);
+
 /// Tron chain integration configuration.
 #[derive(Clone, Debug)]
 pub struct TronConfig {
@@ -134,20 +137,24 @@ mod tests {
     #[test]
     fn debug_redacts_the_api_key() {
         let key = "secret-trongrid-key";
+        // Hex, base58 and base64 spellings of the key must all stay hidden.
+        let key_hex = hex::encode(key.as_bytes());
+        let key_b58 = "N8HkZsihmMyvXSSDAX2QrAEK7W";
+        let key_base64 = "c2VjcmV0LXRyb25ncmlkLWtleQ==";
         let config = TronConfig {
             api_key: Some(key.into()),
             ..TronConfig::default()
         };
 
         let rendered = format!("{config:?}");
-        assert!(
-            !rendered.contains(key),
-            "the api key reached Debug: {rendered}"
-        );
+        assert!(!rendered.contains(key), "the api key reached Debug");
+        assert!(!rendered.contains(&key_hex), "api key leaked as hex");
+        assert!(!rendered.contains(key_b58), "api key leaked as base58");
+        assert!(!rendered.contains(key_base64), "api key leaked as base64");
         assert!(
             rendered.contains("[REDACTED]"),
             "the field must render redacted rather than vanish, or a later \
-             derive(Debug) reinstates the leak unnoticed: {rendered}"
+             derive(Debug) reinstates the leak unnoticed"
         );
     }
 }

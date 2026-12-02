@@ -26,6 +26,8 @@ pub struct SignedMessage {
 impl SignedMessage {
     pub const ASSOCIATED_DATA: &'static [u8] = b"";
 
+    // The signing key is used to sign messages, never printed (rule 4).
+    #[allow(clippy::disallowed_types)]
     pub fn encrypt<T: Serialize>(
         msg: &T,
         from: Participant,

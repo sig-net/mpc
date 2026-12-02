@@ -28,11 +28,16 @@ resolver = "2"
 version = "1.24.0"
 publish = false
 
+[workspace.lints.clippy]
+dbg_macro = "deny"
+print_stdout = "deny"
+
 [workspace.dependencies]
 alloy = { version = "1.0.38", features = ["contract", "json"] }
 anyhow = { version = "1.0.95", features = ["backtrace"] }
 async-trait = "0.1"
 backon = "0.4"
+base64 = "0.22"
 bip32 = { version = "0.5.3", default-features = false }
 borsh = { version = "1.6.1", features = ["derive"] }
 bon = "3.10.3"
@@ -68,6 +73,7 @@ semver = "1.0.23"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_bytes = "0.11.15"
 serde_json = "1"
+static_assertions = "1.1.0"
 secrecy = "0.10.3"
 sha2 = "0.11.0"
 sha3 = "0.10.8"

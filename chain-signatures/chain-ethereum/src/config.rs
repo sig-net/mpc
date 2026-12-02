@@ -241,6 +241,10 @@ impl std::str::FromStr for EthNetwork {
     }
 }
 
+// Compile-time guard (secret-management rules 2 and 5): the signer key must
+// never gain `Display` or `Serialize`.
+static_assertions::assert_not_impl_any!(EthConfig: std::fmt::Display, serde::Serialize);
+
 #[derive(Clone)]
 pub struct EthConfig {
     /// The ethereum account secret key used to sign eth respond txn.
@@ -297,6 +301,41 @@ mod tests {
         assert_eq!(
             IndexerConfig::fast_polling().refresh_interval,
             Duration::from_millis(100)
+        );
+    }
+
+    /// The signer key must render as the existing `<hidden>` marker and never
+    /// as raw, hex or base58 key material.
+    #[test]
+    fn debug_redacts_the_account_secret_key() {
+        let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let config = EthConfig {
+            account_sk: key_hex.parse().unwrap(),
+            execution_rpc_http_url: Url::parse("http://127.0.0.1:8545").unwrap(),
+            contract_address: Address::ZERO,
+            network: EthNetwork::Sepolia,
+            rpc: RpcConfig::default(),
+            gas: GasConfig::default(),
+            publisher: PublisherConfig::default(),
+            indexer: IndexerConfig::default(),
+        };
+
+        let rendered = format!("{config:?}");
+        assert!(
+            rendered.contains("<hidden>"),
+            "expected hidden marker in Debug output"
+        );
+        assert!(
+            !rendered.contains(key_hex),
+            "account secret key leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains("5SbtwbUjjoALCAfF6gPAnHgbqb3qmmGwJiPh6YTj4Cv"),
+            "account secret key leaked as base58"
+        );
+        assert!(
+            !rendered.contains(&hex::encode(config.account_sk.to_bytes())),
+            "account secret key leaked as hex"
         );
     }
 

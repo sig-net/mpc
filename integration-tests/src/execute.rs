@@ -1,6 +1,12 @@
 use anyhow::Context;
 use async_process::Child;
+use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use crate::log_tripwire::{drain_async_stream, LogTripwire};
 
 pub(crate) const MPC_NODE_PACKAGE: &str = "mpc-node";
 
@@ -56,25 +62,114 @@ pub fn executable(release: bool, executable: &str) -> Option<std::path::PathBuf>
     Some(executable)
 }
 
+/// A spawned process whose output is forwarded to CI and scanned for secrets.
+///
+/// Reader threads use `futures::executor::block_on` rather than a Tokio
+/// runtime: `Drop` may run while a Tokio runtime is shutting down, and
+/// re-entering it there would panic.
+pub struct MonitoredChild {
+    process: Child,
+    stdout_thread: Option<JoinHandle<()>>,
+    stderr_thread: Option<JoinHandle<()>>,
+    tripwire: Arc<LogTripwire>,
+}
+
+impl MonitoredChild {
+    /// Start forwarding and scanning an already-spawned child's piped output.
+    pub fn new(mut process: Child, tripwire: Arc<LogTripwire>) -> Self {
+        let stdout = process.stdout.take().map(|reader| {
+            let tripwire = Arc::clone(&tripwire);
+            std::thread::spawn(move || {
+                let mut stdout = std::io::stdout();
+                futures::executor::block_on(drain_async_stream(
+                    reader,
+                    &mut stdout,
+                    tripwire,
+                    "stdout",
+                ));
+            })
+        });
+        let stderr = process.stderr.take().map(|reader| {
+            let tripwire = Arc::clone(&tripwire);
+            std::thread::spawn(move || {
+                let mut stderr = std::io::stderr();
+                futures::executor::block_on(drain_async_stream(
+                    reader,
+                    &mut stderr,
+                    tripwire,
+                    "stderr",
+                ));
+            })
+        });
+        Self {
+            process,
+            stdout_thread: stdout,
+            stderr_thread: stderr,
+            tripwire,
+        }
+    }
+
+    /// Access the child for startup health checks (`utils::ping_until_ok`).
+    pub fn process_mut(&mut self) -> &mut Child {
+        &mut self.process
+    }
+
+    /// Explicit mid-test check; teardown checks again after joining readers.
+    pub fn check_leaks(&self) -> anyhow::Result<()> {
+        self.tripwire.check_leaks()
+    }
+}
+
+impl Drop for MonitoredChild {
+    fn drop(&mut self) {
+        // Give the process a brief moment to clean up connections gracefully
+        // before we forcefully kill it. This reduces flaky test failures
+        // during teardown when nodes are trying to write to Redis.
+        std::thread::sleep(Duration::from_millis(100));
+        let _ = self.process.kill();
+        let _ = futures::executor::block_on(self.process.status());
+
+        // Joining first makes sure every flushed line has been scanned.
+        if let Some(thread) = self.stdout_thread.take() {
+            let _ = thread.join();
+        }
+        if let Some(thread) = self.stderr_thread.take() {
+            let _ = thread.join();
+        }
+
+        if let Err(err) = self.tripwire.check_leaks() {
+            if std::thread::panicking() {
+                // Never double-panic during an unwind: report the leak only.
+                let _ = writeln!(std::io::stderr(), "{err}");
+            } else {
+                panic!("{err}");
+            }
+        }
+    }
+}
+
 pub fn spawn_node_with_binary(
     binary_path: Option<PathBuf>,
     release: bool,
     node: &str,
     args: Vec<String>,
-) -> anyhow::Result<Child> {
+    tripwire: Arc<LogTripwire>,
+) -> anyhow::Result<MonitoredChild> {
     let executable = match binary_path {
         Some(path) => path,
         None => executable(release, MPC_NODE_PACKAGE)
             .with_context(|| format!("could not find target dir while starting {node} node"))?,
     };
 
-    async_process::Command::new(&executable)
+    let process = async_process::Command::new(&executable)
         .args(args)
         .env("RUST_LOG", "info,workspaces=warn")
         .envs(std::env::vars())
-        .stdout(async_process::Stdio::inherit())
-        .stderr(async_process::Stdio::inherit())
+        .stdout(async_process::Stdio::piped())
+        .stderr(async_process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .with_context(|| format!("failed to run {node} node: {}", executable.display()))
+        .with_context(|| format!("failed to run {node} node: {}", executable.display()))?;
+
+    Ok(MonitoredChild::new(process, tripwire))
 }

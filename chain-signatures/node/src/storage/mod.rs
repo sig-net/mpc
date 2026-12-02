@@ -18,6 +18,10 @@ use url::Url;
 // Can be used to "clear" redis storage in case of a breaking change
 pub const STORAGE_VERSION: &str = "v12";
 
+// Compile-time guard (secret-management rules 2 and 5): this carries the
+// Redis URL with its embedded password.
+static_assertions::assert_not_impl_any!(Options: std::fmt::Display, serde::Serialize);
+
 /// Configures storage. Production nodes keep the key share in GCP Secret
 /// Manager; test builds may use a file instead.
 #[derive(Debug, Clone, clap::Parser)]
@@ -106,6 +110,44 @@ mod tests {
         assert_eq!(
             parse_redis_url("not-a-url").unwrap_err(),
             "invalid MPC_REDIS_URL: not a valid URL"
+        );
+    }
+
+    /// `Debug` must render `[REDACTED]` for the Redis URL and never the
+    /// embedded password in raw, hex, base58 or base64 form.
+    #[test]
+    fn debug_redacts_the_redis_password() {
+        let options = Options::try_parse_from([
+            "test",
+            "--redis-url",
+            "redis://user:REDIS_RPC_SENTINEL@localhost",
+            "--sk-share-secret-id",
+            "s",
+            "--gcp-project-id",
+            "p",
+        ])
+        .expect("valid options");
+
+        let rendered = format!("{options:?}");
+        assert!(
+            rendered.contains("[REDACTED]"),
+            "expected redaction marker in Debug output"
+        );
+        assert!(
+            !rendered.contains("REDIS_RPC_SENTINEL"),
+            "redis password leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains("52454449535f5250435f53454e54494e454c"),
+            "redis password leaked as hex"
+        );
+        assert!(
+            !rendered.contains("4Qv7ANsBB9EaPK4R3JzCGpoNj"),
+            "redis password leaked as base58"
+        );
+        assert!(
+            !rendered.contains("UkVESVNfUlBDX1NFTlRJTkVM"),
+            "redis password leaked as base64"
         );
     }
 

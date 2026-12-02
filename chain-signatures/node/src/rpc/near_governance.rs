@@ -50,6 +50,8 @@ pub struct NearGovernanceClient {
 #[bon::bon]
 impl NearGovernanceClient {
     #[builder]
+    // The signing key is used to sign messages, never printed (rule 4).
+    #[allow(clippy::disallowed_types)]
     pub fn new(
         client: NearFetchClient,
         my_addr: &Url,

@@ -11,6 +11,10 @@ use crate::config::CantonAuthConfig;
 const DEFAULT_TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const TOKEN_REFRESH_SKEW: Duration = Duration::from_secs(60);
 
+// Compile-time guard (secret-management rules 2 and 5): the cached bearer
+// token lives here, so this type must never be displayable or serializable.
+static_assertions::assert_not_impl_any!(CantonAuthProvider: std::fmt::Display, serde::Serialize);
+
 #[derive(Clone)]
 pub struct CantonAuthProvider {
     oauth_client:

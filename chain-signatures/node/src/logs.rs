@@ -22,7 +22,11 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 use url::Url;
 
-#[derive(Debug, Clone, clap::Parser)]
+// Compile-time guard (secret-management rules 2 and 5): this carries the
+// OTLP collector endpoint, which can include credentials.
+static_assertions::assert_not_impl_any!(Options: std::fmt::Display, serde::Serialize);
+
+#[derive(Clone, clap::Parser)]
 pub struct Options {
     /// Level of the logs and traces exported over OTLP. `off` exports nothing.
     #[arg(
@@ -45,6 +49,18 @@ pub struct Options {
     /// Console log format. `json` is GCP Cloud Logging structured output.
     #[arg(long, env("MPC_LOG_FORMAT"), value_enum, default_value_t = LogFormat::Plain)]
     pub log_format: LogFormat,
+}
+
+/// Manual `Debug`: the endpoint may carry a token in its userinfo, so no part
+/// of the `Url` is ever rendered.
+impl fmt::Debug for Options {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Options")
+            .field("opentelemetry_level", &self.opentelemetry_level)
+            .field("otlp_endpoint", &"[REDACTED]")
+            .field("log_format", &self.log_format)
+            .finish()
+    }
 }
 
 impl Default for Options {
@@ -328,6 +344,34 @@ mod tests {
         assert_eq!(default("log_format"), "plain");
         assert_eq!(default("opentelemetry_level"), "off");
         assert_eq!(default("otlp_endpoint"), "http://localhost:4318");
+    }
+
+    /// `Debug` must never render the endpoint: a URL can carry credentials in
+    /// its userinfo, and this struct is printed by CLI error paths.
+    #[test]
+    fn debug_redacts_the_otlp_endpoint() {
+        const PASSWORD: &str = "otlp-sentinel-p4ssw0rd-4242";
+        let options = Options {
+            otlp_endpoint: format!("http://user:{PASSWORD}@collector.example.org:4318")
+                .parse()
+                .expect("a valid URL"),
+            ..Options::default()
+        };
+
+        let rendered = format!("{options:?}");
+        assert!(
+            rendered.contains("[REDACTED]"),
+            "the endpoint must be visibly redacted"
+        );
+        assert!(!rendered.contains(PASSWORD), "endpoint password leaked");
+        assert!(
+            !rendered.contains(&hex::encode(PASSWORD.as_bytes())),
+            "endpoint password leaked as hex"
+        );
+        assert!(
+            !rendered.contains("G4h6bmr1br51oeL6MByzma3NACpuRnCBYiN7B"),
+            "endpoint password leaked as base58"
+        );
     }
 
     #[test]

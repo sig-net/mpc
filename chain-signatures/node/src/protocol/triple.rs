@@ -13,6 +13,8 @@ use mpc_chain_near::AffinePointExt as _;
 use mpc_utils::task::JoinMap;
 
 use cait_sith::protocol::{Action, InitializationError, Participant};
+// Triples carry secret scalar shares; they are stored and redacted on Debug.
+#[allow(clippy::disallowed_types)]
 use cait_sith::triples::{TriplePub, TripleShare};
 use chrono::Utc;
 use k256::Secp256k1;
@@ -33,12 +35,31 @@ pub type TripleId = u64;
 /// Triple pokes running at once per node, which bounds the CPU they take from messaging.
 const MAX_CONCURRENT_TRIPLE_POKES: usize = 2;
 
+// The share is secret scalar material; Debug below redacts it. The alias keeps
+// the allow on a real item (attributes on macro invocations are ignored).
+#[allow(clippy::disallowed_types)]
+type SecretTripleShare = TripleShare<Secp256k1>;
+
 /// A completed triple.
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Triple {
-    pub share: TripleShare<Secp256k1>,
+    pub share: SecretTripleShare,
     pub public: TriplePub<Secp256k1>,
 }
+
+// Manual Debug: `TripleShare` derives Debug and would print the secret scalars
+// `a`, `b` and `c`. `TriplePair` derives Debug from this impl, so it redacts too.
+impl fmt::Debug for Triple {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Triple")
+            .field("public", &self.public)
+            .field("share", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
+}
+
+// TODO(#1269): assert !Serialize once Rule 5 removes Redis secret serialization.
+static_assertions::assert_not_impl_any!(Triple: std::fmt::Display);
 
 struct TripleGenerator {
     id: TripleId,
@@ -743,5 +764,61 @@ impl TripleSpawnerTask {
 impl Drop for TripleSpawnerTask {
     fn drop(&mut self) {
         self.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mpc_primitives::ScalarExt as _;
+    fn scalar() -> k256::Scalar {
+        // 0x2a repeated 32 times; base58 = 3qbR1eZRqXUWroWKKYhbDmR3FfqTHfqSU8zZSxtANzYh
+        <Secp256k1 as k256::elliptic_curve::CurveArithmetic>::Scalar::from_bytes([0x2a; 32])
+            .unwrap()
+    }
+
+    fn triple() -> Triple {
+        #[allow(clippy::disallowed_types)] // constructing a test secret scalar share
+        let share = TripleShare {
+            a: scalar(),
+            b: scalar(),
+            c: scalar(),
+        };
+        Triple {
+            share,
+            public: TriplePub {
+                big_a: <Secp256k1 as k256::elliptic_curve::CurveArithmetic>::AffinePoint::default(),
+                big_b: <Secp256k1 as k256::elliptic_curve::CurveArithmetic>::AffinePoint::default(),
+                big_c: <Secp256k1 as k256::elliptic_curve::CurveArithmetic>::AffinePoint::default(),
+                participants: vec![],
+                threshold: 1,
+            },
+        }
+    }
+
+    /// `Triple`'s manual `Debug` prints `[REDACTED]` instead of the scalars
+    /// `a`, `b`, `c` that `TripleShare`'s derived `Debug` would expose.
+    #[test]
+    fn triple_debug_redacts_the_secret_share() {
+        let triple = triple();
+        let rendered = format!("{triple:?}");
+
+        assert!(
+            rendered.contains("[REDACTED]"),
+            "expected redaction marker in Debug output"
+        );
+        assert!(
+            rendered.contains("public"),
+            "expected public marker in Debug output"
+        );
+        let secret_hex = hex::encode(scalar().to_bytes());
+        assert!(
+            !rendered.contains(&secret_hex),
+            "triple secret leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains("3qbR1eZRqXUWroWKKYhbDmR3FfqTHfqSU8zZSxtANzYh"),
+            "triple secret leaked as base58"
+        );
     }
 }

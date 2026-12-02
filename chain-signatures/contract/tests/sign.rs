@@ -1,3 +1,5 @@
+// Test-only CLI printer: these messages are the test output.
+#![allow(clippy::print_stdout)]
 pub mod common;
 use common::{
     candidates, create_response, init, init_env, sign_and_validate, wait_for_pending_requests,
@@ -87,11 +89,10 @@ async fn test_contract_sign_success_refund() -> anyhow::Result<()> {
         .max_gas()
         .transact_async()
         .await?;
-    dbg!(&status);
     wait_for_pending_requests(&contract, 1).await?;
 
     // Call `respond` as if we are the MPC network itself.
-    let respond = contract
+    let _respond = contract
         .call("respond")
         .args_json(serde_json::json!({
             "sign_id": sign_id,
@@ -100,10 +101,8 @@ async fn test_contract_sign_success_refund() -> anyhow::Result<()> {
         .max_gas()
         .transact()
         .await?;
-    dbg!(&respond);
 
     let execution = status.await?;
-    dbg!(&execution);
 
     let execution = execution.into_result()?;
 
@@ -161,11 +160,9 @@ async fn test_contract_sign_fail_refund() -> anyhow::Result<()> {
         .max_gas()
         .transact_async()
         .await?;
-    dbg!(&status);
 
     // we do not respond, sign will fail due to timeout
     let execution = status.await;
-    dbg!(&execution);
     let err = execution
         .unwrap()
         .into_result()
@@ -218,7 +215,6 @@ async fn test_contract_sign_request_deposits() -> anyhow::Result<()> {
         .max_gas()
         .transact_async()
         .await?;
-    dbg!(&status);
 
     // Responding to the request should fail with missing request because the deposit is too low,
     // so the request should have never made it into the request queue and subsequently the MPC network.
@@ -231,7 +227,6 @@ async fn test_contract_sign_request_deposits() -> anyhow::Result<()> {
         .max_gas()
         .transact()
         .await?;
-    dbg!(&respond);
     assert!(respond
         .into_result()
         .unwrap_err()
@@ -239,7 +234,6 @@ async fn test_contract_sign_request_deposits() -> anyhow::Result<()> {
         .contains(&errors::InvalidParameters::RequestNotFound.to_string()));
 
     let execution = status.await?;
-    dbg!(&execution);
     assert!(execution
         .into_result()
         .unwrap_err()

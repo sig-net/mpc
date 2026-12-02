@@ -82,7 +82,7 @@ pub async fn init_with_candidates(
     let (worker, contract) = init().await;
     let (accounts, candidates) = accounts(&worker).await;
 
-    let init = if let Some(pk) = pk {
+    let _init = if let Some(pk) = pk {
         let participants_map = candidates
             .into_iter()
             .map(|(k, v)| (k, Into::<ParticipantInfo>::into(v)))
@@ -122,7 +122,6 @@ pub async fn init_with_candidates(
             .into_result()
             .unwrap()
     };
-    dbg!(init);
     (worker, contract, accounts)
 }
 
@@ -287,13 +286,12 @@ pub async fn sign_and_validate(
         .max_gas()
         .transact_async()
         .await?;
-    dbg!(&status);
 
     if let Some((sign_id, respond_resp)) = respond {
         wait_for_pending_requests(contract, 1).await?;
 
         // Call `respond` as if we are the MPC network itself.
-        let respond = contract
+        let _respond = contract
             .call("respond")
             .args_json(serde_json::json!({
                 "sign_id": sign_id,
@@ -302,11 +300,9 @@ pub async fn sign_and_validate(
             .max_gas()
             .transact()
             .await?;
-        dbg!(&respond);
     }
 
     let execution = status.await?;
-    dbg!(&execution);
     let execution = execution.into_result()?;
 
     // Finally wait the result:

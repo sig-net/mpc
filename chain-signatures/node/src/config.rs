@@ -51,11 +51,17 @@ impl Config {
     }
 }
 
+// The node's wire signing keys are deliberately held here; `Debug` below
+// redacts both, and `assert_not_impl_any!` keeps them non-printable.
+#[allow(clippy::disallowed_types)]
 #[derive(Clone)]
 pub struct NetworkConfig {
     pub sign_sk: near_crypto::SecretKey,
     pub cipher_sk: hpke::SecretKey,
 }
+
+// Compile-time guard (secret-management rules 2 and 5).
+static_assertions::assert_not_impl_any!(NetworkConfig: std::fmt::Display, serde::Serialize);
 
 /// Custom Debug implementation to avoid printing the secret keys in logs.
 /// Underlying crates probably redact already, but it's better to be 100% sure
@@ -68,6 +74,7 @@ impl std::fmt::Debug for NetworkConfig {
     }
 }
 
+#[allow(clippy::disallowed_types)] // constructing the node's own wire signing key
 impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
@@ -82,9 +89,48 @@ impl Default for NetworkConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, Timeouts};
+    use super::{Config, NetworkConfig, Timeouts};
     use mpc_contract::config::ProtocolConfig;
     use std::time::Duration;
+
+    /// Both wire keys must render as the existing `<hidden>` markers and never
+    /// as raw, hex, or base58 key material.
+    #[test]
+    #[allow(clippy::disallowed_types)] // test constructs the node's wire signing key
+    fn network_config_debug_redacts_both_keys() {
+        let sign_sk = near_crypto::SecretKey::from_seed(
+            near_crypto::KeyType::ED25519,
+            "redaction-test-sign-seed",
+        );
+        let sign_sk_base58 = sign_sk.to_string();
+        let cipher_hex = "cf3df427dc1377914349b592cfff8deb4b9f8ab1cc4baa8e8e004b6502ac1ca0";
+        let cipher_sk =
+            mpc_keys::hpke::SecretKey::try_from_bytes(&hex::decode(cipher_hex).unwrap()).unwrap();
+        let config = NetworkConfig { sign_sk, cipher_sk };
+
+        let rendered = format!("{config:?}");
+        assert_eq!(
+            rendered.matches("<hidden>").count(),
+            2,
+            "expected two hidden markers in Debug output"
+        );
+        assert!(
+            !rendered.contains(&sign_sk_base58),
+            "secret key leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains(cipher_hex),
+            "secret key leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains(&hex::encode(config.cipher_sk.to_bytes())),
+            "secret key leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains("EwzBmU69EknuASWrCpvW2cAW86XtzPCNwJjCT8rNwMtb"),
+            "secret key leaked in Debug output"
+        );
+    }
 
     /// Protocol timeouts, pinned: every node runs the same ones.
     #[test]

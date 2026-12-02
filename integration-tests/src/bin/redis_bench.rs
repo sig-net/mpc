@@ -1,3 +1,5 @@
+// Benchmark harness: results are printed as a CLI report.
+#![allow(clippy::print_stdout)]
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};

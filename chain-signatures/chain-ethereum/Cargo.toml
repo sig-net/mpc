@@ -20,6 +20,8 @@ mpc-evm-common.workspace = true
 mpc-primitives.workspace = true
 signet-crypto.workspace = true
 mpc-utils.workspace = true
+serde.workspace = true
+static_assertions.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -35,3 +37,6 @@ integration = ["alloy/provider-anvil-node", "contract-test"]
 [dev-dependencies]
 mockito.workspace = true
 tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

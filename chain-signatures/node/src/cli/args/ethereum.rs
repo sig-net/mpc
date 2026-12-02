@@ -26,6 +26,9 @@ pub fn mock_indexer_config() -> IndexerConfig {
     }
 }
 
+// Compile-time guard (secret-management rules 2 and 5).
+static_assertions::assert_not_impl_any!(EthArgs: std::fmt::Display, serde::Serialize);
+
 // Configures Ethereum indexer.
 #[derive(Debug, Clone, clap::Parser)]
 #[group(id = "indexer_eth_options")]
@@ -116,6 +119,24 @@ mod tests {
             CONTRACT,
         ];
         EthArgs::parse_from(argv.into_iter().chain(extra.iter().copied()))
+    }
+
+    /// The derived `Debug` must hide the account key in every encoding.
+    #[test]
+    fn debug_redacts_the_account_secret_key() {
+        let rendered = format!("{:?}", configured(&[]));
+        assert!(
+            rendered.contains("[REDACTED]"),
+            "expected redaction marker in Debug output"
+        );
+        assert!(
+            !rendered.contains(ACCOUNT_SK),
+            "account secret key leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains("5SbtwbUjjoALCAfF6gPAnHgbqb3qmmGwJiPh6YTj4Cv"),
+            "account secret key leaked as base58"
+        );
     }
 
     #[test]

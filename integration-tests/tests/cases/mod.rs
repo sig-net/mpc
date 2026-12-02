@@ -109,8 +109,7 @@ async fn test_signature_offline_node() -> anyhow::Result<()> {
     nodes.stop(&account_id).await.unwrap();
 
     nodes.wait().signable().await.unwrap();
-    let outcome = nodes.sign().await.unwrap();
-    dbg!(outcome);
+    nodes.sign().await.unwrap();
 
     Ok(())
 }

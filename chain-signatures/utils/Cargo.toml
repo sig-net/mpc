@@ -8,3 +8,6 @@ description = "Generic shared utilities (time, task) for the MPC workspace."
 [dependencies]
 tokio.workspace = true
 tokio-util.workspace = true
+
+[lints]
+workspace = true

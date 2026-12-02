@@ -16,6 +16,9 @@ use mpc_chain_near::AffinePointExt as _;
 use mpc_utils::task::JoinMap;
 
 use cait_sith::protocol::{Action, InitializationError, Participant};
+// Presignatures are built from cait-sith's secret output; this crate holds it
+// only to store and combine it, never to print it.
+#[allow(clippy::disallowed_types)]
 use cait_sith::{KeygenOutput, PresignArguments, PresignOutput};
 use chrono::Utc;
 use k256::{AffinePoint, Scalar, Secp256k1};
@@ -55,6 +58,8 @@ impl FullPresignatureId {
     }
 }
 
+// The presignature holds cait-sith secret material only for storage/signing.
+#[allow(clippy::disallowed_types)]
 /// A completed presignature.
 pub struct Presignature {
     pub id: PresignatureId,
@@ -74,6 +79,9 @@ impl fmt::Debug for Presignature {
             .finish()
     }
 }
+
+// TODO(#1269): assert !Serialize once Rule 5 removes Redis secret serialization.
+static_assertions::assert_not_impl_any!(Presignature: std::fmt::Display);
 
 impl Serialize for Presignature {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -939,6 +947,39 @@ mod tests {
     use k256::{elliptic_curve::CurveArithmetic, Secp256k1};
 
     use crate::protocol::presignature::Presignature;
+    use mpc_primitives::ScalarExt as _;
+
+    /// `Presignature`'s manual `Debug` omits `output`, whose `k` and `sigma`
+    /// are secret shares. Check raw, hex and base58 spellings all stay hidden.
+    #[test]
+    #[allow(clippy::disallowed_types)] // constructing a test presignature output
+    fn presignature_debug_redacts_the_secret_output() {
+        let secret = <Secp256k1 as CurveArithmetic>::Scalar::from_bytes([0x2a; 32]).unwrap();
+        let presignature = Presignature {
+            id: 1,
+            output: PresignOutput {
+                big_r: <Secp256k1 as CurveArithmetic>::AffinePoint::default(),
+                k: secret,
+                sigma: secret,
+            },
+            participants: vec![Participant::from(1)],
+            holders: None,
+        };
+
+        let rendered = format!("{presignature:?}");
+        assert!(
+            rendered.contains("Presignature"),
+            "expected Presignature in Debug output"
+        );
+        assert!(
+            !rendered.contains(&hex::encode(secret.to_bytes())),
+            "presignature secret leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains("3qbR1eZRqXUWroWKKYhbDmR3FfqTHfqSU8zZSxtANzYh"),
+            "presignature secret leaked as base58"
+        );
+    }
 
     #[tokio::test]
     async fn test_presignature_serialize_deserialize() {

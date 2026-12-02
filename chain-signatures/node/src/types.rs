@@ -1,5 +1,10 @@
+// The protocol state owns cait-sith's secret outputs so it can advance the
+// keygen/presign/triple protocols; none of these aliases are printable.
+#[allow(clippy::disallowed_types)]
 use cait_sith::protocol::{Action, InitializationError, MessageData, Participant, ProtocolError};
+#[allow(clippy::disallowed_types)]
 use cait_sith::{protocol::Protocol, KeygenOutput};
+#[allow(clippy::disallowed_types)]
 use cait_sith::{FullSignature, PresignOutput};
 use k256::{elliptic_curve::CurveArithmetic, Secp256k1};
 use mpc_primitives::{Chain, CheckpointDigest, RequestKind, SignId};
@@ -9,6 +14,8 @@ use crate::backlog::{Generating, SignEntry};
 use crate::protocol::contract::ResharingContractState;
 
 pub type SecretKeyShare = <Secp256k1 as CurveArithmetic>::Scalar;
+// cait-sith outputs are secret; these aliases only name the protocols.
+#[allow(clippy::disallowed_types)]
 pub type TripleProtocol = Box<
     dyn Protocol<
             Output = Vec<(
@@ -18,6 +25,8 @@ pub type TripleProtocol = Box<
         > + Send
         + Sync,
 >;
+// cait-sith outputs are secret; these aliases only name the protocols.
+#[allow(clippy::disallowed_types)]
 pub type PresignatureProtocol = Box<dyn Protocol<Output = PresignOutput<Secp256k1>> + Send + Sync>;
 pub type SignatureProtocol = Box<dyn Protocol<Output = FullSignature<Secp256k1>> + Send + Sync>;
 
@@ -76,6 +85,8 @@ impl SignCommand {
     }
 }
 
+// cait-sith outputs are secret; these aliases only name the protocols.
+#[allow(clippy::disallowed_types)]
 pub struct KeygenProtocol {
     me: Participant,
     threshold: usize,
@@ -106,6 +117,8 @@ impl KeygenProtocol {
         Ok(())
     }
 
+    // cait-sith outputs are secret; these aliases only name the protocols.
+    #[allow(clippy::disallowed_types)]
     pub fn poke(&mut self) -> Result<Action<KeygenOutput<Secp256k1>>, ProtocolError> {
         self.protocol.poke()
     }

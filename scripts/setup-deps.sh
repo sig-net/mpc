@@ -21,6 +21,7 @@ ANCHOR_VERSION="0.30.1"
 CANTON_SDK="3.5.1"
 COMPACTC_VERSION="0.36.0"
 CARGO_NEAR_VERSION="$(sed -n 's/^VERSION="\(.*\)"/\1/p' "$(dirname "$0")/install-cargo-near.sh")"
+GITLEAKS_VERSION="$(sed -n 's/^VERSION="\(.*\)"/\1/p' "$(dirname "$0")/install-gitleaks.sh")"
 
 MODE="${1:-}"
 SCOPE="${2:-}"
@@ -59,6 +60,7 @@ check_core() {
     if rustup component list --toolchain "$RUST_VERSION" 2>/dev/null | grep -q "rustfmt.*(installed)"; then ok "rustfmt ${RUST_VERSION}"; else miss "rustfmt ${RUST_VERSION}"; hint "rustup component add --toolchain ${RUST_VERSION} rustfmt"; fi
     if rustup target list --toolchain "$RUST_VERSION" 2>/dev/null | grep -q "${WASM_TARGET} (installed)"; then ok "${WASM_TARGET} target"; else miss "${WASM_TARGET} target"; hint "rustup target add --toolchain ${RUST_VERSION} ${WASM_TARGET}"; fi
     if cargo near --version 2>/dev/null | grep -qF "$CARGO_NEAR_VERSION"; then ok "cargo-near ${CARGO_NEAR_VERSION}"; else miss "cargo-near ${CARGO_NEAR_VERSION}"; hint "scripts/install-cargo-near.sh"; fi
+    if gitleaks version 2>/dev/null | grep -qxF "$GITLEAKS_VERSION"; then ok "gitleaks ${GITLEAKS_VERSION}"; else miss "gitleaks ${GITLEAKS_VERSION}"; hint "scripts/install-gitleaks.sh"; fi
     if have cargo-nextest; then ok "cargo-nextest $(cargo-nextest --version 2>/dev/null | head -n 1)"; else miss "cargo-nextest"; hint "curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C ~/.cargo/bin (macos: .../latest/mac)"; fi
     if have cargo-deny; then ok "$(cargo-deny --version 2>/dev/null | head -n 1)"; else miss "cargo-deny"; hint "cargo install cargo-deny --locked"; fi
     if have just; then ok "just $(just --version)"; else miss "just"; hint "curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to ~/.cargo/bin"; fi
@@ -133,6 +135,10 @@ ensure_nextest() {
 
 ensure_cargo_near() {
     "$(dirname "$0")/install-cargo-near.sh"
+}
+
+ensure_gitleaks() {
+    "$(dirname "$0")/install-gitleaks.sh"
 }
 
 ensure_cargo_deny() {
@@ -256,6 +262,7 @@ case "$MODE" in
         ensure_rust
         ensure_nextest
         ensure_cargo_near
+        ensure_gitleaks
         ensure_cargo_deny
         ensure_node
         ensure_foundry

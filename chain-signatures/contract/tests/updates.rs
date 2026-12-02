@@ -38,7 +38,6 @@ const CURRENT_CONTRACT_DEPLOY_DEPOSIT: NearToken = NearToken::from_millinear(110
 #[tokio::test]
 async fn test_propose_contract_max_size_upload() {
     let (_, contract, accounts, _) = init_env().await;
-    dbg!(contract.id());
 
     // check that we can propose an update with the maximum contract size.
     let execution = accounts[0]
@@ -53,7 +52,6 @@ async fn test_propose_contract_max_size_upload() {
         .transact()
         .await
         .unwrap();
-    dbg!(&execution);
     assert!(
         execution.is_success(),
         "Failed to propose update with our highest contract size"
@@ -63,7 +61,6 @@ async fn test_propose_contract_max_size_upload() {
 #[tokio::test]
 async fn test_propose_update_config() {
     let (_, contract, accounts, _) = init_env().await;
-    dbg!(contract.id());
 
     // contract should not be able to propose updates unless it's a part of the participant/voter set.
     let execution = contract
@@ -72,7 +69,6 @@ async fn test_propose_update_config() {
         .transact()
         .await
         .unwrap();
-    dbg!(&execution);
     assert!(execution
         .into_result()
         .unwrap_err()
@@ -97,10 +93,8 @@ async fn test_propose_update_config() {
             .transact()
             .await
             .unwrap();
-        dbg!(&propose_execution);
         assert!(propose_execution.is_success());
         let proposal_id: UpdateId = propose_execution.json().unwrap();
-        dbg!(&proposal_id);
         proposals.push(proposal_id);
     }
 
@@ -111,7 +105,6 @@ async fn test_propose_update_config() {
     // check that each participant can vote on a singular proposal and have it reflect changes:
     let first_proposal = &proposals[0];
     for (i, voter) in accounts.iter().enumerate() {
-        dbg!(voter.id());
         let execution = voter
             .call(contract.id(), "vote_update")
             .args_json(serde_json::json!({
@@ -145,7 +138,6 @@ async fn test_propose_update_config() {
 #[tokio::test]
 async fn test_propose_update_contract() {
     let (_, contract, accounts, _) = init_env().await;
-    dbg!(contract.id());
 
     let execution = accounts[0]
         .call(contract.id(), "propose_update")
@@ -155,7 +147,6 @@ async fn test_propose_update_contract() {
         .transact()
         .await
         .unwrap();
-    dbg!(&execution);
     assert!(execution.is_success());
     let proposal_id: UpdateId = execution.json().unwrap();
     vote_update_till_completion(&contract, &accounts, &proposal_id).await;
@@ -170,16 +161,12 @@ async fn test_propose_update_contract() {
         .await
         .unwrap();
 
-    dbg!(&execution);
-
-    let state: mpc_contract::ProtocolContractStateView = execution.json().unwrap();
-    dbg!(state);
+    let _state: mpc_contract::ProtocolContractStateView = execution.json().unwrap();
 }
 
 #[tokio::test]
 async fn test_invalid_contract_deploy() {
     let (_, contract, accounts, _) = init_env().await;
-    dbg!(contract.id());
 
     const CONTRACT_DEPLOY: NearToken = NearToken::from_near(1);
 
@@ -192,7 +179,6 @@ async fn test_invalid_contract_deploy() {
         .transact()
         .await
         .unwrap();
-    dbg!(&execution);
     assert!(execution.is_success());
     let proposal_id: UpdateId = execution.json().unwrap();
     vote_update_till_completion(&contract, &accounts, &proposal_id).await;
@@ -209,15 +195,12 @@ async fn test_invalid_contract_deploy() {
         .await
         .unwrap();
 
-    dbg!(&execution);
-    let state: mpc_contract::ProtocolContractStateView = execution.json().unwrap();
-    dbg!(state);
+    let _state: mpc_contract::ProtocolContractStateView = execution.json().unwrap();
 }
 
 #[tokio::test]
 async fn test_propose_update_contract_many() {
     let (_, contract, accounts, _) = init_env().await;
-    dbg!(contract.id());
 
     const PROPOSAL_COUNT: usize = 10;
     let mut proposals = Vec::with_capacity(PROPOSAL_COUNT);
@@ -245,7 +228,6 @@ async fn test_propose_update_contract_many() {
     vote_update_till_completion(&contract, &accounts, proposals.last().unwrap()).await;
 
     // Let's check that we can call into the state and see all the proposals.
-    let state: mpc_contract::ProtocolContractStateView =
+    let _state: mpc_contract::ProtocolContractStateView =
         contract.view("state").await.unwrap().json().unwrap();
-    dbg!(state);
 }

@@ -60,6 +60,9 @@ use url::Url;
 /// indexers/streams into the SignatureSpawner.
 const MAX_SIGN_COMMANDS: usize = 16384;
 
+// The NEAR secret keys here are immediately wrapped in `Redacted` by the
+// parsers below; `Debug` therefore never prints them.
+#[allow(clippy::disallowed_types)]
 #[derive(Parser, Debug)]
 #[command(version = build::version_with_commit())]
 pub enum Cli {
@@ -126,6 +129,9 @@ pub enum Cli {
     },
 }
 
+// Compile-time guard (secret-management rules 2 and 5).
+static_assertions::assert_not_impl_any!(Cli: std::fmt::Display, serde::Serialize);
+
 impl Cli {
     /// `Cli::parse`, except an error never prints what the operator typed:
     /// values can hold API keys and passwords, and clap echoes them even with
@@ -187,6 +193,7 @@ fn parse_near_rpc(s: &str) -> Result<Redacted<Url>, String> {
         .map_err(|_| "invalid NEAR RPC URL".to_owned())
 }
 
+#[allow(clippy::disallowed_types)] // parsed key is immediately wrapped in `Redacted`
 fn parse_secret_key(s: &str) -> Result<Redacted<SecretKey>, String> {
     s.parse::<SecretKey>()
         .map(Redacted::new)
@@ -1125,10 +1132,15 @@ mod tests {
             account_key.as_str(),
             sign_key.as_str(),
             cipher_hex.as_str(),
+            // The cipher key's bytes in base58, the other CLI spelling.
+            "29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2",
         ] {
-            assert!(!rendered.contains(secret), "{secret} leaked: {rendered}");
+            assert!(!rendered.contains(secret), "a secret field leaked in Debug");
         }
-        assert!(rendered.matches("[REDACTED]").count() >= 4, "{rendered}");
+        assert!(
+            rendered.matches("[REDACTED]").count() >= 4,
+            "expected all secret fields to be redacted"
+        );
     }
 
     #[test]
@@ -1408,6 +1420,48 @@ mod tests {
             assert!(
                 arg.is_hide_env_values_set(),
                 "arg {arg_id} must have hide_env_values set"
+            );
+        }
+
+        // Exhaustive: a newly added env-backed argument must either hide its
+        // value or be deliberately allowlisted as non-secret. Without this,
+        // adding one flag would silently escape the review above.
+        const PUBLIC_ENV_ARG_IDS: &[&str] = &[
+            "opentelemetry_level",
+            "log_format",
+            "mpc_contract_id",
+            "account_id",
+            "env",
+            "web_port",
+            "my_address",
+            "gcp_project_id",
+            "sk_share_secret_id",
+            "sk_share_local_path",
+            "sol_program_address",
+            "eth_contract_address",
+            "eth_network",
+            "canton_ledger_api_user",
+            "canton_oidc_client_id",
+            "canton_oidc_audience",
+            "canton_oidc_scope",
+            "canton_party_id",
+            "canton_signer_contract_id",
+            "canton_signer_template_id",
+            "tron_poll_interval_ms",
+            "midnight_central_address",
+            "midnight_responder_address",
+            "midnight_output_storage_bucket",
+            "midnight_output_storage_prefix",
+            "midnight_output_storage_timeout_secs",
+        ];
+        for arg in start.get_arguments() {
+            if arg.get_env().is_none() {
+                continue;
+            }
+            let id = arg.get_id().as_str();
+            assert!(
+                arg.is_hide_env_values_set() || PUBLIC_ENV_ARG_IDS.contains(&id),
+                "env-backed arg {id} must set hide_env_values or be in PUBLIC_ENV_ARG_IDS"
             );
         }
     }

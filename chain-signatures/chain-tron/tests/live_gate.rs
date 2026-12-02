@@ -4,6 +4,8 @@
 //! The recorded-response replay runs in CI; live legs are opt-in via
 //! env vars (see README).
 
+// Ignored live-gate harness: progress is printed to the operator.
+#![allow(clippy::print_stdout)]
 #![allow(clippy::disallowed_methods)]
 
 use anyhow::{bail, Context};
