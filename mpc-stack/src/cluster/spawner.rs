@@ -457,10 +457,6 @@ impl ClusterSpawner {
     pub async fn run(&mut self) -> anyhow::Result<Nodes> {
         crate::run(self).await
     }
-
-    pub async fn dry_run(&mut self) -> anyhow::Result<crate::Context> {
-        crate::dry_run(self).await
-    }
 }
 
 impl IntoFuture for ClusterSpawner {

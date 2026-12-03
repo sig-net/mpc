@@ -162,8 +162,7 @@ We have a CLI tool that can instantiate a short-lived development environment th
 
 ```bash
 $ export RUST_LOG=info
-$ cd integration-tests
-$ cargo run -- setup-env --nodes 3 --threshold 2
+$ cargo run -p mpc-stack -- up --nodes 3 --threshold 2 --ethereum
 ```
 
 ### I'm getting "Error: error trying to connect: No such file or directory (os error 2)"

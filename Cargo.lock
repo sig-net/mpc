@@ -7239,6 +7239,7 @@ dependencies = [
  "bs58 0.5.1",
  "cait-sith",
  "ciborium",
+ "clap",
  "deadpool-redis",
  "ecdsa 0.16.9",
  "elliptic-curve 0.13.8",
@@ -7267,7 +7268,6 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "shell-escape",
  "solana-commitment-config",
  "solana-pubsub-client",
  "solana-rpc-client",
@@ -7275,6 +7275,7 @@ dependencies = [
  "solana-sdk",
  "solana-transaction-status-client-types",
  "sysinfo 0.32.1",
+ "tempfile",
  "testcontainers",
  "thiserror 1.0.69",
  "tokio",
@@ -10577,12 +10578,6 @@ checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
 dependencies = [
  "lazy_static",
 ]
-
-[[package]]
-name = "shell-escape"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45bb67a18fa91266cc7807181f62f9178a6873bfad7dc788c42e6430db40184f"
 
 [[package]]
 name = "shlex"

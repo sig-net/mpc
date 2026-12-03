@@ -13,6 +13,7 @@ bollard.workspace = true
 bs58.workspace = true
 cait-sith.workspace = true
 ciborium.workspace = true
+clap.workspace = true
 deadpool-redis.workspace = true
 ecdsa.workspace = true
 elliptic-curve.workspace = true
@@ -24,7 +25,6 @@ reqwest.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-shell-escape = "0.1.5"
 sysinfo.workspace = true
 testcontainers = "0.28"
 thiserror.workspace = true
@@ -68,3 +68,9 @@ mpc-keys.workspace = true
 mpc-node = { workspace = true, features = ["test-feature", "debug-page"] }
 mpc-primitives.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "mpc-stack"
+path = "src/main.rs"
