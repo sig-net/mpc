@@ -17,8 +17,8 @@ pub const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
 /// carries at most two destinations. Widening it is a versioned protocol
 /// change (the request record and every consumer move together), not a
 /// parser tweak.
-/// TODO: pin in the Zcash transaction section of
-/// `doc/bidirectional-calls.md` once the spec PR lands.
+// TODO: pin this bound in `doc/bidirectional-calls.md` when it covers
+// Zcash.
 pub const MAX_OUTPUTS: usize = 2;
 
 /// The trailer: `amount (u64 LE) ‖ script ([u8; 25])`.
@@ -28,6 +28,8 @@ const P2PKH_SCRIPT_LEN: usize = 25;
 /// An unsigned single-input transparent v5 transaction plus its signing
 /// trailer, constructed only by [`ZcashCarrier::parse`], so every
 /// admission invariant holds on every value.
+// TODO: `doc/bidirectional-calls.md` does not cover Zcash yet, the
+// trailer shape is pinned only here until a spec section lands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZcashCarrier {
     tx: Tx,
@@ -105,6 +107,9 @@ impl ZcashCarrier {
             output_sum <= input_amount,
             "outputs sum to {output_sum}, above the input amount {input_amount}"
         );
+
+        // TODO: the relay-policy minimum belongs in a later admission rule
+        // with its own activation.
 
         Ok(ZcashCarrier {
             tx,
