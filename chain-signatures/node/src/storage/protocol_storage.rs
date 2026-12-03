@@ -12,7 +12,7 @@ use std::{
 use tokio::sync::RwLock;
 use tracing;
 
-use super::{STORAGE_VERSION, owner_key};
+use super::{ARTIFACT_STORAGE_VERSION, owner_key};
 
 /// Unspent artifact counts: owned by one node, and stored under any owner.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -252,9 +252,9 @@ impl<A: ProtocolArtifact, Phase: Clone> Clone for ProtocolStorage<A, Phase> {
 
 impl<A: ProtocolArtifact, Phase> ProtocolStorage<A, Phase> {
     fn with_phase(pool: &Pool, account_id: &AccountId, base_prefix: &str, phase: Phase) -> Self {
-        let artifact_key = format!("{base_prefix}:{STORAGE_VERSION}:{account_id}");
+        let artifact_key = format!("{base_prefix}:{ARTIFACT_STORAGE_VERSION}:{account_id}");
         let state = Arc::new(RwLock::new(ReservedState::new()));
-        let owner_keys = format!("{base_prefix}_owners:{STORAGE_VERSION}:{account_id}");
+        let owner_keys = format!("{base_prefix}_owners:{ARTIFACT_STORAGE_VERSION}:{account_id}");
 
         Self {
             redis_pool: pool.clone(),
