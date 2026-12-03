@@ -71,10 +71,12 @@ impl DelayMonitor {
         self.watch_if(request, || true);
     }
 
+    /// A request adopted from a peer checkpoint carries no indexing time: this node did not
+    /// index it, so it is not counted here.
     pub(crate) fn watch_if(&self, request: &IndexedSignRequest, enabled: impl FnOnce() -> bool) {
-        let indexed = request
-            .unix_timestamp_indexed
-            .unwrap_or_else(mpc_utils::time::current_unix_timestamp);
+        let Some(indexed) = request.unix_timestamp_indexed else {
+            return;
+        };
         let expected = Duration::from_secs(request.chain.expected_response_time_secs());
         if let Some(deadline) = deadline(indexed, expected) {
             self.register(
@@ -84,6 +86,12 @@ impl DelayMonitor {
                 enabled,
             );
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watched_legs(&self, chain: Chain) -> usize {
+        let state = self.state.lock().unwrap();
+        state.watched.keys().filter(|leg| leg.0 == chain).count()
     }
 
     #[cfg(test)]
@@ -354,6 +362,21 @@ mod tests {
 
         assert_eq!(delayed_count(chain, leg1) - leg1_before, 1);
         assert_eq!(total(chain, leg2, "in_time") - leg2_in_time_before, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_without_an_indexing_time_is_not_watched() {
+        let chain = Chain::Ethereum;
+        let monitor = DelayMonitor::spawn();
+        let mut request = (*crate::backlog::mock::mock_sign_request(sign_id(15), chain)).clone();
+
+        request.unix_timestamp_indexed = None;
+        monitor.watch(&request);
+        assert_eq!(monitor.watched_legs(chain), 0);
+
+        request.unix_timestamp_indexed = Some(mpc_utils::time::current_unix_timestamp());
+        monitor.watch(&request);
+        assert_eq!(monitor.watched_legs(chain), 1);
     }
 
     #[tokio::test(start_paused = true)]

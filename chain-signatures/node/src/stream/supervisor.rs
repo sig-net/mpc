@@ -215,6 +215,8 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
             if rebased {
                 // Every node rebasing brings back old stamps, so count again.
                 ctx.failover_floor = None;
+                // The adopted backlog replaced the watched requests.
+                ctx.delay_monitor.abort_chain(chain);
             }
             // Failing here retries: without its records the node would sign again.
             ctx.local_records = ctx
@@ -934,6 +936,82 @@ mod tests {
             !backlog.is_caught_up(Chain::Ethereum),
             "a shutdown must clear the flag"
         );
+    }
+
+    /// A rebase found by recovery after a watchdog restart replaces the watched requests,
+    /// like one found while the stream runs.
+    #[tokio::test]
+    async fn a_rebase_during_recovery_drops_the_stale_watches() {
+        /// First run catches up, indexes a request and stalls until cancelled; the rerun exits.
+        struct IndexThenStallIndexer {
+            attempts: Arc<AtomicUsize>,
+            cancelled: Arc<Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl ChainIndexer for IndexThenStallIndexer {
+            const CHAIN: Chain = Chain::Ethereum;
+
+            async fn run(
+                &self,
+                events_tx: mpsc::Sender<ChainEvent>,
+                cancel: CancellationToken,
+            ) -> anyhow::Result<()> {
+                if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    events_tx.send(ChainEvent::CatchupCompleted).await.unwrap();
+                    let mut request =
+                        (*mock_sign_request(SignId::new([91; 32]), Self::CHAIN)).clone();
+                    request.unix_timestamp_indexed =
+                        Some(mpc_utils::time::current_unix_timestamp());
+                    events_tx
+                        .send(ChainEvent::SignRequest {
+                            request: Arc::new(request),
+                            block_timestamp: None,
+                        })
+                        .await
+                        .unwrap();
+                    cancel.cancelled().await;
+                    self.cancelled.notify_one();
+                }
+                Ok(())
+            }
+        }
+
+        let chain = Chain::Ethereum;
+        let cancelled = Arc::new(Notify::new());
+        let indexer = IndexThenStallIndexer {
+            attempts: Arc::new(AtomicUsize::new(0)),
+            cancelled: cancelled.clone(),
+        };
+        let (sign_tx, _sign_rx) = mpsc::channel(8);
+        let (ctx, cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
+        let monitor = ctx.delay_monitor.clone();
+        // The reset arrives during the restart backoff, so recovery finds the rebase.
+        tokio::spawn(async move {
+            cancelled.notified().await;
+            cp_tx
+                .send(Some(CheckpointDigest {
+                    chain,
+                    height: 42,
+                    digest: mpc_primitives::reset_checkpoint_digest(chain, 42),
+                }))
+                .unwrap();
+        });
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            run_supervised_with_watchdog(
+                indexer,
+                ctx,
+                NoopChainTelemetry,
+                Duration::from_millis(50),
+            ),
+        )
+        .await
+        .expect("supervisor should shut down after the rerun exits")
+        .expect("supervisor should exit cleanly");
+
+        assert_eq!(monitor.watched_legs(chain), 0);
     }
 
     #[tokio::test]
