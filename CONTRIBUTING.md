@@ -8,6 +8,12 @@
 - Large new features or behavior changes go behind a cargo feature of the node crate named `unstable-<name>`, off by default, until they are ready. Each unstable feature has its own flag so they can be enabled independently. Stabilizing means removing the flag.
 - A PR that adds or updates a dependency, a tool, an action or an image follows the [dependency policy](doc/dependencies.md).
 
+## Code
+
+- Follow [code style](doc/style.md) for readability, shallow nesting, early returns, and idiomatic Rust.
+- Follow [codebase conventions](doc/conventions.md) for crate layout, error handling, builders, concurrency, observability, and testing.
+- Run `just ci` before opening a PR (`cargo fmt -- --check`, `cargo clippy --workspace --all-targets --all-features -- -Dclippy::all`, and unit tests).
+
 ## Documentation
 
 These rules apply to the pages under [`doc/`](doc/).

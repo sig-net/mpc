@@ -4,6 +4,11 @@
 
 How to write and update these docs: [Documentation conventions](../CONTRIBUTING.md#documentation).
 
+## Code
+
+- [Code style](style.md): readability, low cognitive load, early returns, and idiomatic Rust.
+- [Codebase conventions](conventions.md): crate layout, error handling, builders, concurrency, observability, and testing.
+
 ## Protocol
 
 - [System model](system-model.md): what the protocol docs assume about nodes, faults, the network and the chains.
