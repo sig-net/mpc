@@ -573,6 +573,14 @@ impl MidnightContext {
         Ok(())
     }
 
+    pub fn indexer_url(&self) -> &str {
+        &self._stack.endpoints.indexer_url
+    }
+
+    pub fn proof_server_url(&self) -> &str {
+        &self._stack.endpoints.proof_server_url
+    }
+
     pub async fn shutdown(&self) -> anyhow::Result<()> {
         let mut driver = self.driver.lock().await;
         let _: serde_json::Value = driver

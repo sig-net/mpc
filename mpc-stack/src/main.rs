@@ -7,9 +7,11 @@ use clap::{Args, Parser, Subcommand};
 use mpc_chain_ethereum::{EthConfig, EthNetwork};
 use mpc_stack::cluster::{self, Cluster};
 use mpc_stack::state::{
-    EthereumState, NodeState, STATE_FILE_VERSION, StackState, default_state_file, is_pid_alive,
-    read_state, remove_state, write_state_atomic,
+    EthereumState, MidnightState, NodeState, STATE_FILE_VERSION, SolanaState, StackState,
+    default_state_file, is_pid_alive, read_state, remove_state, write_state_atomic,
 };
+use solana_sdk::pubkey::Pubkey as SolanaPubkey;
+use solana_sdk::signer::Signer as _;
 use tokio::signal;
 
 #[derive(Parser, Debug)]
@@ -27,20 +29,27 @@ enum Command {
     /// Start an MPC cluster and requested chain sandboxes
     Up(UpArgs),
     /// Show the status of a running MPC stack
-    Status(StateArgs),
+    Status(StatusArgs),
     /// Stop a running MPC stack
-    Down(StateArgs),
+    Down(DownArgs),
 }
 
 #[derive(Args, Debug, Clone)]
-struct StateArgs {
+struct StatusArgs {
     /// Path to the stack state JSON file
     #[arg(long, env = "MPC_STACK_STATE_FILE")]
     state_file: Option<PathBuf>,
 
-    /// Output raw JSON status (for `status`)
+    /// Output raw JSON status
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+struct DownArgs {
+    /// Path to the stack state JSON file
+    #[arg(long, env = "MPC_STACK_STATE_FILE")]
+    state_file: Option<PathBuf>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -80,6 +89,18 @@ struct UpArgs {
     /// Network kind for external EVM attachment
     #[arg(long, default_value = "anvil")]
     eth_network: EthNetwork,
+
+    /// Spawn a local Solana test validator and deploy the Signet program
+    #[arg(long)]
+    solana: bool,
+
+    /// Override the Solana program address to watch for events
+    #[arg(long, requires = "solana")]
+    sol_program_address: Option<SolanaPubkey>,
+
+    /// Spawn a local Midnight node, indexer, proof server, and GCS emulator
+    #[arg(long)]
+    midnight: bool,
 }
 
 #[tokio::main]
@@ -121,33 +142,17 @@ async fn cmd_up(args: UpArgs) -> anyhow::Result<()> {
     }
 
     let mut spawner = cluster::spawn().nodes(args.nodes).threshold(args.threshold);
+    spawner = configure_eth(spawner, &args)?;
 
-    if args.ethereum {
-        spawner = spawner.ethereum();
-    } else if let (Some(rpc_url), Some(contract_addr), Some(account_sk)) = (
-        &args.eth_execution_rpc_http_url,
-        &args.eth_contract_address,
-        &args.eth_account_sk,
-    ) {
-        let eth_config = EthConfig {
-            account_sk: account_sk
-                .parse()
-                .map_err(|e| anyhow::anyhow!("invalid eth account sk: {e}"))?,
-            execution_rpc_http_url: rpc_url
-                .parse()
-                .map_err(|e| anyhow::anyhow!("invalid eth execution rpc url: {e}"))?,
-            contract_address: contract_addr
-                .parse()
-                .map_err(|e| anyhow::anyhow!("invalid eth contract address: {e}"))?,
-            network: args.eth_network,
-            gas: Default::default(),
-            indexer: Default::default(),
-            publisher: Default::default(),
-            rpc: Default::default(),
-        };
-        spawner = spawner.with_config(move |cfg| {
-            cfg.eth = Some(eth_config);
-        });
+    if args.solana {
+        spawner = spawner.solana();
+        if let Some(program_address) = args.sol_program_address {
+            spawner = spawner.program_address(program_address);
+        }
+    }
+
+    if args.midnight {
+        spawner = spawner.midnight();
     }
 
     let cluster = spawner.await?;
@@ -254,6 +259,31 @@ async fn build_state(cluster: &Cluster) -> anyhow::Result<StackState> {
         })
     };
 
+    let solana = cluster.solana.as_ref().map(|sol| {
+        let program_address = cluster
+            .cfg
+            .sol
+            .as_ref()
+            .map(|cfg| cfg.program_address.to_string())
+            .unwrap_or_else(|| sol.program_keypair.pubkey().to_string());
+        SolanaState {
+            rpc_url: sol.rpc_address.to_string(),
+            ws_url: sol.ws_address.clone(),
+            program_address,
+        }
+    });
+
+    let midnight = cluster.midnight.as_ref().map(|mn| MidnightState {
+        node_url: mn.config.node_url.to_string(),
+        indexer_url: mn.indexer_url().to_string(),
+        indexer_ws_url: mn.config.publisher.indexer_ws_url.to_string(),
+        proof_server_url: mn.proof_server_url().to_string(),
+        central_address: mn.config.central_address.to_hex(),
+        responder_address: mn.config.responder_address.to_hex(),
+        output_storage_url: Some(mn.output_storage.endpoint.clone()),
+        output_storage_bucket: Some(mn.output_storage.bucket.clone()),
+    });
+
     Ok(StackState {
         version: STATE_FILE_VERSION,
         pid: std::process::id(),
@@ -264,8 +294,8 @@ async fn build_state(cluster: &Cluster) -> anyhow::Result<StackState> {
         redis_url: ctx.redis.internal_address.to_string(),
         nodes,
         ethereum,
-        solana: None,
-        midnight: None,
+        solana,
+        midnight,
     })
 }
 
@@ -288,13 +318,70 @@ fn print_summary(state: &StackState, state_file: &Path) {
         }
     }
 
+    if let Some(sol) = &state.solana {
+        println!("\nSolana:");
+        println!("  rpc:             {}", sol.rpc_url);
+        println!("  ws:              {}", sol.ws_url);
+        println!("  program:         {}", sol.program_address);
+    }
+
+    if let Some(mn) = &state.midnight {
+        println!("\nMidnight:");
+        println!("  node:            {}", mn.node_url);
+        println!("  indexer:         {}", mn.indexer_url);
+        println!("  indexer ws:      {}", mn.indexer_ws_url);
+        println!("  proof server:    {}", mn.proof_server_url);
+        println!("  central:         {}", mn.central_address);
+        println!("  responder:       {}", mn.responder_address);
+        if let Some(url) = &mn.output_storage_url {
+            println!("  output storage:  {url}");
+        }
+    }
+
     println!("\nNodes:");
     for (i, node) in state.nodes.iter().enumerate() {
         println!("  Node {i}: {} ({})", node.account_id, node.url);
     }
 }
 
-async fn cmd_status(args: StateArgs) -> anyhow::Result<()> {
+fn configure_eth(
+    spawner: cluster::spawner::ClusterSpawner,
+    args: &UpArgs,
+) -> anyhow::Result<cluster::spawner::ClusterSpawner> {
+    if args.ethereum {
+        return Ok(spawner.ethereum());
+    }
+
+    let (Some(rpc_url), Some(contract_addr), Some(account_sk)) = (
+        &args.eth_execution_rpc_http_url,
+        &args.eth_contract_address,
+        &args.eth_account_sk,
+    ) else {
+        return Ok(spawner);
+    };
+
+    let eth_config = EthConfig {
+        account_sk: account_sk
+            .parse()
+            .map_err(|e| anyhow::anyhow!("invalid eth account sk: {e}"))?,
+        execution_rpc_http_url: rpc_url
+            .parse()
+            .map_err(|e| anyhow::anyhow!("invalid eth execution rpc url: {e}"))?,
+        contract_address: contract_addr
+            .parse()
+            .map_err(|e| anyhow::anyhow!("invalid eth contract address: {e}"))?,
+        network: args.eth_network,
+        gas: Default::default(),
+        indexer: Default::default(),
+        publisher: Default::default(),
+        rpc: Default::default(),
+    };
+    Ok(spawner.with_config(move |cfg| {
+        cfg.eth = Some(eth_config);
+    }))
+}
+
+async fn cmd_status(args: StatusArgs) -> anyhow::Result<()> {
     let state_file = resolve_state_file(args.state_file);
     let Some(state) = read_state(&state_file)? else {
         bail!(
@@ -317,30 +404,29 @@ async fn cmd_status(args: StateArgs) -> anyhow::Result<()> {
     }
 
     print_summary(&state, &state_file);
+    print_node_health(&state.nodes).await?;
+    Ok(())
+}
 
+async fn print_node_health(nodes: &[NodeState]) -> anyhow::Result<()> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()?;
     println!("\nHealth:");
-    for (i, node) in state.nodes.iter().enumerate() {
+    for (i, node) in nodes.iter().enumerate() {
         let status_url = format!("{}/status", node.url.trim_end_matches('/'));
         match client.get(&status_url).send().await {
             Ok(resp) if resp.status().is_success() => {
                 println!("  Node {i}: reachable ({})", resp.status());
             }
-            Ok(resp) => {
-                println!("  Node {i}: HTTP {}", resp.status());
-            }
-            Err(err) => {
-                println!("  Node {i}: unreachable ({err})");
-            }
+            Ok(resp) => println!("  Node {i}: HTTP {}", resp.status()),
+            Err(err) => println!("  Node {i}: unreachable ({err})"),
         }
     }
-
     Ok(())
 }
 
-async fn cmd_down(args: StateArgs) -> anyhow::Result<()> {
+async fn cmd_down(args: DownArgs) -> anyhow::Result<()> {
     let state_file = resolve_state_file(args.state_file);
     let Some(state) = read_state(&state_file)? else {
         println!("mpc-stack is not running");
@@ -452,5 +538,37 @@ mod tests {
     fn parses_status_json_and_down() {
         assert!(Cli::try_parse_from(["mpc-stack", "status", "--json"]).is_ok());
         assert!(Cli::try_parse_from(["mpc-stack", "down"]).is_ok());
+    }
+
+    #[test]
+    fn parses_solana_and_midnight_flags() {
+        let cli = Cli::try_parse_from([
+            "mpc-stack",
+            "up",
+            "--solana",
+            "--sol-program-address",
+            "11111111111111111111111111111111",
+            "--midnight",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Up(args) => {
+                assert!(args.solana);
+                assert!(args.sol_program_address.is_some());
+                assert!(args.midnight);
+            }
+            _ => panic!("expected Up"),
+        }
+    }
+
+    #[test]
+    fn sol_program_address_requires_solana() {
+        let res = Cli::try_parse_from([
+            "mpc-stack",
+            "up",
+            "--sol-program-address",
+            "11111111111111111111111111111111",
+        ]);
+        assert!(res.is_err());
     }
 }
