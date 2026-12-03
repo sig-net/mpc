@@ -8,6 +8,8 @@ use std::iter::{empty, once};
 
 use anyhow::{Context, ensure};
 
+use crate::branch::ConsensusBranchId;
+
 /// ZIP-225 v5: version 5 with the overwintered bit set
 /// (`zcash/src/primitives/transaction.h:54`, `ZIP225_TX_VERSION`).
 pub const V5_VERSION: u32 = 0x8000_0005;
@@ -58,7 +60,6 @@ impl AuthDigest {
 /// (zips/zip-0244.rst:450-650).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SigDigest([u8; 32]);
-
 impl SigDigest {
     pub fn new(bytes: [u8; 32]) -> Self {
         SigDigest(bytes)
@@ -66,21 +67,6 @@ impl SigDigest {
 
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
-    }
-}
-
-/// The ZIP-225 consensus epoch a v5 transaction commits to, serialized
-/// from v5 on (zcash/src/primitives/transaction.h:457-459).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ConsensusBranchId(u32);
-
-impl ConsensusBranchId {
-    pub fn new(id: u32) -> Self {
-        ConsensusBranchId(id)
-    }
-
-    pub fn value(self) -> u32 {
-        self.0
     }
 }
 
