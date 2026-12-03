@@ -16,12 +16,8 @@ use sha3::Digest as _;
 use signet_crypto::{KeyPurpose, ScalarExt as _, derive_epsilon};
 use solana_sdk::pubkey::Pubkey;
 use solana_sdk::signature::Signature;
-use solana_sdk::transaction::VersionedTransaction;
 use solana_transaction_status_client_types::option_serializer::OptionSerializer;
-use solana_transaction_status_client_types::{
-    EncodedTransactionWithStatusMeta, UiInstruction, UiTransactionStatusMeta,
-};
-use tokio::sync::mpsc;
+use solana_transaction_status_client_types::{EncodedTransactionWithStatusMeta, UiInstruction};
 
 use crate::solana_signet_program::events::{
     RespondBidirectionalEvent, SignBidirectionalEvent, SignatureRequestedEvent,
@@ -194,7 +190,7 @@ enum CpiEvent {
 }
 
 /// Decodes the program's `emit_cpi!` events from the tx's inner instructions, in order,
-/// with the tx signature. `None` when the tx has no inner instruction of the program.
+/// with the tx signature. `None` when the tx carries no event of the program.
 fn parse_cpi_events(
     tx: &EncodedTransactionWithStatusMeta,
     program_id: &Pubkey,
@@ -208,52 +204,46 @@ fn parse_cpi_events(
     if inner_ixs.is_empty() {
         return Ok(None);
     }
-    // Dropping an undecodable tx could drop a request, so the block holds.
+    // Skipping a tx that can't be read could drop a request, so the block holds.
     let decoded = tx
         .transaction
         .decode()
         .context("block transaction is not a decodable binary transaction")?;
-    let Some(program_index) = program_index(&decoded, meta, program_id) else {
-        return Ok(None);
+    // Instructions index the static keys, then the writable and the readonly keys
+    // loaded from lookup tables.
+    let static_keys = decoded.message.static_account_keys();
+    let loaded_keys: Vec<&String> = match &meta.loaded_addresses {
+        OptionSerializer::Some(loaded) => loaded.writable.iter().chain(&loaded.readonly).collect(),
+        _ => Vec::new(),
     };
+    let program_key = program_id.to_string();
+    let mut events = Vec::new();
+    for ix in inner_ixs.iter().flat_map(|set| &set.instructions) {
+        let UiInstruction::Compiled(ix) = ix else {
+            anyhow::bail!("inner instruction of a block transaction is not compiled");
+        };
+        let index = usize::from(ix.program_id_index);
+        let is_program = match static_keys.get(index) {
+            Some(key) => key == program_id,
+            None => {
+                let key = loaded_keys
+                    .get(index - static_keys.len())
+                    .context("block transaction is missing a loaded address")?;
+                **key == program_key
+            }
+        };
+        if is_program && let Some(event) = parse_cpi_event(&ix.data) {
+            events.push(event);
+        }
+    }
+    if events.is_empty() {
+        return Ok(None);
+    }
     let signature = *decoded
         .signatures
         .first()
         .context("missing signature in block transaction")?;
-    let events = inner_ixs
-        .iter()
-        .flat_map(|set| &set.instructions)
-        .filter_map(|ix| match ix {
-            UiInstruction::Compiled(ix) if usize::from(ix.program_id_index) == program_index => {
-                parse_cpi_event(&ix.data)
-            }
-            _ => None,
-        })
-        .collect();
     Ok(Some((signature, events)))
-}
-
-/// The index instructions of `tx` name `program_id` by: its position among the static
-/// keys, then the writable and the readonly keys loaded from lookup tables.
-fn program_index(
-    tx: &VersionedTransaction,
-    meta: &UiTransactionStatusMeta,
-    program_id: &Pubkey,
-) -> Option<usize> {
-    let static_keys = tx.message.static_account_keys();
-    if let Some(index) = static_keys.iter().position(|key| key == program_id) {
-        return Some(index);
-    }
-    let OptionSerializer::Some(loaded) = &meta.loaded_addresses else {
-        return None;
-    };
-    let program_id = program_id.to_string();
-    loaded
-        .writable
-        .iter()
-        .chain(&loaded.readonly)
-        .position(|key| *key == program_id)
-        .map(|index| static_keys.len() + index)
 }
 
 fn parse_cpi_event(data: &str) -> Option<CpiEvent> {
@@ -291,15 +281,16 @@ fn decode<T: AnchorDeserialize>(mut data: &[u8]) -> Option<T> {
         .ok()
 }
 
-pub async fn emit_events(
-    events_tx: &mpsc::Sender<ChainEvent>,
+/// The chain events of the program's CPI events in `tx`, in order.
+pub fn chain_events(
     program_id: &Pubkey,
     block_time: Option<u64>,
     tx: &EncodedTransactionWithStatusMeta,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<ChainEvent>> {
     let Some((signature, events)) = parse_cpi_events(tx, program_id)? else {
-        return Ok(());
+        return Ok(Vec::new());
     };
+    let mut chain_events = Vec::with_capacity(events.len());
     for event in events {
         let event = match event {
             CpiEvent::Sign(ev) => {
@@ -366,9 +357,9 @@ pub async fn emit_events(
                 })
             }
         };
-        events_tx.send(event).await?;
+        chain_events.push(event);
     }
-    Ok(())
+    Ok(chain_events)
 }
 
 pub fn to_mpc_signature(

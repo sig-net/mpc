@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::client::{CATCHUP_PAGE_SIZE, SolanaCatchupBlock, skipped_code};
 use crate::config::SolIndexerConfig;
-use crate::events::emit_events;
+use crate::events::chain_events;
 use crate::{SolConfig, SolanaClient};
 
 /// Per-run state for the indexer poll loop.
@@ -524,14 +524,19 @@ impl<S: StateManager, T: ChainTelemetry> SolanaIndexer<S, T> {
         #[cfg(feature = "bench")]
         let started_at = Instant::now();
 
+        // Collected first: a block that fails part-way is retried whole, so it
+        // must not have emitted anything.
+        let mut events = Vec::new();
         if let Some(transactions) = &block.transactions {
             let block_time = block.block_time.and_then(|t| u64::try_from(t).ok());
             for tx in transactions {
-                process_transaction(events_tx, &self.program_id, block_time, tx).await?;
+                events.extend(transaction_events(&self.program_id, block_time, tx)?);
             }
         }
-
-        events_tx.send(ChainEvent::Block(height)).await?;
+        events.push(ChainEvent::Block(height));
+        for event in events {
+            events_tx.send(event).await?;
+        }
 
         // Indexed means emitted: catchup retries a failed block until it succeeds.
         self.telemetry.block_indexed(height);
@@ -548,22 +553,17 @@ impl<S: StateManager, T: ChainTelemetry> SolanaIndexer<S, T> {
     }
 }
 
-/// Process a single transaction from a fetched block: skip failed
-/// transactions, then emit their CPI events. Failed transactions never
-/// produce durable state on chain, so their events must not be indexed.
-async fn process_transaction(
-    events_tx: &mpsc::Sender<ChainEvent>,
+/// The events of a single transaction from a fetched block. Failed transactions
+/// never produce durable state on chain, so their events must not be indexed.
+fn transaction_events(
     program_id: &Pubkey,
     block_time: Option<u64>,
     tx: &EncodedTransactionWithStatusMeta,
-) -> anyhow::Result<()> {
-    let Some(meta) = tx.meta.as_ref() else {
-        return Ok(());
-    };
-    if meta.err.is_some() {
-        return Ok(());
+) -> anyhow::Result<Vec<ChainEvent>> {
+    match tx.meta.as_ref() {
+        Some(meta) if meta.err.is_none() => chain_events(program_id, block_time, tx),
+        _ => Ok(Vec::new()),
     }
-    emit_events(events_tx, program_id, block_time, tx).await
 }
 
 #[async_trait]
@@ -1287,15 +1287,25 @@ mod tests {
         indexer: &SolanaIndexer<S, T>,
         transaction: serde_json::Value,
     ) -> anyhow::Result<Vec<ChainEvent>> {
-        let response = event_block_response(0, 7, transaction);
+        let (result, events) = block_events_of(indexer, vec![transaction]).await;
+        result.map(|()| events)
+    }
+
+    /// The result of `process_block` on a block of `transactions`, with what it emitted.
+    async fn block_events_of<S: StateManager, T: ChainTelemetry>(
+        indexer: &SolanaIndexer<S, T>,
+        transactions: Vec<serde_json::Value>,
+    ) -> (anyhow::Result<()>, Vec<ChainEvent>) {
+        let mut response = block_response(0, 7);
+        response["result"]["transactions"] = transactions.into();
         let block: UiConfirmedBlock = serde_json::from_value(response["result"].clone()).unwrap();
         let (events_tx, mut events_rx) = mpsc::channel(8);
-        indexer.process_block(&events_tx, 7, &block).await?;
+        let result = indexer.process_block(&events_tx, 7, &block).await;
         let mut events = Vec::new();
         while let Ok(event) = events_rx.try_recv() {
             events.push(event);
         }
-        Ok(events)
+        (result, events)
     }
 
     /// A version 0 transaction whose only static keys are the payer and an outer program.
@@ -1322,23 +1332,8 @@ mod tests {
         let indexer = test_indexer("http://localhost:1", MockStateManager::new());
         let request = plain_request();
         let request_id = SolanaSignEvent::SignatureRequested(request.clone()).generate_request_id();
-        let transaction = v0_transaction(vec![MessageAddressTableLookup {
-            account_key: Pubkey::new_unique(),
-            writable_indexes: vec![0],
-            readonly_indexes: vec![1, 2],
-        }]);
-        // Indexes 0 and 1 are static, 2 is the loaded writable key, 3 and 4 the readonly ones.
-        let loaded = serde_json::json!({
-            "writable": [Pubkey::new_unique().to_string()],
-            "readonly": [Pubkey::new_unique().to_string(), indexer.program_id.to_string()],
-        });
-        let transaction = encoded_transaction(
-            transaction,
-            4,
-            cpi_event_instruction(&request),
-            loaded,
-            serde_json::json!(0),
-        );
+        let transaction =
+            lookup_table_transaction(indexer.program_id, 4, cpi_event_instruction(&request));
 
         let events = block_events(&indexer, transaction).await.unwrap();
 
@@ -1347,6 +1342,80 @@ mod tests {
             [ChainEvent::SignRequest { request, .. }, ChainEvent::Block(7)]
                 if request.id == SignId::new(request_id)
         ));
+    }
+
+    /// A version 0 transaction with one loaded writable key (index 2) and two loaded
+    /// readonly keys (3 and 4, the last being the program), as `getBlock` serves it.
+    fn lookup_table_transaction(
+        program_id: Pubkey,
+        program_id_index: u8,
+        event_data: String,
+    ) -> serde_json::Value {
+        let transaction = v0_transaction(vec![MessageAddressTableLookup {
+            account_key: Pubkey::new_unique(),
+            writable_indexes: vec![0],
+            readonly_indexes: vec![1, 2],
+        }]);
+        let loaded = serde_json::json!({
+            "writable": [Pubkey::new_unique().to_string()],
+            "readonly": [Pubkey::new_unique().to_string(), program_id.to_string()],
+        });
+        encoded_transaction(
+            transaction,
+            program_id_index,
+            event_data,
+            loaded,
+            serde_json::json!(0),
+        )
+    }
+
+    #[tokio::test]
+    async fn ignores_event_data_from_another_loaded_program() {
+        let indexer = test_indexer("http://localhost:1", MockStateManager::new());
+        let transaction = lookup_table_transaction(
+            indexer.program_id,
+            3,
+            cpi_event_instruction(&plain_request()),
+        );
+
+        let events = block_events(&indexer, transaction).await.unwrap();
+
+        assert!(matches!(&events[..], [ChainEvent::Block(7)]));
+    }
+
+    #[tokio::test]
+    async fn holds_a_block_missing_loaded_addresses() {
+        let indexer = test_indexer("http://localhost:1", MockStateManager::new());
+        let mut transaction = lookup_table_transaction(
+            indexer.program_id,
+            4,
+            cpi_event_instruction(&plain_request()),
+        );
+        transaction["meta"]
+            .as_object_mut()
+            .unwrap()
+            .remove("loadedAddresses");
+
+        let err = block_events(&indexer, transaction).await.unwrap_err();
+
+        assert!(format!("{err:#}").contains("missing a loaded address"));
+    }
+
+    #[tokio::test]
+    async fn a_held_block_emits_nothing() {
+        let indexer = test_indexer("http://localhost:1", MockStateManager::new());
+        let request = event_transaction(
+            indexer.program_id,
+            Signature::new_unique(),
+            cpi_event_instruction(&plain_request()),
+        );
+        let mut undecodable = request.clone();
+        undecodable["transaction"][0] = "not a transaction".into();
+
+        let (result, events) = block_events_of(&indexer, vec![request, undecodable]).await;
+
+        assert!(result.is_err());
+        assert!(events.is_empty());
     }
 
     #[tokio::test]

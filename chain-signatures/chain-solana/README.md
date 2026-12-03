@@ -106,7 +106,7 @@ Notes:
   1000-signature request, so larger histories page more than
   `CATCHUP_PAGE_SIZE` implies.
 - The dominant costs for this shape are the batched `getBlock` POST
-  (`full` transaction details, `base64`).
+  (`full` transaction details, `jsonParsed`).
 
 ### Environment variables
 
