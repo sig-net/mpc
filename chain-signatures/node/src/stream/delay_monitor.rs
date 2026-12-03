@@ -53,26 +53,33 @@ pub struct DelayMonitor {
 
 impl DelayMonitor {
     pub fn spawn() -> Self {
+        let (monitor, changed) = Self::new();
+        tokio::spawn(Self::run(Arc::clone(&monitor.state), changed));
+        monitor
+    }
+
+    /// The monitor and the receiver its deadline task listens on.
+    fn new() -> (Self, watch::Receiver<()>) {
         let (earlier_deadline, changed) = watch::channel(());
         let state = Arc::new(Mutex::new(State {
             watched: HashMap::new(),
             deadlines: BTreeSet::new(),
             late: LruCache::new(NonZeroUsize::new(MAX_LATE).unwrap()),
         }));
-        tokio::spawn(Self::run(state.clone(), changed));
-        Self {
+        let monitor = Self {
             started: Instant::now(),
             state,
             earlier_deadline,
-        }
+        };
+        (monitor, changed)
     }
 
     pub(crate) fn watch(&self, request: &IndexedSignRequest) {
         self.watch_if(request, || true);
     }
 
-    /// A request adopted from a peer checkpoint carries no indexing time: this node did not
-    /// index it, so it is not counted here.
+    /// A request adopted from a peer's checkpoint facts carries no indexing time: this node did
+    /// not index it, so it is not counted here. An old-format body taken whole keeps the peer's.
     pub(crate) fn watch_if(&self, request: &IndexedSignRequest, enabled: impl FnOnce() -> bool) {
         let Some(indexed) = request.unix_timestamp_indexed else {
             return;
@@ -429,16 +436,25 @@ mod tests {
         assert_eq!(delayed_count(chain, kind) - before, 1);
     }
 
+    /// Without the deadline task, the response itself decides at the deadline.
     #[tokio::test(start_paused = true)]
     async fn response_at_deadline_before_timer_runs_counts_as_late() {
         let (chain, kind) = (Chain::Tron, RequestKind::RespondBidirectional);
-        let (late, expired) = (delayed_count(chain, kind), total(chain, kind, "expired"));
-        let monitor = DelayMonitor::spawn();
+        let (late, expired, in_time) = (
+            delayed_count(chain, kind),
+            total(chain, kind, "expired"),
+            total(chain, kind, "in_time"),
+        );
+        let (monitor, _changed) = DelayMonitor::new();
         let id = sign_id(13);
-        monitor.watch_until(id, kind, chain, 0, Instant::now());
+        monitor.watch_until(id, kind, chain, 0, after(20));
+        assert_eq!(delayed_count(chain, kind) - late, 0);
+
+        tokio::time::advance(Duration::from_millis(20)).await;
         monitor.responded(chain, id, kind);
         assert_eq!(delayed_count(chain, kind) - late, 1);
         assert_eq!(total(chain, kind, "expired") - expired, 1);
+        assert_eq!(total(chain, kind, "in_time") - in_time, 0);
     }
 
     #[tokio::test(start_paused = true)]
