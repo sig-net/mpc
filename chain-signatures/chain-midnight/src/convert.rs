@@ -10,7 +10,7 @@ use mpc_chain_integration_core::utils::{
     hashing::hash_payload, payload::bidirectional_payload_scalar,
 };
 use mpc_primitives::{
-    Chain, IndexedSignRequest, SignArgs, SignBidirectionalEvent, SignId, TxParams,
+    Chain, IndexedSignRequest, KeyVersion, SignArgs, SignBidirectionalEvent, SignId, TxParams,
 };
 
 use crate::records::{
@@ -40,7 +40,7 @@ pub fn generate_sign_request(
         read_address,
     );
 
-    let key_version = u32::from(record.key_version);
+    let key_version = KeyVersion::from(record.key_version);
     let algo = match record.algo {
         MpcSignatureAlgorithm::Ecdsa => "ECDSA".to_string(),
         MpcSignatureAlgorithm::Reserved => {

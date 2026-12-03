@@ -1,3 +1,4 @@
+use crate::KeyVersion;
 use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 
@@ -12,11 +13,11 @@ use serde::{Deserialize, Serialize};
 pub struct SignRequest {
     pub payload: [u8; 32],
     pub path: String,
-    pub key_version: u32,
+    pub key_version: KeyVersion,
 }
 
 impl SignRequest {
-    pub fn new(payload: [u8; 32], path: String, key_version: u32) -> Self {
+    pub fn new(payload: [u8; 32], path: String, key_version: KeyVersion) -> Self {
         Self {
             payload,
             path,
