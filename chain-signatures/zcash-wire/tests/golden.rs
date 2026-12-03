@@ -303,6 +303,25 @@ fn signed_with(signing: &k256::ecdsa::SigningKey, digest: &[u8; 32]) -> ([u8; 32
     (r.into(), s.into(), recovery.to_byte())
 }
 
+/// `n − s` in big-endian bytes, n the secp256k1 order — flips a
+/// signature into its high-S twin.
+fn n_minus(s: &[u8; 32]) -> [u8; 32] {
+    let n: [u8; 32] =
+        hex::decode("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let mut out = [0u8; 32];
+    let mut borrow = 0u8;
+    for i in (0..32).rev() {
+        let (diff, over) = n[i].overflowing_sub(s[i]);
+        let (diff, over_2) = diff.overflowing_sub(borrow);
+        out[i] = diff;
+        borrow = (over || over_2) as u8;
+    }
+    out
+}
+
 /// The recorded spend round-trips through the codec, and Zebra's own
 /// txid is exactly our display form — the inner/display order pinned
 /// against a node's rendering.
@@ -365,7 +384,13 @@ fn sign_and_hash_reproduces_the_recorded_spend() {
         mined["result"]["authdigest"].as_str().unwrap()
     );
 
-    // a flipped recovery id recovers the negated public key: rejected
+    // the high-S twin recovers the same key — regtest-p2pkh-spend-signed.hex again
+    let twin = carrier
+        .sign_and_hash(&r, &n_minus(&s), recovery_id ^ 1)
+        .unwrap();
+    assert_eq!(twin.signed_bytes, signed_bytes);
+
+    // parity flipped alone recovers a different key: `sign_and_hash` rejects it
     assert!(carrier.sign_and_hash(&r, &s, recovery_id ^ 1).is_err());
     // a carrier whose trailer script pays a different key: rejected
     let mut foreign = carrier.unsigned_bytes();

@@ -207,16 +207,28 @@ impl ZcashCarrier {
     /// recovery_id)` over the signature digest, requires it to hash to
     /// the trailer's script, and assembles `scriptSig =
     /// push(DER(r, s) ‖ hash-type byte) ‖ push(compressed pubkey)` with
-    /// `s` normalized low.
+    /// `s` normalized low — high-S pairs accepted, the id pairing with
+    /// the `s` handed in.
     pub fn sign_and_hash(
         &self,
         r: &[u8; 32],
         s: &[u8; 32],
         recovery_id: u8,
     ) -> anyhow::Result<SignedTransaction> {
-        ensure!(recovery_id <= 3, "recovery id {recovery_id} is not 0..=3");
+        // one conversion: outside 0..=3 errors here, never masks to a valid id
+        let recovery = RecoveryId::try_from(recovery_id)
+            .with_context(|| format!("recovery id {recovery_id} is not 0..=3"))?;
         let signature = Signature::from_scalars(*r, *s).context("r or s is not a valid scalar")?;
-        let recovery = RecoveryId::new(recovery_id & 1 == 1, recovery_id & 2 == 2);
+        // k256's recovery verifies and rejects high-S
+        // (k256-0.13.4/src/ecdsa.rs:202-208): normalize first, flipping
+        // the y-parity as k256's signer does (:193-194)
+        let (signature, recovery) = match signature.normalize_s() {
+            Some(low) => (
+                low,
+                RecoveryId::new(!recovery.is_y_odd(), recovery.is_x_reduced()),
+            ),
+            None => (signature, recovery),
+        };
         let sighash = self.sighash_all();
         let verifying_key =
             VerifyingKey::recover_from_prehash(sighash.as_bytes(), &signature, recovery)
@@ -430,6 +442,32 @@ mod tests {
         ] {
             assert!(ZcashCarrier::parse(&bytes).is_err(), "{name}");
         }
+    }
+
+    /// `sign_and_hash`'s pre-recovery rejections on the full-chain
+    /// render — a masked-down id 4 would sign under the wrong recovery.
+    #[test]
+    fn sign_and_hash_rejects_invalid_recovery_and_scalars() {
+        let carrier = ZcashCarrier::parse(&valid_bytes()).unwrap();
+        let r = [0x11; 32];
+        let s = [0x22; 32];
+
+        let error = carrier.sign_and_hash(&r, &s, 4).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("recovery id 4 is not 0..=3"),
+            "{error:#}"
+        );
+
+        let error = carrier.sign_and_hash(&[0; 32], &s, 0).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("r or s is not a valid scalar"),
+            "{error:#}"
+        );
+        let error = carrier.sign_and_hash(&r, &[0xff; 32], 0).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("r or s is not a valid scalar"),
+            "{error:#}"
+        );
     }
 
     /// The strict parser and the general decoder diverge exactly on

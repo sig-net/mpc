@@ -74,6 +74,15 @@ mod tests {
     }
 
     #[test]
+    fn parse_preserves_high_s() {
+        let r = scalar(ONE);
+        let s_high = scalar(N_MINUS_1);
+        // DER from the raw scalars: only consensus rejects high-S, not `parse`
+        let der = Signature::from_scalars(r, s_high).unwrap().to_der();
+        assert_eq!(parse(der.as_bytes()).unwrap(), (r, s_high));
+    }
+
+    #[test]
     fn parse_rejects_non_der_and_oversize() {
         assert!(parse(&[]).is_err());
         // trailing byte after a complete sequence
