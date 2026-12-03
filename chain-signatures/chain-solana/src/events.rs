@@ -19,8 +19,8 @@ use signet_program::{
     SignatureRespondedEvent,
 };
 use solana_sdk::signature::Signature;
-use solana_transaction_status::option_serializer::OptionSerializer;
-use solana_transaction_status::{
+use solana_transaction_status_client_types::option_serializer::OptionSerializer;
+use solana_transaction_status_client_types::{
     EncodedTransaction, EncodedTransactionWithStatusMeta, UiInstruction, UiParsedInstruction,
 };
 use tokio::sync::mpsc;

@@ -14,7 +14,7 @@ use mpc_chain_integration_core::{
 };
 use mpc_primitives::{Chain, ChainConfig as _, ChainEvent};
 use solana_sdk::{pubkey::Pubkey, signature::Signature};
-use solana_transaction_status::{EncodedTransactionWithStatusMeta, UiConfirmedBlock};
+use solana_transaction_status_client_types::{EncodedTransactionWithStatusMeta, UiConfirmedBlock};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -644,7 +644,7 @@ mod tests {
     };
     use solana_commitment_config::CommitmentLevel;
     use solana_sdk::pubkey::Pubkey;
-    use solana_transaction_status::{
+    use solana_transaction_status_client_types::{
         TransactionDetails, UiTransactionEncoding, UiTransactionStatusMeta,
     };
 
