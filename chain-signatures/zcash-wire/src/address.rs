@@ -95,8 +95,7 @@ impl FromStr for TAddress {
             return Err(ParseTAddressError::Checksum);
         }
         let prefix = [payload[0], payload[1]];
-        if prefix != Network::Mainnet.p2pkh_prefix() && prefix != Network::Testnet.p2pkh_prefix()
-        {
+        if prefix != Network::Mainnet.p2pkh_prefix() && prefix != Network::Testnet.p2pkh_prefix() {
             return Err(ParseTAddressError::Prefix(prefix));
         }
         let mut bytes = [0u8; 22];
@@ -129,6 +128,8 @@ fn base58check_checksum(payload: &[u8]) -> [u8; 4] {
 mod tests {
     use super::*;
 
+    // The miner address of tests/fixtures/regtest-coinbase-1.json, as
+    // Zebra renders it on regtest.
     #[test]
     fn known_regtest_vector() {
         let address: TAddress = "tmYjAZFpvdDXTaJrq2WikAntitBNJJo9VSo".parse().unwrap();

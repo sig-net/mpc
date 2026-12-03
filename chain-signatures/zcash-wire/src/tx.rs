@@ -449,15 +449,24 @@ fn blake2b_branch(
 }
 
 /// Splits the first N bytes off, labeled for the error message.
-fn take<'a, const N: usize>(bytes: &'a [u8], what: &str) -> anyhow::Result<(&'a [u8; N], &'a [u8])> {
+fn take<'a, const N: usize>(
+    bytes: &'a [u8],
+    what: &str,
+) -> anyhow::Result<(&'a [u8; N], &'a [u8])> {
     bytes.split_first_chunk::<N>().with_context(|| {
-        format!("truncated reading {what}: need {N} bytes, have {}", bytes.len())
+        format!(
+            "truncated reading {what}: need {N} bytes, have {}",
+            bytes.len()
+        )
     })
 }
 
 fn take_slice<'a>(bytes: &'a [u8], n: usize, what: &str) -> anyhow::Result<(&'a [u8], &'a [u8])> {
     bytes.split_at_checked(n).with_context(|| {
-        format!("truncated reading {what}: need {n} bytes, have {}", bytes.len())
+        format!(
+            "truncated reading {what}: need {n} bytes, have {}",
+            bytes.len()
+        )
     })
 }
 
@@ -507,8 +516,8 @@ fn take_counted<'a, T>(
     let (count, mut rest) = take_compact_size(bytes, &format!("{what} count"))?;
     let mut items = Vec::new();
     for _ in 0..count {
-        let (item, remaining) = parse_one(rest)
-            .with_context(|| format!("parsing {what} #{}", items.len()))?;
+        let (item, remaining) =
+            parse_one(rest).with_context(|| format!("parsing {what} #{}", items.len()))?;
         items.push(item);
         rest = remaining;
     }
@@ -604,7 +613,10 @@ mod tests {
     fn rejects_every_truncation() {
         let bytes = tx().serialize();
         for n in 0..bytes.len() {
-            assert!(Tx::parse(&bytes[..n]).is_err(), "prefix of {n} bytes parsed");
+            assert!(
+                Tx::parse(&bytes[..n]).is_err(),
+                "prefix of {n} bytes parsed"
+            );
         }
     }
 

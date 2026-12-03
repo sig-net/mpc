@@ -50,10 +50,8 @@ mod tests {
 
     /// Both halves of the s range: secp256k1's order minus one (the
     /// curve's public constant), whose low form is one.
-    const N_MINUS_1: &str =
-        "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140";
-    const ONE: &str =
-        "0000000000000000000000000000000000000000000000000000000000000001";
+    const N_MINUS_1: &str = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140";
+    const ONE: &str = "0000000000000000000000000000000000000000000000000000000000000001";
 
     #[test]
     fn encodes_minimal_der_and_round_trips() {

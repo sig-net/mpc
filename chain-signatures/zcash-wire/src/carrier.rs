@@ -1,13 +1,16 @@
 //! The Zcash carrier: `unsigned v5 tx ‖ input amount (u64 LE) ‖ input P2PKH
 //! script (25 bytes)`. The trailer carries what ZIP-244's `SIGHASH_ALL`
 //! binds but the tx serializes nowhere: the amount and scriptPubKey of the
-//! input being spent. Parsing here is the strict admission shape; the
-//! general decoder in `tx` stays permissive.
+//! input being spent. Parsing here is the strict admission shape and
+//! `sign_and_hash` assembles the signed spend; the general decoder in
+//! `tx` stays permissive.
 
 use anyhow::{Context, ensure};
+use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
 
+use crate::address::hash160;
 use crate::branch::is_zip225_epoch;
-use crate::tx::{SigDigest, Tx, TxId};
+use crate::tx::{AuthDigest, SigDigest, Tx, TxId};
 
 /// MAX_MONEY = 21 000 000 × COIN, COIN = 100 000 000
 /// (zcash/src/amount.h:32, 17).
@@ -145,6 +148,61 @@ impl ZcashCarrier {
     pub fn outpoint(&self) -> (TxId, u32) {
         (self.tx.inputs[0].prevout_txid, self.tx.inputs[0].prevout_n)
     }
+
+    /// Signs the carrier: recovers the public key from `(r, s,
+    /// recovery_id)` over the signature digest, requires it to hash to
+    /// the trailer's script, and assembles `scriptSig =
+    /// push(DER(r, s) ‖ hash-type byte) ‖ push(compressed pubkey)` with
+    /// `s` normalized low.
+    pub fn sign_and_hash(
+        &self,
+        r: &[u8; 32],
+        s: &[u8; 32],
+        recovery_id: u8,
+    ) -> anyhow::Result<SignedTransaction> {
+        ensure!(recovery_id <= 3, "recovery id {recovery_id} is not 0..=3");
+        let signature = Signature::from_scalars(*r, *s).context("r or s is not a valid scalar")?;
+        let recovery = RecoveryId::new(recovery_id & 1 == 1, recovery_id & 2 == 2);
+        let sighash = self.sighash_all();
+        let verifying_key =
+            VerifyingKey::recover_from_prehash(sighash.as_bytes(), &signature, recovery)
+                .context("the recovery id does not fit (r, s) over this digest")?;
+        let pubkey = verifying_key.to_encoded_point(true);
+        ensure!(
+            p2pkh_script(&hash160(pubkey.as_bytes())) == self.input_script_pubkey,
+            "the recovered public key does not hash to the carrier's script"
+        );
+
+        // SIGHASH_ALL (0x01), the only hash type ZIP-244 defines
+        // (zcash/src/script/interpreter.h)
+        let mut sig = crate::signature::encode(r, s)?;
+        sig.push(0x01);
+        // both pushes are at most 75 bytes, so each is a single length
+        // byte (zcash/src/script/opcode.h)
+        let mut script_sig = Vec::with_capacity(2 + sig.len() + 33);
+        script_sig.push(sig.len() as u8);
+        script_sig.extend_from_slice(&sig);
+        script_sig.push(33);
+        script_sig.extend_from_slice(pubkey.as_bytes());
+
+        let mut signed = self.tx.clone();
+        signed.inputs[0].script_sig = script_sig;
+        Ok(SignedTransaction {
+            txid: signed.txid(),
+            auth_digest: signed.auth_digest(),
+            signed_bytes: signed.serialize(),
+        })
+    }
+}
+
+/// A carrier's signed spend. The three outputs are distinct values: the
+/// txid is the flat ID — equal to the unsigned carrier's — while the
+/// bytes and `auth_digest` move with the signature.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedTransaction {
+    pub signed_bytes: Vec<u8>,
+    pub txid: TxId,
+    pub auth_digest: AuthDigest,
 }
 
 /// `OP_DUP OP_HASH160 PUSH20 <hash160> OP_EQUALVERIFY OP_CHECKSIG` — the
@@ -158,8 +216,7 @@ pub fn p2pkh_script(hash160: &[u8; 20]) -> [u8; 25] {
 }
 
 fn is_p2pkh(script: &[u8]) -> bool {
-    script.len() == P2PKH_SCRIPT_LEN
-        && matches!(script, [0x76, 0xa9, 0x14, .., 0x88, 0xac])
+    script.len() == P2PKH_SCRIPT_LEN && matches!(script, [0x76, 0xa9, 0x14, .., 0x88, 0xac])
 }
 
 #[cfg(test)]
@@ -276,10 +333,8 @@ mod tests {
         tx.outputs[0].value = MAX_MONEY + 1;
         let oversized_output = case(tx);
 
-        let non_p2pkh_trailer =
-            carrier_bytes(carrier_tx(), amount, &[0x51; 25]);
-        let oversized_amount =
-            carrier_bytes(carrier_tx(), MAX_MONEY + 1, &script);
+        let non_p2pkh_trailer = carrier_bytes(carrier_tx(), amount, &[0x51; 25]);
+        let oversized_amount = carrier_bytes(carrier_tx(), MAX_MONEY + 1, &script);
 
         let mut tx = carrier_tx();
         tx.outputs[0].value = amount;

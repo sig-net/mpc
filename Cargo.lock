@@ -7476,6 +7476,7 @@ dependencies = [
  "hex",
  "k256 0.13.4",
  "ripemd 0.2.0",
+ "serde_json",
  "sha2 0.11.1",
  "thiserror 1.0.69",
 ]
