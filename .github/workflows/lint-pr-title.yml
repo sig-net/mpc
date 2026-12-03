@@ -1,7 +1,7 @@
 name: PR Title and Breaking Changes
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited
@@ -26,14 +26,14 @@ jobs:
       # More configuration options - https://github.com/amannn/action-semantic-pull-request#configuration
       - uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50 # v6
         # Only run this action for pull request events - merge group events do not have a title to validate
-        if: github.event_name == 'pull_request_target'
+        if: github.event_name == 'pull_request'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   breaking-changes:
     name: Breaking Changes Section
     runs-on: ubuntu-24.04
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'pull_request'
     steps:
       # Breaking changes must have one state: `None`, or one or more types. A
       # ticked type needs `!` in the title and `None` must not have it. Design
