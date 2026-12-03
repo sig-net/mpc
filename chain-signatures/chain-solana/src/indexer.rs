@@ -1402,6 +1402,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn holds_a_block_missing_one_loaded_address() {
+        let indexer = test_indexer("http://localhost:1", MockStateManager::new());
+        let mut transaction = lookup_table_transaction(
+            indexer.program_id,
+            4,
+            cpi_event_instruction(&plain_request()),
+        );
+        // Without the writable key the program would sit at index 3, not 4.
+        transaction["meta"]["loadedAddresses"]["writable"] = serde_json::json!([]);
+
+        let (result, events) = block_events_of(&indexer, vec![transaction]).await;
+
+        assert!(format!("{:#}", result.unwrap_err()).contains("missing a loaded address"));
+        assert!(events.is_empty());
+    }
+
+    #[tokio::test]
     async fn a_held_block_emits_nothing() {
         let indexer = test_indexer("http://localhost:1", MockStateManager::new());
         let request = event_transaction(

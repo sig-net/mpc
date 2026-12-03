@@ -16,8 +16,11 @@ use sha3::Digest as _;
 use signet_crypto::{KeyPurpose, ScalarExt as _, derive_epsilon};
 use solana_sdk::pubkey::Pubkey;
 use solana_sdk::signature::Signature;
+use solana_sdk::transaction::VersionedTransaction;
 use solana_transaction_status_client_types::option_serializer::OptionSerializer;
-use solana_transaction_status_client_types::{EncodedTransactionWithStatusMeta, UiInstruction};
+use solana_transaction_status_client_types::{
+    EncodedTransactionWithStatusMeta, UiInstruction, UiTransactionStatusMeta,
+};
 
 use crate::solana_signet_program::events::{
     RespondBidirectionalEvent, SignBidirectionalEvent, SignatureRequestedEvent,
@@ -209,13 +212,9 @@ fn parse_cpi_events(
         .transaction
         .decode()
         .context("block transaction is not a decodable binary transaction")?;
-    // Instructions index the static keys, then the writable and the readonly keys
-    // loaded from lookup tables.
+    // Instructions index the static keys, then the loaded keys.
     let static_keys = decoded.message.static_account_keys();
-    let loaded_keys: Vec<&String> = match &meta.loaded_addresses {
-        OptionSerializer::Some(loaded) => loaded.writable.iter().chain(&loaded.readonly).collect(),
-        _ => Vec::new(),
-    };
+    let mut loaded = None;
     let program_key = program_id.to_string();
     let mut events = Vec::new();
     for ix in inner_ixs.iter().flat_map(|set| &set.instructions) {
@@ -226,9 +225,13 @@ fn parse_cpi_events(
         let is_program = match static_keys.get(index) {
             Some(key) => key == program_id,
             None => {
-                let key = loaded_keys
-                    .get(index - static_keys.len())
-                    .context("block transaction is missing a loaded address")?;
+                if loaded.is_none() {
+                    loaded = Some(loaded_keys(&decoded, meta)?);
+                }
+                let key = loaded
+                    .as_ref()
+                    .and_then(|keys| keys.get(index - static_keys.len()))
+                    .context("inner instruction names an account outside the transaction")?;
                 **key == program_key
             }
         };
@@ -244,6 +247,26 @@ fn parse_cpi_events(
         .first()
         .context("missing signature in block transaction")?;
     Ok(Some((signature, events)))
+}
+
+/// The keys `tx` loads from lookup tables, writable then readonly, as the block serves
+/// them. Errors unless the block serves as many of each as the tx's lookups declare.
+fn loaded_keys<'a>(
+    tx: &VersionedTransaction,
+    meta: &'a UiTransactionStatusMeta,
+) -> anyhow::Result<Vec<&'a String>> {
+    let lookups = tx.message.address_table_lookups().unwrap_or_default();
+    let writable: usize = lookups.iter().map(|l| l.writable_indexes.len()).sum();
+    let readonly: usize = lookups.iter().map(|l| l.readonly_indexes.len()).sum();
+    let (served_writable, served_readonly) = match &meta.loaded_addresses {
+        OptionSerializer::Some(loaded) => (&loaded.writable[..], &loaded.readonly[..]),
+        _ => (&[][..], &[][..]),
+    };
+    anyhow::ensure!(
+        served_writable.len() == writable && served_readonly.len() == readonly,
+        "block transaction is missing a loaded address"
+    );
+    Ok(served_writable.iter().chain(served_readonly).collect())
 }
 
 fn parse_cpi_event(data: &str) -> Option<CpiEvent> {
