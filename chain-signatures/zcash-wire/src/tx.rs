@@ -38,6 +38,25 @@ impl TxId {
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
+
+    /// The display form: hex of the bytes reversed, as `uint256` renders
+    /// transaction hashes (zcash/src/uint256.h).
+    pub fn to_display_hex(&self) -> String {
+        let mut display = self.0;
+        display.reverse();
+        hex::encode(display)
+    }
+
+    pub fn from_display_hex(s: &str) -> anyhow::Result<Self> {
+        let mut bytes = hex::decode(s).context("display txid is not hex")?;
+        ensure!(
+            bytes.len() == 32,
+            "display txid is {} bytes, expected 32",
+            bytes.len()
+        );
+        bytes.reverse();
+        Ok(TxId(bytes.try_into().unwrap()))
+    }
 }
 
 /// The ZIP-244 authorization digest (zips/zip-0244.rst:652-690): moves
@@ -596,6 +615,8 @@ mod tests {
         assert!(t.sighash_all(1, &[100], &[&[0x51]]).is_err());
     }
 
+    /// Display hex is the reversed byte order, not a second spelling of
+    /// the inner order.
     #[test]
     fn compact_size_round_trips_at_arm_boundaries() {
         for n in [0, 1, 0xfc, 0xfd, 0xffff, 0x1_0000, 0xffff_ffff] {
@@ -604,5 +625,17 @@ mod tests {
             assert_eq!(parsed, n);
             assert!(rest.is_empty());
         }
+    }
+
+    /// Display hex is the reversed byte order, not a second spelling of
+    /// the inner order.
+    #[test]
+    fn display_hex_round_trips_reversed() {
+        let bytes: [u8; 32] = (0u8..32).collect::<Vec<u8>>().try_into().unwrap();
+        let txid = TxId::new(bytes);
+        let display = txid.to_display_hex();
+        assert_ne!(display, hex::encode(bytes));
+        assert_eq!(TxId::from_display_hex(&display).unwrap(), txid);
+        assert!(TxId::from_display_hex("00").is_err());
     }
 }
