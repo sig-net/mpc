@@ -405,7 +405,7 @@ mod tests {
     }
 
     /// The key version the ethabi reference request id was computed with.
-    const ETHABI_VECTOR_KEY_VERSION: u32 = 7;
+    const ETHABI_VECTOR_KEY_VERSION: mpc_primitives::KeyVersion = 7;
 
     #[test]
     fn request_id_matches_ethabi() {
