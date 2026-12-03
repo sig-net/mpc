@@ -1,9 +1,8 @@
 //! Transparent-only v5 (ZIP-225) transaction codec and the ZIP-244 digests:
-//! a general decoder that accepts arbitrary script shapes and input counts
-//! (the golden vectors need them); the single-input P2PKH admission shape
-//! is layered on top by `ZcashCarrier`. Shielded bundles appear only as the
-//! empty ZIP-225 tail, never decoded. Values are u64 (ZIP-225) while the
-//! amounts in a signature digest are i64 (ZIP-244).
+//! a general decoder accepting arbitrary script shapes and input counts —
+//! the golden vectors need them. Shielded bundles appear only as the empty
+//! ZIP-225 tail, never decoded. Values are u64 (ZIP-225) while the amounts
+//! in a signature digest are i64 (ZIP-244).
 
 use std::iter::{empty, once};
 
@@ -109,9 +108,8 @@ pub struct TxOut {
 }
 
 impl Tx {
-    /// Parses a transparent-only v5 transaction. Field order and the
-    /// shielded tail follow zips/zip-0225.rst:80-162; any shielded content,
-    /// wrong version, or trailing bytes is rejected.
+    /// Parses a transparent-only v5 tx (field order: zips/zip-0225.rst:80-162),
+    /// rejecting shielded content, a wrong version, or trailing bytes.
     pub fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
         let (version, rest) = take_le_u32(bytes, "version")?;
         let (group_id, rest) = take_le_u32(rest, "version group id")?;
@@ -144,8 +142,7 @@ impl Tx {
         })
     }
 
-    /// The canonical ZIP-225 bytes: header, transparent ins and outs, the
-    /// empty shielded tail. CompactSize encodings are minimal.
+    /// Canonical ZIP-225 bytes — minimal CompactSize throughout.
     pub fn serialize(&self) -> Vec<u8> {
         self.header_words()
             .into_iter()
@@ -158,18 +155,14 @@ impl Tx {
             .collect()
     }
 
-    /// The signature-independent ZIP-244 txid, personalized with the branch
-    /// id (zips/zip-0244.rst:157-262): `H("ZcashTxHash_" ‖ branch LE,
-    /// header ‖ transparent ‖ sapling ‖ orchard)`. A `scriptSig` change
-    /// leaves it fixed — it only moves `auth_digest`.
+    /// `H("ZcashTxHash_" ‖ branch LE, header ‖ transparent ‖ sapling ‖
+    /// orchard)` (zips/zip-0244.rst:157-262).
     pub fn txid(&self) -> TxId {
         TxId(self.id_digest(self.transparent_digest()))
     }
 
-    /// The signature-dependent ZIP-244 authorization digest
-    /// (zips/zip-0244.rst:652-690): `H("ZTxAuthHash_" ‖ branch LE, scriptSigs
-    /// ‖ sapling ‖ orchard)`. Every valid signature over one unsigned tx
-    /// yields a different value while `txid` stays fixed.
+    /// `H("ZTxAuthHash_" ‖ branch LE, scriptSigs ‖ sapling ‖ orchard)`
+    /// (zips/zip-0244.rst:652-690).
     pub fn auth_digest(&self) -> AuthDigest {
         let transparent = match self.inputs.as_slice() {
             // zips/zip-0244.rst:652-690: no transparent inputs hashes the
@@ -195,11 +188,10 @@ impl Tx {
         ))
     }
 
-    /// The ZIP-244 signature digest for `SIGHASH_ALL` over the input at
-    /// `input_index` (zips/zip-0244.rst:616-642, 450-650). ZIP-244 needs the
-    /// amount and scriptPubKey of **every** input, and the tx carries
-    /// neither — the caller supplies them; only the indexed input's
-    /// `txin_sig_digest` is covered.
+    /// `SIGHASH_ALL` over the input at `input_index`. ZIP-244 binds the
+    /// amounts and scriptPubKeys of **every** input — the tx carries
+    /// neither, so the caller supplies them — while only the indexed
+    /// input's `txin_sig_digest` is covered (zips/zip-0244.rst:616-642).
     pub fn sighash_all(
         &self,
         input_index: usize,
@@ -269,7 +261,6 @@ impl Tx {
         ]
     }
 
-    /// zips/zip-0244.rst:157-262: the five header u32s, little-endian.
     fn header_digest(&self) -> [u8; 32] {
         blake2b(
             b"ZTxIdHeadersHash",
@@ -323,8 +314,6 @@ impl Tx {
         }
     }
 
-    /// `H("ZTxTrAmountsHash", ⧺ amount i64 LE)` over the caller's amounts —
-    /// part of the signature context, not the tx (zips/zip-0244.rst:616-642).
     fn amounts_sig_digest(&self, amounts: &[i64]) -> [u8; 32] {
         blake2b(
             b"ZTxTrAmountsHash",
@@ -332,8 +321,6 @@ impl Tx {
         )
     }
 
-    /// `H("ZTxTrScriptsHash", ⧺ CompactSize ‖ scriptPubKey)` over the
-    /// caller's scripts — part of the signature context (zips/zip-0244.rst:616-642).
     fn scripts_sig_digest(&self, script_pubkeys: &[&[u8]]) -> [u8; 32] {
         blake2b(
             b"ZTxTrScriptsHash",
@@ -456,7 +443,7 @@ fn blake2b_branch(
     blake2b(&personal, bytes)
 }
 
-/// Splits `n` bytes off the front, labeled for the error message.
+/// Splits the first N bytes off, labeled for the error message.
 fn take<'a, const N: usize>(bytes: &'a [u8], what: &str) -> anyhow::Result<(&'a [u8; N], &'a [u8])> {
     bytes.split_first_chunk::<N>().with_context(|| {
         format!("truncated reading {what}: need {N} bytes, have {}", bytes.len())
@@ -484,8 +471,7 @@ fn take_le_u64<'a>(bytes: &'a [u8], what: &str) -> anyhow::Result<(u64, &'a [u8]
     Ok((u64::from_le_bytes(*raw), rest))
 }
 
-/// Reads one CompactSize length. Tolerates non-minimal encodings: the
-/// strict admission parser rejects those; this decoder stays general.
+/// Reads one CompactSize length, non-minimal encodings included.
 fn take_compact_size<'a>(bytes: &'a [u8], what: &str) -> anyhow::Result<(usize, &'a [u8])> {
     let (&[flag], rest) = take::<1>(bytes, what)?;
     match flag {
@@ -506,8 +492,8 @@ fn take_compact_size<'a>(bytes: &'a [u8], what: &str) -> anyhow::Result<(usize, 
     }
 }
 
-/// Parses `count` items after a leading CompactSize count, labeled by
-/// `what` in both the count and the per-item context.
+/// A CompactSize count followed by that many items; `what` labels the
+/// errors.
 fn take_counted<'a, T>(
     bytes: &'a [u8],
     what: &str,
@@ -560,9 +546,8 @@ mod tests {
         assert_eq!(parsed.serialize(), bytes);
     }
 
-    /// The flat-ID property the whole Zcash design rests on
-    /// (zips/zip-0244.rst:157-262, 652-690): every signature over one
-    /// unsigned tx moves `auth_digest` and leaves `txid` fixed.
+    /// zips/zip-0244.rst:157-262, 652-690: `scriptSig` moves `auth_digest`,
+    /// never `txid`.
     #[test]
     fn txid_is_signature_independent_while_auth_digest_is_not() {
         let unsigned = tx();
@@ -609,8 +594,7 @@ mod tests {
         assert!(Tx::parse(&bytes).is_err());
     }
 
-    /// The parser is total on malformed input: no proper prefix of a valid
-    /// transaction parses.
+    /// No proper prefix of a valid tx parses.
     #[test]
     fn rejects_every_truncation() {
         let bytes = tx().serialize();
