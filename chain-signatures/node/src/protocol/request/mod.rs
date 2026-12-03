@@ -431,11 +431,11 @@ impl SignatureSpawner {
     fn retire_task(&mut self, sign_id: SignId, kind: RequestKind, reason: &'static str) -> bool {
         self.mark_dead(sign_id, kind);
         let aborted = self.tasks.abort((sign_id, kind));
-        if let Some(tracked) = self.requests.get(&sign_id) {
-            if tracked.entry.request().request_kind() == kind {
-                self.requests.remove(&sign_id);
-                tracing::info!(?sign_id, ?kind, %reason, "retired sign request");
-            }
+        if let Some(tracked) = self.requests.get(&sign_id)
+            && tracked.entry.request().request_kind() == kind
+        {
+            self.requests.remove(&sign_id);
+            tracing::info!(?sign_id, ?kind, %reason, "retired sign request");
         }
         self.posit_mailboxes.remove(&(sign_id, kind));
         aborted

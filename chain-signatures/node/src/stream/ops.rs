@@ -10,8 +10,8 @@ use crate::metrics::requests::{
 };
 use crate::protocol::publish_failover::{observe_lag, publish_deadline};
 use crate::respond_bidirectional::{
-    published_failure, published_midnight_payload, published_midnight_signing_args,
-    published_output_payload, published_output_signing_args,
+    claims_attestation_key, published_failure, published_midnight_payload,
+    published_midnight_signing_args, published_output_payload, published_output_signing_args,
 };
 use crate::sign_bidirectional::{
     BidirectionalProgress, BidirectionalTxId, ExpiryWindow, SignBidirectionalEventExt, SignStatus,
