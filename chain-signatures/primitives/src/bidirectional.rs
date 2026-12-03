@@ -1,4 +1,4 @@
-use crate::{BidirectionalTxId, Chain, SignId, Signature};
+use crate::{BidirectionalTxId, Chain, KeyVersion, SignId, Signature};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct BidirectionalTx {
@@ -10,7 +10,7 @@ pub struct BidirectionalTx {
     // mainnet caip2_id of the target chain where the signed transaction will be sent
     // This must be a supported chain in the Chain enum in primitives.
     pub caip2_id: String,
-    pub key_version: u32,
+    pub key_version: KeyVersion,
     pub deposit: u64,
     pub path: String,
     pub algo: String,
@@ -71,7 +71,7 @@ pub struct SignBidirectionalEvent {
     pub sender: [u8; 32],
     pub serialized_transaction: Vec<u8>,
     pub caip2_id: String,
-    pub key_version: u32,
+    pub key_version: KeyVersion,
     pub deposit: u64,
     pub path: String,
     pub algo: String,
