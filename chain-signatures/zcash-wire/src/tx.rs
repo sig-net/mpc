@@ -631,8 +631,6 @@ mod tests {
         assert!(t.sighash_all(1, &[100], &[&[0x51]]).is_err());
     }
 
-    /// Display hex is the reversed byte order, not a second spelling of
-    /// the inner order.
     #[test]
     fn compact_size_round_trips_at_arm_boundaries() {
         for n in [0, 1, 0xfc, 0xfd, 0xffff, 0x1_0000, 0xffff_ffff] {
@@ -643,8 +641,25 @@ mod tests {
         }
     }
 
-    /// Display hex is the reversed byte order, not a second spelling of
-    /// the inner order.
+    #[test]
+    fn compact_size_nine_byte_arm_per_pointer_width() {
+        // 0xff ‖ 0x1_0000_0000 little-endian
+        let encoded = [0xff, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00];
+        if cfg!(target_pointer_width = "64") {
+            let n = 0x1_0000_0000u64 as usize;
+            assert_eq!(compact_size(n), encoded);
+            let (parsed, rest) = take_compact_size(&encoded, "test").unwrap();
+            assert_eq!(parsed, n);
+            assert!(rest.is_empty());
+        } else {
+            let error = take_compact_size(&encoded, "test").unwrap_err();
+            assert!(
+                format!("{error:#}").contains("overflows usize"),
+                "{error:#}"
+            );
+        }
+    }
+
     #[test]
     fn display_hex_round_trips_reversed() {
         let bytes: [u8; 32] = (0u8..32).collect::<Vec<u8>>().try_into().unwrap();
