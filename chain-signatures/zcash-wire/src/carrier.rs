@@ -9,8 +9,8 @@ use anyhow::{Context, ensure};
 use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
 
 use crate::address::hash160;
-use crate::branch::is_zip225_epoch;
-use crate::tx::{AuthDigest, SigDigest, Tx, TxId};
+use crate::branch::{ConsensusBranchId, is_zip225_epoch};
+use crate::tx::{AuthDigest, SigDigest, Tx, TxId, TxIn, TxOut};
 
 /// MAX_MONEY = 21 000 000 × COIN, COIN = 100 000 000
 /// (zcash/src/amount.h:32, 17).
@@ -28,14 +28,47 @@ pub const MAX_OUTPUTS: usize = 2;
 const TRAILER_LEN: usize = 33;
 const P2PKH_SCRIPT_LEN: usize = 25;
 
+/// A transparent prevout, never the coinbase-reserved null pair
+/// (all-zero txid, u32::MAX) of `COutPoint::IsNull` — with one input,
+/// that pair is `IsCoinBase` (zcash/src/primitives/transaction.h:256,748),
+/// acceptable to consensus only inside a block
+/// (`bad-txns-prevout-null`, zcash/src/main.cpp:1812).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutPoint {
+    txid: TxId,
+    n: u32,
+}
+
+impl OutPoint {
+    /// The only constructor; rejects the coinbase-reserved null pair.
+    pub fn new(txid: TxId, n: u32) -> anyhow::Result<Self> {
+        ensure!(
+            !(txid == TxId::new([0; 32]) && n == u32::MAX),
+            "the null outpoint (zero txid, u32::MAX) marks a coinbase input, \
+             which spends no prevout"
+        );
+        Ok(Self { txid, n })
+    }
+
+    pub fn txid(&self) -> TxId {
+        self.txid
+    }
+
+    pub fn n(&self) -> u32 {
+        self.n
+    }
+}
+
 /// An unsigned single-input transparent v5 transaction plus its signing
-/// trailer, constructed only by [`ZcashCarrier::parse`], so every
-/// admission invariant holds on every value.
+/// trailer, constructed only by [`ZcashCarrier::parse`]: the fields are
+/// the checked admission shape, including a non-coinbase [`OutPoint`].
 // TODO: `doc/bidirectional-calls.md` does not cover Zcash yet, the
 // trailer shape is pinned only here until a spec section lands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZcashCarrier {
-    tx: Tx,
+    consensus_branch_id: ConsensusBranchId,
+    outpoint: OutPoint,
+    outputs: Vec<TxOut>,
     input_amount: u64,
     input_script_pubkey: [u8; 25],
 }
@@ -43,8 +76,9 @@ pub struct ZcashCarrier {
 impl ZcashCarrier {
     /// The strict admission parse of the `serialized_transaction` bytes:
     /// the general v5 decode, the canonical re-encode, and the admission
-    /// bounds — single unsigned input, P2PKH shapes, fixed header and
-    /// sequence fields, a pinned branch id, and the value limits.
+    /// bounds — single unsigned input with a non-coinbase prevout, P2PKH
+    /// shapes, fixed header and sequence fields, a pinned branch id, and
+    /// the value limits.
     pub fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
         let tx_len = bytes
             .len()
@@ -68,6 +102,7 @@ impl ZcashCarrier {
             "scriptSig is not empty — the carrier must be unsigned"
         );
         ensure!(input.sequence == u32::MAX, "nSequence must be 0xffffffff");
+        let outpoint = OutPoint::new(input.prevout_txid, input.prevout_n)?;
         ensure!(tx.lock_time == 0, "nLockTime must be zero");
         ensure!(tx.expiry_height == 0, "nExpiryHeight must be zero");
         ensure!(
@@ -115,15 +150,34 @@ impl ZcashCarrier {
         // with its own activation.
 
         Ok(ZcashCarrier {
-            tx,
+            consensus_branch_id: tx.consensus_branch_id,
+            outpoint,
+            outputs: tx.outputs,
             input_amount,
             input_script_pubkey,
         })
     }
 
+    /// The unsigned v5 tx, rebuilt from the checked fields — the
+    /// re-encoded bytes are exactly what [`ZcashCarrier::parse`] verified.
+    fn tx(&self) -> Tx {
+        Tx {
+            consensus_branch_id: self.consensus_branch_id,
+            lock_time: 0,
+            expiry_height: 0,
+            inputs: vec![TxIn {
+                prevout_txid: self.outpoint.txid,
+                prevout_n: self.outpoint.n,
+                script_sig: vec![],
+                sequence: u32::MAX,
+            }],
+            outputs: self.outputs.clone(),
+        }
+    }
+
     /// The full carrier bytes — the payload preimage.
     pub fn unsigned_bytes(&self) -> Vec<u8> {
-        self.tx
+        self.tx()
             .serialize()
             .into_iter()
             .chain(self.input_amount.to_le_bytes())
@@ -133,20 +187,20 @@ impl ZcashCarrier {
 
     /// The flat ID of the unsigned tx — available before any signature.
     pub fn txid(&self) -> TxId {
-        self.tx.txid()
+        self.tx().txid()
     }
 
     /// `SIGHASH_ALL` over the single input, from the trailer's amount and
     /// script.
     pub fn sighash_all(&self) -> SigDigest {
-        self.tx
+        self.tx()
             .sighash_all(0, &[self.input_amount as i64], &[&self.input_script_pubkey])
             .expect("invariant: one input, full context")
     }
 
     /// The spent outpoint — the replay identity of this carrier.
-    pub fn outpoint(&self) -> (TxId, u32) {
-        (self.tx.inputs[0].prevout_txid, self.tx.inputs[0].prevout_n)
+    pub fn outpoint(&self) -> OutPoint {
+        self.outpoint
     }
 
     /// Signs the carrier: recovers the public key from `(r, s,
@@ -185,7 +239,7 @@ impl ZcashCarrier {
         script_sig.push(33);
         script_sig.extend_from_slice(pubkey.as_bytes());
 
-        let mut signed = self.tx.clone();
+        let mut signed = self.tx();
         signed.inputs[0].script_sig = script_sig;
         Ok(SignedTransaction {
             txid: signed.txid(),
@@ -267,7 +321,10 @@ mod tests {
         let carrier = ZcashCarrier::parse(&bytes).unwrap();
         assert_eq!(carrier.unsigned_bytes(), bytes);
         assert_eq!(carrier.txid(), carrier_tx().txid());
-        assert_eq!(carrier.outpoint(), (TxId::new([0x22; 32]), 3));
+        assert_eq!(
+            carrier.outpoint(),
+            OutPoint::new(TxId::new([0x22; 32]), 3).unwrap()
+        );
         assert_eq!(
             carrier.sighash_all(),
             carrier_tx()
@@ -342,6 +399,16 @@ mod tests {
         let sum_above_input = case(tx);
 
         let short_carrier = vec![0u8; TRAILER_LEN - 1];
+
+        // the coinbase-shaped prevout, the one case pinned beyond `is_err`
+        let mut tx = carrier_tx();
+        tx.inputs[0].prevout_txid = TxId::new([0; 32]);
+        tx.inputs[0].prevout_n = u32::MAX;
+        let error = ZcashCarrier::parse(&case(tx)).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("coinbase"),
+            "expected the coinbase rejection, got {error:#}"
+        );
 
         for (name, bytes) in [
             ("multi-input", multi_input),

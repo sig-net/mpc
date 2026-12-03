@@ -12,5 +12,7 @@ pub mod signature;
 
 pub use address::{Network, ParseTAddressError, TAddress, hash160};
 pub use branch::{ConsensusBranchId, NU5, NU6, NU6_1, NU6_2, NU6_3, NU7, is_zip225_epoch};
-pub use carrier::{MAX_MONEY, MAX_OUTPUTS, SignedTransaction, ZcashCarrier, p2pkh_script};
+pub use carrier::{
+    MAX_MONEY, MAX_OUTPUTS, OutPoint, SignedTransaction, ZcashCarrier, p2pkh_script,
+};
 pub use tx::{AuthDigest, SigDigest, Tx, TxId, TxIn, TxOut, V5_VERSION, VERSION_GROUP_ID};
