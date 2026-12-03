@@ -412,35 +412,94 @@ mod tests {
 
         let short_carrier = vec![0u8; TRAILER_LEN - 1];
 
-        // the coinbase-shaped prevout, the one case pinned beyond `is_err`
         let mut tx = carrier_tx();
         tx.inputs[0].prevout_txid = TxId::new([0; 32]);
         tx.inputs[0].prevout_n = u32::MAX;
-        let error = ZcashCarrier::parse(&case(tx)).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("coinbase"),
-            "expected the coinbase rejection, got {error:#}"
-        );
+        let coinbase_shaped = case(tx);
 
-        for (name, bytes) in [
-            ("multi-input", multi_input),
-            ("zero inputs", zero_inputs),
-            ("signed scriptSig", signed_script_sig),
-            ("non-max nSequence", non_max_sequence),
-            ("nonzero nLockTime", nonzero_lock_time),
-            ("nonzero nExpiryHeight", nonzero_expiry),
-            ("unknown branch id", unknown_branch),
-            ("zero outputs", zero_outputs),
-            ("three outputs", three_outputs),
-            ("non-P2PKH output", non_p2pkh_output),
-            ("zero-value output", zero_value_output),
-            ("output above MAX_MONEY", oversized_output),
-            ("non-P2PKH trailer script", non_p2pkh_trailer),
-            ("input amount above MAX_MONEY", oversized_amount),
-            ("output sum above input", sum_above_input),
-            ("shorter than the trailer", short_carrier),
+        // each fragment names the guard that must fire — an earlier or
+        // broader one would satisfy a bare `is_err`
+        for (name, expected, bytes) in [
+            (
+                "multi-input",
+                "expected exactly one input, got 2",
+                multi_input,
+            ),
+            (
+                "zero inputs",
+                "expected exactly one input, got 0",
+                zero_inputs,
+            ),
+            (
+                "signed scriptSig",
+                "scriptSig is not empty",
+                signed_script_sig,
+            ),
+            (
+                "non-max nSequence",
+                "nSequence must be 0xffffffff",
+                non_max_sequence,
+            ),
+            (
+                "coinbase-shaped prevout",
+                "marks a coinbase input",
+                coinbase_shaped,
+            ),
+            (
+                "nonzero nLockTime",
+                "nLockTime must be zero",
+                nonzero_lock_time,
+            ),
+            (
+                "nonzero nExpiryHeight",
+                "nExpiryHeight must be zero",
+                nonzero_expiry,
+            ),
+            (
+                "unknown branch id",
+                "is not a pinned ZIP-225 epoch",
+                unknown_branch,
+            ),
+            ("zero outputs", "expected at least one output", zero_outputs),
+            (
+                "three outputs",
+                "expected at most 2 outputs, got 3",
+                three_outputs,
+            ),
+            (
+                "non-P2PKH output",
+                "output scriptPubKey is not canonical P2PKH",
+                non_p2pkh_output,
+            ),
+            ("zero-value output", "zero-value output", zero_value_output),
+            (
+                "output above MAX_MONEY",
+                "output value exceeds MAX_MONEY",
+                oversized_output,
+            ),
+            (
+                "non-P2PKH trailer script",
+                "input scriptPubKey is not canonical P2PKH",
+                non_p2pkh_trailer,
+            ),
+            (
+                "input amount above MAX_MONEY",
+                "input amount exceeds MAX_MONEY",
+                oversized_amount,
+            ),
+            (
+                "output sum above input",
+                "above the input amount",
+                sum_above_input,
+            ),
+            (
+                "shorter than the trailer",
+                "shorter than the 33-byte trailer",
+                short_carrier,
+            ),
         ] {
-            assert!(ZcashCarrier::parse(&bytes).is_err(), "{name}");
+            let error = ZcashCarrier::parse(&bytes).unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{name}: {error:#}");
         }
     }
 
