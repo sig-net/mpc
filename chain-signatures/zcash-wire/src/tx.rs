@@ -17,7 +17,8 @@ pub const V5_VERSION: u32 = 0x8000_0005;
 pub const VERSION_GROUP_ID: u32 = 0x26A7_270A;
 
 /// The `hashType` byte ZIP-244 prefixes the transparent signature digest
-/// with: SIGHASH_ALL, the only type v5 defines (zips/zip-0244.rst:450-650).
+/// with: SIGHASH_ALL, the only hash type this crate emits — ZIP-244 also
+/// defines NONE, SINGLE, and ANYONECANPAY (zips/zip-0244.rst:521-523).
 const SIGHASH_ALL: u8 = 0x01;
 
 /// The empty Sapling and Orchard bundles of a transparent-only v5 tx: zero

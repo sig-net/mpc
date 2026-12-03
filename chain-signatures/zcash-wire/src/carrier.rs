@@ -239,7 +239,7 @@ impl ZcashCarrier {
             "the recovered public key does not hash to the carrier's script"
         );
 
-        // SIGHASH_ALL (0x01), the only hash type ZIP-244 defines
+        // SIGHASH_ALL (0x01), the only hash type the carrier supports
         // (zcash/src/script/interpreter.h)
         let mut sig = crate::signature::encode(r, s)?;
         sig.push(0x01);
