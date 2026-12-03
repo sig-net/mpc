@@ -93,9 +93,11 @@ anchor-lang = { version = "1.2.2", default-features = false, features = ["solana
 solana-sdk = "4.0.1"
 solana-commitment-config = "3.1.1"
 # 4.3.x: from 4.4 these use solana-transaction 5, which anchor-client 1.2 does not support.
-solana-transaction-status-client-types = "~4.3.2"
+solana-transaction-status-client-types = { version = "~4.3.2", features = ["agave-unstable-api"] }
+solana-rpc-client-api = "~4.3.2"
+solana-rpc-client = "~4.3.2"
+solana-pubsub-client = "~4.3.2"
 rlp = "0.5"
-solana-client = "~4.3.2"
 futures-util = "0.3.31"
 
 near-account-id = "3.0.0"

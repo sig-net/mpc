@@ -11,11 +11,11 @@ use signet_program::accounts::{
 use signet_program::instruction::{
     Respond as SolanaRespond, RespondBidirectional as SolanaRespondBidirectional,
 };
-use solana_client::{
-    client_error::ClientErrorKind,
-    rpc_custom_error::JSON_RPC_SERVER_ERROR_TRANSACTION_SIGNATURE_VERIFICATION_FAILURE,
-    rpc_request::{RpcError, RpcResponseErrorData},
-    rpc_response::RpcSimulateTransactionResult,
+use solana_rpc_client_api::{
+    client_error::ErrorKind as ClientErrorKind,
+    custom_error::JSON_RPC_SERVER_ERROR_TRANSACTION_SIGNATURE_VERIFICATION_FAILURE,
+    request::{RpcError, RpcResponseErrorData},
+    response::RpcSimulateTransactionResult,
 };
 use solana_sdk::{pubkey::Pubkey, signature::Signer as _, transaction::TransactionError};
 
@@ -249,7 +249,7 @@ mod tests {
     use super::*;
     use mpc_chain_integration_core::utils::retry::{is_provider_throttled, is_retryable};
     use serde_json::json;
-    use solana_client::client_error::ClientError as SolanaClientError;
+    use solana_rpc_client_api::client_error::Error as SolanaClientError;
     use solana_sdk::instruction::InstructionError;
 
     /// Wrap a `ClientErrorKind` into an `anyhow::Error` using the anchor error wrapper.

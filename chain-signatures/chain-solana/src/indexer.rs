@@ -638,11 +638,11 @@ mod tests {
     };
     use mpc_primitives::SignId;
     use signet_program::{SignatureRequestedEvent, SignatureRespondedEvent};
-    use solana_client::rpc_custom_error::{
+    use solana_commitment_config::CommitmentLevel;
+    use solana_rpc_client_api::custom_error::{
         JSON_RPC_SERVER_ERROR_BLOCK_NOT_AVAILABLE,
         JSON_RPC_SERVER_ERROR_LONG_TERM_STORAGE_SLOT_SKIPPED, JSON_RPC_SERVER_ERROR_SLOT_SKIPPED,
     };
-    use solana_commitment_config::CommitmentLevel;
     use solana_sdk::pubkey::Pubkey;
     use solana_transaction_status_client_types::{
         TransactionDetails, UiTransactionEncoding, UiTransactionStatusMeta,
