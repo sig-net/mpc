@@ -3,12 +3,9 @@ use std::path::PathBuf;
 
 use crate::{NodeConfig, execute, node_args, utils};
 
-use crate::execute::executable;
-use anyhow::Context;
 use async_process::Child;
 use mpc_keys::hpke;
 use near_workspaces::Account;
-use shell_escape::escape;
 
 pub struct Node {
     pub address: String,
@@ -56,43 +53,6 @@ impl fmt::Debug for NodeEnvConfig {
 }
 
 impl Node {
-    pub async fn dry_run(
-        ctx: &super::Context,
-        account: &Account,
-        cfg: &NodeConfig,
-    ) -> anyhow::Result<NodeEnvConfig> {
-        let account_id = account.id();
-        let web_port = utils::pick_unused_port().await?;
-        let (cipher_sk, _cipher_pk) = hpke::generate();
-        let sign_sk =
-            near_crypto::SecretKey::from_seed(near_crypto::KeyType::ED25519, "integration-test");
-
-        let node_config = NodeEnvConfig {
-            web_port,
-            account: account.clone(),
-            cipher_sk,
-            sign_sk,
-            cfg: cfg.clone(),
-            near_rpc: ctx.worker.rpc_addr(),
-            binary_path: None,
-        };
-
-        let cmd = executable(ctx.release, crate::execute::MPC_NODE_PACKAGE)
-            .with_context(|| "could not find target dir for mpc-node")?;
-        let args = node_args::start(ctx, &node_config);
-        let escaped_args: Vec<_> = args
-            .iter()
-            .map(|arg| escape(arg.clone().into()).to_string())
-            .collect();
-        println!(
-            "\nCommand to run node {}:\n {} {}",
-            account_id,
-            cmd.to_str().unwrap(),
-            escaped_args.join(" ")
-        );
-        Ok(node_config)
-    }
-
     pub async fn run(
         ctx: &super::Context,
         cfg: &NodeConfig,
