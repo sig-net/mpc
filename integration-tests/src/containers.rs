@@ -32,7 +32,7 @@ use mpc_contract::primitives::Participants;
 use mpc_node::protocol::presignature::Presignature;
 use mpc_node::protocol::triple::Triple;
 use mpc_node::storage::triple_storage::TriplePair;
-use mpc_primitives::Chain;
+use mpc_primitives::{Chain, KeyVersion};
 use near_account_id::AccountId;
 use reqwest::Client;
 use serde_json::json;
@@ -1206,7 +1206,7 @@ impl Solana {
         &self,
         payload: [u8; 32],
         path: &str,
-        key_version: u32,
+        key_version: KeyVersion,
         algo: &str,
         dest: &str,
         params: &str,
@@ -1294,7 +1294,7 @@ impl Solana {
         &self,
         payload: [u8; 32],
         path: &str,
-        key_version: u32,
+        key_version: KeyVersion,
     ) -> anyhow::Result<u64> {
         let program_id = self.program_keypair.pubkey();
         let (program_state_pda, _) =
@@ -1393,7 +1393,7 @@ impl Solana {
         &self,
         serialized_transaction: &[u8],
         caip2_id: &str,
-        key_version: u32,
+        key_version: KeyVersion,
         path: &str,
         algo: &str,
         dest: &str,
@@ -1555,7 +1555,7 @@ impl Drop for Solana {
 #[derive(BorshSerialize, BorshDeserialize)]
 struct SignArgs {
     payload: [u8; 32],
-    key_version: u32,
+    key_version: KeyVersion,
     path: String,
     algo: String,
     dest: String,
@@ -1566,7 +1566,7 @@ struct SignArgs {
 struct SignBidirectionalArgs {
     serialized_transaction: Vec<u8>,
     caip2_id: String,
-    key_version: u32,
+    key_version: KeyVersion,
     path: String,
     algo: String,
     dest: String,
