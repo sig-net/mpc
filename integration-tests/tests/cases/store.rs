@@ -1,5 +1,4 @@
 use cait_sith::protocol::Participant;
-use integration_tests::cluster::spawner::ClusterSpawner;
 use integration_tests::containers;
 use mpc_crypto::PublicKey;
 use mpc_node::backlog::Checkpoint;
@@ -17,16 +16,11 @@ use mpc_primitives::{Chain, SignId};
 
 #[test(tokio::test)]
 async fn test_triple_persistence() -> anyhow::Result<()> {
-    let spawner = ClusterSpawner::default()
-        .network("test-triple-persistence")
-        .init_network()
-        .await?;
-
     let node0 = Participant::from(0);
     let node1 = Participant::from(1);
     let (_, _, msg) = MessageChannel::new();
     let node0_id = "party0.near".parse().unwrap();
-    let redis = containers::Redis::run(&spawner).await;
+    let redis = containers::Redis::start().await?;
     let triple_storage = redis.triple_storage(&node0_id, node0);
     let triple_spawner =
         TripleSpawner::new(node0, 5, 123, &triple_storage, msg, node0_id.to_string());
@@ -187,16 +181,11 @@ async fn test_triple_persistence() -> anyhow::Result<()> {
 
 #[test(tokio::test)]
 async fn test_presignature_persistence() -> anyhow::Result<()> {
-    let spawner = ClusterSpawner::default()
-        .network("test-presignature-persistence")
-        .init_network()
-        .await?;
-
     let node0 = Participant::from(0);
     let node1 = Participant::from(1);
     let (_, _, msg) = MessageChannel::new();
     let node0_id = "party0.near".parse().unwrap();
-    let redis = containers::Redis::run(&spawner).await;
+    let redis = containers::Redis::start().await?;
     let triple_storage = redis.triple_storage(&node0_id, node0);
     let presignature_storage = redis.presignature_storage(&node0_id, node0);
     let presignature_spawner = PresignatureSpawner::builder()
@@ -333,12 +322,7 @@ async fn test_presignature_persistence() -> anyhow::Result<()> {
 async fn test_checkpoint_persistence() -> anyhow::Result<()> {
     use near_account_id::AccountId;
 
-    let spawner = ClusterSpawner::default()
-        .network("test-checkpoint-persistence")
-        .init_network()
-        .await?;
-
-    let redis = containers::Redis::run(&spawner).await;
+    let redis = containers::Redis::start().await?;
     let pool = redis.pool();
     let account_id: AccountId = "party0.near".parse().unwrap();
 
@@ -390,11 +374,7 @@ async fn test_legacy_checkpoint_keeps_its_digest() -> anyhow::Result<()> {
     use mpc_node::storage::checkpoint_storage::CheckpointStorage;
     use mpc_primitives::Chain;
 
-    let spawner = ClusterSpawner::default()
-        .network("test-legacy-checkpoint-digest")
-        .init_network()
-        .await?;
-    let redis_container = containers::Redis::run(&spawner).await;
+    let redis_container = containers::Redis::start().await?;
     let account_id = "party0.near".parse()?;
     let storage = CheckpointStorage::Redis(redis_container.pool(), account_id);
     let current = Checkpoint {
@@ -435,11 +415,7 @@ async fn test_legacy_checkpoint_keeps_its_digest() -> anyhow::Result<()> {
 async fn test_pending_checkpoint_persistence() -> anyhow::Result<()> {
     use deadpool_redis::redis;
 
-    let spawner = ClusterSpawner::default()
-        .network("test-pending-checkpoint-persistence")
-        .init_network()
-        .await?;
-    let redis_container = containers::Redis::run(&spawner).await;
+    let redis_container = containers::Redis::start().await?;
     let pool = redis_container.pool();
     let account_id = "party0.near".parse()?;
     let storage = CheckpointStorage::Redis(pool.clone(), account_id);
@@ -548,14 +524,9 @@ async fn test_pending_checkpoint_persistence() -> anyhow::Result<()> {
 
 #[test(tokio::test)]
 async fn test_clear_clears_pending_reservations() -> anyhow::Result<()> {
-    let spawner = ClusterSpawner::default()
-        .network("test-clear-pending")
-        .init_network()
-        .await?;
-
     let node0 = Participant::from(0);
     let node0_id = "party0.near".parse().unwrap();
-    let redis = containers::Redis::run(&spawner).await;
+    let redis = containers::Redis::start().await?;
     let triple_storage = redis.triple_storage(&node0_id, node0);
 
     let id = 42u64;
@@ -599,14 +570,9 @@ async fn test_clear_clears_pending_reservations() -> anyhow::Result<()> {
 async fn test_clear_removes_more_artifacts_than_one_unpack_allows() -> anyhow::Result<()> {
     use deadpool_redis::redis;
 
-    let spawner = ClusterSpawner::default()
-        .network("test-clear-many")
-        .init_network()
-        .await?;
-
     let node0 = Participant::from(0);
     let node0_id = "party0.near".parse().unwrap();
-    let redis_container = containers::Redis::run(&spawner).await;
+    let redis_container = containers::Redis::start().await?;
     let triple_storage = redis_container.triple_storage(&node0_id, node0);
 
     // Lua's unpack in Redis 7.4 fails somewhere above 8000 entries. Populate the
@@ -640,11 +606,7 @@ async fn test_local_records_persist() -> anyhow::Result<()> {
     use mpc_node::backlog::mock::mock_publishing;
     use mpc_node::sign_bidirectional::{BidirectionalProgress, SignProgress, SignStatus};
 
-    let spawner = ClusterSpawner::default()
-        .network("test-local-records")
-        .init_network()
-        .await?;
-    let redis_container = containers::Redis::run(&spawner).await;
+    let redis_container = containers::Redis::start().await?;
     let account_id = "party0.near".parse()?;
     let storage = CheckpointStorage::Redis(redis_container.pool(), account_id);
     let id = dummy_backlog_entry(1, Chain::Solana).sign_id();
