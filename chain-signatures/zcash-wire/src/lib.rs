@@ -7,4 +7,6 @@
 
 mod tx;
 
-pub use tx::{Tx, TxIn, TxOut, V5_VERSION, VERSION_GROUP_ID};
+pub use tx::{
+    AuthDigest, ConsensusBranchId, SigDigest, Tx, TxId, TxIn, TxOut, V5_VERSION, VERSION_GROUP_ID,
+};

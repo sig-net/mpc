@@ -23,9 +23,71 @@ const SIGHASH_ALL: u8 = 0x01;
 /// spends, zero outputs, zero Orchard actions (zips/zip-0225.rst:80-162).
 const EMPTY_SHIELDED_TAIL: [u8; 3] = [0, 0, 0];
 
+/// A ZIP-244 txid in the serialized (inner) byte order — the order it
+/// appears in outpoints and digests (zips/zip-0244.rst:157-262). Unlike
+/// [`AuthDigest`], it stays fixed when a `scriptSig` changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TxId([u8; 32]);
+
+impl TxId {
+    pub fn new(bytes: [u8; 32]) -> Self {
+        TxId(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// The ZIP-244 authorization digest (zips/zip-0244.rst:652-690): moves
+/// with every signature while the txid stays fixed. Deliberately not
+/// `Hash` — it is a diagnostic, never a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthDigest([u8; 32]);
+
+impl AuthDigest {
+    pub fn new(bytes: [u8; 32]) -> Self {
+        AuthDigest(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// The ZIP-244 `SIGHASH_ALL` signature digest — the value the MPC signs
+/// (zips/zip-0244.rst:450-650).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SigDigest([u8; 32]);
+
+impl SigDigest {
+    pub fn new(bytes: [u8; 32]) -> Self {
+        SigDigest(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// The ZIP-225 consensus epoch a v5 transaction commits to, serialized
+/// from v5 on (zcash/src/primitives/transaction.h:457-459).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ConsensusBranchId(u32);
+
+impl ConsensusBranchId {
+    pub fn new(id: u32) -> Self {
+        ConsensusBranchId(id)
+    }
+
+    pub fn value(self) -> u32 {
+        self.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tx {
-    pub consensus_branch_id: u32,
+    pub consensus_branch_id: ConsensusBranchId,
     pub lock_time: u32,
     pub expiry_height: u32,
     pub inputs: Vec<TxIn>,
@@ -34,7 +96,7 @@ pub struct Tx {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TxIn {
-    pub prevout_txid: [u8; 32],
+    pub prevout_txid: TxId,
     pub prevout_n: u32,
     pub script_sig: Vec<u8>,
     pub sequence: u32,
@@ -53,7 +115,7 @@ impl Tx {
     pub fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
         let (version, rest) = take_le_u32(bytes, "version")?;
         let (group_id, rest) = take_le_u32(rest, "version group id")?;
-        let (consensus_branch_id, rest) = take_le_u32(rest, "consensus branch id")?;
+        let (branch, rest) = take_le_u32(rest, "consensus branch id")?;
         let (lock_time, rest) = take_le_u32(rest, "lock time")?;
         let (expiry_height, rest) = take_le_u32(rest, "expiry height")?;
         ensure!(
@@ -74,7 +136,7 @@ impl Tx {
             rest.len()
         );
         Ok(Tx {
-            consensus_branch_id,
+            consensus_branch_id: ConsensusBranchId::new(branch),
             lock_time,
             expiry_height,
             inputs,
@@ -100,15 +162,15 @@ impl Tx {
     /// id (zips/zip-0244.rst:157-262): `H("ZcashTxHash_" ‖ branch LE,
     /// header ‖ transparent ‖ sapling ‖ orchard)`. A `scriptSig` change
     /// leaves it fixed — it only moves `auth_digest`.
-    pub fn txid(&self) -> [u8; 32] {
-        self.id_digest(self.transparent_digest())
+    pub fn txid(&self) -> TxId {
+        TxId(self.id_digest(self.transparent_digest()))
     }
 
     /// The signature-dependent ZIP-244 authorization digest
     /// (zips/zip-0244.rst:652-690): `H("ZTxAuthHash_" ‖ branch LE, scriptSigs
     /// ‖ sapling ‖ orchard)`. Every valid signature over one unsigned tx
     /// yields a different value while `txid` stays fixed.
-    pub fn auth_digest(&self) -> [u8; 32] {
+    pub fn auth_digest(&self) -> AuthDigest {
         let transparent = match self.inputs.as_slice() {
             // zips/zip-0244.rst:652-690: no transparent inputs hashes the
             // empty input under this personalization, not none of them.
@@ -120,7 +182,7 @@ impl Tx {
                     .flat_map(|input| script_digest_encoding(&input.script_sig)),
             ),
         };
-        blake2b_branch(
+        AuthDigest(blake2b_branch(
             b"ZTxAuthHash_",
             self.consensus_branch_id,
             [
@@ -130,7 +192,7 @@ impl Tx {
             ]
             .into_iter()
             .flatten(),
-        )
+        ))
     }
 
     /// The ZIP-244 signature digest for `SIGHASH_ALL` over the input at
@@ -143,7 +205,7 @@ impl Tx {
         input_index: usize,
         amounts: &[i64],
         script_pubkeys: &[&[u8]],
-    ) -> anyhow::Result<[u8; 32]> {
+    ) -> anyhow::Result<SigDigest> {
         ensure!(
             input_index < self.inputs.len(),
             "signing input index {input_index} out of range ({} inputs)",
@@ -177,7 +239,7 @@ impl Tx {
                 .chain(self.outputs_digest())
                 .chain(txin_sig),
         );
-        Ok(self.id_digest(transparent_sig))
+        Ok(SigDigest(self.id_digest(transparent_sig)))
     }
 
     /// The txid and signature digest share everything but the transparent
@@ -201,7 +263,7 @@ impl Tx {
         [
             V5_VERSION,
             VERSION_GROUP_ID,
-            self.consensus_branch_id,
+            self.consensus_branch_id.value(),
             self.lock_time,
             self.expiry_height,
         ]
@@ -292,7 +354,7 @@ impl TxIn {
         let (sequence, rest) = take_le_u32(rest, "sequence")?;
         Ok((
             TxIn {
-                prevout_txid: *prevout_txid,
+                prevout_txid: TxId(*prevout_txid),
                 prevout_n,
                 script_sig: script_sig.to_vec(),
                 sequence,
@@ -303,6 +365,7 @@ impl TxIn {
 
     fn serialize(&self) -> Vec<u8> {
         self.prevout_txid
+            .as_bytes()
             .iter()
             .copied()
             .chain(self.prevout_n.to_le_bytes())
@@ -341,7 +404,7 @@ impl TxOut {
 /// `txid ‖ vout`, the outpoint encoding ZIP-244 hashes into its digests.
 fn outpoint(input: &TxIn) -> [u8; 36] {
     let mut outpoint = [0u8; 36];
-    outpoint[..32].copy_from_slice(&input.prevout_txid);
+    outpoint[..32].copy_from_slice(input.prevout_txid.as_bytes());
     outpoint[32..].copy_from_slice(&input.prevout_n.to_le_bytes());
     outpoint
 }
@@ -384,12 +447,12 @@ fn blake2b(personal: &[u8; 16], bytes: impl IntoIterator<Item = u8>) -> [u8; 32]
 /// and `"ZTxAuthHash_"` are 12 bytes so the personalization stays 16.
 fn blake2b_branch(
     prefix: &[u8; 12],
-    branch_id: u32,
+    branch_id: ConsensusBranchId,
     bytes: impl IntoIterator<Item = u8>,
 ) -> [u8; 32] {
     let mut personal = [0u8; 16];
     personal[..12].copy_from_slice(prefix);
-    personal[12..].copy_from_slice(&branch_id.to_le_bytes());
+    personal[12..].copy_from_slice(&branch_id.value().to_le_bytes());
     blake2b(&personal, bytes)
 }
 
@@ -467,11 +530,11 @@ mod tests {
 
     fn tx() -> Tx {
         Tx {
-            consensus_branch_id: 0xc2d6_d0b4,
+            consensus_branch_id: ConsensusBranchId::new(0xc2d6_d0b4),
             lock_time: 0,
             expiry_height: 0,
             inputs: vec![TxIn {
-                prevout_txid: [0x11; 32],
+                prevout_txid: TxId::new([0x11; 32]),
                 prevout_n: 0,
                 script_sig: vec![],
                 sequence: 0xffff_ffff,
