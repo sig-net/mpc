@@ -1,0 +1,8 @@
+[package]
+name = "mpc-zcash-wire"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+description = "Zcash transparent transaction wire format for MPC"
+
+[dependencies]
