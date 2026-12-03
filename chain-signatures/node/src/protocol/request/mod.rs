@@ -1024,7 +1024,9 @@ mod tests {
             mpc_primitives::BidirectionalTxId([11u8; 32]),
             Chain::Solana,
         );
-        Arc::make_mut(&mut leg_two).args.path = "solana response key".to_string();
+        let args = &mut Arc::make_mut(&mut leg_two).args;
+        args.key_version = mpc_primitives::LEGACY_MPC_KEY_VERSION_1;
+        args.path = "solana response key".to_string();
         let entry = backlog::SignEntry::generating(leg_two, &spawner.backlog);
         spawner.request(entry);
         assert!(spawner.test_tasks_contains(leg_two_id, RequestKind::RespondBidirectional));
