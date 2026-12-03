@@ -782,7 +782,7 @@ mod tests {
             mpc_compact_hashing::compute_attestation_hash(
                 &request_id,
                 &AttestationMetadata {
-                    key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
+                    key_version: request.args.key_version,
                     block_height: 456,
                     outcome_kind: AttestationOutcomeKind::Executed,
                 },
@@ -793,6 +793,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(request.chain, Chain::Midnight);
+        assert_eq!(
+            request.args.key_version,
+            mpc_primitives::LATEST_MPC_KEY_VERSION
+        );
         assert_eq!(request.args.payload, expected_payload);
         let path = if request.args.key_version < mpc_primitives::MPC_KEY_VERSION_2 {
             "midnight response key"
