@@ -506,12 +506,16 @@ fn take_compact_size<'a>(bytes: &'a [u8], what: &str) -> anyhow::Result<(usize, 
     }
 }
 
+// A plain fn pointer, not a closure: the parsers are static, avoiding
+// monomorphization and boxing.
+type ParseOne<'a, T> = fn(&'a [u8]) -> anyhow::Result<(T, &'a [u8])>;
+
 /// A CompactSize count followed by that many items; `what` labels the
 /// errors.
 fn take_counted<'a, T>(
     bytes: &'a [u8],
     what: &str,
-    parse_one: fn(&'a [u8]) -> anyhow::Result<(T, &'a [u8])>,
+    parse_one: ParseOne<'a, T>,
 ) -> anyhow::Result<(Vec<T>, &'a [u8])> {
     let (count, mut rest) = take_compact_size(bytes, &format!("{what} count"))?;
     let mut items = Vec::new();

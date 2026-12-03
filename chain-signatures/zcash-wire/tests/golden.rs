@@ -221,7 +221,7 @@ fn sighash_all_matches_librustzcash() {
         let Some(input_index) = v.input_index else {
             continue;
         };
-        let script_pubkeys: Vec<&[u8]> = v.script_pubkeys.iter().copied().collect();
+        let script_pubkeys: Vec<&[u8]> = v.script_pubkeys.to_vec();
         let sighash = tx
             .sighash_all(input_index, v.amounts, &script_pubkeys)
             .unwrap_or_else(|e| panic!("vector {n}: {e:#}"));
@@ -240,7 +240,7 @@ fn sighash_all_matches_librustzcash() {
 fn signing_context_moves_sighash_but_not_txid() {
     let (tx, v) = vector(3);
     let input_index = v.input_index.unwrap();
-    let script_pubkeys: Vec<&[u8]> = v.script_pubkeys.iter().copied().collect();
+    let script_pubkeys: Vec<&[u8]> = v.script_pubkeys.to_vec();
     let baseline = tx
         .sighash_all(input_index, v.amounts, &script_pubkeys)
         .unwrap();
