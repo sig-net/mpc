@@ -11,6 +11,7 @@ pub mod gcs;
 pub mod local;
 pub mod midnight;
 mod node_args;
+pub mod state;
 pub mod utils;
 
 use std::collections::HashMap;
