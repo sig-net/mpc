@@ -337,11 +337,11 @@ impl SignatureSpawner {
             .push(msg);
     }
 
-    /// The request ended on chain: tear down and abort our task.
-    fn handle_retire(&mut self, sign_id: SignId, reason: &'static str) {
-        let aborted = self.retire_all(sign_id, reason);
+    /// A peer/chain reported this signature done: tear down and abort our task.
+    fn handle_completion(&mut self, sign_id: SignId) {
+        let aborted = self.retire_all(sign_id, "completion");
         if aborted {
-            tracing::info!(?sign_id, %reason, "aborting signature task; the request ended");
+            tracing::info!(?sign_id, "aborting signature task due to completion event");
         } else {
             tracing::info!(?sign_id, "task already completed or unable to be aborted");
         }
@@ -469,7 +469,7 @@ impl SignatureSpawner {
     ) {
         match sign {
             SignCommand::Completion(sign_id) => {
-                self.handle_retire(sign_id, "retired");
+                self.handle_completion(sign_id);
             }
             SignCommand::LegCompleted { sign_id, kind } => {
                 self.handle_leg_completed(sign_id, kind);
