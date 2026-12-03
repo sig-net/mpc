@@ -7469,6 +7469,10 @@ dependencies = [
 [[package]]
 name = "mpc-zcash-wire"
 version = "1.24.0"
+dependencies = [
+ "anyhow",
+ "blake2b_simd",
+]
 
 [[package]]
 name = "multer"

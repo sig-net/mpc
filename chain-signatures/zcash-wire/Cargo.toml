@@ -6,3 +6,5 @@ publish.workspace = true
 description = "Zcash transparent transaction wire format for MPC"
 
 [dependencies]
+anyhow.workspace = true
+blake2b_simd = "1.0.5"
