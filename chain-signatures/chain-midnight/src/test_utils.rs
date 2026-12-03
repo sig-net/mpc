@@ -416,7 +416,7 @@ pub(crate) fn tron_record(params: TronTriggerSmartContractTxParams) -> SignBidir
         signature_dest: MpcDestination::Unused,
         params: [0u8; 64],
         tx_params: TxParams::TronTriggerSmartContract(params),
-        execution_dest: ascii_padded(b"tron:mainnet"),
+        execution_dest: ascii_padded(b"tron:728126428"),
         output_deserialization_schema: Vec::new(),
         respond_serialization_schema: Vec::new(),
     }

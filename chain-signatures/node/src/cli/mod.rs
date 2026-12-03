@@ -691,7 +691,12 @@ impl RpcHandles {
         backlog: Backlog,
     ) -> anyhow::Result<Self> {
         let publisher_telemetry = Arc::new(NodeTelemetry::new(Chain::NEAR));
-        let near_rpc = near_fetch::Client::new(near_rpc_url.as_str());
+        // Let retry_rpc! and NearRpcGates own all retries; near-fetch still
+        // bounds each individual RPC attempt with its default 30s request_timeout.
+        let near_rpc = near_fetch::Client::builder()
+            .endpoint(near_rpc_url.as_str())
+            .retries_per_endpoint(0)
+            .build();
         // One set of gates for every NEAR call: the publisher and the governance
         // client share the endpoint and the signer.
         let near_gates = NearRpcGates::new(stack.gate(Chain::NEAR));

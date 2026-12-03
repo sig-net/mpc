@@ -2,7 +2,6 @@
 members = [
     "chain-signatures/crypto",
     "chain-signatures/contract",
-    "chain-signatures/contract-sol",
     "chain-signatures/keys",
     "chain-signatures/node",
     "chain-signatures/primitives",
@@ -97,15 +96,15 @@ rlp = "0.5"
 solana-client = "3.1.14"
 futures-util = "0.3.31"
 
-near-account-id = "2.6.0"
-near-crypto = "0.37"
-near-fetch = "0.12.0"
-near-primitives = "0.37"
-near-jsonrpc-client = { version = "0.22", default-features = false, features = [
+near-account-id = "3.0.0"
+near-crypto = "0.38"
+near-fetch = "0.13.0"
+near-primitives = "0.38"
+near-jsonrpc-client = { version = "0.23", default-features = false, features = [
     "rustls-tls",
 ] }
-near-sdk = { version = "5.29.0", features = ["unstable", "non-contract-usage"] }
-near-workspaces = "0.23.0"
+near-sdk = { version = "5.30.2", features = ["unstable", "non-contract-usage"] }
+near-workspaces = "0.24.0"
 
 memchr = "2"
 midnight-base-crypto = "1.1.1"
@@ -140,7 +139,6 @@ signet-crypto = { path = "./signet-crypto" }
 # `replays_every_typescript_oracle_vector` fails if a bump changes the encoding.
 signet-midnight-serde = "=0.24.0"
 signet-primitives = { path = "./signet-primitives" }
-signet-program = { path = "./chain-signatures/contract-sol" }
 
 # big optimization even in test builds for math heavy crates
 [profile.dev.package.curve25519-dalek]
