@@ -894,7 +894,9 @@ impl SignAction<'_> {
         if let Some(account) = &self.account {
             account.clone()
         } else {
-            self.nodes.worker().dev_create_account().await.unwrap()
+            actions::create_finalized_dev_account(self.nodes)
+                .await
+                .unwrap()
         }
     }
 
