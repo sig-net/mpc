@@ -34,8 +34,13 @@ pub struct Tag(AeadTag<Aead>);
 pub struct PublicKey(<Kem as hpke::Kem>::PublicKey);
 
 // NOTE: Arc is used to hack up the fact that the internal private key does not have Send constraint.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+// No serde derives: the key must never be serializable (secret-management rule 5).
+#[derive(Clone, PartialEq, Eq)]
 pub struct SecretKey(<Kem as hpke::Kem>::PrivateKey);
+
+// Compile-time guard (secret-management rule 5): a future `Display` or
+// `Serialize` impl on this secret type would make it printable.
+static_assertions::assert_not_impl_any!(SecretKey: fmt::Display, serde::Serialize);
 
 impl fmt::Debug for SecretKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -169,6 +174,33 @@ mod tests {
         let sk = super::SecretKey::try_from_bytes(&hex::decode(sk_hex).unwrap()).unwrap();
         let pk = super::PublicKey::try_from_bytes(&hex::decode(pk_hex).unwrap()).unwrap();
         assert_eq!(sk.public_key(), pk);
+    }
+
+    /// The secret key's `Debug` must render its existing `<hidden>` marker and
+    /// never the key bytes in raw, hex, or base58 form.
+    #[test]
+    fn secret_key_debug_redacts_the_key() {
+        let key_hex = "cf3df427dc1377914349b592cfff8deb4b9f8ab1cc4baa8e8e004b6502ac1ca0";
+        let key_base58 = "EwzBmU69EknuASWrCpvW2cAW86XtzPCNwJjCT8rNwMtb";
+        let secret = super::SecretKey::try_from_bytes(&hex::decode(key_hex).unwrap()).unwrap();
+
+        let rendered = format!("{secret:?}");
+        assert!(
+            rendered.contains("<hidden>"),
+            "expected the hidden marker in Debug output"
+        );
+        assert!(
+            !rendered.contains(key_hex),
+            "secret key leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains(&hex::encode(secret.to_bytes())),
+            "secret key leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains(key_base58),
+            "secret key leaked in Debug output"
+        );
     }
 
     #[test]

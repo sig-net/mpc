@@ -26,3 +26,6 @@ near-primitives.workspace = true
 
 [dev-dependencies]
 alloy.workspace = true
+
+[lints]
+workspace = true

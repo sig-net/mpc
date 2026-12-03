@@ -2,6 +2,9 @@ use mpc_chain_canton::{CantonAuthConfig, CantonConfig};
 use secrecy::SecretString;
 use url::Url;
 
+// Compile-time guard (secret-management rules 2 and 5).
+static_assertions::assert_not_impl_any!(CantonArgs: std::fmt::Display, serde::Serialize);
+
 /// CLI arguments for the Canton indexer.
 #[derive(Debug, Clone, clap::Parser)]
 #[group(id = "indexer_canton_options")]
@@ -110,5 +113,37 @@ impl CantonArgs {
             signer_contract_id: self.canton_signer_contract_id?,
             signer_template_id: self.canton_signer_template_id?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser as _;
+
+    /// The derived `Debug` must hide the OIDC client secret in every encoding.
+    #[test]
+    fn debug_redacts_the_oidc_client_secret() {
+        let secret = "oidc-secret-sentinel";
+        let mut args = CantonArgs::parse_from(["test"]);
+        args.canton_oidc_client_secret = Some(secret.into());
+
+        let rendered = format!("{args:?}");
+        assert!(
+            rendered.contains("[REDACTED]"),
+            "expected redaction marker in Debug output"
+        );
+        assert!(
+            !rendered.contains(secret),
+            "oidc client secret leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains(&hex::encode(secret.as_bytes())),
+            "oidc client secret leaked as hex"
+        );
+        assert!(
+            !rendered.contains("b2lkYy1zZWNyZXQtc2VudGluZWw="),
+            "oidc client secret leaked as base64"
+        );
     }
 }

@@ -20,6 +20,9 @@ impl Default for SolIndexerConfig {
     }
 }
 
+// Compile-time guard (secret-management rules 2 and 5).
+static_assertions::assert_not_impl_any!(SolConfig: std::fmt::Display, serde::Serialize);
+
 #[derive(Clone, Debug)]
 pub struct SolConfig {
     /// The solana account secret key used to sign solana respond txn.
@@ -42,5 +45,40 @@ impl SolConfig {
         solana_sdk::signer::keypair::Keypair::from_base58_string(self.account_sk.expose_secret())
             .pubkey()
             .to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solana_sdk::signer::keypair::Keypair;
+
+    /// The derived `Debug` must render secrecy's `[REDACTED]` marker, never the
+    /// keypair in raw, hex or base58 form.
+    #[test]
+    fn debug_redacts_the_account_secret_key() {
+        let keypair = Keypair::new();
+        let key_base58 = keypair.to_base58_string();
+        let key_hex = hex::encode(keypair.to_bytes());
+        let config = SolConfig {
+            account_sk: key_base58.clone().into(),
+            rpc_http_url: Url::parse("http://127.0.0.1:8899").unwrap(),
+            program_address: Pubkey::default(),
+            indexer: SolIndexerConfig::default(),
+        };
+
+        let rendered = format!("{config:?}");
+        assert!(
+            rendered.contains("[REDACTED]"),
+            "expected redaction marker in Debug output"
+        );
+        assert!(
+            !rendered.contains(&key_base58),
+            "account secret key leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains(&key_hex),
+            "account secret key leaked as hex"
+        );
     }
 }

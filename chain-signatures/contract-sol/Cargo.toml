@@ -12,3 +12,6 @@ name = "signet_program"
 [dependencies]
 anchor-lang = { workspace = true, features = ["event-cpi"] }
 serde.workspace = true
+
+[lints]
+workspace = true

@@ -18,6 +18,18 @@ use std::time::{Duration, Instant};
 /// waits for every participant. The repeats cover lost messages.
 pub const RESHARING_READY_BROADCAST_INTERVAL: Duration = Duration::from_secs(10);
 
+// Compile-time guards (secret-management rules 2 and 5). The keystore and
+// Redis still need `Serialize` on `KeyShare`, `Triple`, `TriplePair` and
+// `Presignature` (rule 5 exception), so those assert only that they cannot be
+// displayed. Every other secret-bearing state must implement neither trait.
+static_assertions::assert_not_impl_any!(KeyShare: std::fmt::Display);
+static_assertions::assert_not_impl_any!(StartedState: std::fmt::Display, serde::Serialize);
+static_assertions::assert_not_impl_any!(GeneratingState: std::fmt::Display, serde::Serialize);
+static_assertions::assert_not_impl_any!(WaitingForConsensusState: std::fmt::Display, serde::Serialize);
+static_assertions::assert_not_impl_any!(RunningState: std::fmt::Display, serde::Serialize);
+static_assertions::assert_not_impl_any!(ResharingState: std::fmt::Display, serde::Serialize);
+static_assertions::assert_not_impl_any!(ReshareRunning: std::fmt::Display, serde::Serialize);
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct KeyShare {
     pub epoch: u64,
@@ -338,5 +350,92 @@ impl NodeState {
             NodeState::Resharing(_state) => None,
             NodeState::Joining(_state) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k256::elliptic_curve::group::GroupEncoding as _;
+    use mpc_primitives::ScalarExt as _;
+
+    // 0x2a repeated 32 times: base58 = 3qbR1eZRqXUWroWKKYhbDmR3FfqTHfqSU8zZSxtANzYh
+    fn secret_share() -> SecretKeyShare {
+        SecretKeyShare::from_bytes([0x2a; 32]).unwrap()
+    }
+
+    fn public_key() -> PublicKey {
+        PublicKey::from_bytes((&[0u8; 33]).into()).unwrap()
+    }
+
+    fn assert_secret_absent(rendered: &str, share: &SecretKeyShare) {
+        assert!(
+            !rendered.contains(&hex::encode(share.to_bytes())),
+            "secret share appeared as hex"
+        );
+        assert!(
+            !rendered.contains("3qbR1eZRqXUWroWKKYhbDmR3FfqTHfqSU8zZSxtANzYh"),
+            "secret share appeared as base58"
+        );
+    }
+
+    /// `KeyShare`'s manual `Debug` shows epoch and public key only.
+    #[test]
+    fn key_share_debug_omits_the_private_share() {
+        let share = secret_share();
+        let key_share = KeyShare {
+            epoch: 7,
+            private_share: share,
+            public_key: public_key(),
+        };
+
+        let rendered = format!("{key_share:?}");
+        assert!(
+            rendered.contains("KeyShare"),
+            "expected KeyShare in Debug output"
+        );
+        assert!(
+            rendered.contains("epoch: 7"),
+            "expected epoch in Debug output"
+        );
+        assert_secret_absent(&rendered, &share);
+    }
+
+    #[test]
+    fn started_state_debug_omits_the_key_share() {
+        let share = secret_share();
+        let state = StartedState {
+            key_share: Some(KeyShare {
+                epoch: 7,
+                private_share: share,
+                public_key: public_key(),
+            }),
+        };
+
+        let rendered = format!("{state:?}");
+        assert!(
+            rendered.contains("StartedState"),
+            "expected StartedState in Debug output"
+        );
+        assert_secret_absent(&rendered, &share);
+    }
+
+    #[test]
+    fn waiting_for_consensus_debug_omits_the_private_share() {
+        let share = secret_share();
+        let state = WaitingForConsensusState {
+            epoch: 7,
+            participants: Participants::default(),
+            threshold: 1,
+            private_share: share,
+            public_key: public_key(),
+        };
+
+        let rendered = format!("{state:?}");
+        assert!(
+            rendered.contains("WaitingForConsensusState"),
+            "expected WaitingForConsensusState in Debug output"
+        );
+        assert_secret_absent(&rendered, &share);
     }
 }

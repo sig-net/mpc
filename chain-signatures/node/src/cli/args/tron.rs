@@ -3,6 +3,9 @@ use secrecy::SecretString;
 use std::time::Duration;
 use url::Url;
 
+// Compile-time guard (secret-management rules 2 and 5).
+static_assertions::assert_not_impl_any!(TronArgs: std::fmt::Display, serde::Serialize);
+
 /// CLI arguments for the Tron execution watcher (target-only chain).
 #[derive(Debug, Clone, clap::Parser)]
 #[group(id = "indexer_tron_options")]
@@ -48,6 +51,36 @@ mod tests {
     use super::*;
     use clap::Parser as _;
     use secrecy::ExposeSecret as _;
+
+    /// The derived `Debug` must hide the API key in every encoding.
+    #[test]
+    fn debug_redacts_the_api_key() {
+        let key = "secret-trongrid-key";
+        let args = TronArgs {
+            tron_endpoint: Some("https://api.trongrid.io".parse().unwrap()),
+            tron_api_key: Some(key.into()),
+            tron_poll_interval_ms: TronConfig::DEFAULT_POLL_INTERVAL_MS,
+        };
+
+        let rendered = format!("{args:?}");
+        assert!(
+            rendered.contains("[REDACTED]"),
+            "expected redaction marker in Debug output"
+        );
+        assert!(!rendered.contains(key), "api key leaked in Debug output");
+        assert!(
+            !rendered.contains(&hex::encode(key.as_bytes())),
+            "api key leaked as hex"
+        );
+        assert!(
+            !rendered.contains("N8HkZsihmMyvXSSDAX2QrAEK7W"),
+            "api key leaked as base58"
+        );
+        assert!(
+            !rendered.contains("c2VjcmV0LXRyb25ncmlkLWtleQ=="),
+            "api key leaked as base64"
+        );
+    }
 
     #[test]
     fn unconfigured_yields_no_config() {

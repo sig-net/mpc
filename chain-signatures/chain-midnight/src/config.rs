@@ -122,6 +122,11 @@ impl Default for PublisherConfig {
     }
 }
 
+// Compile-time guards (secret-management rules 2 and 5): the funding seed
+// lives in `PublisherConfig`, which `MidnightConfig` carries.
+static_assertions::assert_not_impl_any!(PublisherConfig: std::fmt::Display, serde::Serialize);
+static_assertions::assert_not_impl_any!(MidnightConfig: std::fmt::Display, serde::Serialize);
+
 /// Midnight chain integration configuration.
 #[derive(Clone, Debug)]
 pub struct MidnightConfig {
@@ -258,12 +263,16 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(
             !rendered.contains(seed),
-            "the funding seed reached Debug: {rendered}"
+            "the funding seed reached Debug as hex"
+        );
+        assert!(
+            !rendered.contains("99dn6s7bZoVpjzYciVNgN"),
+            "the funding seed reached Debug as base58"
         );
         assert!(
             rendered.contains("[REDACTED]"),
             "the field must render redacted rather than vanish, or a later \
-             derive(Debug) reinstates the leak unnoticed: {rendered}"
+             derive(Debug) reinstates the leak unnoticed"
         );
     }
 
@@ -282,19 +291,23 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(
             rendered.contains("emulator_endpoint"),
-            "the sandbox-only field is missing from Debug: {rendered}"
+            "the sandbox-only field is missing from Debug"
         );
         assert!(
             rendered.contains(endpoint),
-            "the emulator endpoint is missing from Debug: {rendered}"
+            "the emulator endpoint is missing from Debug"
         );
         assert!(
             !rendered.contains(seed),
-            "the funding seed reached Debug: {rendered}"
+            "the funding seed reached Debug as hex"
+        );
+        assert!(
+            !rendered.contains("99dn6s7bZoVpjzYciVNgN"),
+            "the funding seed reached Debug as base58"
         );
         assert!(
             rendered.contains("[REDACTED]"),
-            "the funding seed must remain visibly redacted: {rendered}"
+            "the funding seed must remain visibly redacted"
         );
     }
 

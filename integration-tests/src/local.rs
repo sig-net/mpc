@@ -1,13 +1,15 @@
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::{NodeConfig, execute, node_args, utils};
 
 use crate::execute::executable;
+use crate::log_tripwire::TripwireBuilder;
 use anyhow::Context;
-use async_process::Child;
 use mpc_keys::hpke;
 use near_workspaces::Account;
+use secrecy::ExposeSecret as _;
 use shell_escape::escape;
 
 pub struct Node {
@@ -17,8 +19,9 @@ pub struct Node {
     pub cipher_sk: hpke::SecretKey,
     cfg: NodeConfig,
     web_port: u16,
-    // process held so it's not dropped. Once dropped, process will be killed.
-    process: Child,
+    // Process held so it's not dropped. Its output is scanned for leaked
+    // secrets; once dropped, it is killed and the scan is finalized.
+    process: execute::MonitoredChild,
     // near rpc address, after proxy
     pub near_rpc: String,
 }
@@ -136,14 +139,50 @@ impl Node {
         let args = node_args::start(ctx, &config);
 
         let mpc_node_id = config.account.id().to_string();
+
+        // Register every secret the harness generated for this node *before*
+        // spawning it, so output written during a failed startup is scanned
+        // too. `MonitoredChild::drop` finalizes the scan and reports leaks.
+        let mut tripwire = TripwireBuilder::new(&mpc_node_id)
+            .near_workspaces_secret_key("near_account_sk", config.account.secret_key())
+            .near_secret_key("near_sign_sk", &config.sign_sk)
+            .secret_bytes("cipher_sk", &config.cipher_sk.to_bytes());
+        if let Some(eth) = &config.cfg.eth {
+            let account_sk: [u8; 32] = eth.account_sk.credential().to_bytes().into();
+            tripwire = tripwire.secret_bytes("eth_account_sk", &account_sk);
+        }
+        if let Some(sol) = &config.cfg.sol {
+            tripwire = tripwire.secret_string("sol_account_sk", sol.account_sk.expose_secret());
+        }
+        if let Some(canton) = &config.cfg.canton {
+            tripwire = tripwire.secret_string(
+                "canton_client_secret",
+                canton.auth.client_secret.expose_secret(),
+            );
+        }
+        if let Some(midnight) = &config.cfg.midnight {
+            tripwire = tripwire.secret_string(
+                "midnight_funding_seed",
+                midnight.publisher.funding_seed.expose_secret(),
+            );
+        }
+        tripwire = tripwire.url_password(
+            "redis_url_password",
+            ctx.storage_options.redis_url.expose_secret(),
+        );
+        if let Some(private_share) = ctx.node_key_shares.get(config.account.id()) {
+            tripwire = tripwire.secret_bytes("key_share", private_share);
+        }
+
         let mut process = execute::spawn_node_with_binary(
             config.binary_path.clone(),
             ctx.release,
             &mpc_node_id,
             args,
+            Arc::new(tripwire.build()),
         )?;
         tracing::info!("node is starting at {address}");
-        utils::ping_until_ok(&mut process, &address, 120).await?;
+        utils::ping_until_ok(process.process_mut(), &address, 120).await?;
         tracing::info!(node_account_id = %config.account.id(), ?address, "node started");
 
         Ok(Self {
@@ -158,8 +197,14 @@ impl Node {
         })
     }
 
+    /// Explicit mid-test check for secrets seen in this node's output so far.
+    pub fn check_leaks(&self) -> anyhow::Result<()> {
+        self.process.check_leaks()
+    }
+
     pub fn kill(self) -> NodeEnvConfig {
-        // NOTE: process gets killed after this function completes via the drop, due to taking ownership of self.
+        // NOTE: process gets killed and its output checked after this function
+        // completes via the drop, due to taking ownership of self.
 
         tracing::info!(id = %self.account.id(), ?self.address, "node killed");
         NodeEnvConfig {
@@ -171,15 +216,5 @@ impl Node {
             near_rpc: self.near_rpc.clone(),
             binary_path: None, // Don't preserve binary_path on restart
         }
-    }
-}
-
-impl Drop for Node {
-    fn drop(&mut self) {
-        // Give the process a brief moment to clean up connections gracefully
-        // before we forcefully kill it. This reduces flaky test failures
-        // during teardown when nodes are trying to write to Redis.
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        self.process.kill().unwrap();
     }
 }

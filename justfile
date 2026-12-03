@@ -86,6 +86,11 @@ alias tu := test-unit
 ci: fmt-check lint test-unit
 alias c := ci
 
+# Scan the working tree for secrets (mirrors CI's gitleaks job; needs scripts/install-gitleaks.sh)
+secret-scan:
+    gitleaks dir . --config .gitleaks.toml --redact --exit-code 1
+alias ss := secret-scan
+
 # Dependency checks (mirrors CI audit job): advisories, licenses, bans, sources, unused dependencies
 audit:
     @if ! command -v cargo-deny >/dev/null; then cargo install cargo-deny --locked; fi
