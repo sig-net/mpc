@@ -260,7 +260,7 @@ impl SolanaClient {
 
     pub fn block_fetch_config() -> RpcBlockConfig {
         RpcBlockConfig {
-            encoding: Some(UiTransactionEncoding::JsonParsed),
+            encoding: Some(UiTransactionEncoding::Base64),
             transaction_details: Some(TransactionDetails::Full),
             rewards: Some(false),
             commitment: Some(CommitmentConfig::finalized()),
@@ -666,7 +666,7 @@ mod tests {
     #[test]
     fn block_fetch_config_fields() {
         let config = SolanaClient::block_fetch_config();
-        assert_eq!(config.encoding, Some(UiTransactionEncoding::JsonParsed));
+        assert_eq!(config.encoding, Some(UiTransactionEncoding::Base64));
         assert_eq!(config.transaction_details, Some(TransactionDetails::Full));
         assert_eq!(config.rewards, Some(false));
         assert_eq!(
@@ -764,7 +764,7 @@ mod tests {
             .match_body(mockito::Matcher::Json(json!({
                 "jsonrpc": "2.0", "id": 0, "method": "getBlock",
                 "params": [HEIGHT, {
-                    "encoding": "jsonParsed",
+                    "encoding": "base64",
                     "transactionDetails": "full",
                     "rewards": false,
                     "commitment": "finalized",

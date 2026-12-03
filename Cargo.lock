@@ -7007,6 +7007,7 @@ dependencies = [
  "anchor-lang",
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "futures-util",
  "hex",
  "k256 0.13.4",
@@ -7029,6 +7030,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "wincode",
 ]
 
 [[package]]

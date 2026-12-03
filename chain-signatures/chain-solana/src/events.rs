@@ -1,9 +1,9 @@
-use std::str::FromStr;
 use std::sync::Arc;
 
 use alloy::sol_types::SolValue;
 use anchor_client::anchor_lang::AnchorDeserialize;
 use anchor_lang::Discriminator;
+use anyhow::Context as _;
 use k256::elliptic_curve::sec1::FromEncodedPoint;
 use k256::{AffinePoint, Scalar};
 use mpc_chain_integration_core::utils::hashing::compute_request_id;
@@ -14,10 +14,12 @@ use mpc_primitives::{
 use mpc_utils::time::current_unix_timestamp;
 use sha3::Digest as _;
 use signet_crypto::{KeyPurpose, ScalarExt as _, derive_epsilon};
+use solana_sdk::pubkey::Pubkey;
 use solana_sdk::signature::Signature;
+use solana_sdk::transaction::VersionedTransaction;
 use solana_transaction_status_client_types::option_serializer::OptionSerializer;
 use solana_transaction_status_client_types::{
-    EncodedTransaction, EncodedTransactionWithStatusMeta, UiInstruction, UiParsedInstruction,
+    EncodedTransactionWithStatusMeta, UiInstruction, UiTransactionStatusMeta,
 };
 use tokio::sync::mpsc;
 
@@ -191,24 +193,67 @@ enum CpiEvent {
     Responded(SignatureRespondedEvent),
 }
 
-/// Decodes the program's `emit_cpi!` events from the tx's inner instructions, in order.
-fn parse_cpi_events(tx: &EncodedTransactionWithStatusMeta, program_id: &str) -> Vec<CpiEvent> {
-    let Some(OptionSerializer::Some(inner_ixs)) = tx.meta.as_ref().map(|m| &m.inner_instructions)
-    else {
-        return Vec::new();
+/// Decodes the program's `emit_cpi!` events from the tx's inner instructions, in order,
+/// with the tx signature. `None` when the tx has no inner instruction of the program.
+fn parse_cpi_events(
+    tx: &EncodedTransactionWithStatusMeta,
+    program_id: &Pubkey,
+) -> anyhow::Result<Option<(Signature, Vec<CpiEvent>)>> {
+    let Some(meta) = tx.meta.as_ref() else {
+        return Ok(None);
     };
-    inner_ixs
+    let OptionSerializer::Some(inner_ixs) = &meta.inner_instructions else {
+        return Ok(None);
+    };
+    if inner_ixs.is_empty() {
+        return Ok(None);
+    }
+    // Dropping an undecodable tx could drop a request, so the block holds.
+    let decoded = tx
+        .transaction
+        .decode()
+        .context("block transaction is not a decodable binary transaction")?;
+    let Some(program_index) = program_index(&decoded, meta, program_id) else {
+        return Ok(None);
+    };
+    let signature = *decoded
+        .signatures
+        .first()
+        .context("missing signature in block transaction")?;
+    let events = inner_ixs
         .iter()
         .flat_map(|set| &set.instructions)
         .filter_map(|ix| match ix {
-            UiInstruction::Parsed(UiParsedInstruction::PartiallyDecoded(ui))
-                if ui.program_id == program_id =>
-            {
-                parse_cpi_event(&ui.data)
+            UiInstruction::Compiled(ix) if usize::from(ix.program_id_index) == program_index => {
+                parse_cpi_event(&ix.data)
             }
             _ => None,
         })
-        .collect()
+        .collect();
+    Ok(Some((signature, events)))
+}
+
+/// The index instructions of `tx` name `program_id` by: its position among the static
+/// keys, then the writable and the readonly keys loaded from lookup tables.
+fn program_index(
+    tx: &VersionedTransaction,
+    meta: &UiTransactionStatusMeta,
+    program_id: &Pubkey,
+) -> Option<usize> {
+    let static_keys = tx.message.static_account_keys();
+    if let Some(index) = static_keys.iter().position(|key| key == program_id) {
+        return Some(index);
+    }
+    let OptionSerializer::Some(loaded) = &meta.loaded_addresses else {
+        return None;
+    };
+    let program_id = program_id.to_string();
+    loaded
+        .writable
+        .iter()
+        .chain(&loaded.readonly)
+        .position(|key| *key == program_id)
+        .map(|index| static_keys.len() + index)
 }
 
 fn parse_cpi_event(data: &str) -> Option<CpiEvent> {
@@ -248,15 +293,13 @@ fn decode<T: AnchorDeserialize>(mut data: &[u8]) -> Option<T> {
 
 pub async fn emit_events(
     events_tx: &mpsc::Sender<ChainEvent>,
-    program_id: &str,
+    program_id: &Pubkey,
     block_time: Option<u64>,
     tx: &EncodedTransactionWithStatusMeta,
 ) -> anyhow::Result<()> {
-    let events = parse_cpi_events(tx, program_id);
-    if events.is_empty() {
+    let Some((signature, events)) = parse_cpi_events(tx, program_id)? else {
         return Ok(());
-    }
-    let signature = extract_tx_signature(&tx.transaction)?;
+    };
     for event in events {
         let event = match event {
             CpiEvent::Sign(ev) => {
@@ -326,22 +369,6 @@ pub async fn emit_events(
         events_tx.send(event).await?;
     }
     Ok(())
-}
-
-pub fn extract_tx_signature(tx: &EncodedTransaction) -> anyhow::Result<Signature> {
-    match tx {
-        EncodedTransaction::Json(ui_tx) => {
-            let signature = ui_tx
-                .signatures
-                .first()
-                .ok_or_else(|| anyhow::anyhow!("missing signature in block transaction"))?;
-            Signature::from_str(signature)
-                .map_err(|err| anyhow::anyhow!(err).context("failed to parse block signature"))
-        }
-        other => {
-            anyhow::bail!("unsupported encoded transaction variant in block catchup: {other:?}")
-        }
-    }
 }
 
 pub fn to_mpc_signature(

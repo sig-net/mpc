@@ -97,6 +97,7 @@ solana-rpc-client-api = "~4.3.2"
 solana-rpc-client = "~4.3.2"
 solana-pubsub-client = "~4.3.2"
 rlp = "0.5"
+base64 = "0.22"
 futures-util = "0.3.31"
 
 near-account-id = "3.0.0"
