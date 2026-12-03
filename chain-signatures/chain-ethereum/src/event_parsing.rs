@@ -9,7 +9,7 @@ use alloy::sol_types::SolEvent;
 use k256::elliptic_curve::sec1::FromEncodedPoint;
 use k256::{AffinePoint as K256AffinePoint, EncodedPoint, FieldBytes, Scalar};
 use mpc_primitives::{
-    Chain, ChainEvent, IndexedSignRequest, MAX_SECP256K1_SCALAR, SignArgs, SignId,
+    Chain, ChainEvent, IndexedSignRequest, KeyVersion, MAX_SECP256K1_SCALAR, SignArgs, SignId,
     Signature as MpcSignature, SignatureRespondedEvent,
 };
 use mpc_utils::time::current_unix_timestamp;
@@ -194,7 +194,7 @@ struct SignatureRequestedEvent {
     requester: Address,
     payload_hash: [u8; 32],
     path: String,
-    key_version: u32,
+    key_version: KeyVersion,
     chain_id: U256,
     algo: String,
     dest: String,
@@ -209,7 +209,7 @@ pub fn generate_request_id(
     sender: Address,
     payload: &[u8; 32],
     path: &str,
-    key_version: u32,
+    key_version: KeyVersion,
     chain_id: U256,
     algo: &str,
     dest: &str,
