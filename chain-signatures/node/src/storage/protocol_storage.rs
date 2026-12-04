@@ -755,80 +755,59 @@ impl<A: ProtocolArtifact, Phase> ProtocolStorage<A, Phase> {
         owner: Participant,
         owner_shares: &[A::Id],
     ) -> Result<RemoveOutdatedResult<A::Id>, StorageError> {
-        const SCRIPT: &str = r#"
+        static SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+            redis::Script::new(
+                r#"
             local artifact_key = KEYS[1]
             local owner_key = KEYS[2]
 
-            -- convert the list of ids to a table for easy lookup
             local owner_shares = {}
             for _, value in ipairs(ARGV) do
                 owner_shares[value] = true
             end
 
-            -- find all shares that the owner no longer tracks
-            local outdated = {}
             local our_shares = redis.call("SMEMBERS", owner_key)
-            for _, id in ipairs(our_shares) do
-                if not owner_shares[id] then
-                    table.insert(outdated, id)
-                end
-
-                -- remove the outdated shares from our node if we have too many
-                -- already to be able to process them in one go.
-                if #outdated >= 4096 then
-                    redis.call("SREM", owner_key, unpack(outdated))
-                    redis.call("HDEL", artifact_key, unpack(outdated))
-                    -- also delete holders sets for each outdated artifact
-                    for _, oid in ipairs(outdated) do
-                        redis.call("UNLINK", artifact_key .. ':holders:' .. oid)
-                    end
-                    -- clear the outdated list for the next batch
-                    outdated = {}
-                end
-            end
-
-            -- remove the remaining outdated shares from our node
-            if #outdated > 0 then
-                redis.call("SREM", owner_key, unpack(outdated))
-                redis.call("HDEL", artifact_key, unpack(outdated))
-                -- also delete holders sets for each outdated artifact
-                for _, oid in ipairs(outdated) do
-                    redis.call("UNLINK", artifact_key .. ':holders:' .. oid)
-                end
-            end
-
             local our_shares_check = {}
+            local outdated = {}
             for _, id in ipairs(our_shares) do
-                our_shares_check[id] = 1
+                our_shares_check[id] = true
+                if not owner_shares[id] then
+                    outdated[#outdated + 1] = id
+                end
             end
 
-            -- find shares that were shared with us but not found in our storage
+            if #outdated > 0 then
+                local chunk = 1024
+                for start = 1, #outdated, chunk do
+                    local finish = math.min(start + chunk - 1, #outdated)
+                    redis.call("SREM", owner_key, unpack(outdated, start, finish))
+                    redis.call("HDEL", artifact_key, unpack(outdated, start, finish))
+                    local hkeys = {}
+                    for i = start, finish do
+                        hkeys[#hkeys + 1] = artifact_key .. ':holders:' .. outdated[i]
+                    end
+                    redis.call("UNLINK", unpack(hkeys))
+                end
+            end
+
             local not_found = {}
             for _, id in ipairs(ARGV) do
-                local holders_key = artifact_key .. ':holders:' .. id
-                local owner_has = our_shares_check[id] == 1
-                local artifact_exists = redis.call("HEXISTS", artifact_key, id) == 1
-                local holders_exist = redis.call("EXISTS", holders_key) == 1
-                if not owner_has or not artifact_exists or not holders_exist then
-                    if artifact_exists then
-                        redis.call("HDEL", artifact_key, id)
-                    end
-                    redis.call("SREM", owner_key, id)
-                    redis.call("UNLINK", holders_key)
-                    table.insert(not_found, id)
+                if not our_shares_check[id] then
+                    not_found[#not_found + 1] = id
                 end
             end
 
-            -- return both outdated and not_found
             return {outdated, not_found}
-        "#;
+        "#,
+            )
+        });
 
         let start = Instant::now();
         let Some(mut conn) = self.connect().await else {
             return Err(StorageError::ConnectionFailed);
         };
         type RemoveOutdatedScriptResult<T> = Result<(Vec<T>, Vec<T>), redis::RedisError>;
-        let result: RemoveOutdatedScriptResult<A::Id> = redis::Script::new(SCRIPT)
+        let result: RemoveOutdatedScriptResult<A::Id> = SCRIPT
             .key(&self.artifact_key)
             .key(owner_key(&self.owner_keys, owner))
             // NOTE: this encodes each entry of owner_shares as a separate ARGV[index] entry.
