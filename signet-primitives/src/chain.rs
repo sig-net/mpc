@@ -89,8 +89,9 @@ impl Chain {
             // open. Must stay byte-identical to the chain-id constant in
             // `@sig-net/midnight`, which integrators derive expected keys with.
             Chain::Midnight => "midnight:mainnet",
-            // No `tron` namespace is registered in ChainAgnostic/namespaces.
-            Chain::Tron => "tron:mainnet",
+            // ChainAgnostic/namespaces `tron/caip2.md` (Draft): the reference is the
+            // decimal chain id, the genesis block hash's last 4 bytes (TIP-474).
+            Chain::Tron => "tron:728126428",
         }
     }
 
@@ -122,5 +123,32 @@ impl FromStr for Chain {
             "tron" | "trx" => Ok(Chain::Tron),
             other => Err(format!("unknown or unsupported chain {other}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caip2_ids_round_trip() {
+        for chain in Chain::iter() {
+            assert_eq!(
+                Chain::from_caip2_chain_id(chain.caip2_chain_id()),
+                Ok(chain)
+            );
+        }
+    }
+
+    #[test]
+    fn tron_uses_the_registered_caip2_id() {
+        assert_eq!(Chain::Tron.caip2_chain_id(), "tron:728126428");
+        // The pre-registration id still names Tron for key version 0, but is
+        // no longer a CAIP-2 id the node resolves.
+        assert_eq!(Chain::Tron.deprecated_chain_id(), "tron:mainnet");
+        assert_eq!(
+            Chain::from_caip2_chain_id("tron:mainnet"),
+            Err(ChainFromError::UnknownCaip2Id("tron:mainnet".to_string()))
+        );
     }
 }

@@ -325,7 +325,7 @@ mod tests {
             .expect_err("tx_params assemble for ethereum, not the named family")
             .to_string();
         assert!(
-            err.contains("caip2_id") && err.contains("tron:mainnet"),
+            err.contains("caip2_id") && err.contains("tron:728126428"),
             "{err}"
         );
     }
