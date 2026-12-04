@@ -225,12 +225,19 @@ witness unitsOfBase(base: Uint<128>, factor: Uint<64>): Uint<64>;
 
 witness callerSecretKey(): Bytes<32>;
 
-// Identity commitment, doubling as the MPC key-derivation path of deposit requests. A
+// Identity commitment, doubling as the MPC key-derivation path of Ethereum deposit requests. A
 // transientHash change at a fork re-indexes derived accounts and orphans pinned commitments.
 export pure circuit userCommitment(sk: Bytes<32>): Bytes<32> {
   return upgradeFromTransient(transientHash<Vector<2, Bytes<32>>>([
     sk,
     pad(32, "vault:user:")
+  ]));
+}
+
+export pure circuit tronUserCommitment(sk: Bytes<32>): Bytes<32> {
+  return upgradeFromTransient(transientHash<Vector<2, Bytes<32>>>([
+    sk,
+    pad(32, "vault:tron:user:")
   ]));
 }
 
@@ -754,7 +761,7 @@ export circuit startReplaceNonce(inIndex: Uint<64>, requestId: RequestId, action
   const evmNonce = sentVaultNonce(disclose(requestId), disclose(action));
   const disclosedIndex = disclose(inIndex);
   assert(
-    !inputRequestBuffer.member(disclosedIndex) && !replaceNonceArgsMap.member(disclosedIndex),
+    indexIsFree(disclosedIndex),
     "Index already in use"
   );
 
@@ -881,7 +888,7 @@ circuit queueApprove(inIndex: Uint<64>, approveRequest: ApproveRequest): [] {
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    !inputRequestBuffer.member(disclosedIndex) && !approveArgsMap.member(disclosedIndex),
+    indexIsFree(disclosedIndex),
     "Index already in use"
   );
 
@@ -1053,7 +1060,7 @@ export circuit startDeposit(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    !inputRequestBuffer.member(disclosedIndex) && !depositArgsMap.member(disclosedIndex),
+    indexIsFree(disclosedIndex),
     "Index already in use"
   );
 
@@ -1219,13 +1226,13 @@ export circuit startTronDeposit(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    !inputRequestBuffer.member(disclosedIndex) && !tronDepositArgsMap.member(disclosedIndex),
+    indexIsFree(disclosedIndex),
     "Index already in use"
   );
 
   const args = disclose(TronDepositArgs {
     request: tronDepositRequest,
-    path: userCommitment(callerSecretKey()),
+    path: tronUserCommitment(callerSecretKey()),
     tx: tronTx,
   });
   tronDepositArgsMap.insert(disclosedIndex, args);
@@ -1370,7 +1377,7 @@ export circuit startWithdraw(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    !inputRequestBuffer.member(disclosedIndex) && !withdrawArgsMap.member(disclosedIndex),
+    indexIsFree(disclosedIndex),
     "Index already in use"
   );
 
@@ -1563,7 +1570,7 @@ export circuit startSwap(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    !inputRequestBuffer.member(disclosedIndex) && !swapArgsMap.member(disclosedIndex),
+    indexIsFree(disclosedIndex),
     "Index already in use"
   );
 
@@ -1776,7 +1783,7 @@ export circuit startSupply(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    !inputRequestBuffer.member(disclosedIndex) && !supplyArgsMap.member(disclosedIndex),
+    indexIsFree(disclosedIndex),
     "Index already in use"
   );
 
@@ -1943,6 +1950,19 @@ export ledger bidirectionalRedeemMap: SignBidirectionalEventMapV1<EvmType2TxPara
 // inIndex -> the arguments of the redeem queued under it, from start to complete.
 export ledger redeemArgsMap: Map<Uint<64>, RedeemArgs>;
 
+circuit indexIsFree(inIndex: Uint<64>): Boolean {
+  return !inputRequestBuffer.member(inIndex)
+    && !replaceNonceArgsMap.member(inIndex)
+    && !approveArgsMap.member(inIndex)
+    && !depositArgsMap.member(inIndex)
+    && !tronDepositArgsMap.member(inIndex)
+    && !withdrawArgsMap.member(inIndex)
+    && !swapArgsMap.member(inIndex)
+    && !supplyArgsMap.member(inIndex)
+    && !redeemArgsMap.member(inIndex)
+    && !tronWithdrawArgsMap.member(inIndex);
+}
+
 circuit redeemArgsHash(args: RedeemArgs): Bytes<32> {
   return upgradeFromTransient(transientHash<[Bytes<32>, RedeemArgs]>([
     pad(32, "vault:redeem:args"),
@@ -1966,7 +1986,7 @@ export circuit startRedeem(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    !inputRequestBuffer.member(disclosedIndex) && !redeemArgsMap.member(disclosedIndex),
+    indexIsFree(disclosedIndex),
     "Index already in use"
   );
 
@@ -2228,7 +2248,7 @@ export circuit startTronWithdraw(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    !inputRequestBuffer.member(disclosedIndex) && !tronWithdrawArgsMap.member(disclosedIndex),
+    indexIsFree(disclosedIndex),
     "Index already in use"
   );
 

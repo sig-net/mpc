@@ -1,11 +1,11 @@
 use crate::KeyVersion;
 use k256::{
-    ecdsa::{RecoveryId, VerifyingKey},
-    elliptic_curve::{point::AffineCoordinates, sec1::ToEncodedPoint, CurveArithmetic},
     AffinePoint, Scalar, Secp256k1,
+    ecdsa::{RecoveryId, VerifyingKey},
+    elliptic_curve::{CurveArithmetic, point::AffineCoordinates, sec1::ToEncodedPoint},
 };
 use sha3::{Digest, Keccak256, Sha3_256};
-use signet_primitives::{Chain, PublicKey, ScalarExt, Signature, LATEST_MPC_KEY_VERSION};
+use signet_primitives::{Chain, LATEST_MPC_KEY_VERSION, PublicKey, ScalarExt, Signature};
 
 /// Prefix of a derivation path at key version 0.
 const DERIVATION_PREFIX_V0: &str = "sig.network v1.0.0 epsilon derivation";
@@ -199,6 +199,12 @@ pub fn x_coordinate(point: &AffinePoint) -> Scalar {
 
 /// Reconstructs a signature from its components, returning `None` unless it
 /// verifies against `public_key` for one of the two recovery ids.
+///
+/// When recovery fails for one id, returns `None` without trying the other.
+/// Not exploitable: `big_r` is the presignature protocol's random output
+/// (cait-sith `PresignOutput::big_r`), so a genuine signature hits the case
+/// with probability ~2^-256 and cannot be forced, and a malicious signer
+/// crafting R and the hash only gets their own signature rejected.
 pub fn reconstruct_signature(
     public_key: &PublicKey,
     big_r: &AffinePoint,

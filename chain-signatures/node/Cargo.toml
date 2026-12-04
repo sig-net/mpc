@@ -2,7 +2,7 @@
 name = "mpc-node"
 version.workspace = true
 publish.workspace = true
-edition = "2021"
+edition.workspace = true
 
 [[bin]]
 name = "mpc-node"
@@ -15,7 +15,7 @@ axum-extra = "0.9.6"
 tower-http = { version = "0.6", features = ["timeout"] }
 backon.workspace = true
 chrono = "0.4.24"
-base64 = "0.22"
+base64.workspace = true
 dashmap = "6.1"
 google-cloud-auth = { workspace = true, features = ["default-rustls-provider"] }
 http.workspace = true
