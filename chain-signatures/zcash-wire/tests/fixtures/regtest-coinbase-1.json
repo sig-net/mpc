@@ -1,0 +1,53 @@
+{
+ "jsonrpc": "2.0",
+ "id": 1,
+ "result": {
+  "in_active_chain": true,
+  "hex": "050000800a27a72630f337540000000001000000010000000000000000000000000000000000000000000000000000000000000000ffffffff065104f09fa693ffffffff0140be4025000000001976a914fc7250a211deddc70ee5a2738de5f07817351cef88ac000000",
+  "height": 1,
+  "confirmations": 345,
+  "vin": [
+   {
+    "coinbase": "5104f09fa693",
+    "sequence": 4294967295
+   }
+  ],
+  "vout": [
+   {
+    "value": 6.25,
+    "valueZat": 625000000,
+    "n": 0,
+    "scriptPubKey": {
+     "asm": "OP_DUP OP_HASH160 fc7250a211deddc70ee5a2738de5f07817351cef OP_EQUALVERIFY OP_CHECKSIG",
+     "hex": "76a914fc7250a211deddc70ee5a2738de5f07817351cef88ac",
+     "reqSigs": 1,
+     "type": "pubkeyhash",
+     "addresses": [
+      "tmYjAZFpvdDXTaJrq2WikAntitBNJJo9VSo"
+     ]
+    }
+   }
+  ],
+  "vShieldedSpend": [],
+  "vShieldedOutput": [],
+  "vjoinsplit": [],
+  "orchard": {
+   "actions": [],
+   "valueBalance": 0.0,
+   "valueBalanceZat": 0
+  },
+  "valueBalance": 0.0,
+  "valueBalanceZat": 0,
+  "size": 106,
+  "time": 1296688603,
+  "txid": "e51d71d8c27757f5351a083abf94247eac7c48ed217b2179ce8a600bc174efd9",
+  "authdigest": "d73d317a50a8ccad90eb49feac5235d03b647a4fe69acd0ae27753df5b502eb4",
+  "overwintered": true,
+  "version": 5,
+  "versiongroupid": "26a7270a",
+  "locktime": 0,
+  "expiryheight": 1,
+  "blockhash": "45e328c536551546017c54ab15dac9dc765b8a9966322d423ad637b17b2b2330",
+  "blocktime": 1296688603
+ }
+}
