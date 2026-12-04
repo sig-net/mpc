@@ -41,7 +41,7 @@ pub(crate) fn notification_payload(
     requests_path: &[u8],
 ) -> [u8; crate::emissions::MISC_PAYLOAD_LEN] {
     assert!(
-        requests_path.len() <= 4,
+        requests_path.len() <= usize::from(crate::reader::MAX_LEDGER_PATH_DEPTH),
         "notification path exceeds V1 capacity"
     );
     let mut payload = [0u8; crate::emissions::MISC_PAYLOAD_LEN];

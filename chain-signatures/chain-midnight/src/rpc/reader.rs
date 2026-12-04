@@ -1299,11 +1299,7 @@ mod tests {
                 transport.clone(),
             )
             .unwrap(),
-            reads: Reads::new(
-                transport,
-                Duration::from_secs(5),
-                RpcConfig::default().retry,
-            ),
+            reads: Reads::new(transport, READ_TIMEOUT, RpcConfig::default().retry),
             head: Default::default(),
             walked: Default::default(),
         };

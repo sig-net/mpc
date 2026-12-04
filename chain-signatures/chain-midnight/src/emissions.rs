@@ -387,10 +387,14 @@ mod tests {
         padded
     }
 
-    fn data_cell(name: &[u8; MISC_NAME_LEN], payload: &[u8], width: u32) -> StateValue<DefaultDB> {
+    fn data_cell(
+        name: &[u8; MISC_NAME_LEN],
+        payload: &[u8],
+        width: usize,
+    ) -> StateValue<DefaultDB> {
         let mut bytes = name.to_vec();
         bytes.extend_from_slice(payload);
-        cell_from_atoms(&[trim(&bytes)], &[width])
+        cell_from_atoms(&[trim(&bytes)], &[width as u32])
     }
 
     fn raw_log_item(
@@ -419,7 +423,7 @@ mod tests {
         logging(raw_log_item(
             1,
             LogEventType::Misc as u8,
-            data_cell(&name, &payload, (MISC_NAME_LEN + MISC_PAYLOAD_LEN) as u32),
+            data_cell(&name, &payload, MISC_DATA_LEN),
         ))
     }
 
@@ -503,7 +507,11 @@ mod tests {
                 EmissionKind::RespondBidirectional,
             ),
         ] {
-            let item = one_item(1, LogEventType::Misc, data_cell(&name, &GUARANTEED, 288));
+            let item = one_item(
+                1,
+                LogEventType::Misc,
+                data_cell(&name, &GUARANTEED, MISC_DATA_LEN),
+            );
             assert_eq!(
                 emission_from_log_item(&item).unwrap(),
                 Emission {
@@ -882,7 +890,7 @@ mod tests {
             Some(logging(raw_log_item(
                 2,
                 LogEventType::Misc as u8,
-                data_cell(&SIGN_BIDIRECTIONAL_EVENT, &FALLIBLE, 288),
+                data_cell(&SIGN_BIDIRECTIONAL_EVENT, &FALLIBLE, MISC_DATA_LEN),
             ))),
         )]);
         let error = emissions_in(&tx, &SINGLETON).unwrap_err();
@@ -899,7 +907,7 @@ mod tests {
                 raw_log_item(
                     1,
                     LogEventType::Misc as u8,
-                    data_cell(&foreign_name, &GUARANTEED, 288),
+                    data_cell(&foreign_name, &GUARANTEED, MISC_DATA_LEN),
                 ),
             ),
             (
@@ -907,7 +915,7 @@ mod tests {
                 raw_log_item(
                     2,
                     LogEventType::Misc as u8,
-                    data_cell(&known_name, &GUARANTEED, 288),
+                    data_cell(&known_name, &GUARANTEED, MISC_DATA_LEN),
                 ),
             ),
             (
@@ -915,7 +923,7 @@ mod tests {
                 raw_log_item(
                     1,
                     LogEventType::Unpaused as u8,
-                    data_cell(&known_name, &GUARANTEED, 288),
+                    data_cell(&known_name, &GUARANTEED, MISC_DATA_LEN),
                 ),
             ),
             (
@@ -923,12 +931,16 @@ mod tests {
                 raw_log_item(
                     1,
                     LogEventType::Misc as u8,
-                    data_cell(&known_name, &GUARANTEED[..224], 256),
+                    data_cell(
+                        &known_name,
+                        &GUARANTEED[..MISC_PAYLOAD_LEN - MISC_NAME_LEN],
+                        MISC_PAYLOAD_LEN,
+                    ),
                 ),
             ),
             (
                 "version-zero VM fallback",
-                data_cell(&known_name, &GUARANTEED, 288),
+                data_cell(&known_name, &GUARANTEED, MISC_DATA_LEN),
             ),
         ] {
             let tx = transaction(vec![call(SINGLETON, Some(logging(logged_value)), None)]);
@@ -1379,7 +1391,7 @@ mod tests {
         let schema_drift = logging(raw_log_item(
             2,
             LogEventType::Misc as u8,
-            data_cell(&SIGN_BIDIRECTIONAL_EVENT, &FALLIBLE, 288),
+            data_cell(&SIGN_BIDIRECTIONAL_EVENT, &FALLIBLE, MISC_DATA_LEN),
         ));
         for (program, expected) in [
             (vec![Op::Root, Op::Log], "unsupported-contract-transcript"),
