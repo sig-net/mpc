@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tokio::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RegressionOutcome {
     /// Consensus digest mismatches local backlog — transition to Recovery.
@@ -26,6 +27,7 @@ pub(crate) enum RegressionOutcome {
 }
 
 /// Waits for a consensus checkpoint digest change, then checks for regression.
+#[cfg(test)]
 pub(crate) async fn wait_detected_regression(
     checkpoints_rx: &mut CheckpointWatcher,
     backlog: &Backlog,
@@ -103,6 +105,16 @@ async fn detect_regression(
 
     // No match → regression detected.
     true
+}
+
+async fn abort_for_recovery(ctx: &mut StreamContext, chain: Chain) {
+    // Before the abort, so a second leg queued after it can't survive it.
+    // One sent just before the clear is still held at publish until caught up.
+    ctx.backlog.set_caught_up(chain, false);
+    ctx.rpc.abort_checkpoints(chain).await;
+    if let Err(err) = ctx.sign_tx.send(SignCommand::AbortChain(chain)).await {
+        tracing::error!(?err, %chain, "failed to abort sign tasks on regression");
+    }
 }
 
 /// Re-emits votes for the checkpoints pending in durable storage.
@@ -256,92 +268,91 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         let mut run_finished = false;
 
         let mut cap_wait_since = None;
-        let exit = loop {
-            // At the cap the node is not caught up and discards events until a settlement
-            // (doc/checkpoints.md, Section 4); the restart after the wait reads them again.
-            let at_cap = !ctx.backlog.checkpoints().has_slot(chain);
-            match (at_cap, cap_wait_since) {
-                (true, None) => {
-                    tracing::warn!(%chain, "at the checkpoint cap; waiting for a settlement");
-                    cap_wait_since = Some(Instant::now());
-                    ctx.caught_up = false;
-                    ctx.backlog.set_caught_up(chain, false);
-                }
-                (false, Some(since)) => {
-                    // One restart reads the blocks published during the wait, as a catch-up.
-                    tracing::info!(%chain, waited = ?since.elapsed(), "a settlement ended the wait at the checkpoint cap; catching up");
-                    restart_delay = ERROR_RESTART_DELAY;
-                    break Exit::Restart;
-                }
-                _ => {}
+        let exit = 'run: {
+            if detect_regression(chain, &ctx.backlog, &mut ctx.checkpoints_rx).await {
+                abort_for_recovery(&mut ctx, chain).await;
+                break 'run Exit::Restart;
             }
-            tokio::select! {
-                event = events_rx.recv() => {
-                    let Some(event) = event else {
-                        run_finished = true;
-                        // `run()` exited on its own: Ok shuts the chain down; an anyhow
-                        // error or JoinError::Panic is a crash — either can hot-loop,
-                        // so the restart backoff applies.
-                        let result = match (&mut run_handle).await {
-                            Ok(r) => r,
-                            Err(e) => Err(anyhow::Error::from(e)),
-                        };
-                        break match result {
-                            Ok(()) => Exit::Shutdown,
-                            Err(e) => {
-                                tracing::warn!(
-                                    error = %format_args!("{e:#}"),
-                                    %chain,
-                                    "chain run() failed; restarting"
-                                );
-                                Exit::Restart
-                            }
-                        };
-                    };
-                    if let ChainEvent::Block(number) = event {
-                        // Update the highest observed block and reset the restart delay if this block is newer than any seen before.
-                        if number > highest_block {
-                            highest_block = number;
-                            restart_delay = ERROR_RESTART_DELAY;
-                        }
-                        last_block_event = Instant::now();
+            loop {
+                // At the cap the node is not caught up and discards events until a settlement
+                // (doc/checkpoints.md, Section 4); the restart after the wait reads them again.
+                let at_cap = !ctx.backlog.checkpoints().has_slot(chain);
+                match (at_cap, cap_wait_since) {
+                    (true, None) => {
+                        tracing::warn!(%chain, "at the checkpoint cap; waiting for a settlement");
+                        cap_wait_since = Some(Instant::now());
+                        ctx.caught_up = false;
+                        ctx.backlog.set_caught_up(chain, false);
                     }
-                    if cap_wait_since.is_some() {
-                        continue;
+                    (false, Some(since)) => {
+                        // One restart reads the blocks published during the wait, as a catch-up.
+                        tracing::info!(%chain, waited = ?since.elapsed(), "a settlement ended the wait at the checkpoint cap; catching up");
+                        restart_delay = ERROR_RESTART_DELAY;
+                        break 'run Exit::Restart;
                     }
-                    if let Err(err) =
-                        handle_chain_event(event, &mut ctx, &telemetry, root_pk, chain).await
-                    {
-                        tracing::error!(error = %format_args!("{err:#}"), %chain, "failed to process chain event");
-                    }
+                    _ => {}
                 }
-                result = wait_detected_regression(&mut ctx.checkpoints_rx, &ctx.backlog, chain) => {
-                    match result {
-                        RegressionOutcome::Recovery => {
-                            // Before the abort, so a second leg queued after it can't
-                            // survive it. One sent just before the clear is still held
-                            // at publish until the source catches up.
-                            ctx.backlog.set_caught_up(chain, false);
-                            ctx.rpc.abort_checkpoints(chain).await;
-                            if let Err(err) =
-                                ctx.sign_tx.send(SignCommand::AbortChain(chain)).await
-                            {
-                                tracing::error!(?err, %chain, "failed to abort sign tasks on regression");
+                let check_consensus = tokio::select! {
+                    event = events_rx.recv() => {
+                        let Some(event) = event else {
+                            run_finished = true;
+                            // `run()` exited on its own: Ok shuts the chain down; an anyhow
+                            // error or JoinError::Panic is a crash — either can hot-loop,
+                            // so the restart backoff applies.
+                            let result = match (&mut run_handle).await {
+                                Ok(r) => r,
+                                Err(e) => Err(anyhow::Error::from(e)),
+                            };
+                            break 'run match result {
+                                Ok(()) => Exit::Shutdown,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        error = %format_args!("{e:#}"),
+                                        %chain,
+                                        "chain run() failed; restarting"
+                                    );
+                                    Exit::Restart
+                                }
+                            };
+                        };
+                        if let ChainEvent::Block(number) = event {
+                            // Update the highest observed block and reset the restart delay if this block is newer than any seen before.
+                            if number > highest_block {
+                                highest_block = number;
+                                restart_delay = ERROR_RESTART_DELAY;
                             }
-                            break Exit::Restart;
+                            last_block_event = Instant::now();
                         }
-                        RegressionOutcome::Aligned => {}
-                        RegressionOutcome::Shutdown => break Exit::Shutdown,
+                        if cap_wait_since.is_none()
+                            && let Err(err) =
+                                handle_chain_event(event, &mut ctx, &telemetry, root_pk, chain)
+                                    .await
+                        {
+                            tracing::error!(error = %format_args!("{err:#}"), %chain, "failed to process chain event");
+                        }
+                        false
                     }
-                }
-                // Watchdog: restart when no `ChainEvent::Block` was observed within
-                // the per-chain timeout (other event kinds do not count).
-                _ = tokio::time::sleep_until(last_block_event + watchdog_timeout) => {
-                    tracing::warn!(
-                        %chain, ?watchdog_timeout,
-                        "no block event within watchdog timeout; restarting chain indexer"
-                    );
-                    break Exit::Restart;
+                    changed = ctx.checkpoints_rx.changed() => {
+                        if changed.is_err() {
+                            break 'run Exit::Shutdown;
+                        }
+                        true
+                    }
+                    // Watchdog: restart when no `ChainEvent::Block` was observed within
+                    // the per-chain timeout (other event kinds do not count).
+                    _ = tokio::time::sleep_until(last_block_event + watchdog_timeout) => {
+                        tracing::warn!(
+                            %chain, ?watchdog_timeout,
+                            "no block event within watchdog timeout; restarting chain indexer"
+                        );
+                        break 'run Exit::Restart;
+                    }
+                };
+                if check_consensus
+                    && detect_regression(chain, &ctx.backlog, &mut ctx.checkpoints_rx).await
+                {
+                    abort_for_recovery(&mut ctx, chain).await;
+                    break 'run Exit::Restart;
                 }
             }
         };
