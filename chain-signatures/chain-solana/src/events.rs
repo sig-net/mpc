@@ -212,30 +212,15 @@ fn parse_cpi_events(
         .transaction
         .decode()
         .context("block transaction is not a decodable binary transaction")?;
-    // Instructions index the static keys, then the loaded keys.
-    let static_keys = decoded.message.static_account_keys();
-    let mut loaded = None;
-    let program_key = program_id.to_string();
+    let mut keys = TxKeys::new(&decoded, meta, program_id);
     let mut events = Vec::new();
     for ix in inner_ixs.iter().flat_map(|set| &set.instructions) {
         let UiInstruction::Compiled(ix) = ix else {
             anyhow::bail!("inner instruction of a block transaction is not compiled");
         };
-        let index = usize::from(ix.program_id_index);
-        let is_program = match static_keys.get(index) {
-            Some(key) => key == program_id,
-            None => {
-                if loaded.is_none() {
-                    loaded = Some(loaded_keys(&decoded, meta)?);
-                }
-                let key = loaded
-                    .as_ref()
-                    .and_then(|keys| keys.get(index - static_keys.len()))
-                    .context("inner instruction names an account outside the transaction")?;
-                **key == program_key
-            }
-        };
-        if is_program && let Some(event) = parse_cpi_event(&ix.data) {
+        if keys.is_program(ix.program_id_index)?
+            && let Some(event) = parse_cpi_event(&ix.data)
+        {
             events.push(event);
         }
     }
@@ -247,6 +232,49 @@ fn parse_cpi_events(
         .first()
         .context("missing signature in block transaction")?;
     Ok(Some((signature, events)))
+}
+
+/// The accounts of a tx as its instructions index them: the static keys, then the keys
+/// loaded from lookup tables. The loaded keys are resolved on first use.
+struct TxKeys<'a> {
+    tx: &'a VersionedTransaction,
+    meta: &'a UiTransactionStatusMeta,
+    program_id: &'a Pubkey,
+    program_key: String,
+    loaded: Option<Vec<&'a String>>,
+}
+
+impl<'a> TxKeys<'a> {
+    fn new(
+        tx: &'a VersionedTransaction,
+        meta: &'a UiTransactionStatusMeta,
+        program_id: &'a Pubkey,
+    ) -> Self {
+        Self {
+            tx,
+            meta,
+            program_id,
+            program_key: program_id.to_string(),
+            loaded: None,
+        }
+    }
+
+    /// Whether the account at `index` is the program.
+    fn is_program(&mut self, index: u8) -> anyhow::Result<bool> {
+        let index = usize::from(index);
+        let static_keys = self.tx.message.static_account_keys();
+        if let Some(key) = static_keys.get(index) {
+            return Ok(key == self.program_id);
+        }
+        if self.loaded.is_none() {
+            self.loaded = Some(loaded_keys(self.tx, self.meta)?);
+        }
+        let loaded = self.loaded.as_deref().unwrap_or_default();
+        let key = loaded
+            .get(index - static_keys.len())
+            .context("inner instruction names an account outside the transaction")?;
+        Ok(**key == self.program_key)
+    }
 }
 
 /// The keys `tx` loads from lookup tables, writable then readonly, as the block serves
