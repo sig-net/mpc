@@ -1221,4 +1221,8 @@ Still to change:
 * A root key of its own for each key version after 2.
 * Tron: stateless admission and expiry-scan-only parking for permanently
   unsupported expiries, before enabling traffic.
+* Tron: preserve M6 walk progress across 360 s watchdog restarts when
+  `B(tx) < head - 28,800`. Head-relative prune currently discards those
+  cached reads, so a slow full-span walk can repeatedly restart without
+  progress.
 * Solana and Canton: structures of Section 7, and Unviable.
