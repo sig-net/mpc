@@ -44,8 +44,10 @@ rlp.workspace = true
 anchor-client.workspace = true
 solana-sdk.workspace = true
 solana-commitment-config.workspace = true
-solana-client.workspace = true
-solana-transaction-status.workspace = true
+solana-rpc-client.workspace = true
+solana-rpc-client-api.workspace = true
+solana-pubsub-client.workspace = true
+solana-transaction-status-client-types.workspace = true
 
 # crypto dependencies
 bip32 = { workspace = true, features = ["secp256k1", "std"] }
