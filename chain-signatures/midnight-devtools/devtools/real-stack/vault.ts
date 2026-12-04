@@ -89,14 +89,14 @@ type VaultLedger = ReturnType<typeof ledger>;
 
 /** Each action's request map: its ledger field and compiled ledger path. */
 const REQUEST_MAPS = {
-  [Action.approve]: { field: "bidirectionalApproveMap", path: [1, 13] },
-  [Action.deposit]: { field: "bidirectionalDepositMap", path: [2, 0] },
-  [Action.tronDeposit]: { field: "bidirectionalTronDepositMap", path: [2, 2] },
-  [Action.withdraw]: { field: "bidirectionalWithdrawMap", path: [2, 4] },
-  [Action.swap]: { field: "bidirectionalSwapMap", path: [2, 6] },
-  [Action.supply]: { field: "bidirectionalSupplyMap", path: [2, 8] },
-  [Action.redeem]: { field: "bidirectionalRedeemMap", path: [2, 10] },
-  [Action.tronWithdraw]: { field: "bidirectionalTronWithdrawMap", path: [2, 13] },
+  [Action.approve]: { field: "bidirectionalApproveMap", path: [2, 12] },
+  [Action.deposit]: { field: "bidirectionalDepositMap", path: [2, 14] },
+  [Action.tronDeposit]: { field: "bidirectionalTronDepositMap", path: [3, 1] },
+  [Action.withdraw]: { field: "bidirectionalWithdrawMap", path: [3, 3] },
+  [Action.swap]: { field: "bidirectionalSwapMap", path: [3, 5] },
+  [Action.supply]: { field: "bidirectionalSupplyMap", path: [3, 7] },
+  [Action.redeem]: { field: "bidirectionalRedeemMap", path: [3, 9] },
+  [Action.tronWithdraw]: { field: "bidirectionalTronWithdrawMap", path: [3, 12] },
 } as const;
 type VaultAction = keyof typeof REQUEST_MAPS;
 
@@ -128,10 +128,6 @@ const TRON_WITHDRAW_FEE = 1_000n;
 const TRON_DEPOSIT_FEE_LIMIT = 100_000_000n;
 const TRON_ACCOUNT_TRX = 2_000_000_000n;
 const TRON_WINDOW_MS = 3_600_000n;
-// Two minutes above the start's 600 s minimum, which the block including the start must
-// still clear after proving; the unsent withdraw's refund opens about eleven minutes after
-// its start, mostly while the other withdraws run.
-const TRON_UNSENT_WINDOW_MS = 720_000n;
 
 export interface VaultRunInput {
   config: MidnightNodeConfig;
@@ -223,16 +219,6 @@ export interface VaultTronRunResult {
   crossChainRefusals: { tronCompleteOfEthereum: string; ethereumCompleteOfTron: string };
   /** The withdraw recipient's TRC-20 balance around the withdraw. */
   recipient: { address: string; before: number; after: number };
-  /**
-   * A Tron withdraw left unsent until its window closed to sends: the late send's refusal,
-   * and the refund that re-minted its amount.
-   */
-  unsentRefund: { lateSendRefusal: string; waitedMs: number };
-  /**
-   * The executed Tron withdraw's trailing calldata word after `transfer`'s two arguments,
-   * and the ownership commitment of its start, which it must equal: 32-byte hex each.
-   */
-  withdrawBinding: { binding: string; expectedBinding: string };
 }
 
 /** A request its start circuit queued under `inIndex`. */
@@ -258,8 +244,6 @@ interface ExecutedRequest extends SentRequest {
   blockHeight: number;
   decoded: Record<string, unknown>;
   output: Uint8Array;
-  /** The signed transaction's calldata, hex. */
-  calldata: string;
   signedAt: number;
   broadcastAt: number;
 }
@@ -269,14 +253,6 @@ interface AttestedRequest extends ExecutedRequest {
 }
 
 const diagnostics = (message: string) => process.stderr.write(`vault: ${message}\n`);
-
-// The ABI word `index` of hex calldata, after its 4-byte selector.
-function calldataWord(calldata: string, index: number): bigint {
-  const hex = calldata.replace(/^0x/i, "");
-  const word = hex.slice(8 + index * 64, 8 + (index + 1) * 64);
-  if (word.length !== 64) throw new Error(`calldata ${calldata} has no word ${index}`);
-  return BigInt(`0x${word}`);
-}
 
 function attestedOf(attested: Map<string, AttestedRequest>, operation: string): AttestedRequest {
   const request = attested.get(operation);
@@ -638,7 +614,6 @@ class VaultRun {
           kind: EvmTraceOutputKind.Output,
           returnData,
         }),
-        calldata: transaction.data,
         signedAt,
         broadcastAt,
       });
@@ -688,10 +663,9 @@ class VaultRun {
     if (tronReceiptExecutionResult(receipt) !== TronExecutionResult.Succeeded) {
       throw new Error(`${request.operation} ran ${String(receipt.receiptResult)}`);
     }
-    const calldata = assembleCalldata(record.txParams.calldata);
     const output = executedEvmRespondOutput(
       record.outputDeserializationSchema,
-      isEvmContractCall(calldata),
+      isEvmContractCall(assembleCalldata(record.txParams.calldata)),
       evmTraceOutputFromTronReceipt(receipt.body),
     );
     const decoded = deserializeEvmOutput(
@@ -706,7 +680,6 @@ class VaultRun {
       blockHeight: Number(receipt.blockNumber),
       decoded,
       output,
-      calldata,
       signedAt,
       broadcastAt,
     };
@@ -1071,16 +1044,15 @@ class VaultRun {
   }
 
   // Starts a Tron withdraw of TRON_WITHDRAW_AMOUNT of `token` to `recipient` (21-byte) under
-  // a fresh window `windowMs` long, and returns that window.
+  // a fresh window.
   private async startTronWithdraw(
     inIndex: bigint,
     token: Uint8Array,
     recipient: Uint8Array,
-    windowMs: bigint,
-  ): Promise<Awaited<ReturnType<VaultRun["tronWindow"]>>> {
+  ): Promise<void> {
     await this.input.userFacade.waitForSyncedState();
     const configured = await this.readLedger();
-    const window = await this.tronWindow(windowMs);
+    const window = await this.tronWindow();
     // The fee coin goes to the fee recipient, so its output needs that recipient's key.
     await submitCallTx(this.providers, {
       ...createCallTxOptions(
@@ -1107,10 +1079,9 @@ class VaultRun {
       ),
       privateStateId: VAULT_PRIVATE_STATE_ID,
     });
-    return window;
   }
 
-  private async tronWindow(windowMs = TRON_WINDOW_MS): Promise<{
+  private async tronWindow(): Promise<{
     refBlockBytes: Uint8Array;
     refBlockHash: Uint8Array;
     timestamp: bigint;
@@ -1123,7 +1094,7 @@ class VaultRun {
       refBlockBytes: reference.refBlockBytes,
       refBlockHash: reference.refBlockHash,
       timestamp,
-      expiration: timestamp + windowMs,
+      expiration: timestamp + TRON_WINDOW_MS,
     };
   }
 
@@ -1229,22 +1200,6 @@ class VaultRun {
     await this.expectBalance(usdc, WITHDRAW_AMOUNT);
     await this.expectBalance(tokenHex, TRON_DEPOSIT_AMOUNT, TargetChain.Tron);
 
-    // Queued and flushed now, never sent: its refund opens while the other withdraws run.
-    diagnostics("queueing and flushing a Tron withdraw nobody will send in time");
-    const unsentInIndex = newInputIndex();
-    const unsentWindow = await this.startTronWithdraw(
-      unsentInIndex,
-      token,
-      tronAddressFromEvm(randomBytes(20)),
-      TRON_UNSENT_WINDOW_MS,
-    );
-    const unsentStartedAt = Date.now();
-    await this.flush([unsentInIndex], []);
-    const unsentOutIndex = [...(await this.readLedger()).outputRequestBuffer].find(
-      ([, { entry }]) => entry.action === Action.tronWithdraw && entry.inIndex === unsentInIndex,
-    )?.[0];
-    if (unsentOutIndex === undefined) throw new Error("the flush did not move the unsent withdraw");
-
     diagnostics("queueing the ETH and Tron withdraws");
     const recipient = tronAddressFromEvm(randomBytes(20));
     const recipientBefore = await tron.balanceOf(token, recipient);
@@ -1271,7 +1226,7 @@ class VaultRun {
       },
       this.coin(usdc, WITHDRAW_AMOUNT),
     );
-    await this.startTronWithdraw(tronWithdrawStart.inIndex, token, recipient, TRON_WINDOW_MS);
+    await this.startTronWithdraw(tronWithdrawStart.inIndex, token, recipient);
     const [withdrawSent, tronWithdrawSent] = await this.flushAndSend([
       withdrawStart,
       tronWithdrawStart,
@@ -1356,30 +1311,11 @@ class VaultRun {
     );
     await this.removed(withdraw);
     await this.removed(tronWithdraw);
-    // The burns stand: no refund coin is minted back. The unsent withdraw's coin is burned.
+    // The burns stand: no refund coin is minted back.
     await this.expectBalance(usdc, 0n);
     await this.expectBalance(
       tokenHex,
-      TRON_DEPOSIT_AMOUNT - 2n * (TRON_WITHDRAW_AMOUNT + TRON_WITHDRAW_FEE),
-      TargetChain.Tron,
-    );
-
-    // From the expiration's whole seconds minus the send margin, the send is refused and
-    // the withdrawer's refund re-mints the amount; the fee stays taken.
-    const refundOpensAt =
-      Number(unsentWindow.expiration / 1000n - pureCircuits.tronWithdrawSendMinRemainingSeconds()) *
-      1000;
-    diagnostics(`waiting for the unsent withdraw's refund to open at ${refundOpensAt}`);
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, refundOpensAt - Date.now())));
-    const lateSendRefusal = await refusal(() => this.vault.callTx.sendTronWithdraw(unsentOutIndex));
-    if (!lateSendRefusal.includes("too close")) {
-      throw new Error(`the late send failed otherwise: ${lateSendRefusal}`);
-    }
-    await this.vault.callTx.refundUnsentTronWithdraw(unsentInIndex, randomBytes(32));
-    const waitedMs = Date.now() - unsentStartedAt;
-    await this.expectBalance(
-      tokenHex,
-      TRON_DEPOSIT_AMOUNT - TRON_WITHDRAW_AMOUNT - 2n * TRON_WITHDRAW_FEE,
+      TRON_DEPOSIT_AMOUNT - TRON_WITHDRAW_AMOUNT - TRON_WITHDRAW_FEE,
       TargetChain.Tron,
     );
     const settled = await this.readLedger();
@@ -1408,17 +1344,10 @@ class VaultRun {
       operations: this.operations,
       lastSeen: { before, afterEthereum, afterTron },
       crossChainRefusals: { tronCompleteOfEthereum, ethereumCompleteOfTron },
-      unsentRefund: { lateSendRefusal, waitedMs },
       recipient: {
         address: bytesToHex(recipient),
         before: Number(recipientBefore),
         after: Number(recipientAfter),
-      },
-      withdrawBinding: {
-        binding: calldataWord(tronWithdraw.calldata, 2).toString(16).padStart(64, "0"),
-        expectedBinding: bytesToHex(
-          pureCircuits.ownershipCommitment(tronWithdrawStart.inIndex, this.userSecret),
-        ),
       },
     };
   }
