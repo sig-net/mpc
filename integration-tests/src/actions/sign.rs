@@ -11,7 +11,7 @@ use futures::StreamExt;
 use k256::Secp256k1;
 use mpc_contract::primitives::SignRequest;
 use mpc_crypto::ScalarExt as _;
-use mpc_primitives::LATEST_MPC_KEY_VERSION;
+use mpc_primitives::{KeyVersion, LATEST_MPC_KEY_VERSION};
 use near_crypto::InMemorySigner;
 use near_fetch::ops::AsyncTransactionStatus;
 use near_workspaces::Account;
@@ -75,7 +75,7 @@ pub struct SignAction<'a> {
     payload: Option<[u8; 32]>,
     payload_hash_override: Option<[u8; 32]>,
     path: String,
-    key_version: u32,
+    key_version: KeyVersion,
     gas: Gas,
     deposit: NearToken,
     algo: String,
@@ -129,7 +129,7 @@ impl<'a> SignAction<'a> {
     }
 
     /// Set the key version of this sign call. If not set, the default key version will be used.
-    pub fn key_version(mut self, key_version: u32) -> Self {
+    pub fn key_version(mut self, key_version: KeyVersion) -> Self {
         self.key_version = key_version;
         self
     }
@@ -225,7 +225,7 @@ impl<'a> SolSignAction<'a> {
     }
 
     /// Set the key version of this sign call.
-    pub fn key_version(mut self, key_version: u32) -> Self {
+    pub fn key_version(mut self, key_version: KeyVersion) -> Self {
         self.inner = self.inner.key_version(key_version);
         self
     }
@@ -298,7 +298,7 @@ pub struct SolSignOutcome {
     pub payload: [u8; 32],
     pub payload_hash: [u8; 32],
     pub path: String,
-    pub key_version: u32,
+    pub key_version: KeyVersion,
     pub algo: String,
     pub dest: String,
     pub params: String,
@@ -393,7 +393,7 @@ impl<'a> SolSignAction<'a> {
         &self,
         payload_hash: [u8; 32],
         path: &str,
-        key_version: u32,
+        key_version: KeyVersion,
         algo: &str,
         dest: &str,
         params: &str,

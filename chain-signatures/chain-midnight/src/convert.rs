@@ -10,7 +10,7 @@ use mpc_chain_integration_core::utils::{
     hashing::hash_payload, payload::bidirectional_payload_scalar,
 };
 use mpc_primitives::{
-    Chain, IndexedSignRequest, SignArgs, SignBidirectionalEvent, SignId, TxParams,
+    Chain, IndexedSignRequest, KeyVersion, SignArgs, SignBidirectionalEvent, SignId, TxParams,
 };
 
 use crate::records::{
@@ -40,7 +40,7 @@ pub fn generate_sign_request(
         read_address,
     );
 
-    let key_version = u32::from(record.key_version);
+    let key_version = KeyVersion::from(record.key_version);
     let algo = match record.algo {
         MpcSignatureAlgorithm::Ecdsa => "ECDSA".to_string(),
         MpcSignatureAlgorithm::Reserved => {
@@ -59,7 +59,7 @@ pub fn generate_sign_request(
     let mut response_key_path = [0; 32];
     response_key_path[..21].copy_from_slice(b"midnight response key");
     anyhow::ensure!(
-        key_version >= 2 || record.path != response_key_path,
+        key_version >= mpc_primitives::MPC_KEY_VERSION_2 || record.path != response_key_path,
         "path is reserved for the MPC response key"
     );
 
@@ -164,7 +164,7 @@ fn render_padded_ascii(bytes: &[u8], field: &str) -> anyhow::Result<String> {
 mod tests {
     use super::*;
     use crate::records::SignBidirectionalRecord;
-    use crate::test_utils::{ascii_padded, sample_tron_record, test_root_pk};
+    use crate::test_utils::{ascii_padded, record_key_version, sample_tron_record, test_root_pk};
     use k256::elliptic_curve::bigint::U256;
     use k256::elliptic_curve::ops::Reduce;
     use k256::{FieldBytes, Scalar};
@@ -355,7 +355,7 @@ mod tests {
 
         // From key version 2 the bytes are an ordinary path.
         record.path = ascii_padded(reserved.as_bytes());
-        record.key_version = 2;
+        record.key_version = record_key_version(mpc_primitives::MPC_KEY_VERSION_2);
         let request = generate_sign_request(
             &record,
             &READ_ADDRESS,
@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(
             request.args.epsilon,
             signet_crypto::derive_epsilon(
-                2,
+                mpc_primitives::MPC_KEY_VERSION_2,
                 Chain::Midnight,
                 signet_crypto::KeyPurpose::Bidirectional {
                     sender: &READ_ADDRESS.to_hex(),
@@ -490,7 +490,7 @@ mod tests {
     #[test]
     fn generate_sign_request_bounds_key_versions() {
         let mut record = caller_record();
-        record.key_version = 0;
+        record.key_version = record_key_version(mpc_primitives::LEGACY_MPC_KEY_VERSION_0);
         let err = generate_sign_request(
             &record,
             &READ_ADDRESS,
@@ -507,7 +507,7 @@ mod tests {
         );
 
         let mut record = caller_record();
-        record.key_version = u8::try_from(mpc_primitives::LATEST_MPC_KEY_VERSION + 1).unwrap();
+        record.key_version = record_key_version(mpc_primitives::LATEST_MPC_KEY_VERSION + 1);
         let err = generate_sign_request(
             &record,
             &READ_ADDRESS,
