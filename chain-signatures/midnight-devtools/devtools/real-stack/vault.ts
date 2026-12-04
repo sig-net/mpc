@@ -1123,7 +1123,14 @@ class VaultRun {
       ...NO_FEES,
       withdraw: TRON_WITHDRAW_FEE,
     });
-    const userTron = tronAddressFromEvm(this.userEvm);
+    // A Tron deposit signs under its own path, so its account is not the user's EVM one.
+    const userTron = tronAddressFromEvm(
+      deriveEvmAddress(
+        this.input.mpcPublicKey,
+        this.vaultAddress,
+        bytesToHex(pureCircuits.tronUserCommitment(this.userSecret)),
+      ),
+    );
     const vaultTron = tronAddressFromEvm(this.vaultEvm);
     await tron.sendTrx(userTron, TRON_ACCOUNT_TRX);
     await tron.sendTrx(vaultTron, TRON_ACCOUNT_TRX);
@@ -1329,6 +1336,7 @@ class VaultRun {
       tronDepositArgsMap: settled.tronDepositArgsMap.size(),
       withdrawArgsMap: settled.withdrawArgsMap.size(),
       tronWithdrawArgsMap: settled.tronWithdrawArgsMap.size(),
+      openTronRequestIds: settled.openTronRequestIds.size(),
       ...Object.fromEntries(
         Object.values(REQUEST_MAPS).map(({ field }) => [field, settled[field].size()]),
       ),
