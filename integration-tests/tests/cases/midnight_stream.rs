@@ -1094,18 +1094,11 @@ async fn expect_settled_by_cluster(
     Ok(())
 }
 
-/// The vault's Tron deposit, withdraw and lend with the real MPC and a TRE chain, beside ETH
-/// deposit, withdraw and lend on the same vault. ETH and Tron deposits fund a vault coin of
-/// each colour: an unshifted TRC-20, a USDT-like underlying (the vault's Tron USDT) and the
-/// 18-decimal shares of an ERC-4626 over it, listed with factor 10^12. A Tron approval lets
-/// the share token pull the underlying. Then ETH and Tron withdraws and supplies run side by
-/// side, each chain's attestations flushed while the other chain's requests are open, so each
-/// must fold only into its own chain's last-seen height, and each chain's attestation is
-/// offered to the other chain's complete. The Tron supply mints its shares floored to coin
-/// units; a supply against a paused share token and a redeem with no cash fail and refund; a
-/// supply whose fee limit TRE refuses and a redeem never broadcast are attested unviable and
-/// refund; a withdraw, supply and redeem never sent refund once their windows close to sends;
-/// the shares go back to Tron as a withdraw. ETH and Tron redeems after yield close the run.
+/// The vault's Tron withdraw with the real MPC and a TRE chain, beside an ETH withdraw on the
+/// same vault. An ETH and a Tron deposit fund a vault coin of each colour; then the two
+/// withdraws run side by side, each attestation flushed while the other request is open, so
+/// each must fold only into its own chain's last-seen height, and each is offered to the
+/// other chain's complete circuit before the real completes.
 #[ignore = "starts a real Midnight node, indexer, proof server, Anvil, TRE, and MPC cluster"]
 #[serial]
 #[test(tokio::test)]
@@ -1259,20 +1252,6 @@ async fn midnight_vault_tron_withdraw_with_real_mpc() -> anyhow::Result<()> {
         "the Tron recipient received {:?}",
         result.recipient
     );
-    let unsent = &result.unsent_refund;
-    tracing::info!(?unsent, "unsent Tron requests refunded");
-    anyhow::ensure!(
-        unsent.late_send_refusal.matches("too close").count() == 3,
-        "a late send was refused for another reason: {unsent:?}"
-    );
-    // The executed transfer carried its request's binding as a trailing word, which the
-    // token's ABI decoder ignored: a copy of the start would have named another transaction.
-    let binding = &result.withdraw_binding;
-    anyhow::ensure!(
-        binding.binding == binding.expected_binding,
-        "the Tron withdraw ran without its own binding word: {binding:?}"
-    );
-    expect_tron_lend_amounts(&result.tron_lend)?;
     midnight.shutdown().await?;
     Ok(())
 }

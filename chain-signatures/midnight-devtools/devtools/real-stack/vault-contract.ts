@@ -26,18 +26,6 @@ const vaultWitnesses: Witnesses<VaultPrivateState> = {
     privateState,
     privateState.secretKey,
   ],
-  // The Tron window checks compare whole seconds; Compact cannot divide, and the circuit
-  // asserts the quotient.
-  secondsOfMillis: ({ privateState }, millis): [VaultPrivateState, bigint] => [
-    privateState,
-    millis / 1000n,
-  ],
-  // A Tron lend settle floors the attested base units to coin units, which the circuit
-  // checks.
-  unitsOfBase: ({ privateState }, base, factor): [VaultPrivateState, bigint] => [
-    privateState,
-    base / factor,
-  ],
 };
 
 export type VaultContract = Contract<VaultPrivateState>;

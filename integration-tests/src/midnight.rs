@@ -338,17 +338,6 @@ pub struct TronRecipient {
     pub after: u64,
 }
 
-/// A Tron withdraw, supply and redeem left unsent until their windows closed to sends, then
-/// refunded.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UnsentRefund {
-    /// The late sends' refusals, joined.
-    pub late_send_refusal: String,
-    /// From the start to the refund.
-    pub waited_ms: u64,
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultTronRunResult {
@@ -358,20 +347,6 @@ pub struct VaultTronRunResult {
     pub last_seen: LastSeenSteps,
     pub cross_chain_refusals: CrossChainRefusals,
     pub recipient: TronRecipient,
-    pub unsent_refund: UnsentRefund,
-    pub withdraw_binding: TronWithdrawBinding,
-    pub tron_lend: TronLendResult,
-    pub scenarios: Vec<TronScenario>,
-}
-
-/// The executed Tron withdraw's trailing calldata word and the start it must name.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TronWithdrawBinding {
-    /// The trailing calldata word binding the withdrawal to its requester, 32-byte hex.
-    pub binding: String,
-    /// The ownership commitment of the withdrawal's start, which the binding must equal.
-    pub expected_binding: String,
 }
 
 /// The Tron lend legs' amounts in base units, decimal strings (shares exceed `u64`).
