@@ -364,7 +364,8 @@ digest never changes. See [checkpoints.md §1](checkpoints.md#1-background).
 The contract on a [source chain](#source-chain) that takes
 [requests](#request) and receives [published](#publish) signatures and
 [attestations](#attestation), for example `ChainSignatures.sol` on EVM chains
-([sig-net/ethereum-signet-contract](https://github.com/sig-net/ethereum-signet-contract)) and `chain-signatures/contract-sol`
+([sig-net/ethereum-signet-contract](https://github.com/sig-net/ethereum-signet-contract)) and the
+[`chain_signatures` program](https://github.com/sig-net/solana-signet-program)
 on Solana. On Midnight it is two contracts: requests are notified to the
 Signet singleton, and the signet responder receives published signatures
 and attestations. See [bidirectional-calls.md
