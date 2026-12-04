@@ -109,11 +109,9 @@ Notes:
   time is the one-by-one refetch with backoff. The same range on Alchemy
   devnet with `jsonParsed` transactions took 6.9 s (`batch_fetch_ms` 4431,
   no refetch, 24 logical / 3 HTTP).
-- Devnet endpoints cap `getSignaturesForAddress` pages at **250** despite
-  our 1000-signature request, so larger histories page more than
+- Both runs returned `getSignaturesForAddress` pages of **250** despite our
+  1000-signature request, so larger histories page more than
   `CATCHUP_PAGE_SIZE` implies.
-- The dominant costs for this shape are the batched `getBlock` POST
-  (`full` transaction details, `base64`).
 
 ### Environment variables
 

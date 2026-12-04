@@ -1401,19 +1401,44 @@ mod tests {
         assert!(format!("{err:#}").contains("missing a loaded address"));
     }
 
+    /// Like `lookup_table_transaction`, with the program as the first readonly key (index 3).
+    fn program_first_lookup_table_transaction(
+        program_id: Pubkey,
+        event_data: String,
+    ) -> serde_json::Value {
+        let transaction = v0_transaction(vec![MessageAddressTableLookup {
+            account_key: Pubkey::new_unique(),
+            writable_indexes: vec![0],
+            readonly_indexes: vec![1, 2],
+        }]);
+        let loaded = serde_json::json!({
+            "writable": [Pubkey::new_unique().to_string()],
+            "readonly": [program_id.to_string(), Pubkey::new_unique().to_string()],
+        });
+        encoded_transaction(transaction, 3, event_data, loaded, serde_json::json!(0))
+    }
+
     #[tokio::test]
     async fn holds_a_block_missing_one_loaded_address() {
         let indexer = test_indexer("http://localhost:1", MockStateManager::new());
-        let mut transaction = lookup_table_transaction(
+        let request = plain_request();
+        let request_id = SolanaSignEvent::SignatureRequested(request.clone()).generate_request_id();
+        let complete = program_first_lookup_table_transaction(
             indexer.program_id,
-            4,
-            cpi_event_instruction(&plain_request()),
+            cpi_event_instruction(&request),
         );
-        // Without the writable key the program would sit at index 3, not 4.
-        transaction["meta"]["loadedAddresses"]["writable"] = serde_json::json!([]);
+        let mut truncated = complete.clone();
+        // Without the writable key index 3 still resolves, to the other readonly key.
+        truncated["meta"]["loadedAddresses"]["writable"] = serde_json::json!([]);
 
-        let (result, events) = block_events_of(&indexer, vec![transaction]).await;
+        let events = block_events(&indexer, complete).await.unwrap();
+        assert!(matches!(
+            &events[..],
+            [ChainEvent::SignRequest { request, .. }, ChainEvent::Block(7)]
+                if request.id == SignId::new(request_id)
+        ));
 
+        let (result, events) = block_events_of(&indexer, vec![truncated]).await;
         assert!(format!("{:#}", result.unwrap_err()).contains("missing a loaded address"));
         assert!(events.is_empty());
     }
