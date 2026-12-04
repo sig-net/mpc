@@ -4,8 +4,9 @@ use k256::Scalar;
 use mpc_crypto::ScalarExt;
 use mpc_primitives::{
     AttestationError, AttestationMetadata, AttestationOutcomeKind, BidirectionalTx, Chain,
-    ChainConfig as _, IndexedSignRequest, PublishedAttestation, RespondBidirectionalEvent,
-    RespondBidirectionalSerializedOutput, RespondBidirectionalTx, SerDeserFormat, SignArgs, SignId,
+    ChainConfig as _, IndexedSignRequest, KeyVersion, PublishedAttestation,
+    RespondBidirectionalEvent, RespondBidirectionalSerializedOutput, RespondBidirectionalTx,
+    SerDeserFormat, SignArgs, SignId,
 };
 use mpc_utils::time::current_unix_timestamp;
 use sha3::{Digest as _, Sha3_256};
@@ -46,7 +47,7 @@ pub(crate) fn published_midnight_signing_args(
     tx: &BidirectionalTx,
     published: &PublishedAttestation,
 ) -> anyhow::Result<(Scalar, Scalar)> {
-    let payload = published_midnight_payload(&tx.request_id, published)?;
+    let payload = published_midnight_payload(&tx.request_id, tx.key_version, published)?;
     let epsilon = response_key(tx)?;
     Ok((epsilon, payload))
 }
@@ -57,6 +58,7 @@ pub(crate) fn published_midnight_signing_args(
 /// to this request. The digest does not cover the key version; epsilon binds it.
 pub(crate) fn published_midnight_payload(
     request_id: &[u8; 32],
+    key_version: KeyVersion,
     published: &PublishedAttestation,
 ) -> anyhow::Result<Scalar> {
     anyhow::ensure!(
@@ -65,7 +67,7 @@ pub(crate) fn published_midnight_payload(
         AttestationError::NonemptyFailureOutput
     );
     let metadata = AttestationMetadata {
-        key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
+        key_version,
         block_height: published.block_height,
         outcome_kind: published.outcome_kind,
     };
