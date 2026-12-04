@@ -755,70 +755,88 @@ impl<A: ProtocolArtifact, Phase> ProtocolStorage<A, Phase> {
         owner: Participant,
         owner_shares: &[A::Id],
     ) -> Result<RemoveOutdatedResult<A::Id>, StorageError> {
+        static SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+            redis::Script::new(
+                r#"
+            local artifact_key = KEYS[1]
+            local owner_key = KEYS[2]
+
+            local owner_shares = {}
+            for _, value in ipairs(ARGV) do
+                owner_shares[value] = true
+            end
+
+            local our_shares = redis.call("SMEMBERS", owner_key)
+            local our_shares_check = {}
+            local outdated = {}
+            for _, id in ipairs(our_shares) do
+                our_shares_check[id] = true
+                if not owner_shares[id] then
+                    outdated[#outdated + 1] = id
+                end
+            end
+
+            if #outdated > 0 then
+                local chunk = 1024
+                for start = 1, #outdated, chunk do
+                    local finish = math.min(start + chunk - 1, #outdated)
+                    redis.call("SREM", owner_key, unpack(outdated, start, finish))
+                    redis.call("HDEL", artifact_key, unpack(outdated, start, finish))
+                    local hkeys = {}
+                    for i = start, finish do
+                        hkeys[#hkeys + 1] = artifact_key .. ':holders:' .. outdated[i]
+                    end
+                    redis.call("UNLINK", unpack(hkeys))
+                end
+            end
+
+            local not_found = {}
+            for _, id in ipairs(ARGV) do
+                if not our_shares_check[id] then
+                    not_found[#not_found + 1] = id
+                end
+            end
+
+            return {outdated, not_found}
+        "#,
+            )
+        });
+
         let start = Instant::now();
         let Some(mut conn) = self.connect().await else {
             return Err(StorageError::ConnectionFailed);
         };
-
-        let owner_k = owner_key(&self.owner_keys, owner);
-        let our_shares: HashSet<A::Id> = match conn.smembers(&owner_k).await {
-            Ok(shares) => shares,
-            Err(err) => {
-                let elapsed = start.elapsed();
-                crate::metrics::storage::REDIS_LATENCY
-                    .with_label_values(&[A::METRIC_LABEL, "remove_outdated"])
-                    .observe(elapsed.as_millis() as f64);
-                tracing::error!(?err, ?elapsed, "failed to fetch owner shares");
-                return Err(StorageError::RedisFailed(err.to_string()));
-            }
-        };
-
-        let owner_set: HashSet<A::Id> = owner_shares.iter().copied().collect();
-        let outdated: Vec<A::Id> = our_shares
-            .iter()
-            .copied()
-            .filter(|id| !owner_set.contains(id))
-            .collect();
-
-        if !outdated.is_empty() {
-            let mut pipe = redis::pipe();
-            for chunk in outdated.chunks(1024) {
-                let holder_keys: Vec<String> = chunk
-                    .iter()
-                    .map(|id| format!("{}:holders:{id}", self.artifact_key))
-                    .collect();
-                pipe.srem(&owner_k, chunk)
-                    .ignore()
-                    .hdel(&self.artifact_key, chunk)
-                    .ignore()
-                    .unlink(holder_keys)
-                    .ignore();
-            }
-            if let Err(err) = pipe.query_async::<()>(&mut conn).await {
-                let elapsed = start.elapsed();
-                crate::metrics::storage::REDIS_LATENCY
-                    .with_label_values(&[A::METRIC_LABEL, "remove_outdated"])
-                    .observe(elapsed.as_millis() as f64);
-                tracing::error!(?err, ?elapsed, "failed to remove outdated artifacts");
-                return Err(StorageError::RedisFailed(err.to_string()));
-            }
-        }
+        type RemoveOutdatedScriptResult<T> = Result<(Vec<T>, Vec<T>), redis::RedisError>;
+        let result: RemoveOutdatedScriptResult<A::Id> = SCRIPT
+            .key(&self.artifact_key)
+            .key(owner_key(&self.owner_keys, owner))
+            // NOTE: this encodes each entry of owner_shares as a separate ARGV[index] entry.
+            .arg(owner_shares)
+            .invoke_async(&mut conn)
+            .await;
 
         let elapsed = start.elapsed();
         crate::metrics::storage::REDIS_LATENCY
             .with_label_values(&[A::METRIC_LABEL, "remove_outdated"])
             .observe(elapsed.as_millis() as f64);
 
-        // Filter out artifacts that are on this node but not in Redis:
-        // - `generating`: being generated, not yet persisted
-        // - `using`: taken from Redis, actively consumed by a protocol
-        let state = self.reserved.read().await;
-        let not_found: Vec<A::Id> = owner_shares
-            .iter()
-            .copied()
-            .filter(|id| !our_shares.contains(id) && !state.contains_reserved(id))
-            .collect();
-        Ok(RemoveOutdatedResult::new(outdated, not_found))
+        match result {
+            Ok((outdated, not_found)) => {
+                // Filter out artifacts that are on this node but not in Redis:
+                // - `generating`: being generated, not yet persisted
+                // - `using`: taken from Redis, actively consumed by a protocol
+                let state = self.reserved.read().await;
+                let not_found: Vec<_> = not_found
+                    .into_iter()
+                    .filter(|id| !state.contains_reserved(id))
+                    .collect();
+                Ok(RemoveOutdatedResult::new(outdated, not_found))
+            }
+            Err(err) => {
+                tracing::error!(?err, ?elapsed, "failed to remove outdated artifacts");
+                Err(StorageError::RedisFailed(err.to_string()))
+            }
+        }
     }
 
     /// Insert an artifact into storage under `owner`'s ownership set.
