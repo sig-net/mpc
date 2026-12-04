@@ -54,7 +54,7 @@ pub(crate) async fn recover_backlog(
         my_account_id,
         root_pk,
     )
-    .await
+    .await?
     .is_some();
 
     Ok(rebased)

@@ -1,11 +1,10 @@
-use crate::backlog::Backlog;
+use crate::backlog::{Backlog, Checkpoint, CheckpointError};
 use crate::mesh::MeshState;
 use crate::node_client::NodeClient;
 use crate::protocol::contract::primitives::ParticipantInfo;
 use crate::types::CheckpointWatcher;
 use mpc_chain_integration_core::StateManager;
 
-use crate::backlog::Checkpoint;
 use cait_sith::protocol::Participant;
 use mpc_primitives::Chain;
 use near_account_id::AccountId;
@@ -14,7 +13,8 @@ use rand::thread_rng;
 use std::time::Duration;
 use tokio::sync::watch;
 
-/// Returns None if we are aligned, Some(<new_height>) if we have regressed.
+/// Returns `Ok(None)` if aligned, `Ok(Some(<new_height>))` if we rebased/regressed,
+/// or `Err` on a transient storage error so recovery can retry.
 pub async fn align_backlog_with_consensus(
     chain: Chain,
     backlog: &Backlog,
@@ -23,27 +23,17 @@ pub async fn align_backlog_with_consensus(
     node_client: &NodeClient,
     my_account_id: &AccountId,
     root_pk: mpc_primitives::PublicKey,
-) -> Option<u64> {
-    let checkpoint_digest = *checkpoints_rx.borrow_and_update().as_ref()?;
+) -> Result<Option<u64>, CheckpointError> {
+    let Some(checkpoint_digest) = *checkpoints_rx.borrow_and_update() else {
+        return Ok(None);
+    };
 
-    match backlog
+    if backlog
         .checkpoints()
         .confirm(chain, checkpoint_digest.digest)
-        .await
+        .await?
     {
-        Ok(found) => {
-            if found {
-                return None;
-            }
-        }
-        Err(err) => {
-            tracing::warn!(
-                ?chain,
-                %err,
-                "transient storage error confirming consensus checkpoint; retrying later"
-            );
-            return None;
-        }
+        return Ok(None);
     }
 
     // Below the consensus height the node cannot hold that checkpoint yet.
@@ -79,7 +69,7 @@ pub async fn align_backlog_with_consensus(
         );
         reset_checkpoint
     } else {
-        find_consensus_checkpoint(
+        let Some(fetched) = find_consensus_checkpoint(
             mesh_state,
             node_client,
             chain,
@@ -87,20 +77,21 @@ pub async fn align_backlog_with_consensus(
             checkpoints_rx,
             my_account_id,
         )
-        .await?
+        .await
+        else {
+            return Ok(None);
+        };
+        fetched
     };
 
-    if let Err(err) = backlog.regress(&fetched_checkpoint, root_pk).await {
-        tracing::error!(error = %format_args!("{err:#}"), %chain, "failed to regress backlog to checkpoint");
-        return None;
-    }
+    backlog.regress(&fetched_checkpoint, root_pk).await?;
     if behind {
         tracing::info!(%chain, "backlog rebased onto the consensus checkpoint");
     } else {
         tracing::warn!(%chain, "backlog regressed via consensus checkpoint");
     }
 
-    Some(fetched_checkpoint.block_height)
+    Ok(Some(fetched_checkpoint.block_height))
 }
 
 async fn fetch_peer_checkpoint(
@@ -286,6 +277,7 @@ mod tests {
                 k256::AffinePoint::GENERATOR,
             )
             .await
+            .expect("align_backlog_with_consensus storage error in fixture")
         }
     }
 
@@ -747,7 +739,39 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         fixture.checkpoints_tx.send(None).unwrap();
 
-        let result = handle.await.unwrap();
+        let result = handle.await.unwrap().unwrap();
         assert!(result.is_none(), "aborted align should return None");
+    }
+
+    #[tokio::test]
+    async fn align_propagates_storage_errors_instead_of_reporting_aligned() {
+        use crate::storage::CheckpointStorage;
+
+        let chain = Chain::Ethereum;
+        let backlog = Backlog::persisted(CheckpointStorage::failing());
+        let (_cp_tx, mut checkpoints_rx) = watch::channel(Some(CheckpointDigest {
+            chain,
+            height: 100,
+            digest: [0x11; 32],
+        }));
+        let (_mesh_tx, mut mesh_rx) = watch::channel(MeshState::default());
+        let client = NodeClient::new();
+        let me: AccountId = "test.near".parse().unwrap();
+
+        let err = align_backlog_with_consensus(
+            chain,
+            &backlog,
+            &mut checkpoints_rx,
+            &mut mesh_rx,
+            &client,
+            &me,
+            k256::AffinePoint::GENERATOR,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            crate::backlog::CheckpointError::Storage { .. }
+        ));
     }
 }
