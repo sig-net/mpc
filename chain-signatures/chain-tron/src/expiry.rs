@@ -83,7 +83,7 @@ pub(crate) enum ExpiryVerdict {
 }
 
 /// One 3 s slot.
-const SLOT_MS: u64 = 3_000;
+pub(crate) const SLOT_MS: u64 = 3_000;
 
 /// Bounds the linear absence walk at one 24 h window of 3 s slots,
 /// the ceiling the admission rule sets (doc §4.3, anchored on the

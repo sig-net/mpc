@@ -17,7 +17,10 @@ use mpc_primitives::{
 };
 use mpc_tron_wire::{
     NowBlock, TronAddress, parse_hex,
-    pb::{Contract, ContractType, Message, RawTransaction, TriggerSmartContract},
+    pb::{
+        Contract, ContractType, Message, RawTransaction, TRIGGER_SMART_CONTRACT_TYPE_URL,
+        TriggerSmartContract,
+    },
 };
 use prost_types::Any;
 use sha2::{Digest, Sha256};
@@ -67,7 +70,6 @@ fn transfer_topic() -> B256 {
 /// Validity window and energy-fee cap; observed on recorded transfers.
 const EXPIRATION_MS: i64 = 300_000;
 const FEE_LIMIT_SUN: i64 = 50_000_000;
-const TRIGGER_SMART_CONTRACT_TYPE_URL: &str = "type.googleapis.com/protocol.TriggerSmartContract";
 
 /// Minimal watcher-leg backlog entry: identity and bytes, `request_id`
 /// mirroring the flat id, Nile-targeted.

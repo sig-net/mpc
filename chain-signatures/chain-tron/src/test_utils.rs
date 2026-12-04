@@ -224,7 +224,7 @@ pub(crate) fn solidity_nowblock_mock(server: &mut mockito::ServerGuard) {
 pub(crate) const LADDER_TOP: u64 = 45;
 
 pub(crate) fn ladder_ts(number: u64) -> i64 {
-    SOLIDITY_TS as i64 - (LADDER_TOP - number) as i64 * 3_000
+    SOLIDITY_TS as i64 - (LADDER_TOP - number) as i64 * crate::expiry::SLOT_MS as i64
 }
 
 pub(crate) fn solid_block_mock(server: &mut mockito::ServerGuard, number: u64, txids: &[[u8; 32]]) {
