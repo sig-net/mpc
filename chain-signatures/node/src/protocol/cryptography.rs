@@ -496,10 +496,7 @@ impl ReshareAwaiting {
         for token in tokens {
             hasher.update(token.to_le_bytes());
         }
-        let digest = hasher.finalize();
-        let mut bytes = [0u8; 8];
-        bytes.copy_from_slice(&digest[..8]);
-        u64::from_le_bytes(bytes)
+        u64::from_le_bytes(crate::util::first_8_bytes(hasher.finalize().into()))
     }
 }
 

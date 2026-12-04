@@ -22,6 +22,9 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 use url::Url;
 
+/// Local OTLP/HTTP collector, the standard port.
+const DEFAULT_OTLP_ENDPOINT: &str = "http://localhost:4318";
+
 #[derive(Debug, Clone, clap::Parser)]
 pub struct Options {
     /// Level of the logs and traces exported over OTLP. `off` exports nothing.
@@ -37,7 +40,7 @@ pub struct Options {
     #[arg(
         long,
         env("MPC_OTLP_ENDPOINT"),
-        default_value = "http://localhost:4318",
+        default_value = DEFAULT_OTLP_ENDPOINT,
         hide_env_values = true
     )]
     pub otlp_endpoint: Url,
@@ -51,7 +54,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             opentelemetry_level: OpenTelemetryLevel::default(),
-            otlp_endpoint: "http://localhost:4318".parse().expect("a valid literal"),
+            otlp_endpoint: DEFAULT_OTLP_ENDPOINT.parse().expect("a valid literal"),
             log_format: LogFormat::Plain,
         }
     }
@@ -327,7 +330,7 @@ mod tests {
         };
         assert_eq!(default("log_format"), "plain");
         assert_eq!(default("opentelemetry_level"), "off");
-        assert_eq!(default("otlp_endpoint"), "http://localhost:4318");
+        assert_eq!(default("otlp_endpoint"), super::DEFAULT_OTLP_ENDPOINT);
     }
 
     #[test]
