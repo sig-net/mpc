@@ -14,7 +14,7 @@ use mpc_chain_integration_core::{
 };
 use mpc_primitives::{Chain, ChainConfig as _, ChainEvent};
 use solana_sdk::{pubkey::Pubkey, signature::Signature};
-use solana_transaction_status::{EncodedTransactionWithStatusMeta, UiConfirmedBlock};
+use solana_transaction_status_client_types::{EncodedTransactionWithStatusMeta, UiConfirmedBlock};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -638,13 +638,13 @@ mod tests {
         utils::retry::{SharedBackoff, is_retryable},
     };
     use mpc_primitives::SignId;
-    use solana_client::rpc_custom_error::{
+    use solana_commitment_config::CommitmentLevel;
+    use solana_rpc_client_api::custom_error::{
         JSON_RPC_SERVER_ERROR_BLOCK_NOT_AVAILABLE,
         JSON_RPC_SERVER_ERROR_LONG_TERM_STORAGE_SLOT_SKIPPED, JSON_RPC_SERVER_ERROR_SLOT_SKIPPED,
     };
-    use solana_commitment_config::CommitmentLevel;
     use solana_sdk::pubkey::Pubkey;
-    use solana_transaction_status::{
+    use solana_transaction_status_client_types::{
         TransactionDetails, UiTransactionEncoding, UiTransactionStatusMeta,
     };
 

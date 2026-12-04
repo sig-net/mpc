@@ -15,8 +15,8 @@ use mpc_utils::time::current_unix_timestamp;
 use sha3::Digest as _;
 use signet_crypto::{KeyPurpose, ScalarExt as _, derive_epsilon};
 use solana_sdk::signature::Signature;
-use solana_transaction_status::option_serializer::OptionSerializer;
-use solana_transaction_status::{
+use solana_transaction_status_client_types::option_serializer::OptionSerializer;
+use solana_transaction_status_client_types::{
     EncodedTransaction, EncodedTransactionWithStatusMeta, UiInstruction, UiParsedInstruction,
 };
 use tokio::sync::mpsc;

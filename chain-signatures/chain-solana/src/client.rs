@@ -7,16 +7,18 @@ use mpc_chain_integration_core::{
 use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use solana_client::{
-    rpc_config::{RpcBlockConfig, RpcSignaturesForAddressConfig},
-    rpc_custom_error::{
+use solana_commitment_config::CommitmentConfig;
+use solana_rpc_client_api::{
+    config::{RpcBlockConfig, RpcSignaturesForAddressConfig},
+    custom_error::{
         JSON_RPC_SERVER_ERROR_LONG_TERM_STORAGE_SLOT_SKIPPED, JSON_RPC_SERVER_ERROR_SLOT_SKIPPED,
     },
-    rpc_response::RpcConfirmedTransactionStatusWithSignature,
+    response::RpcConfirmedTransactionStatusWithSignature,
 };
-use solana_commitment_config::CommitmentConfig;
 use solana_sdk::{pubkey::Pubkey, signature::Signature, signer::keypair::Keypair};
-use solana_transaction_status::{TransactionDetails, UiConfirmedBlock, UiTransactionEncoding};
+use solana_transaction_status_client_types::{
+    TransactionDetails, UiConfirmedBlock, UiTransactionEncoding,
+};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     str::FromStr,
@@ -616,7 +618,7 @@ mod tests {
         NoopPublisherTelemetry,
         utils::retry::{is_provider_throttled, is_retryable},
     };
-    use solana_client::rpc_custom_error::{
+    use solana_rpc_client_api::custom_error::{
         JSON_RPC_SERVER_ERROR_BLOCK_CLEANED_UP, JSON_RPC_SERVER_ERROR_BLOCK_NOT_AVAILABLE,
         JSON_RPC_SERVER_ERROR_BLOCK_STATUS_NOT_AVAILABLE_YET,
         JSON_RPC_SERVER_ERROR_LONG_TERM_STORAGE_UNREACHABLE, JSON_RPC_SERVER_ERROR_NODE_UNHEALTHY,
