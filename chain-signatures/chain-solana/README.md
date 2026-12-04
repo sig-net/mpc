@@ -87,26 +87,31 @@ Only slots with program activity are fetched over RPC.
 ### Reference numbers
 
 Devnet catchup over the program's full active history
-(`START=375977077 END=377504390`, ~1.5M slots, Alchemy devnet):
+(`START=375977077 END=377504390`, ~1.5M slots, `api.devnet.solana.com`,
+`base64` transactions):
 
 | metric | value |
 |---|---|
-| catchup wall time | 6.9 s |
+| catchup wall time | 56.6 s |
 | range drained | 1,527,313 slots (22 active) |
-| `sig_fetch_ms` | 1135 |
-| `batch_fetch_ms` | 4431 |
-| `process_ms` | 18 |
-| `marker_ms` | 1260 (1.53M markers) |
-| walk-back | 1 page (250-sig cap), 250 sigs → 22 slots (11.4x) |
-| total RPC | 24 logical / 3 HTTP |
+| `sig_fetch_ms` | 1993 |
+| `batch_fetch_ms` | 932 |
+| `refetch_ms` | 52189 |
+| `process_ms` | 5 |
+| `marker_ms` | 1453 (1.53M markers) |
+| walk-back | 2 pages, 250 sigs → 22 slots (11.4x) |
+| total RPC | 45 logical / 24 HTTP |
 
 Notes:
 
-- Alchemy caps `getSignaturesForAddress` pages at **250** despite our
+- The public endpoint refused 21 of the 22 `getBlock` sub-requests of the
+  batch with `429 Too many requests for a specific RPC call`, so the wall
+  time is the one-by-one refetch with backoff. The same range on Alchemy
+  devnet with `jsonParsed` transactions took 6.9 s (`batch_fetch_ms` 4431,
+  no refetch, 24 logical / 3 HTTP).
+- Both runs returned `getSignaturesForAddress` pages of **250** despite our
   1000-signature request, so larger histories page more than
   `CATCHUP_PAGE_SIZE` implies.
-- The dominant costs for this shape are the batched `getBlock` POST
-  (`full` transaction details, `jsonParsed`).
 
 ### Environment variables
 
