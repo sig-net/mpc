@@ -2183,8 +2183,8 @@ class VaultRun {
     // Every coin of a Tron colour, the fee recipient's included, is backed by the vault's
     // Tron account at its factor; the shares also keep the supply's remainder.
     const feeCoins = {
-      usdt: 4n * TRON_SUPPLY_FEE,
-      share: 4n * TRON_REDEEM_FEE,
+      usdt: 3n * TRON_SUPPLY_FEE,
+      share: 3n * TRON_REDEEM_FEE,
     };
     const backing = {
       underlyingVault: await tron.balanceOf(usdt, vaultTron),
