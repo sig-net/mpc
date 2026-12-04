@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use crate::protocol::Chain;
+use alloy::consensus::constants::EIP1559_TX_TYPE_ID;
 use k256::elliptic_curve::point::AffineCoordinates as _;
 use k256::elliptic_curve::scalar::IsHigh as _;
 use mpc_primitives::{BidirectionalTxId, SignBidirectionalEvent, Signature};
@@ -12,7 +13,8 @@ use rlp::Rlp;
 
 use super::SignBidirectionalEventExt as _;
 use super::eth_tx::{
-    derive_user_address, sign_and_hash_eip1559_from_unsigned, sign_and_hash_legacy_from_unsigned,
+    LEGACY_CHAIN_ID_INDEX, UNSIGNED_TX_FIELDS, derive_user_address,
+    sign_and_hash_eip1559_from_unsigned, sign_and_hash_legacy_from_unsigned,
 };
 
 /// Checks the unsigned bytes against the target chain's signing rules,
@@ -140,8 +142,8 @@ fn validate_unsigned_ethereum(unsigned_rlp: &[u8]) -> anyhow::Result<&[u8]> {
         "bytes after the transaction"
     );
     anyhow::ensure!(
-        fields.item_count()? == 9,
-        "transaction has {} fields, not 9",
+        fields.item_count()? == UNSIGNED_TX_FIELDS,
+        "transaction has {} fields, not {UNSIGNED_TX_FIELDS}",
         fields.item_count()?
     );
     // Signing copies these fields as they are, so each must already be what
@@ -284,7 +286,7 @@ fn sign_and_hash_ethereum(unsigned_rlp: &[u8], signature: Signature) -> anyhow::
 pub(crate) fn transaction_nonce(target: Chain, unsigned: &[u8]) -> anyhow::Result<u64> {
     match target {
         Chain::Ethereum => {
-            let nonce = match unsigned.strip_prefix(&[0x02]) {
+            let nonce = match unsigned.strip_prefix(&[EIP1559_TX_TYPE_ID]) {
                 Some(body) => Rlp::new(body).val_at(1)?,
                 None => Rlp::new(unsigned).val_at(0)?,
             };
@@ -297,20 +299,20 @@ pub(crate) fn transaction_nonce(target: Chain, unsigned: &[u8]) -> anyhow::Resul
 
 /// The EIP-155 chain id of an unsigned EIP-1559 or legacy transaction.
 pub(crate) fn transaction_chain_id(unsigned_rlp: &[u8]) -> Option<u64> {
-    if let Some(body) = unsigned_rlp.strip_prefix(&[0x02]) {
+    if let Some(body) = unsigned_rlp.strip_prefix(&[EIP1559_TX_TYPE_ID]) {
         return Rlp::new(body).val_at(0).ok();
     }
     // Legacy with EIP-155 has 9 fields:
     // [nonce, gasPrice, gasLimit, to, value, data, chain_id, 0, 0]
     let legacy = Rlp::new(unsigned_rlp);
     match legacy.item_count() {
-        Ok(9) => legacy.val_at(6).ok(),
+        Ok(UNSIGNED_TX_FIELDS) => legacy.val_at(LEGACY_CHAIN_ID_INDEX).ok(),
         _ => None,
     }
 }
 
 fn is_eip1559(unsigned_rlp: &[u8]) -> bool {
-    unsigned_rlp.first() == Some(&0x02)
+    unsigned_rlp.first() == Some(&EIP1559_TX_TYPE_ID)
 }
 
 #[cfg(test)]
