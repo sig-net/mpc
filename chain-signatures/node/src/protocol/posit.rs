@@ -9,6 +9,23 @@ use std::time::{Duration, Instant};
 
 pub type ProposerId = Participant;
 
+/// How long a triple or presignature proposer gathers accepts before it starts
+/// with whoever accepted, or gives up below threshold.
+pub const POSIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Extra time a deliberator waits on top of [`POSIT_TIMEOUT`] for the
+/// proposer's Start. See [`Posits::expire_and_start`].
+pub const POSIT_DELIBERATOR_EXTRA_TIME: Duration = Duration::from_secs(2);
+
+/// How often triple and presignature generators expire posits.
+pub const POSIT_EXPIRATION_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How often triple and presignature generators try to top up their stock.
+pub const STOCKPILE_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Shortest gap between two "not enough active participants" warnings.
+pub const INACTIVE_WARN_INTERVAL: Duration = Duration::from_secs(60);
+
 #[derive(Debug)]
 pub enum Positor<T> {
     Proposer(ProposerId, T),
