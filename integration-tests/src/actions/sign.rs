@@ -16,11 +16,12 @@ use near_crypto::InMemorySigner;
 use near_fetch::ops::AsyncTransactionStatus;
 use near_workspaces::Account;
 use near_workspaces::types::{Gas, NearToken};
-use solana_client::nonblocking::{pubsub_client::PubsubClient, rpc_client::RpcClient};
-use solana_client::rpc_config::{
+use solana_commitment_config::CommitmentConfig;
+use solana_pubsub_client::nonblocking::pubsub_client::PubsubClient;
+use solana_rpc_client::nonblocking::rpc_client::RpcClient;
+use solana_rpc_client_api::config::{
     RpcTransactionConfig, RpcTransactionLogsConfig, RpcTransactionLogsFilter,
 };
-use solana_commitment_config::CommitmentConfig;
 use solana_sdk::pubkey::Pubkey;
 use solana_sdk::signature::Signature as SolSignature;
 use solana_sdk::signer::Signer as _;
@@ -589,10 +590,10 @@ async fn parse_signature_responded_events(
     program_id: &Pubkey,
     deadline: tokio::time::Instant,
 ) -> anyhow::Result<Vec<SignatureRespondedEvent>> {
-    use solana_transaction_status::{UiInstruction, UiParsedInstruction};
+    use solana_transaction_status_client_types::{UiInstruction, UiParsedInstruction};
 
     let config = RpcTransactionConfig {
-        encoding: Some(solana_transaction_status::UiTransactionEncoding::JsonParsed),
+        encoding: Some(solana_transaction_status_client_types::UiTransactionEncoding::JsonParsed),
         commitment: Some(CommitmentConfig::confirmed()),
         max_supported_transaction_version: Some(0),
     };
@@ -610,7 +611,9 @@ async fn parse_signature_responded_events(
     };
 
     let inner_sets = match meta.inner_instructions {
-        solana_transaction_status::option_serializer::OptionSerializer::Some(inner) => inner,
+        solana_transaction_status_client_types::option_serializer::OptionSerializer::Some(
+            inner,
+        ) => inner,
         _ => return Ok(Vec::new()),
     };
 
@@ -790,13 +793,15 @@ async fn parse_respond_bidirectional_events(
     signature: &solana_sdk::signature::Signature,
     program_id: &Pubkey,
 ) -> anyhow::Result<Vec<RespondBidirectionalEvent>> {
-    use solana_transaction_status::{UiInstruction, UiParsedInstruction};
+    use solana_transaction_status_client_types::{UiInstruction, UiParsedInstruction};
 
     let tx = rpc_client
         .get_transaction_with_config(
             signature,
             RpcTransactionConfig {
-                encoding: Some(solana_transaction_status::UiTransactionEncoding::JsonParsed),
+                encoding: Some(
+                    solana_transaction_status_client_types::UiTransactionEncoding::JsonParsed,
+                ),
                 commitment: Some(CommitmentConfig::confirmed()),
                 max_supported_transaction_version: Some(0),
             },
@@ -808,7 +813,9 @@ async fn parse_respond_bidirectional_events(
     };
 
     let inner_sets = match meta.inner_instructions {
-        solana_transaction_status::option_serializer::OptionSerializer::Some(inner) => inner,
+        solana_transaction_status_client_types::option_serializer::OptionSerializer::Some(
+            inner,
+        ) => inner,
         _ => return Ok(Vec::new()),
     };
 
