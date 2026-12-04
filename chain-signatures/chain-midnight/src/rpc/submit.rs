@@ -135,6 +135,9 @@ impl MidnightPublisherRpc {
         tx_hash: LedgerTxHash,
     ) -> anyhow::Result<Option<Landing>> {
         let at_h256 = H256::from(*at);
+        // TODO: match `subxt::Error::Rpc(RpcError::ClientError(raw))` and
+        // attach the carrier here instead of relying on a chain walk over
+        // subxt's wrappers.
         let events = self
             .client_for_block(at_h256)
             .await?
@@ -228,7 +231,7 @@ mod tests {
     use mpc_chain_integration_core::utils::retry::{is_provider_throttled, is_retryable};
     use serde_json::json;
 
-    use crate::rpc::reads::rejected_http_status;
+    use crate::rpc::reads::{read_verdict, rejected_http_status};
     use crate::rpc::transport::connect_http;
     use http::StatusCode;
     use subxt::ext::codec::{Decode as _, Encode as _};
@@ -386,5 +389,34 @@ mod tests {
             assert_eq!(is_retryable(&publish), retryable, "{publish:#}");
             assert_eq!(is_provider_throttled(&publish), throttled, "{publish:#}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_throttled_events_read_keeps_its_status_through_subxt() {
+        let (address, calls, server) = http_status_server(429, "Too Many Requests").await;
+        let transport = connect_http(&http_config(address)).expect("build request-only client");
+        let rpc = MidnightPublisherRpc::with_transport(transport);
+        rpc.seed_block_client(H256::from(test_at_hash()), captured_metadata());
+        let error =
+            SubmitChain::landing(&rpc, &test_at_hash(), LedgerTxHash::from_bytes([0x42; 32]))
+                .await
+                .expect_err("the events read is refused");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "events().at() makes exactly one wire call"
+        );
+        server.abort();
+        let _ = server.await;
+        assert!(
+            format!("{error:#}").contains("failed to fetch midnight block events"),
+            "the refusal came from the events fetch, not an earlier read: {error:#}"
+        );
+        assert_eq!(
+            read_verdict(&error).status(),
+            Some(StatusCode::from_u16(429).unwrap()),
+            "the status survives subxt's wrappers: {error:#}"
+        );
+        assert!(is_provider_throttled(&error), "{error:#}");
     }
 }

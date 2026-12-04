@@ -18,6 +18,9 @@ pub(crate) const TX_HASH: [u8; 32] = [0x7a; 32];
 
 /// A chain whose finalized head moves `step` blocks (one by default) per ask, from
 /// `head` up to `last`, with blocks six seconds apart from time 1000.
+// TODO: one failure-mode field per read (`failing_time`, `missing_hash_at`, …)
+// grows with every test; replace them with a per-read closure hook and retire
+// `native.rs`'s second copy of this mock onto it.
 pub(crate) struct ScriptedChain {
     head: Mutex<u64>,
     last: u64,
