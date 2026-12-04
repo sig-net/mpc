@@ -1473,8 +1473,7 @@ class VaultRun {
    * the lend pair. Every Tron verdict is reached: executed supplies, redeems, deposits and
    * withdraws; a supply against a paused share token and a redeem with no cash left, failed
    * and refunded; a supply whose fee limit TRE refuses and a redeem signed but never
-   * broadcast, unviable and refunded; a withdraw, a supply and a redeem never sent, refunded
-   * once their windows close to sends. Each chain's attestations fold only into its own
+   * broadcast, unviable and refunded. Each chain's attestations fold only into its own
    * last-seen height, and each chain's attestation is offered to the other chain's complete.
    */
   async runTron(): Promise<VaultTronRunResult> {
