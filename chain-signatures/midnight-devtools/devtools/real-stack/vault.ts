@@ -1483,15 +1483,8 @@ class VaultRun {
     const usdt = this.tronUsdt;
     if (usdt === undefined) throw new Error("the vault was initialised without a Tron USDT");
     const transferSchema = pureCircuits.vaultOutputSchema();
-    const { usdc } = this.targets;
-
-    diagnostics("deploying and allowing the TRC-20, funding the Tron accounts");
-    const token = await tron.deploy(artifact);
-    const tokenHex = bytesToHex(token);
-    await this.vault.callTx.addAllowedTronToken(token.subarray(1), {
-      ...NO_FEES,
-      withdraw: TRON_WITHDRAW_FEE,
-    });
+    const { usdc, stata } = this.targets;
+    const wallet = this.input.userFacade;
     // A Tron deposit signs under its own path, so its account is not the user's EVM one.
     const userTron = tronAddressFromEvm(
       deriveEvmAddress(
@@ -2229,6 +2222,9 @@ class VaultRun {
       redeemArgsMap: settled.redeemArgsMap.size(),
       tronDepositArgsMap: settled.tronDepositArgsMap.size(),
       tronWithdrawArgsMap: settled.tronWithdrawArgsMap.size(),
+      tronApproveArgsMap: settled.tronApproveArgsMap.size(),
+      tronSupplyArgsMap: settled.tronSupplyArgsMap.size(),
+      tronRedeemArgsMap: settled.tronRedeemArgsMap.size(),
       openTronRequestIds: settled.openTronRequestIds.size(),
       ...Object.fromEntries(
         Object.values(REQUEST_MAPS).map(({ field }) => [field, settled[field].size()]),

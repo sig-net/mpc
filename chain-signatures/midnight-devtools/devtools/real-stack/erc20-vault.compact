@@ -1960,7 +1960,10 @@ circuit indexIsFree(inIndex: Uint<64>): Boolean {
     && !swapArgsMap.member(inIndex)
     && !supplyArgsMap.member(inIndex)
     && !redeemArgsMap.member(inIndex)
-    && !tronWithdrawArgsMap.member(inIndex);
+    && !tronWithdrawArgsMap.member(inIndex)
+    && !tronApproveArgsMap.member(inIndex)
+    && !tronSupplyArgsMap.member(inIndex)
+    && !tronRedeemArgsMap.member(inIndex);
 }
 
 circuit redeemArgsHash(args: RedeemArgs): Bytes<32> {
@@ -2460,7 +2463,7 @@ export circuit startTronApprove(inIndex: Uint<64>, tronTx: TronTxWindow): [] {
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    !inputRequestBuffer.member(disclosedIndex) && !tronApproveArgsMap.member(disclosedIndex),
+    indexIsFree(disclosedIndex),
     "Index already in use"
   );
 
@@ -2612,7 +2615,7 @@ export circuit startTronSupply(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    !inputRequestBuffer.member(disclosedIndex) && !tronSupplyArgsMap.member(disclosedIndex),
+    indexIsFree(disclosedIndex),
     "Index already in use"
   );
 
@@ -2811,7 +2814,7 @@ export circuit startTronRedeem(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    !inputRequestBuffer.member(disclosedIndex) && !tronRedeemArgsMap.member(disclosedIndex),
+    indexIsFree(disclosedIndex),
     "Index already in use"
   );
 
