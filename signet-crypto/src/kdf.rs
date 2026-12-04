@@ -62,21 +62,6 @@ impl std::fmt::Display for KeyPurpose<'_> {
     }
 }
 
-/// The path no plain request on `chain` may name at `key_version`: `<chain> response key`,
-/// below key version 2. `None` on chains that are not bidirectional sources.
-pub const fn reserved_path(key_version: KeyVersion, chain: Chain) -> Option<&'static str> {
-    if key_version >= MPC_KEY_VERSION_2 {
-        return None;
-    }
-    match chain {
-        Chain::Solana => Some("solana response key"),
-        Chain::Hydration => Some("hydration response key"),
-        Chain::Canton => Some("canton response key"),
-        Chain::Midnight => Some("midnight response key"),
-        _ => None,
-    }
-}
-
 /// The epsilon of the key for `purpose` on `chain` at `key_version`.
 pub fn derive_epsilon(
     key_version: KeyVersion,
@@ -122,10 +107,6 @@ fn legacy_derivation_path(
     chain: Chain,
     purpose: KeyPurpose<'_>,
 ) -> Result<String, DeriveError> {
-    let refused = |reason| DeriveError::Refused {
-        key_version,
-        reason,
-    };
     let format = if key_version == LEGACY_MPC_KEY_VERSION_0 {
         derivation_path_v0
     } else {
@@ -133,10 +114,10 @@ fn legacy_derivation_path(
     };
     match purpose {
         KeyPurpose::Bidirectional { .. } | KeyPurpose::Attestation { .. } => {
-            Err(refused("predates bidirectional keys"))
-        }
-        KeyPurpose::Plain { path, .. } if reserved_path(key_version, chain) == Some(path) => {
-            Err(refused("the path holds the attestation key"))
+            Err(DeriveError::Refused {
+                key_version,
+                reason: "predates bidirectional keys",
+            })
         }
         KeyPurpose::Plain { sender, path } => Ok(format(chain, sender, path)),
         KeyPurpose::System { path } => Ok(format(chain, SYSTEM_SENDER, path)),
@@ -607,70 +588,6 @@ mod tests {
                 KeyPurpose::Bidirectional { sender, path }
             )
             .is_ok()
-        );
-    }
-
-    /// Below key version 2 no plain request may name the reserved path; from key
-    /// version 2 the path is ordinary.
-    #[test]
-    fn requests_below_key_version_2_cannot_name_the_reserved_path() {
-        for (chain, path) in [
-            (Chain::Solana, "solana response key"),
-            (Chain::Hydration, "hydration response key"),
-            (Chain::Canton, "canton response key"),
-            (Chain::Midnight, "midnight response key"),
-        ] {
-            let plain = KeyPurpose::Plain {
-                sender: "sender",
-                path,
-            };
-            let bidirectional = KeyPurpose::Bidirectional {
-                sender: "sender",
-                path,
-            };
-            let reserved = "the path holds the attestation key";
-            assert_eq!(
-                derive_epsilon(LEGACY_MPC_KEY_VERSION_0, chain, plain),
-                refused(LEGACY_MPC_KEY_VERSION_0, reserved)
-            );
-            assert_eq!(
-                derive_epsilon(LEGACY_MPC_KEY_VERSION_1, chain, plain),
-                refused(LEGACY_MPC_KEY_VERSION_1, reserved)
-            );
-            assert!(versioned_derivation_path(MPC_KEY_VERSION_2, chain, plain).is_ok());
-            assert!(versioned_derivation_path(MPC_KEY_VERSION_2, chain, bidirectional).is_ok());
-        }
-        // Only the chain's own reserved path.
-        let other_chains = KeyPurpose::Plain {
-            sender: "sender",
-            path: "solana response key",
-        };
-        assert!(derive_epsilon(LEGACY_MPC_KEY_VERSION_1, Chain::Ethereum, other_chains).is_ok());
-        assert!(derive_epsilon(LEGACY_MPC_KEY_VERSION_1, Chain::Hydration, other_chains).is_ok());
-    }
-
-    #[test]
-    fn reserved_paths_are_reserved_below_key_version_2() {
-        assert_eq!(
-            reserved_path(LEGACY_MPC_KEY_VERSION_0, Chain::Solana),
-            Some("solana response key")
-        );
-        assert_eq!(
-            reserved_path(LEGACY_MPC_KEY_VERSION_1, Chain::Hydration),
-            Some("hydration response key")
-        );
-        assert_eq!(
-            reserved_path(LEGACY_MPC_KEY_VERSION_1, Chain::Canton),
-            Some("canton response key")
-        );
-        assert_eq!(
-            reserved_path(LEGACY_MPC_KEY_VERSION_1, Chain::Midnight),
-            Some("midnight response key")
-        );
-        assert_eq!(reserved_path(MPC_KEY_VERSION_2, Chain::Solana), None);
-        assert_eq!(
-            reserved_path(LEGACY_MPC_KEY_VERSION_1, Chain::Ethereum),
-            None
         );
     }
 
