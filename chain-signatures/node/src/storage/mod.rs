@@ -1,3 +1,4 @@
+pub(crate) mod cbor;
 pub mod checkpoint_storage;
 pub mod keystore;
 pub mod midnight_dust_storage;
@@ -17,6 +18,7 @@ use url::Url;
 
 // Can be used to "clear" redis storage in case of a breaking change
 pub const STORAGE_VERSION: &str = "v12";
+pub const ARTIFACT_STORAGE_VERSION: &str = "v13";
 
 /// Configures storage. Production nodes keep the key share in GCP Secret
 /// Manager; test builds may use a file instead.
@@ -66,7 +68,7 @@ fn owner_key(base: &str, owner: Participant) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_redis_url, Options};
+    use super::{Options, parse_redis_url};
     use clap::Parser as _;
     use secrecy::ExposeSecret as _;
     use std::error::Error as _;

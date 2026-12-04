@@ -47,8 +47,6 @@ impl Default for IndexerConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutputStorageConfig {
     pub bucket: String,
-    /// Object namespace; use a distinct prefix for deployments that reset chain state.
-    pub prefix: String,
     /// Maximum time for one initialization or upload attempt.
     pub timeout: Duration,
     #[cfg(feature = "sandbox")]
@@ -56,10 +54,13 @@ pub struct OutputStorageConfig {
 }
 
 impl OutputStorageConfig {
-    pub fn new(bucket: String, prefix: String, timeout: Duration) -> Self {
+    /// Bounds each connect and upload attempt. A publish awaits the upload
+    /// before posting the response, so this caps the delay a hung bucket adds.
+    pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+    pub fn new(bucket: String, timeout: Duration) -> Self {
         Self {
             bucket,
-            prefix,
             timeout,
             #[cfg(feature = "sandbox")]
             emulator_endpoint: None,
@@ -70,10 +71,6 @@ impl OutputStorageConfig {
         anyhow::ensure!(
             !self.bucket.trim().is_empty(),
             "midnight config: publisher.output_storage.bucket must not be empty"
-        );
-        anyhow::ensure!(
-            !self.prefix.trim_matches('/').trim().is_empty(),
-            "midnight config: publisher.output_storage.prefix is required"
         );
         anyhow::ensure!(
             !self.timeout.is_zero(),
@@ -279,7 +276,7 @@ mod tests {
         config.publisher.funding_seed = seed.into();
         config.publisher.output_storage = Some(OutputStorageConfig {
             emulator_endpoint: Some(endpoint.to_string()),
-            ..OutputStorageConfig::new("outputs".into(), "v1".into(), Duration::from_secs(30))
+            ..OutputStorageConfig::new("outputs".into(), OutputStorageConfig::DEFAULT_TIMEOUT)
         });
 
         let rendered = format!("{config:?}");
@@ -315,7 +312,6 @@ mod tests {
         let mut configured = valid_config();
         configured.publisher.output_storage = Some(OutputStorageConfig::new(
             "outputs".into(),
-            "v1/test-deployment".into(),
             Duration::from_secs(1),
         ));
         configured
@@ -328,12 +324,6 @@ mod tests {
                 (|config: &mut OutputStorageConfig| {
                     config.bucket = " ".to_string();
                 }) as fn(&mut OutputStorageConfig),
-            ),
-            (
-                "output_storage.prefix",
-                |config: &mut OutputStorageConfig| {
-                    config.prefix = String::new();
-                },
             ),
             (
                 "output_storage.timeout",

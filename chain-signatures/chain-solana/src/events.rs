@@ -1,29 +1,31 @@
-use std::str::FromStr;
 use std::sync::Arc;
 
 use alloy::sol_types::SolValue;
 use anchor_client::anchor_lang::AnchorDeserialize;
 use anchor_lang::Discriminator;
+use anyhow::Context as _;
 use k256::elliptic_curve::sec1::FromEncodedPoint;
 use k256::{AffinePoint, Scalar};
 use mpc_chain_integration_core::utils::hashing::compute_request_id;
 use mpc_chain_integration_core::utils::payload::bidirectional_payload_scalar;
 use mpc_primitives::{
-    Chain, ChainEvent, IndexedSignRequest, SignArgs, SignId, SignKind, MAX_SECP256K1_SCALAR,
+    Chain, ChainEvent, IndexedSignRequest, MAX_SECP256K1_SCALAR, SignArgs, SignId, SignKind,
 };
 use mpc_utils::time::current_unix_timestamp;
 use sha3::Digest as _;
-use signet_crypto::{derive_epsilon, KeyPurpose, ScalarExt as _};
-use signet_program::{
+use signet_crypto::{KeyPurpose, ScalarExt as _, derive_epsilon};
+use solana_sdk::pubkey::Pubkey;
+use solana_sdk::signature::Signature;
+use solana_sdk::transaction::VersionedTransaction;
+use solana_transaction_status_client_types::option_serializer::OptionSerializer;
+use solana_transaction_status_client_types::{
+    EncodedTransactionWithStatusMeta, UiInstruction, UiTransactionStatusMeta,
+};
+
+use crate::solana_signet_program::events::{
     RespondBidirectionalEvent, SignBidirectionalEvent, SignatureRequestedEvent,
     SignatureRespondedEvent,
 };
-use solana_sdk::signature::Signature;
-use solana_transaction_status::option_serializer::OptionSerializer;
-use solana_transaction_status::{
-    EncodedTransaction, EncodedTransactionWithStatusMeta, UiInstruction, UiParsedInstruction,
-};
-use tokio::sync::mpsc;
 
 pub enum SolanaSignEvent {
     SignatureRequested(SignatureRequestedEvent),
@@ -190,24 +192,109 @@ enum CpiEvent {
     Responded(SignatureRespondedEvent),
 }
 
-/// Decodes the program's `emit_cpi!` events from the tx's inner instructions, in order.
-fn parse_cpi_events(tx: &EncodedTransactionWithStatusMeta, program_id: &str) -> Vec<CpiEvent> {
-    let Some(OptionSerializer::Some(inner_ixs)) = tx.meta.as_ref().map(|m| &m.inner_instructions)
-    else {
-        return Vec::new();
+/// Decodes the program's `emit_cpi!` events from the tx's inner instructions, in order,
+/// with the tx signature. `None` when the tx carries no event of the program.
+fn parse_cpi_events(
+    tx: &EncodedTransactionWithStatusMeta,
+    program_id: &Pubkey,
+) -> anyhow::Result<Option<(Signature, Vec<CpiEvent>)>> {
+    let Some(meta) = tx.meta.as_ref() else {
+        return Ok(None);
     };
-    inner_ixs
-        .iter()
-        .flat_map(|set| &set.instructions)
-        .filter_map(|ix| match ix {
-            UiInstruction::Parsed(UiParsedInstruction::PartiallyDecoded(ui))
-                if ui.program_id == program_id =>
-            {
-                parse_cpi_event(&ui.data)
-            }
-            _ => None,
-        })
-        .collect()
+    let OptionSerializer::Some(inner_ixs) = &meta.inner_instructions else {
+        return Ok(None);
+    };
+    if inner_ixs.is_empty() {
+        return Ok(None);
+    }
+    // Skipping a tx that can't be read could drop a request, so the block holds.
+    let decoded = tx
+        .transaction
+        .decode()
+        .context("block transaction is not a decodable binary transaction")?;
+    let mut keys = TxKeys::new(&decoded, meta, program_id);
+    let mut events = Vec::new();
+    for ix in inner_ixs.iter().flat_map(|set| &set.instructions) {
+        let UiInstruction::Compiled(ix) = ix else {
+            anyhow::bail!("inner instruction of a block transaction is not compiled");
+        };
+        if keys.is_program(ix.program_id_index)?
+            && let Some(event) = parse_cpi_event(&ix.data)
+        {
+            events.push(event);
+        }
+    }
+    if events.is_empty() {
+        return Ok(None);
+    }
+    let signature = *decoded
+        .signatures
+        .first()
+        .context("missing signature in block transaction")?;
+    Ok(Some((signature, events)))
+}
+
+/// The accounts of a tx as its instructions index them: the static keys, then the keys
+/// loaded from lookup tables. The loaded keys are resolved on first use.
+struct TxKeys<'a> {
+    tx: &'a VersionedTransaction,
+    meta: &'a UiTransactionStatusMeta,
+    program_id: &'a Pubkey,
+    program_key: String,
+    loaded: Option<Vec<&'a String>>,
+}
+
+impl<'a> TxKeys<'a> {
+    fn new(
+        tx: &'a VersionedTransaction,
+        meta: &'a UiTransactionStatusMeta,
+        program_id: &'a Pubkey,
+    ) -> Self {
+        Self {
+            tx,
+            meta,
+            program_id,
+            program_key: program_id.to_string(),
+            loaded: None,
+        }
+    }
+
+    /// Whether the account at `index` is the program.
+    fn is_program(&mut self, index: u8) -> anyhow::Result<bool> {
+        let index = usize::from(index);
+        let static_keys = self.tx.message.static_account_keys();
+        if let Some(key) = static_keys.get(index) {
+            return Ok(key == self.program_id);
+        }
+        if self.loaded.is_none() {
+            self.loaded = Some(loaded_keys(self.tx, self.meta)?);
+        }
+        let loaded = self.loaded.as_deref().unwrap_or_default();
+        let key = loaded
+            .get(index - static_keys.len())
+            .context("inner instruction names an account outside the transaction")?;
+        Ok(**key == self.program_key)
+    }
+}
+
+/// The keys `tx` loads from lookup tables, writable then readonly, as the block serves
+/// them. Errors unless the block serves as many of each as the tx's lookups declare.
+fn loaded_keys<'a>(
+    tx: &VersionedTransaction,
+    meta: &'a UiTransactionStatusMeta,
+) -> anyhow::Result<Vec<&'a String>> {
+    let lookups = tx.message.address_table_lookups().unwrap_or_default();
+    let writable: usize = lookups.iter().map(|l| l.writable_indexes.len()).sum();
+    let readonly: usize = lookups.iter().map(|l| l.readonly_indexes.len()).sum();
+    let (served_writable, served_readonly) = match &meta.loaded_addresses {
+        OptionSerializer::Some(loaded) => (&loaded.writable[..], &loaded.readonly[..]),
+        _ => (&[][..], &[][..]),
+    };
+    anyhow::ensure!(
+        served_writable.len() == writable && served_readonly.len() == readonly,
+        "block transaction is missing a loaded address"
+    );
+    Ok(served_writable.iter().chain(served_readonly).collect())
 }
 
 fn parse_cpi_event(data: &str) -> Option<CpiEvent> {
@@ -245,17 +332,16 @@ fn decode<T: AnchorDeserialize>(mut data: &[u8]) -> Option<T> {
         .ok()
 }
 
-pub async fn emit_events(
-    events_tx: &mpsc::Sender<ChainEvent>,
-    program_id: &str,
+/// The chain events of the program's CPI events in `tx`, in order.
+pub fn chain_events(
+    program_id: &Pubkey,
     block_time: Option<u64>,
     tx: &EncodedTransactionWithStatusMeta,
-) -> anyhow::Result<()> {
-    let events = parse_cpi_events(tx, program_id);
-    if events.is_empty() {
-        return Ok(());
-    }
-    let signature = extract_tx_signature(&tx.transaction)?;
+) -> anyhow::Result<Vec<ChainEvent>> {
+    let Some((signature, events)) = parse_cpi_events(tx, program_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut chain_events = Vec::with_capacity(events.len());
     for event in events {
         let event = match event {
             CpiEvent::Sign(ev) => {
@@ -322,29 +408,13 @@ pub async fn emit_events(
                 })
             }
         };
-        events_tx.send(event).await?;
+        chain_events.push(event);
     }
-    Ok(())
-}
-
-pub fn extract_tx_signature(tx: &EncodedTransaction) -> anyhow::Result<Signature> {
-    match tx {
-        EncodedTransaction::Json(ui_tx) => {
-            let signature = ui_tx
-                .signatures
-                .first()
-                .ok_or_else(|| anyhow::anyhow!("missing signature in block transaction"))?;
-            Signature::from_str(signature)
-                .map_err(|err| anyhow::anyhow!(err).context("failed to parse block signature"))
-        }
-        other => {
-            anyhow::bail!("unsupported encoded transaction variant in block catchup: {other:?}")
-        }
-    }
+    Ok(chain_events)
 }
 
 pub fn to_mpc_signature(
-    sig: &signet_program::Signature,
+    sig: &crate::solana_signet_program::types::Signature,
 ) -> anyhow::Result<mpc_primitives::Signature> {
     // Create a 65-byte uncompressed point representation (0x04 || x || y)
     let mut big_r = [0u8; 65];
@@ -373,7 +443,6 @@ pub fn to_mpc_signature(
 mod tests {
     use super::*;
     use crate::test_utils::sign_bidirectional_ix_data;
-    use signet_program::SignatureRequestedEvent;
     use solana_sdk::pubkey::Pubkey;
 
     #[test]
@@ -442,8 +511,8 @@ mod tests {
 
     #[test]
     fn to_mpc_signature_rejects_invalid_curve_point() {
-        let sig = signet_program::Signature {
-            big_r: signet_program::AffinePoint {
+        let sig = crate::solana_signet_program::types::Signature {
+            big_r: crate::solana_signet_program::types::AffinePoint {
                 x: [0x11; 32],
                 y: [0x22; 32],
             },

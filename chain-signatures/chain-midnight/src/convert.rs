@@ -90,7 +90,7 @@ pub fn generate_sign_request(
     // so the two cannot drift apart.
     let target = match &record.tx_params {
         TxParams::EvmType2(_) => Chain::Ethereum,
-        TxParams::Tron(_) => Chain::Tron,
+        TxParams::TronTriggerSmartContract(_) => Chain::Tron,
     };
 
     // The node admits and signs under the dest's family, via this same mapping;
@@ -191,12 +191,12 @@ mod tests {
         let mut tron_record = sample_tron_record();
         tron_record.execution_dest = ascii_padded(b"eip155:1");
         let mut evm_record = caller_record();
-        evm_record.execution_dest = ascii_padded(b"tron:mainnet");
+        evm_record.execution_dest = ascii_padded(b"tron:728126428");
         let mut unknown_dest = caller_record();
         unknown_dest.execution_dest = ascii_padded(b"eip155:31337");
         for (record, expected) in [
             (tron_record, "eip155:1"),
-            (evm_record, "tron:mainnet"),
+            (evm_record, "tron:728126428"),
             (unknown_dest, "eip155:31337"),
         ] {
             let err = generate_sign_request(
