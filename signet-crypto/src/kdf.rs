@@ -186,6 +186,12 @@ pub fn x_coordinate(point: &AffinePoint) -> Scalar {
 
 /// Reconstructs a signature from its components, returning `None` unless it
 /// verifies against `public_key` for one of the two recovery ids.
+///
+/// When recovery fails for one id, returns `None` without trying the other.
+/// Not exploitable: `big_r` is the presignature protocol's random output
+/// (cait-sith `PresignOutput::big_r`), so a genuine signature hits the case
+/// with probability ~2^-256 and cannot be forced, and a malicious signer
+/// crafting R and the hash only gets their own signature rejected.
 pub fn reconstruct_signature(
     public_key: &PublicKey,
     big_r: &AffinePoint,
