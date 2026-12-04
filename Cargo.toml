@@ -2,7 +2,6 @@
 members = [
     "chain-signatures/crypto",
     "chain-signatures/contract",
-    "chain-signatures/contract-sol",
     "chain-signatures/keys",
     "chain-signatures/node",
     "chain-signatures/primitives",
@@ -88,24 +87,28 @@ tracing-subscriber = { version = "0.3.20", default-features = false, features = 
     "fmt",
 ] }
 url = { version = "2.4.0", features = ["serde"] }
-anchor-client = { version = "1.2.0", features = ["async"] }
-anchor-lang = "1.2.0"
-solana-sdk = "3.0.0"
+anchor-client = { version = "1.2.2", default-features = false, features = ["async", "solana-v4"] }
+anchor-lang = { version = "1.2.2", default-features = false, features = ["solana-v4"] }
+solana-sdk = "4.0.1"
 solana-commitment-config = "3.1.1"
-solana-transaction-status = "3.1.14"
+# 4.3.x: from 4.4 these use solana-transaction 5, which anchor-client 1.2 does not support.
+solana-transaction-status-client-types = { version = "~4.3.2", features = ["agave-unstable-api"] }
+solana-rpc-client-api = "~4.3.2"
+solana-rpc-client = "~4.3.2"
+solana-pubsub-client = "~4.3.2"
 rlp = "0.5"
-solana-client = "3.1.14"
+base64 = "0.22"
 futures-util = "0.3.31"
 
-near-account-id = "2.6.0"
-near-crypto = "0.37"
-near-fetch = "0.12.0"
-near-primitives = "0.37"
-near-jsonrpc-client = { version = "0.22", default-features = false, features = [
+near-account-id = "3.0.0"
+near-crypto = "0.38"
+near-fetch = "0.13.0"
+near-primitives = "0.38"
+near-jsonrpc-client = { version = "0.23", default-features = false, features = [
     "rustls-tls",
 ] }
-near-sdk = { version = "5.29.0", features = ["unstable", "non-contract-usage"] }
-near-workspaces = "0.23.0"
+near-sdk = { version = "5.30.2", features = ["unstable", "non-contract-usage"] }
+near-workspaces = "0.24.0"
 
 memchr = "2"
 midnight-base-crypto = "1.1.1"
@@ -140,7 +143,6 @@ signet-crypto = { path = "./signet-crypto" }
 # `replays_every_typescript_oracle_vector` fails if a bump changes the encoding.
 signet-midnight-serde = "=0.24.0"
 signet-primitives = { path = "./signet-primitives" }
-signet-program = { path = "./chain-signatures/contract-sol" }
 
 # big optimization even in test builds for math heavy crates
 [profile.dev.package.curve25519-dalek]
