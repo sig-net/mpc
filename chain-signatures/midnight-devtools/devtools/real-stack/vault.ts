@@ -97,14 +97,17 @@ type VaultLedger = ReturnType<typeof ledger>;
 
 /** Each action's request map: its ledger field and compiled ledger path. */
 const REQUEST_MAPS = {
-  [Action.approve]: { field: "bidirectionalApproveMap", path: [2, 12] },
-  [Action.deposit]: { field: "bidirectionalDepositMap", path: [2, 14] },
-  [Action.tronDeposit]: { field: "bidirectionalTronDepositMap", path: [3, 1] },
-  [Action.withdraw]: { field: "bidirectionalWithdrawMap", path: [3, 3] },
-  [Action.swap]: { field: "bidirectionalSwapMap", path: [3, 5] },
-  [Action.supply]: { field: "bidirectionalSupplyMap", path: [3, 7] },
-  [Action.redeem]: { field: "bidirectionalRedeemMap", path: [3, 9] },
-  [Action.tronWithdraw]: { field: "bidirectionalTronWithdrawMap", path: [3, 12] },
+  [Action.approve]: { field: "bidirectionalApproveMap", path: [2, 3] },
+  [Action.deposit]: { field: "bidirectionalDepositMap", path: [2, 5] },
+  [Action.tronDeposit]: { field: "bidirectionalTronDepositMap", path: [2, 7] },
+  [Action.withdraw]: { field: "bidirectionalWithdrawMap", path: [2, 9] },
+  [Action.swap]: { field: "bidirectionalSwapMap", path: [2, 11] },
+  [Action.supply]: { field: "bidirectionalSupplyMap", path: [2, 13] },
+  [Action.redeem]: { field: "bidirectionalRedeemMap", path: [3, 0] },
+  [Action.tronWithdraw]: { field: "bidirectionalTronWithdrawMap", path: [3, 3] },
+  [Action.tronApprove]: { field: "bidirectionalTronApproveMap", path: [3, 8] },
+  [Action.tronSupply]: { field: "bidirectionalTronSupplyMap", path: [3, 10] },
+  [Action.tronRedeem]: { field: "bidirectionalTronRedeemMap", path: [3, 12] },
 } as const;
 const TRON_ACTIONS: readonly VaultAction[] = [
   Action.tronDeposit,
@@ -143,6 +146,34 @@ const TRON_WITHDRAW_FEE = 1_000n;
 const TRON_DEPOSIT_FEE_LIMIT = 100_000_000n;
 const TRON_ACCOUNT_TRX = 2_000_000_000n;
 const TRON_WINDOW_MS = 3_600_000n;
+// The Tron lend pair: a USDT-like underlying listed unshifted, and an ERC-4626 over it with
+// 18-decimal shares listed with factor 10^12, so one share coin unit is 10^12 shares.
+const SHARE_FACTOR = 10n ** 12n;
+const TRON_USDT_SUPPLY = 10n ** 15n;
+// The funder's own deposit and donation give the shares an exchange rate under which a
+// supply leaves a remainder below one share coin unit.
+const LEND_SEED = 60_000_000n;
+const LEND_SEED_DONATION = 123_457n;
+const TRON_USDT_DEPOSIT = 300_000_000n;
+// 100 USDT, whose shares exceed 2^64 base units.
+const TRON_SUPPLY_AMOUNT = 100_000_000n;
+const TRON_MIN_SUPPLY = 1_000_000n;
+const TRON_SUPPLY_FEE = 1_000n;
+// What each refused and unviable supply and redeem surrenders.
+const TRON_SMALL_SUPPLY = 10_000_000n;
+const TRON_SMALL_REDEEM = 5_000_000n;
+const TRON_REDEEM_FEE = 1_000n;
+// Share coin units the user deposits from Tron, and withdraws back to Tron.
+const TRON_SHARE_DEPOSIT = 50_000_000n;
+const TRON_SHARE_WITHDRAW = 20_000_000n;
+// Donated to the share token before the redeem, so the redeemed assets exceed the supply.
+const TRON_LEND_YIELD = 10_000_000n;
+// 1 TRX: TRE refuses a supply's broadcast at this limit, in pre-execution.
+const TRON_STARVED_FEE_LIMIT = 1_000_000n;
+// The starved supply's and the unbroadcast redeem's windows, sent first after their starts;
+// the MPC attests them unviable once they close.
+const TRON_SHORT_WINDOW_MS = 1_200_000n;
+const UNVIABLE_TIMEOUT_MS = 30 * 60_000;
 
 export interface VaultRunInput {
   config: MidnightNodeConfig;
@@ -242,29 +273,17 @@ export interface TronLendResult {
     shares: string;
     minted: string;
     remainder: string;
-    /** The trailing calldata word after `deposit`'s two arguments: the request's binding, 32-byte hex. */
-    binding: string;
-    /** `ownershipCommitment(inIndex, user secret)` of the request's start, 32-byte hex. */
-    expectedBinding: string;
   };
   redeem: {
     shares: string;
     calldataShares: string;
     assets: string;
-    /** The trailing calldata word after `redeem`'s three arguments, as the supply's. */
-    binding: string;
-    /** `ownershipCommitment(inIndex, user secret)` of the request's start, 32-byte hex. */
-    expectedBinding: string;
   };
   shareDeposit: { amount: string; calldataAmount: string };
   shareWithdraw: {
     amount: string;
     calldataAmount: string;
     received: string;
-    /** The trailing calldata word after `transfer`'s two arguments, as the supply's. */
-    binding: string;
-    /** `ownershipCommitment(inIndex, user secret)` of the request's start, 32-byte hex. */
-    expectedBinding: string;
   };
   starvedSupply: { feeLimit: string; broadcastRefusal: string };
   /**
@@ -323,6 +342,22 @@ export interface VaultTronRunResult {
   crossChainRefusals: { tronCompleteOfEthereum: string; ethereumCompleteOfTron: string };
   /** The withdraw recipient's TRC-20 balance around the withdraw. */
   recipient: { address: string; before: number; after: number };
+  tronLend: TronLendResult;
+  scenarios: TronScenario[];
+}
+
+/** What a Tron request's transaction does on TRE, which fixes the verdict the MPC attests. */
+enum TronFate {
+  /** Executes and returns true, or the data its schema names. */
+  Executes = "executes",
+  /** Executes, and the token reports success as false, as Tron USDT does. */
+  ExecutesReturningFalse = "executesReturningFalse",
+  /** Reverts: attested failed. */
+  Reverts = "reverts",
+  /** The node refuses the broadcast: attested unviable once the window closes. */
+  BroadcastRefused = "broadcastRefused",
+  /** Signed and never broadcast: attested unviable once the window closes. */
+  NeverBroadcast = "neverBroadcast",
 }
 
 /** A request its start circuit queued under `inIndex`. */
@@ -352,6 +387,11 @@ interface ExecutedRequest extends SentRequest {
   outcome: OutputKind;
   decoded: Record<string, unknown>;
   output: Uint8Array;
+  /** The signed transaction's calldata, hex. */
+  calldata: string;
+  tronCost?: TronCost;
+  /** The node's refusal of a BroadcastRefused request's broadcast. */
+  broadcastRefusal?: string;
   signedAt: number;
   broadcastAt: number;
 }
@@ -361,6 +401,28 @@ interface AttestedRequest extends ExecutedRequest {
 }
 
 const diagnostics = (message: string) => process.stderr.write(`vault: ${message}\n`);
+
+// JSON.stringify replacer for ledger values.
+const bigintJson = (_: string, value: unknown): unknown =>
+  typeof value === "bigint" ? String(value) : value;
+
+function concat(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+// The ABI word `index` of hex calldata, after its 4-byte selector.
+function calldataWord(calldata: string, index: number): bigint {
+  const hex = calldata.replace(/^0x/i, "");
+  const word = hex.slice(8 + index * 64, 8 + (index + 1) * 64);
+  if (word.length !== 64) throw new Error(`calldata ${calldata} has no word ${index}`);
+  return BigInt(`0x${word}`);
+}
 
 function attestedOf(attested: Map<string, AttestedRequest>, operation: string): AttestedRequest {
   const request = attested.get(operation);
@@ -793,35 +855,67 @@ class VaultRun {
     if (bytesToHex(tronAddressFromEvm(recovered)) !== request.signer) {
       throw new Error(`${request.operation}'s signature recovers to ${recovered}`);
     }
+    const calldata = assembleCalldata(record.txParams.calldata);
+    const pending = {
+      ...request,
+      transaction: bytesToHex(unsigned.txId),
+      blockHeight: 0,
+      outcome: OutputKind.unviable,
+      decoded: {},
+      output: new Uint8Array(),
+      calldata,
+      signedAt,
+    };
     const broadcastAt = Date.now();
-    const outcome = await broadcastTronTransaction(tron.rpcUrl, signedTransaction);
+    if (fate === TronFate.NeverBroadcast) {
+      diagnostics(`${request.operation} signed ${pending.transaction}, left unbroadcast`);
+      return { ...pending, broadcastAt };
+    }
+    let broadcast: TronBroadcastOutcome;
+    try {
+      broadcast = await broadcastTronTransaction(tron.rpcUrl, signedTransaction);
+    } catch (error) {
+      const refusal = error instanceof Error ? error.message : String(error);
+      if (fate !== TronFate.BroadcastRefused) throw error;
+      diagnostics(`${request.operation} broadcast refused: ${refusal}`);
+      return { ...pending, broadcastRefusal: refusal, broadcastAt };
+    }
     diagnostics(
-      `${request.operation} broadcast ${bytesToHex(unsigned.txId)}: ${TronBroadcastOutcome[outcome]}`,
+      `${request.operation} broadcast ${pending.transaction}: ${TronBroadcastOutcome[broadcast]}`,
     );
+    if (fate === TronFate.BroadcastRefused) {
+      throw new Error(`${request.operation}'s broadcast was not refused`);
+    }
     const receipt = await tron.receipt(unsigned.txId);
-    if (tronReceiptExecutionResult(receipt) !== TronExecutionResult.Succeeded) {
-      throw new Error(`${request.operation} ran ${String(receipt.receiptResult)}`);
+    const tronCostOf = tronCost(receipt);
+    const result = tronReceiptExecutionResult(receipt);
+    diagnostics(
+      `${request.operation} ran ${tronCostOf.result} in Tron block ${receipt.blockNumber}: ${tronCostOf.energy} energy, ${tronCostOf.fee} sun`,
+    );
+    const executed = { ...pending, blockHeight: Number(receipt.blockNumber), tronCost: tronCostOf };
+    if (fate === TronFate.Reverts) {
+      if (result !== TronExecutionResult.Failed) {
+        throw new Error(`${request.operation} ran ${tronCostOf.result}, not a failure`);
+      }
+      return { ...executed, outcome: OutputKind.failed, broadcastAt };
+    }
+    if (result !== TronExecutionResult.Succeeded) {
+      throw new Error(`${request.operation} ran ${tronCostOf.result}`);
     }
     const output = executedEvmRespondOutput(
       record.outputDeserializationSchema,
-      isEvmContractCall(assembleCalldata(record.txParams.calldata)),
+      isEvmContractCall(calldata),
       evmTraceOutputFromTronReceipt(receipt.body),
     );
     const decoded = deserializeEvmOutput(
       request.outputSchema,
       receipt.contractResult.at(0) ?? new Uint8Array(),
     );
-    if (decoded.success !== true) throw new Error(`${request.operation} returned false`);
-    diagnostics(`${request.operation} executed in Tron block ${receipt.blockNumber}`);
-    return {
-      ...request,
-      transaction: bytesToHex(unsigned.txId),
-      blockHeight: Number(receipt.blockNumber),
-      decoded,
-      output,
-      signedAt,
-      broadcastAt,
-    };
+    const returnsFalse = fate === TronFate.ExecutesReturningFalse;
+    if ("success" in decoded && decoded.success !== !returnsFalse) {
+      throw new Error(`${request.operation} returned ${String(decoded.success)}`);
+    }
+    return { ...executed, outcome: OutputKind.executed, decoded, output, broadcastAt };
   }
 
   // Waits for an attestation of the request's verdict that verifies against the response
@@ -1197,18 +1291,18 @@ class VaultRun {
     ]);
   }
 
-  // Starts a Tron withdraw of TRON_WITHDRAW_AMOUNT of `token` to `recipient` (21-byte) under
-  // a fresh window.
+  // Starts a Tron withdraw of `amount` units of `token` (plus its withdraw fee) to
+  // `recipient` (21-byte) under a fresh window `windowMs` long.
   private async startTronWithdraw(
     inIndex: bigint,
     token: Uint8Array,
     amount: bigint,
     recipient: Uint8Array,
+    windowMs: bigint,
   ): Promise<void> {
     await this.input.userFacade.waitForSyncedState();
-    const configured = await this.readLedger();
-    const window = await this.tronWindow();
-    // The fee coin goes to the fee recipient, so its output needs that recipient's key.
+    const fee = (await this.readLedger()).allowedTronTokens.lookup(token.subarray(1)).fees.withdraw;
+    const window = await this.tronWindow(windowMs);
     await submitCallTx(this.providers, {
       ...createCallTxOptions(
         vaultCompiledContract,
@@ -1227,12 +1321,61 @@ class VaultRun {
     });
   }
 
-  private async tronWindow(): Promise<{
-    refBlockBytes: Uint8Array;
-    refBlockHash: Uint8Array;
-    timestamp: bigint;
-    expiration: bigint;
-  }> {
+  // Starts a Tron supply of `amount` underlying units plus the supply fee.
+  private async startTronSupply(
+    inIndex: bigint,
+    lend: TronLend,
+    amount: bigint,
+    windowMs: bigint,
+  ): Promise<void> {
+    await this.input.userFacade.waitForSyncedState();
+    const window = await this.tronWindow(windowMs);
+    await submitCallTx(this.providers, {
+      ...createCallTxOptions(
+        vaultCompiledContract,
+        "startTronSupply",
+        this.vaultAddress,
+        VAULT_PRIVATE_STATE_ID,
+        await this.feeRecipientKeys(),
+        [
+          inIndex,
+          { amount },
+          window,
+          this.coin(bytesToHex(lend.underlying), amount + TRON_SUPPLY_FEE, TargetChain.Tron),
+        ],
+      ),
+      privateStateId: VAULT_PRIVATE_STATE_ID,
+    });
+  }
+
+  // Starts a Tron redeem of `shares` share units plus the redeem fee.
+  private async startTronRedeem(
+    inIndex: bigint,
+    lend: TronLend,
+    shares: bigint,
+    windowMs: bigint,
+  ): Promise<void> {
+    await this.input.userFacade.waitForSyncedState();
+    const window = await this.tronWindow(windowMs);
+    await submitCallTx(this.providers, {
+      ...createCallTxOptions(
+        vaultCompiledContract,
+        "startTronRedeem",
+        this.vaultAddress,
+        VAULT_PRIVATE_STATE_ID,
+        await this.feeRecipientKeys(),
+        [
+          inIndex,
+          { shares },
+          window,
+          this.coin(bytesToHex(lend.share), shares + TRON_REDEEM_FEE, TargetChain.Tron),
+        ],
+      ),
+      privateStateId: VAULT_PRIVATE_STATE_ID,
+    });
+  }
+
+  private async tronWindow(windowMs = TRON_WINDOW_MS): Promise<TronWindow> {
     // The solidified head cannot be reorganised away, so its TaPoS reference stays valid.
     const reference = await getSolidifiedTronReferenceBlock(this.tronChain().rpcUrl);
     const timestamp = BigInt(Date.now());
@@ -1240,7 +1383,7 @@ class VaultRun {
       refBlockBytes: reference.refBlockBytes,
       refBlockHash: reference.refBlockHash,
       timestamp,
-      expiration: timestamp + TRON_WINDOW_MS,
+      expiration: timestamp + windowMs,
     };
   }
 
@@ -1259,15 +1402,6 @@ class VaultRun {
       throw new Error(`the vault listed ${bytesToHex(token)} with another factor or colour`);
     }
     this.tronColours.set(bytesToHex(token), config.colour);
-  }
-
-  // The ID the flush gave the request queued under `inIndex` for `action`.
-  private async outIndexOf(action: VaultAction, inIndex: bigint): Promise<Uint8Array> {
-    const outIndex = [...(await this.readLedger()).outputRequestBuffer].find(
-      ([, { entry }]) => entry.action === action && entry.inIndex === inIndex,
-    )?.[0];
-    if (outIndex === undefined) throw new Error(`the flush did not move ${Action[action]}`);
-    return outIndex;
   }
 
   // Sets the vault's Tron supply fee limit, keeping every other gas setting, and returns the
@@ -1567,7 +1701,41 @@ class VaultRun {
       this.scenario(operation, settles, settles, startedAt(operation));
     }
 
-    diagnostics("queueing the ETH and Tron withdraws");
+    diagnostics(
+      "queueing the ETH withdraw and supply beside the Tron withdraws, supplies and redeems",
+    );
+    const vaultSigner = bytesToHex(vaultTron);
+    const supplySchema = pureCircuits.supplyOutputSchema();
+    const redeemSchema = pureCircuits.redeemOutputSchema();
+    const withdrawStart = start("withdraw", Action.withdraw, this.vaultEvm, transferSchema);
+    const supplyStart = start("supply", Action.supply, this.vaultEvm, supplySchema);
+    const tronWithdrawStart = start(
+      "tronWithdraw",
+      Action.tronWithdraw,
+      vaultSigner,
+      transferSchema,
+    );
+    const tronSupplyStart = start("tronSupply", Action.tronSupply, vaultSigner, supplySchema);
+    const pausedSupplyStart = start(
+      "tronSupplyPaused",
+      Action.tronSupply,
+      vaultSigner,
+      supplySchema,
+      TronFate.Reverts,
+    );
+    const noCashRedeemStart = start(
+      "tronRedeemNoCash",
+      Action.tronRedeem,
+      vaultSigner,
+      redeemSchema,
+      TronFate.Reverts,
+    );
+    const shareWithdrawStart = start(
+      "tronWithdrawShares",
+      Action.tronWithdraw,
+      vaultSigner,
+      transferSchema,
+    );
     const recipient = tronAddressFromEvm(randomBytes(20));
     const shareRecipient = tronAddressFromEvm(randomBytes(20));
     const recipientBefore = await tron.balanceOf(gate, recipient);
@@ -1580,8 +1748,68 @@ class VaultRun {
       },
       this.coin(usdc, WITHDRAW_AMOUNT),
     );
-    await this.startTronWithdraw(tronWithdrawStart.inIndex, token, recipient);
-    const [withdrawSent, tronWithdrawSent] = await this.flushAndSend([
+    await wallet.waitForSyncedState();
+    await this.vault.callTx.startSupply(
+      supplyStart.inIndex,
+      { amount: SUPPLY_AMOUNT },
+      this.coin(usdc, SUPPLY_AMOUNT),
+    );
+    usdcCoins -= WITHDRAW_AMOUNT + SUPPLY_AMOUNT;
+    await this.startTronWithdraw(
+      tronWithdrawStart.inIndex,
+      gate,
+      TRON_WITHDRAW_AMOUNT,
+      recipient,
+      TRON_WINDOW_MS,
+    );
+    await this.startTronSupply(tronSupplyStart.inIndex, lend, TRON_SUPPLY_AMOUNT, TRON_WINDOW_MS);
+    await this.startTronSupply(pausedSupplyStart.inIndex, lend, TRON_SMALL_SUPPLY, TRON_WINDOW_MS);
+    await this.startTronRedeem(noCashRedeemStart.inIndex, lend, TRON_SMALL_REDEEM, TRON_WINDOW_MS);
+    await this.startTronWithdraw(
+      shareWithdrawStart.inIndex,
+      share,
+      TRON_SHARE_WITHDRAW,
+      shareRecipient,
+      TRON_WINDOW_MS,
+    );
+    gateCoins -= TRON_WITHDRAW_AMOUNT + TRON_WITHDRAW_FEE;
+    usdtCoins -= TRON_SUPPLY_AMOUNT + TRON_SUPPLY_FEE + TRON_SMALL_SUPPLY + TRON_SUPPLY_FEE;
+    shareCoins -= TRON_SMALL_REDEEM + TRON_REDEEM_FEE + TRON_SHARE_WITHDRAW;
+    // Started last and sent first: their windows close soonest. The starved supply keeps the
+    // fee limit it started under, so the limit is restored right after its start.
+    const starvedSupplyStart = start(
+      "tronSupplyStarved",
+      Action.tronSupply,
+      vaultSigner,
+      supplySchema,
+      TronFate.BroadcastRefused,
+    );
+    const supplyFeeLimit = await this.setTronSupplyFeeLimit(TRON_STARVED_FEE_LIMIT);
+    await this.startTronSupply(
+      starvedSupplyStart.inIndex,
+      lend,
+      TRON_SMALL_SUPPLY,
+      TRON_SHORT_WINDOW_MS,
+    );
+    await this.setTronSupplyFeeLimit(supplyFeeLimit);
+    const unbroadcastRedeemStart = start(
+      "tronRedeemUnbroadcast",
+      Action.tronRedeem,
+      vaultSigner,
+      redeemSchema,
+      TronFate.NeverBroadcast,
+    );
+    await this.startTronRedeem(
+      unbroadcastRedeemStart.inIndex,
+      lend,
+      TRON_SMALL_REDEEM,
+      TRON_SHORT_WINDOW_MS,
+    );
+    usdtCoins -= TRON_SMALL_SUPPLY + TRON_SUPPLY_FEE;
+    shareCoins -= TRON_SMALL_REDEEM + TRON_REDEEM_FEE;
+    const legsSent = await this.flushAndSend([
+      starvedSupplyStart,
+      unbroadcastRedeemStart,
       withdrawStart,
       supplyStart,
       tronWithdrawStart,
@@ -1756,14 +1984,86 @@ class VaultRun {
       tronWithdraw.output,
       randomBytes(32),
     );
-    await this.removed(withdraw);
-    await this.removed(tronWithdraw);
-    // The burns stand: no refund coin is minted back.
-    await this.expectBalance(usdc, 0n);
-    await this.expectBalance(
-      tokenHex,
-      TRON_DEPOSIT_AMOUNT - TRON_WITHDRAW_AMOUNT - TRON_WITHDRAW_FEE,
-      TargetChain.Tron,
+    await this.vault.callTx.completeTronWithdraw(
+      hexToBytes(shareWithdraw.requestId),
+      shareWithdraw.output,
+      randomBytes(32),
+    );
+    await this.vault.callTx.completeTronSupply(
+      hexToBytes(tronSupply.requestId),
+      tronSupply.output,
+      randomBytes(32),
+    );
+    const pausedSupply = attestedOf(legs.attested, "tronSupplyPaused");
+    await this.vault.callTx.completeTronSupply(
+      hexToBytes(pausedSupply.requestId),
+      noOutput,
+      randomBytes(32),
+    );
+    const noCashRedeem = attestedOf(legs.attested, "tronRedeemNoCash");
+    await this.vault.callTx.completeTronRedeem(
+      hexToBytes(noCashRedeem.requestId),
+      noOutput,
+      randomBytes(32),
+    );
+    for (const operation of [...ethereumFlushed, ...tronFlushed]) {
+      await this.removed(attestedOf(legs.attested, operation));
+    }
+    // The supply mints its floored shares; the refused supply and redeem re-mint what they
+    // burned, less the fee.
+    shareCoins += mintedShares + TRON_SMALL_REDEEM;
+    usdtCoins += TRON_SMALL_SUPPLY;
+    await this.expectBalance(usdc, usdcCoins);
+    await this.expectBalance(stata, SUPPLY_AMOUNT);
+    await this.expectBalance(gateHex, gateCoins, TargetChain.Tron);
+    await this.expectBalance(usdtHex, usdtCoins, TargetChain.Tron);
+    await this.expectBalance(shareHex, shareCoins, TargetChain.Tron);
+    this.scenario(
+      "withdraw",
+      "executed, burn stands",
+      "executed, burn stands",
+      startedAt("withdraw"),
+    );
+    this.scenario(
+      "supply",
+      "executed, shares minted",
+      `executed, ${SUPPLY_AMOUNT} shares minted`,
+      startedAt("supply"),
+    );
+    this.scenario(
+      "tronWithdraw",
+      "executed, recipient paid",
+      `executed, recipient +${TRON_WITHDRAW_AMOUNT}`,
+      startedAt("tronWithdraw"),
+    );
+    this.scenario(
+      "tronSupply",
+      "executed, floor(shares / 10^12) minted, remainder < 10^12 kept on Tron",
+      `executed, ${supplied} shares, ${mintedShares} minted, remainder ${remainder}`,
+      startedAt("tronSupply"),
+    );
+    this.scenario(
+      "tronSupplyPaused",
+      "failed, underlying refunded, fee kept",
+      `failed (${pausedSupply.tronCost?.result}), ${TRON_SMALL_SUPPLY} refunded, fee ${TRON_SUPPLY_FEE} kept`,
+      startedAt("tronSupplyPaused"),
+    );
+    this.scenario(
+      "tronRedeemNoCash",
+      "failed, shares refunded, fee kept",
+      `failed (${noCashRedeem.tronCost?.result}, ${lentCash} lent out), ${TRON_SMALL_REDEEM} refunded, fee ${TRON_REDEEM_FEE} kept`,
+      startedAt("tronRedeemNoCash"),
+    );
+    this.scenario(
+      "tronWithdrawShares",
+      "executed, recipient paid units x 10^12",
+      `executed, recipient +${shareReceived}`,
+      startedAt("tronWithdrawShares"),
+    );
+
+    diagnostics("waiting for the starved supply's and the unbroadcast redeem's unviable verdicts");
+    const unviable = await tron.withBlocks(async () =>
+      Promise.all(legs.unviable.map(async (request) => this.attest(request, UNVIABLE_TIMEOUT_MS))),
     );
     await this.queueAndFlush(unviable);
     const starvedSupply = attestedOf(
@@ -1803,43 +2103,6 @@ class VaultRun {
       `unviable at Tron ${unbroadcastRedeem.blockHeight}, ${TRON_SMALL_REDEEM} refunded`,
       startedAt("tronRedeemUnbroadcast"),
     );
-
-    // From the expiration's whole seconds minus the send margin, each send is refused and the
-    // requester's refund re-mints the amount; the fee stays taken.
-    const refundOpensAt = Math.max(
-      ...unsentWindows.map(
-        (window) =>
-          Number(window.expiration / 1000n - pureCircuits.tronSendMinRemainingSeconds()) * 1000,
-      ),
-    );
-    diagnostics(`waiting for the unsent requests' refunds to open at ${refundOpensAt}`);
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, refundOpensAt - Date.now())));
-    const lateSendRefusals = [
-      await refusal(() => this.vault.callTx.sendTronWithdraw(unsentOut.withdraw)),
-      await refusal(() => this.vault.callTx.sendTronSupply(unsentOut.supply)),
-      await refusal(() => this.vault.callTx.sendTronRedeem(unsentOut.redeem)),
-    ];
-    if (lateSendRefusals.some((message) => !message.includes("too close"))) {
-      throw new Error(`a late send failed otherwise: ${JSON.stringify(lateSendRefusals)}`);
-    }
-    await this.vault.callTx.refundUnsentTronWithdraw(unsent.withdraw.inIndex, randomBytes(32));
-    await this.vault.callTx.refundUnsentTronSupply(unsent.supply.inIndex, randomBytes(32));
-    await this.vault.callTx.refundUnsentTronRedeem(unsent.redeem.inIndex, randomBytes(32));
-    const waitedMs = Date.now() - unsentStartedAt;
-    gateCoins += TRON_WITHDRAW_AMOUNT;
-    usdtCoins += TRON_SMALL_SUPPLY;
-    shareCoins += TRON_SMALL_REDEEM;
-    await this.expectBalance(gateHex, gateCoins, TargetChain.Tron);
-    await this.expectBalance(usdtHex, usdtCoins, TargetChain.Tron);
-    await this.expectBalance(shareHex, shareCoins, TargetChain.Tron);
-    for (const name of ["tronWithdrawUnsent", "tronSupplyUnsent", "tronRedeemUnsent"]) {
-      this.scenario(
-        name,
-        "late send refused, amount refunded, fee kept",
-        'late send refused "too close", amount refunded',
-        unsentStartedAt,
-      );
-    }
 
     diagnostics("queueing the ETH and Tron redeems after yield");
     const redeemStart = start("redeem", Action.redeem, this.vaultEvm, redeemSchema);
@@ -1975,6 +2238,43 @@ class VaultRun {
         before: Number(recipientBefore),
         after: Number(recipientAfter),
       },
+      tronLend: {
+        underlying: usdtHex,
+        shareToken: shareHex,
+        shareFactor: String(SHARE_FACTOR),
+        supply: {
+          amount: String(TRON_SUPPLY_AMOUNT),
+          calldataAmount: String(calldataWord(tronSupply.calldata, 0)),
+          shares: String(supplied),
+          minted: String(mintedShares),
+          remainder: String(remainder),
+        },
+        redeem: {
+          shares: String(mintedShares),
+          calldataShares: String(calldataWord(tronRedeem.calldata, 0)),
+          assets: String(tronAssets),
+        },
+        shareDeposit: {
+          amount: String(TRON_SHARE_DEPOSIT),
+          calldataAmount: String(calldataWord(shareDeposit.calldata, 1)),
+        },
+        shareWithdraw: {
+          amount: String(TRON_SHARE_WITHDRAW),
+          calldataAmount: String(calldataWord(shareWithdraw.calldata, 1)),
+          received: String(shareReceived),
+        },
+        starvedSupply: {
+          feeLimit: String(TRON_STARVED_FEE_LIMIT),
+          broadcastRefusal,
+        },
+        backing: {
+          underlyingVault: String(backing.underlyingVault),
+          underlyingCoins: String(backing.underlyingCoins),
+          shareVault: String(backing.shareVault),
+          shareCoins: String(backing.shareCoins),
+        },
+      },
+      scenarios: this.scenarios,
     };
   }
 

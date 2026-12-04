@@ -347,6 +347,8 @@ pub struct VaultTronRunResult {
     pub last_seen: LastSeenSteps,
     pub cross_chain_refusals: CrossChainRefusals,
     pub recipient: TronRecipient,
+    pub tron_lend: TronLendResult,
+    pub scenarios: Vec<TronScenario>,
 }
 
 /// The Tron lend legs' amounts in base units, decimal strings (shares exceed `u64`).
@@ -377,10 +379,6 @@ pub struct TronLendSupply {
     pub minted: String,
     /// Shares left in the vault's Tron account below one coin unit.
     pub remainder: String,
-    /// The trailing calldata word binding the request to its requester, 32-byte hex.
-    pub binding: String,
-    /// The ownership commitment of the request's start, which the binding must equal.
-    pub expected_binding: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -392,10 +390,6 @@ pub struct TronLendRedeem {
     pub calldata_shares: String,
     /// The attested assets, minted as underlying coin units.
     pub assets: String,
-    /// The trailing calldata word binding the request to its requester, 32-byte hex.
-    pub binding: String,
-    /// The ownership commitment of the request's start, which the binding must equal.
-    pub expected_binding: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -414,10 +408,6 @@ pub struct TronShareWithdraw {
     pub calldata_amount: String,
     /// What the recipient's share balance gained.
     pub received: String,
-    /// The trailing calldata word binding the withdrawal to its requester, 32-byte hex.
-    pub binding: String,
-    /// The ownership commitment of the withdrawal's start, which the binding must equal.
-    pub expected_binding: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
