@@ -23,7 +23,14 @@ impl GcsEmulator {
         )
         .with_exposed_port(PORT.tcp())
         .with_wait_for(WaitFor::message_on_stderr("server started at"))
-        .with_cmd(["-scheme", "http", "-backend", "memory", "-port", "4443"])
+        .with_cmd([
+            "-scheme",
+            "http",
+            "-backend",
+            "memory",
+            "-port",
+            &PORT.to_string(),
+        ])
         .start()
         .await
         .context("starting the GCS emulator")?;

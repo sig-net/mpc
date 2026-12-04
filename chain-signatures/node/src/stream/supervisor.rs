@@ -397,6 +397,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::{Notify, mpsc, watch};
 
+    const TEST_WATCHDOG: Duration = Duration::from_secs(60);
+    /// Long enough that the watchdog never fires during a test.
+    const NO_WATCHDOG: Duration = Duration::from_secs(3600);
+
     /// Creates a test `StreamContext` along with channels for checkpoint and mesh state updates.
     fn test_ctx(
         backlog: Backlog,
@@ -789,7 +793,7 @@ mod tests {
 
         tokio::time::timeout(
             Duration::from_secs(5),
-            run_supervised_with_watchdog(indexer, ctx, NoopChainTelemetry, Duration::from_secs(60)),
+            run_supervised_with_watchdog(indexer, ctx, NoopChainTelemetry, TEST_WATCHDOG),
         )
         .await
         .expect("supervisor should shut down after run() exits")
@@ -823,7 +827,7 @@ mod tests {
                 EventsThenExitIndexer,
                 ctx,
                 NoopChainTelemetry,
-                Duration::from_secs(60),
+                TEST_WATCHDOG,
             ),
         )
         .await
@@ -962,7 +966,7 @@ mod tests {
             CatchupIndexer,
             ctx,
             NoopChainTelemetry,
-            Duration::from_secs(60),
+            TEST_WATCHDOG,
         ));
         tokio::time::timeout(Duration::from_secs(5), async {
             while !backlog.is_caught_up(Chain::Ethereum) {
@@ -998,7 +1002,7 @@ mod tests {
             indexer,
             ctx,
             NoopChainTelemetry,
-            Duration::from_secs(60),
+            TEST_WATCHDOG,
         ));
 
         while attempts.load(Ordering::SeqCst) == 0 {
@@ -1075,7 +1079,7 @@ mod tests {
             indexer,
             ctx,
             NoopChainTelemetry,
-            Duration::from_secs(60),
+            TEST_WATCHDOG,
         ));
 
         while attempts.load(Ordering::SeqCst) == 0 {
@@ -1225,8 +1229,6 @@ mod tests {
         }
     }
 
-    const TEST_WATCHDOG: Duration = Duration::from_secs(60);
-
     #[tokio::test(start_paused = true)]
     async fn a_wait_at_the_cap_ends_in_one_catch_up() {
         let chain = Chain::Ethereum;
@@ -1340,14 +1342,14 @@ mod tests {
             indexer,
             ctx,
             NoopChainTelemetry,
-            Duration::from_secs(3600),
+            NO_WATCHDOG,
         ));
 
         // Restarts space out 1s → 2s → 4s between consecutive runs.
         wait_for_runs(&started, 4, Duration::from_secs(30)).await;
         let started = started.lock().expect("run timestamps").clone();
         for (i, gap) in started.windows(2).map(|w| w[1] - w[0]).enumerate() {
-            let expected = Duration::from_secs(1 << i);
+            let expected = ERROR_RESTART_DELAY * (1 << i);
             assert!(
                 gap >= expected && gap < expected + Duration::from_millis(100),
                 "restart gap {i} was {gap:?}, expected ~{expected:?}"
@@ -1392,7 +1394,7 @@ mod tests {
             indexer,
             ctx,
             NoopChainTelemetry,
-            Duration::from_secs(3600),
+            NO_WATCHDOG,
         ));
 
         // Every run advances past the previous highest block before failing,
@@ -1401,7 +1403,7 @@ mod tests {
         let started = started.lock().expect("run timestamps").clone();
         for (i, gap) in started.windows(2).map(|w| w[1] - w[0]).enumerate() {
             assert!(
-                gap >= Duration::from_secs(1) && gap < Duration::from_secs(2),
+                gap >= ERROR_RESTART_DELAY && gap < ERROR_RESTART_DELAY * 2,
                 "progressed run {i} backed off {gap:?}; new highest blocks must reset to the 1s base"
             );
         }
@@ -1446,14 +1448,14 @@ mod tests {
             indexer,
             ctx,
             NoopChainTelemetry,
-            Duration::from_secs(3600),
+            NO_WATCHDOG,
         ));
 
         // Same height every run: backoff doubles 1s → 2s.
         wait_for_runs(&started, 3, Duration::from_secs(30)).await;
         let started = started.lock().expect("run timestamps").clone();
         for (i, gap) in started.windows(2).map(|w| w[1] - w[0]).enumerate() {
-            let expected = Duration::from_secs(1 << i);
+            let expected = ERROR_RESTART_DELAY * (1 << i);
             assert!(
                 gap >= expected && gap < expected + Duration::from_millis(100),
                 "replay-only run {i} backed off {gap:?}, expected ~{expected:?}"
