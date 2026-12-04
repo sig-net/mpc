@@ -604,21 +604,25 @@ unavailable or incomplete. The capped interval, approximately 24 hours of
 ```mermaid
 stateDiagram-v2
     [*] --> Watching
-    Watching --> ExecutedOrFailed: receipt found
+    Watching --> ExecutedOrFailed: receipt outcome decoded
+    Watching --> Parked: output does not decode
     Watching --> SupportCheck: B final at or below head, no receipt
     SupportCheck --> Watching: Deferred
     SupportCheck --> ReceiptOnly: PermanentlyUnsupported, set flag
     SupportCheck --> AbsenceWalk: Supported
     AbsenceWalk --> Watching: Included or Deferred
     AbsenceWalk --> Unviable: complete Absent at B
-    ReceiptOnly --> ExecutedOrFailed: receipt found
+    ReceiptOnly --> ExecutedOrFailed: receipt outcome decoded
+    ReceiptOnly --> Parked: output does not decode
     ExecutedOrFailed --> [*]
     Unviable --> [*]
+    Parked --> [*]
 ```
 
 Catch-up resumes the same scan. The head only gates it; an Unviable
-attestation always carries `B`. Terminal states are MPC outcomes, before
-source-chain Response handling and application acceptance.
+attestation always carries `B`. Terminal states are local MPC outcomes, 
+only `ExecutedOrFailed` and `Unviable` proceed to source-chain Response
+handling and application acceptance.
 
 ## 5. Why the guarantees hold (sketch)
 
