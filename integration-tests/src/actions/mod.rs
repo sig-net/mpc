@@ -22,12 +22,27 @@ use near_fetch::ops::Function;
 use near_workspaces::Account;
 use wait_for::{SignatureError, WaitForError};
 
+use backon::{ConstantBuilder, Retryable as _};
 use std::time::Duration;
+
+/// Create a dev account and wait until its access key is visible at `Finality::Final`
+/// (which `near-fetch >= 0.13` queries before signing).
+pub async fn create_finalized_dev_account(nodes: &Cluster) -> anyhow::Result<Account> {
+    let account = nodes.worker().dev_create_account().await?;
+    let pk: near_crypto::PublicKey = account.secret_key().public_key().to_string().parse()?;
+    let strategy = ConstantBuilder::default()
+        .with_delay(Duration::from_millis(100))
+        .with_max_times(50);
+    (|| async { nodes.rpc_client.access_key(account.id(), &pk).await })
+        .retry(&strategy)
+        .await?;
+    Ok(account)
+}
 
 pub async fn request_batch_random_sign(
     nodes: &Cluster,
 ) -> anyhow::Result<(Vec<([u8; 32], [u8; 32])>, Account, AsyncTransactionStatus)> {
-    let account = nodes.worker().dev_create_account().await?;
+    let account = create_finalized_dev_account(nodes).await?;
     let signer = InMemorySigner {
         account_id: account.id().clone(),
         public_key: account.secret_key().public_key().to_string().parse()?,
@@ -64,7 +79,7 @@ pub async fn request_batch_random_sign(
 pub async fn request_batch_duplicate_sign(
     nodes: &Cluster,
 ) -> anyhow::Result<([u8; 32], u32, Account, AsyncTransactionStatus)> {
-    let account = nodes.worker().dev_create_account().await?;
+    let account = create_finalized_dev_account(nodes).await?;
     let signer = InMemorySigner {
         account_id: account.id().clone(),
         public_key: account.secret_key().public_key().to_string().parse()?,
