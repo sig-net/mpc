@@ -398,11 +398,13 @@ never meets a rid from another.
 
 Admission is a function of req, its finalised source-chain evidence, the
 backlog at that source height, and the deployment configuration at that
-height. It reads neither wall-clock time nor target-chain state. The
-transaction may already be expired or expire arbitrarily far in the future:
-no source-time bound can guarantee a supported expiry, since the TaPoS
-reference is target-chain state and no cross-chain clock relation is
-assumed. Expiry is evaluated after admission.
+height. Tron admission reads no target-chain state or wall-clock time: it
+reads no Tron block, resolves no TaPoS reference, and does not compare
+`expiration` with source or target time. The transaction may already be expired
+or expire arbitrarily far in the future: no source-time bound can guarantee
+a supported expiry, since the TaPoS reference is target-chain state and no
+cross-chain clock relation is assumed. TaPoS resolution and expiry are
+evaluated after admission.
 
 ```
 
@@ -1223,8 +1225,9 @@ Still to change:
 * Signing at key version 2 (account-derivation.md), once the SDKs support
   it: the key derivation and the MPC's choice of purpose are in place.
 * A root key of its own for each key version after 2.
-* Tron: stateless admission and expiry-scan-only parking for permanently
-  unsupported expiries, before enabling traffic.
+* Tron: admission without target-chain reads (Section 4.3) and
+  expiry-scan-only parking for permanently unsupported expiries, before
+  enabling traffic.
 * Tron: preserve M6 walk progress across 360 s watchdog restarts when
   `B(tx) < head - 28,800`. Head-relative prune currently discards those
   cached reads, so a slow full-span walk can repeatedly restart without
