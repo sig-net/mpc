@@ -408,7 +408,11 @@ pub(crate) async fn process_respond_bidirectional_event(
             .attestation
             .as_ref()
             .context("Midnight response lacks attestation metadata")?;
-        Some(published_midnight_payload(&event.request_id, published)?)
+        Some(published_midnight_payload(
+            &event.request_id,
+            entry.request().args.key_version,
+            published,
+        )?)
     } else {
         event
             .output

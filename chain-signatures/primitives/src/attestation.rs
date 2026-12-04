@@ -45,7 +45,8 @@ impl TryFrom<u8> for AttestationOutcomeKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct AttestationMetadata {
-    /// Selects the signing key; the SDK digest binds this through the request ID.
+    /// The request's key version. The digest does not hash it (the request ID binds it); it stays
+    /// because checkpoints encode this struct, so removing it changes their digests.
     pub key_version: KeyVersion,
     pub block_height: u64,
     pub outcome_kind: AttestationOutcomeKind,
