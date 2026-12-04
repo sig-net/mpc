@@ -34,9 +34,9 @@ use mpc_primitives::{Chain, KeyVersion};
 use near_account_id::AccountId;
 use reqwest::Client;
 use serde_json::json;
-use solana_client::nonblocking::pubsub_client::PubsubClient as SolanaPubsubClient;
-use solana_client::nonblocking::rpc_client::RpcClient as SolanaRpcClient;
-use solana_client::rpc_config::RpcSendTransactionConfig;
+use solana_pubsub_client::nonblocking::pubsub_client::PubsubClient as SolanaPubsubClient;
+use solana_rpc_client::nonblocking::rpc_client::RpcClient as SolanaRpcClient;
+use solana_rpc_client_api::config::RpcSendTransactionConfig;
 use solana_sdk::pubkey::Pubkey as SolanaPubkey;
 use solana_sdk::signature::Keypair as SolanaKeypair;
 use solana_sdk::signature::{EncodableKey as _, Signature as SolanaSignature};
@@ -90,6 +90,22 @@ where
 
                 tracing::debug!(network = %network, attempt, "waiting for docker network to become available");
                 tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(TestcontainersError::Client(ClientError::PullImage { descriptor, err })) => {
+                if attempt == ATTEMPTS {
+                    return Err(TestcontainersError::Client(ClientError::PullImage {
+                        descriptor,
+                        err,
+                    }));
+                }
+
+                tracing::warn!(
+                    %descriptor,
+                    %err,
+                    attempt,
+                    "retrying container start after image pull failure"
+                );
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
             Err(e) => return Err(e),
         }
