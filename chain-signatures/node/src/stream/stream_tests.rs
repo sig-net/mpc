@@ -115,6 +115,7 @@ async fn a_supervised_restart_publishes_a_stored_signature() {
         indexer,
         StreamContext::builder()
             .backlog(restarted.clone())
+            .delay_monitor(crate::stream::DelayMonitor::spawn())
             .sign_tx(sign_tx)
             .rpc(rpc)
             .contract_watcher(contract_watcher)
@@ -185,6 +186,7 @@ async fn test_stream_handles_sign_and_respond() {
         indexer,
         StreamContext::builder()
             .backlog(backlog.clone())
+            .delay_monitor(crate::stream::DelayMonitor::spawn())
             .sign_tx(sign_tx.clone())
             .rpc(rpc)
             .contract_watcher(contract_watcher)
@@ -301,6 +303,7 @@ async fn test_bidirectional_sign_request_enqueues_command() {
         indexer,
         StreamContext::builder()
             .backlog(backlog.clone())
+            .delay_monitor(crate::stream::DelayMonitor::spawn())
             .sign_tx(sign_tx)
             .rpc(rpc)
             .contract_watcher(contract_watcher)
@@ -383,6 +386,7 @@ async fn test_respond_event_advances_to_pending_execution() {
         indexer,
         StreamContext::builder()
             .backlog(backlog.clone())
+            .delay_monitor(crate::stream::DelayMonitor::spawn())
             .sign_tx(sign_tx)
             .rpc(rpc)
             .contract_watcher(contract_watcher)
@@ -639,6 +643,7 @@ async fn test_stream_resumes_pending_publish_after_catchup() {
             indexer,
             StreamContext::builder()
                 .backlog(backlog)
+                .delay_monitor(crate::stream::DelayMonitor::spawn())
                 .sign_tx(sign_tx)
                 .rpc(rpc)
                 .contract_watcher(contract_watcher)
@@ -707,6 +712,7 @@ async fn test_stream_does_not_resume_non_proposer_pending_publish_after_catchup(
             indexer,
             StreamContext::builder()
                 .backlog(backlog)
+                .delay_monitor(crate::stream::DelayMonitor::spawn())
                 .sign_tx(sign_tx)
                 .rpc(rpc)
                 .contract_watcher(contract_watcher)

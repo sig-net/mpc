@@ -363,6 +363,19 @@ impl Backlog {
             .collect()
     }
 
+    /// Legs whose source-chain response is still outstanding at catch-up, including
+    /// signatures already waiting to be published by another participant.
+    pub(crate) async fn unanswered_legs(&self, chain: Chain) -> Vec<Arc<IndexedSignRequest>> {
+        self.pending(&chain)
+            .read()
+            .await
+            .requests
+            .values()
+            .filter(|entry| entry.awaits_response())
+            .map(|entry| Arc::clone(entry.request()))
+            .collect()
+    }
+
     /// Returns backlog requests for a chain that are still eligible to be
     /// enqueued for processing after catchup completes.
     pub async fn requeueable_requests(&self, chain: Chain) -> Vec<SignEntry<Generating>> {

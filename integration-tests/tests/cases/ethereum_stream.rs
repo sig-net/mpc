@@ -417,6 +417,7 @@ async fn test_ethereum_stream_resume_starts_after_checkpoint_height() -> Result<
         indexer,
         StreamContext::builder()
             .backlog(backlog.clone())
+            .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
             .sign_tx(sign_tx.clone())
             .rpc(rpc.clone())
             .contract_watcher(contract_watcher.clone())
@@ -569,6 +570,7 @@ async fn test_ethereum_stream_linear_catchup_from_checkpoint() -> Result<()> {
         indexer,
         StreamContext::builder()
             .backlog(backlog.clone())
+            .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
             .sign_tx(sign_tx.clone())
             .rpc(rpc.clone())
             .contract_watcher(contract_watcher.clone())
@@ -724,6 +726,7 @@ async fn test_ethereum_stream_backfills_late_execution_watcher_after_catchup() -
         indexer,
         StreamContext::builder()
             .backlog(backlog.clone())
+            .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
             .sign_tx(sign_tx.clone())
             .rpc(rpc.clone())
             .contract_watcher(contract_watcher.clone())

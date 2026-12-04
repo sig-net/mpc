@@ -244,6 +244,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             // SignCommand channel: sign requests and completions from the
             // indexers/streams into the SignatureSpawner.
             let (sign_tx, sign_rx) = mpsc::channel(MAX_SIGN_COMMANDS);
+            let delay_monitor = crate::stream::DelayMonitor::spawn();
 
             let StorageHandles {
                 keystore,
@@ -386,6 +387,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             spawn_indexers()
                 .tasks(&mut tasks)
                 .stack(stack)
+                .delay_monitor(delay_monitor)
                 .sign_tx(sign_tx)
                 .rpc_channel(rpc_channel.clone())
                 .backlog(backlog.clone())
@@ -857,6 +859,7 @@ impl ProtocolHandles {
 async fn spawn_indexers(
     tasks: &mut JoinSet<anyhow::Result<()>>,
     stack: ChainStack,
+    delay_monitor: crate::stream::DelayMonitor,
     sign_tx: mpsc::Sender<SignCommand>,
     rpc_channel: RpcChannel,
     backlog: Backlog,
@@ -916,6 +919,7 @@ async fn spawn_indexers(
             eth_indexer,
             StreamContext::builder()
                 .backlog(backlog.clone())
+                .delay_monitor(delay_monitor.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())
                 .contract_watcher(contract_watcher.clone())
@@ -942,6 +946,7 @@ async fn spawn_indexers(
             sol_indexer,
             StreamContext::builder()
                 .backlog(backlog.clone())
+                .delay_monitor(delay_monitor.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())
                 .contract_watcher(contract_watcher.clone())
@@ -969,6 +974,7 @@ async fn spawn_indexers(
             canton_indexer,
             StreamContext::builder()
                 .backlog(backlog.clone())
+                .delay_monitor(delay_monitor.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())
                 .contract_watcher(contract_watcher.clone())
@@ -990,6 +996,7 @@ async fn spawn_indexers(
         let mut contract_watcher = contract_watcher.clone();
         let ctx = StreamContext::builder()
             .backlog(backlog.clone())
+            .delay_monitor(delay_monitor.clone())
             .sign_tx(sign_tx.clone())
             .rpc(rpc_channel.clone())
             .contract_watcher(contract_watcher.clone())
@@ -1031,6 +1038,7 @@ async fn spawn_indexers(
             watcher,
             StreamContext::builder()
                 .backlog(backlog.clone())
+                .delay_monitor(delay_monitor.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())
                 .contract_watcher(contract_watcher.clone())
