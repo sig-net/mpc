@@ -373,8 +373,8 @@ const fixture = {
   responseEvent,
   compiler: "0.36.0",
   runtime: "0.21.0",
-  reference: "@sig-net/midnight@0.26.0-rc.7/src/Signet.compact",
-  referenceCommit: "242965d9535c602374a7b772ceb94a97012f5ebd",
+  reference: "@sig-net/midnight@0.27.0-rc.8/src/Signet.compact",
+  referenceCommit: "de26fac95be031084e642ed2ec2256355e9b786f",
   request: requestVectors[0],
   requestVectors,
   attestations: vectors.map((vector) => ({
