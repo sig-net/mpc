@@ -399,13 +399,11 @@ never meets a rid from another.
 
 Admission is a function of req, its finalised source-chain evidence, the
 backlog at that source height, and the deployment configuration at that
-height. Tron admission reads no target-chain state or wall-clock time: it
-reads no Tron block, resolves no TaPoS reference, and does not compare
-`expiration` with source or target time. The transaction may already be
-expired or expire arbitrarily far in the future: no source-time bound can
-determine `B`, which is target-chain state, and no cross-chain clock
-relation is assumed. TaPoS resolution and expiry are evaluated after
-admission.
+height. It reads neither target-chain state nor wall-clock time. Structural
+checks still apply, but target validity conditions such as nonces,
+references and expiry play no role in admission; where a target has expiry,
+the transaction may already be expired or expire arbitrarily far in the
+future. Target-chain validation and outcome watching happen after admission.
 
 ```
 
