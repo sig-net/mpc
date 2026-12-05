@@ -1,3 +1,5 @@
+pub mod cadence;
+
 use mpc_crypto::{PublicKey, near_public_key_to_affine_point};
 
 use k256::elliptic_curve::sec1::{FromEncodedPoint, ToEncodedPoint};
