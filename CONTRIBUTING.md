@@ -12,7 +12,7 @@
 
 - Follow [code style](doc/style.md) for readability, shallow nesting, early returns, and idiomatic Rust.
 - Follow [codebase conventions](doc/conventions.md) for crate layout, error handling, builders, concurrency, observability, and testing.
-- Run `just ci` before opening a PR (`cargo fmt -- --check`, `cargo clippy --workspace --all-targets --all-features -- -Dclippy::all`, and unit tests).
+- Run `just ci` (with `RUSTFLAGS=-Dwarnings` to match CI) before opening a PR.
 
 ## Documentation
 

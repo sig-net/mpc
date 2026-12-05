@@ -62,7 +62,7 @@ async fn dispatch(rx: &mut Receiver<Option<Event>>, state: &State) -> anyhow::Re
 - **Borrow at function boundaries.** Take `&str`, `&[T]`, `&Url`, or `&AccountId` unless the function needs ownership. Do not `.clone()` values just to satisfy the borrow checker when reordering borrows or passing references works cleanly.
 - **Keep iterator chains readable.** Standard combinators (`filter_map`, `then_some`, `map_or`, `Entry`, `get_or_insert_with`) are great when concise. When a chain needs nested `?`, async `.await`, or multi-statement closures, write a `for` loop with `continue` and `?` instead.
 - **Derive standard traits deliberately.** Derive `Debug`, `Clone`, `Copy`, `PartialEq`, and `Eq` where they make sense, except on secret-bearing types (see [secret-management.md](secret-management.md)).
-- **Stay clean under `rustfmt` and Clippy.** Code must pass `just fmt` (aka `cargo fmt`; `just fmt-check` runs `cargo fmt -- --check` in CI) and `just lint` (aka `cargo clippy --workspace --all-targets --all-features -- -Dclippy::all`; CI builds with `RUSTFLAGS=-Dwarnings`). Any `#[allow(...)]` attribute requires a brief inline comment explaining why the lint does not apply.
+- **Stay clean under `rustfmt` and Clippy.** Code must pass `just fmt` (or `just fmt-check`) and `just lint` (CI runs with `RUSTFLAGS=-Dwarnings`). Any `#[allow(...)]` attribute requires a brief inline comment explaining why the lint does not apply.
 
 ## Comments and documentation
 

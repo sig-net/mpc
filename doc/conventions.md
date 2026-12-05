@@ -11,27 +11,27 @@ Related policies:
 
 ## Crate layout and visibility
 
-- **Private modules, flat crate root.** Declare internal modules privately (`mod x;`) in `lib.rs` and expose the crate's public API with explicit `pub use` lists (see `chain-signatures/primitives/src/lib.rs` and `chain-signatures/chain-integration-core/src/lib.rs`).
+- **Private modules, flat crate root (library and chain crates).** Declare internal modules privately (`mod x;`) in `lib.rs` and expose the crate's public API with explicit `pub use` lists (see `chain-signatures/primitives/src/lib.rs` and `chain-signatures/chain-integration-core/src/lib.rs`). Binary and utility crates such as `mpc-node` and `mpc-utils` group submodules under `pub mod` instead (`mpc_utils::task`, `mpc_utils::throttle`).
 - **Smallest visibility that works.** Keep items private by default, use `pub(crate)` for cross-module helpers inside a crate (`handle_chain_event`, `RegressionOutcome`), and use `pub` only at crate boundaries.
 - **Respect crate boundaries.**
   - Wire and public cryptographic types belong in `signet-primitives` and `signet-crypto`; node-internal extensions live in `chain-signatures/primitives` (`mpc_primitives`) and `chain-signatures/crypto` (`mpc_crypto`), which re-export the public crates.
-  - Shared chain traits, retry utilities, and telemetry abstractions live in `chain-signatures/chain-integration-core` (`ChainIndexer`, `ChainPublisher`, `ChainTelemetry`, `PublisherTelemetry`). Chain crates stay decoupled from `mpc-node` and contain no test-only features ([node-configuration.md](node-configuration.md)).
+  - Shared chain traits, retry utilities, and telemetry abstractions live in `chain-signatures/chain-integration-core` (`ChainIndexer`, `ChainPublisher`, `ChainTelemetry`, `PublisherTelemetry`). Chain crates stay decoupled from `mpc-node` and follow `node-configuration B3` ([node-configuration.md](node-configuration.md)).
   - Small, dependency-light runtime utilities (`JoinMap`, `CancellationTokenExt`, `throttle`) live in `chain-signatures/utils` (`mpc_utils`).
-- **Workspace dependencies and feature flags.** Declare shared dependencies once in the root `Cargo.toml` and reference them with `workspace = true` ([dependencies.md](dependencies.md)). Gate unfinished behavior behind an `unstable-<name>` feature on `mpc-node`, and keep all feature combinations (`--all-features` and default features) warning-free.
+- **Workspace dependencies and feature flags.** Follow `dependencies M1` ([dependencies.md](dependencies.md)) for shared dependencies. Gate unfinished behavior behind an `unstable-<name>` feature on `mpc-node`, and keep all feature combinations (`--all-features` and default features) warning-free.
 
 ## Error handling
 
 - **Typed errors at boundaries, `anyhow` in orchestration.**
   - Use `thiserror` for structured, matchable errors at library, protocol, storage, and HTTP boundaries (for example `chain-signatures/node/src/web/error.rs`, `ExtractionFailure` in `chain-signatures/chain-integration-core/src/indexer.rs`, and `DeriveError` in `signet-crypto/src/kdf.rs`). Mark public library error enums `#[non_exhaustive]` when callers should not match exhaustively on variants.
-  - Use `anyhow::Result` with `.context("...")` in application loops, CLI wiring, and integration tests so propagated errors carry specific context about the failing step.
+  - Use `anyhow::Result` with `.context("...")` or `.with_context(|| ...)` in application loops, CLI wiring, and integration tests so propagated errors carry specific context about the failing step. Avoid `anyhow!("{err}")` or `.map_err(|err| anyhow!("...: {err}"))`, which stringify the error and drop the underlying cause chain.
 - **Avoid panics on runtime inputs.** Never call `.unwrap()`, `.expect()`, or `panic!()` on I/O, network data, or user/chain inputs in production code. Reserve `.expect("...")` for proven invariants or startup literals, with a message explaining why it holds. Where mutex poisoning should not cascade panics across callers, recover explicitly with `unwrap_or_else(PoisonError::into_inner)` (as in `chain-signatures/utils/src/throttle.rs`).
 
 ## Codebase patterns
 
 - **`bon` builders for multi-argument constructors and functions.** Prefer `#[bon::bon]` / `#[bon::builder]` (`StreamContext::new` in `chain-signatures/node/src/stream/mod.rs`, `spawn_indexers` and `log_startup` in `chain-signatures/node/src/cli/mod.rs`) over long positional parameter lists.
-- **`EnumMap<Chain, _>` for per-chain state.** Use `EnumMap<Chain, T>` (`enum-map`) instead of `HashMap<Chain, T>` or separate fields per chain (`chain-signatures/node/src/backlog/mod.rs`, `chain-signatures/node/src/cli/mod.rs`) so adding a chain is compiler-checked.
+- **`EnumMap<Chain, _>` for total per-chain state.** Use `EnumMap<Chain, T>` (`enum-map`) when every chain has an entry (`chain-signatures/node/src/backlog/mod.rs`, `chain-signatures/node/src/cli/mod.rs`) so adding a chain is compiler-checked; use `HashMap<Chain, T>` only for sparse sets such as runtime-configured chains.
 - **Typestate for phased lifecycles.** When operations are only valid after initialization or a state transition, encode the phase in the type (`ProtocolStorage<A, Initializing>` transitioning to `ProtocolStorage<A, Ready>` in `chain-signatures/node/src/storage/protocol_storage.rs`).
-- **Strong domain types and environment isolation.** Parse inputs at the boundary into domain types (`Url`, `AccountId`, `Duration`, `SecretString`, `Redacted<T>`). Never call `std::env::var` or `std::env::vars` in production code — `clippy.toml` rejects them outside tests, examples, and benches ([node-configuration.md](node-configuration.md)).
+- **Strong domain types and environment isolation.** Parse inputs at the boundary into domain types (`Url`, `AccountId`, `Duration`, `SecretString`, `Redacted<T>`), and follow `node-configuration E9` ([node-configuration.md](node-configuration.md)) for environment access.
 
 ## Concurrency, tasks, and retries
 
@@ -42,7 +42,7 @@ Related policies:
 
 ## Observability
 
-- **Structured, rate-limited logging.** Follow [logging.md](logging.md): static log messages with data in fields, flattened `anyhow` error chains (`error = %format_args!("{err:#}")`), `mpc_utils::throttle::check` for repeating warnings, and host-only URL logging (`host_of` in `chain-signatures/node/src/cli/mod.rs`) so credentials in URLs never reach logs.
+- **Logging.** Follow [logging.md](logging.md) for log levels, static fields, error chain formatting, rate-limiting (`mpc_utils::throttle::check`), and host-only URL logging (`host_of` in `chain-signatures/node/src/cli/mod.rs`).
 - **Metrics and telemetry.** Register Prometheus metrics through the helpers in `chain-signatures/node/src/metrics/mod.rs` (`multichain_` prefix, `as_str()` methods on label enums). Keep chain crates independent of Prometheus by reporting through `ChainTelemetry` and `PublisherTelemetry`.
 
 ## Testing
@@ -56,11 +56,4 @@ Related policies:
 
 ## Local checks
 
-Before opening a PR, run the local CI gate and (when manifests change) the dependency audit:
-
-```sh
-just ci
-just audit
-```
-
-`just ci` runs `cargo fmt -- --check`, `cargo clippy --workspace --all-targets --all-features -- -Dclippy::all`, and `just test-unit`.
+Before opening a PR, run `just ci` (with `RUSTFLAGS=-Dwarnings` to match CI) and, when manifests change, `just audit`.
