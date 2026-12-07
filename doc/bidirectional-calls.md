@@ -703,12 +703,12 @@ a path from B48 through A15; the first at A12 has none.
   height is above e.known, as in step 1 of G4, and the library accepts
   the response (C3).
 
-  G5 (b): every node derives the same `expiry_block(req.tx)` and packable
-  span, whose absence proof needs no signature (M6); History supplies the
-  reads (Section 3.3), so correct nodes attest Unviable at
-  `expiry_block(req.tx)`. `expiry_block(req.tx)` became final after req was
-  made, so the response is above e.known and the library accepts it (C3).
-  Admission establishes no cross-chain clock relation.
+  G5 (b): every node derives the same `expiry_block(req.tx)` and checks,
+  without a signature, that no block up to it includes req.tx (M6); History
+  supplies the reads (Section 3.3), so correct nodes attest Unviable at
+  `expiry_block(req.tx)`. That block became final after req was made, so the
+  response is above e.known and the library accepts it (C3). Admission
+  establishes no cross-chain clock relation.
 
 ## 6. Notes
 
