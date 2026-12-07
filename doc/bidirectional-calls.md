@@ -1208,8 +1208,8 @@ Still to change:
   before enabling requests, with emission gated throughout rollout. No
   activation height is needed without existing requests.
 * Tron: use the fixed-window M6 walk, with TaPoS only shortening it.
-* Tron: preserve M6 walk progress across 360 s watchdog restarts when
-  `expiry_block(tx) < head - 28,800`. Head-relative prune currently discards
-  those cached reads, so a slow full-span walk can repeatedly restart
-  without progress.
+* Tron: keep M6 walk progress across watchdog restarts (`stall_timeout_secs`)
+  when `expiry_block(tx)` is more than 28,800 blocks below the head. The
+  head-relative prune drops those cached reads, so a long walk can keep
+  restarting without progress.
 * Solana and Canton: structures of Section 7, and Unviable.
