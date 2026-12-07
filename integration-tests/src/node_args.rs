@@ -9,7 +9,7 @@ use mpc_chain_canton::CantonConfig;
 use mpc_chain_ethereum::EthConfig;
 use mpc_chain_midnight::MidnightConfig;
 use mpc_chain_solana::SolConfig;
-use mpc_node::{logs, storage};
+use mpc_node::storage;
 use secrecy::ExposeSecret as _;
 
 /// The `start` command line for one node.
@@ -26,7 +26,6 @@ pub fn start(ctx: &Context, node: &NodeEnvConfig) -> Vec<String> {
     args.flag("--my-address", node.address());
     args.chains(&node.cfg);
     args.storage(&ctx.storage_options, node.binary_path.is_none());
-    args.logs(&ctx.log_options, node.binary_path.is_none());
     args.0
 }
 
@@ -134,13 +133,5 @@ impl Args {
             self.flag("--sk-share-local-path", path.display());
         }
         self.flag("--redis-url", storage.redis_url.expose_secret());
-    }
-
-    fn logs(&mut self, logs: &logs::Options, is_current_node: bool) {
-        self.flag("--opentelemetry-level", logs.opentelemetry_level);
-        self.flag("--otlp-endpoint", &logs.otlp_endpoint);
-        if is_current_node {
-            self.flag("--log-format", logs.log_format);
-        }
     }
 }
