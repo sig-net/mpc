@@ -599,23 +599,8 @@ reading every block in the packable span with its complete transaction list
 and finding no inclusion, and Deferred when a required read is unavailable
 or incomplete.
 
-```mermaid
-stateDiagram-v2
-    [*] --> Watching
-    Watching --> ExecutedOrFailed: receipt outcome decoded
-    Watching --> Parked: output does not decode
-    Watching --> AbsenceWalk: expiry_block final at or below head, no receipt
-    AbsenceWalk --> Watching: Included or Deferred
-    AbsenceWalk --> Unviable: complete Absent at expiry_block
-    ExecutedOrFailed --> [*]
-    Unviable --> [*]
-    Parked --> [*]
-```
-
-Catch-up resumes the same scan. The head only gates it; an Unviable
-attestation always carries `expiry_block(tx)`. Terminal states are local
-MPC outcomes; only `ExecutedOrFailed` and `Unviable` proceed to source-chain
-Response handling and application acceptance.
+Catch-up resumes the scan. The head only gates it, and the attestation
+always carries `expiry_block(tx)`.
 
 ## 5. Why the guarantees hold (sketch)
 
