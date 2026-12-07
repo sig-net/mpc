@@ -584,20 +584,15 @@ Properties:
 
 #### Tron expiry (M6)
 
-At block application, Tron enforces
-`parentTime < expiration <= parentTime + 24 h` and requires every block to
-advance to a later 3-second slot. Thus every includable height lies in
-`[max(0, expiry_block(tx) - 28,800), expiry_block(tx)]` (Section 2):
-inclusion at `expiry_block(tx)` is possible because its parent precedes the
-expiry, and at most 28,800 slot advances separate any includable parent
-from `expiry_block(tx) - 1`.
+By the Tron rules in Section 3.3 (expiration at most 24 h after the parent
+block, one block per later 3-second slot), every block that can include tx
+lies in `[max(0, expiry_block(tx) - 28,800), expiry_block(tx)]`, since 24 h
+holds 28,800 slots.
 
-A verified TaPoS reference can only shorten the walk. The at-most-one
-candidate in that interval congruent to big-endian `refBlockBytes` modulo
-65,536 replaces the lower bound when its canonical block ID's bytes `8..16`
-equal `refBlockHash`; otherwise the lower bound stays
-`expiry_block(tx) - 28,800` (saturating at zero). The selected lower bound
-through `expiry_block(tx)` is the *packable span*.
+TaPoS can only shorten the walk. `refBlockBytes` gives the reference height
+modulo 65,536, so at most one block in that window can be the reference. If
+bytes `8..16` of its ID equal `refBlockHash`, the walk starts there. That
+start through `expiry_block(tx)` is the *packable span*.
 
 `expiry_scan(tx)` returns Included on finding tx's ID, Absent only after
 reading every block in the packable span with its complete transaction list
