@@ -14,16 +14,7 @@ fn indexer_config() -> IndexerConfig {
 /// Test builds run the mock cadence so finality-gated tests finish in seconds.
 #[cfg(feature = "test-feature")]
 fn indexer_config() -> IndexerConfig {
-    mock_indexer_config()
-}
-
-/// Polls the finalized head every 100ms instead of the production cadence.
-#[cfg(any(test, feature = "test-feature"))]
-pub fn mock_indexer_config() -> IndexerConfig {
-    IndexerConfig {
-        poll_interval: std::time::Duration::from_millis(100),
-        ..Default::default()
-    }
+    IndexerConfig::fast_polling()
 }
 
 // Configures Ethereum indexer.
@@ -202,20 +193,6 @@ mod tests {
         );
     }
 
-    /// The two cadences, pinned: 100ms is also what the Ethereum crate's own
-    /// tests use, so a change here must be made there too.
-    #[test]
-    fn cadences_are_pinned() {
-        assert_eq!(
-            mock_indexer_config().poll_interval,
-            std::time::Duration::from_millis(100)
-        );
-        assert_eq!(
-            IndexerConfig::default().poll_interval,
-            std::time::Duration::from_secs(10)
-        );
-    }
-
     /// A production build runs the library's cadence.
     #[cfg(not(feature = "test-feature"))]
     #[test]
@@ -232,7 +209,7 @@ mod tests {
     fn test_builds_run_the_mock_cadence() {
         assert_eq!(
             indexer_config().poll_interval,
-            mock_indexer_config().poll_interval
+            IndexerConfig::fast_polling().poll_interval
         );
     }
 }

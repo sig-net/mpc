@@ -57,6 +57,15 @@ impl Default for IndexerConfig {
     }
 }
 
+impl IndexerConfig {
+    /// Polls every 100ms, so tests never wait on the production cadence.
+    pub fn fast_polling() -> Self {
+        Self {
+            poll_interval: Duration::from_millis(100),
+        }
+    }
+}
+
 impl TronConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
         validate_base_url("endpoint", &self.endpoint)?;
@@ -118,6 +127,10 @@ mod tests {
         assert_eq!(
             IndexerConfig::default().poll_interval,
             Duration::from_secs(15)
+        );
+        assert_eq!(
+            IndexerConfig::fast_polling().poll_interval,
+            Duration::from_millis(100)
         );
         config().validate().expect("defaults are valid");
     }
