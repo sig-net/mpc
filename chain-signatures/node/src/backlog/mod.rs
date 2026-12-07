@@ -180,6 +180,7 @@ pub struct Backlog {
     total_pending: Arc<AtomicUsize>,
     /// Whether each chain's stream has caught up, read across streams
     caught_up: Arc<EnumMap<Chain, AtomicBool>>,
+    checkpoint_intervals: CheckpointIntervals,
 }
 
 impl Default for Backlog {
@@ -198,23 +199,67 @@ impl std::fmt::Debug for Backlog {
     }
 }
 
-/// Blocks between checkpoints: the chain's production cadence, or in test
-/// builds the mock one so checkpoint tests finish in seconds.
-pub fn checkpoint_interval(chain: Chain) -> Option<u64> {
-    #[cfg(feature = "test-feature")]
-    return mock_checkpoint_interval(chain);
-    #[cfg(not(feature = "test-feature"))]
-    mpc_primitives::ChainConfig::checkpoint_interval(&chain)
+/// Blocks between checkpoints per chain, at the production cadence (the
+/// default) or the fast one. Every node of a network must use the same
+/// intervals: nodes vote on the digest at each boundary, and a node on its own
+/// cadence would vote at boundaries nobody else has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheckpointIntervals {
+    fast: bool,
 }
 
-/// Short cadence for test networks. Mirrors `ChainConfig::checkpoint_interval`
-/// in which chains have one.
-#[cfg(any(test, feature = "test-feature"))]
-fn mock_checkpoint_interval(chain: Chain) -> Option<u64> {
-    match chain {
-        Chain::NEAR | Chain::Bitcoin | Chain::Tron => None,
-        Chain::Ethereum => Some(2),
-        Chain::Solana | Chain::Hydration | Chain::Canton | Chain::Midnight => Some(5),
+impl CheckpointIntervals {
+    /// A checkpoint every few blocks, so tests on local chains reach one in
+    /// seconds.
+    pub fn fast() -> Self {
+        Self { fast: true }
+    }
+
+    /// Blocks between checkpoints on `chain`, or `None` if it has none.
+    pub fn get(&self, chain: Chain) -> Option<u64> {
+        let interval = Interval::of(chain)?;
+        Some(if self.fast {
+            interval.fast
+        } else {
+            interval.production
+        })
+    }
+}
+
+/// A chain's blocks between checkpoints at each cadence.
+struct Interval {
+    production: u64,
+    fast: u64,
+}
+
+impl Interval {
+    /// `None` for a chain without checkpoints. One row per chain, so both
+    /// cadences checkpoint the same chains.
+    fn of(chain: Chain) -> Option<Self> {
+        let interval = match chain {
+            Chain::NEAR | Chain::Bitcoin | Chain::Tron => return None,
+            Chain::Ethereum => Self {
+                production: 20,
+                fast: 2,
+            },
+            Chain::Solana => Self {
+                production: 1200,
+                fast: 5,
+            },
+            Chain::Hydration => Self {
+                production: 240,
+                fast: 5,
+            },
+            Chain::Canton => Self {
+                production: 50,
+                fast: 5,
+            },
+            Chain::Midnight => Self {
+                production: 120,
+                fast: 5,
+            },
+        };
+        Some(interval)
     }
 }
 
@@ -223,7 +268,8 @@ impl Backlog {
         Self::persisted(CheckpointStorage::in_memory())
     }
 
-    /// Initialize the backlog with storage for all chains
+    /// Initialize the backlog with storage for all chains, checkpointing at
+    /// the production cadence.
     pub fn persisted(storage: CheckpointStorage) -> Self {
         Self {
             checkpoints: Checkpoints::new(storage),
@@ -231,7 +277,18 @@ impl Backlog {
             execution_watchers: Arc::default(),
             total_pending: Arc::new(AtomicUsize::new(0)),
             caught_up: Arc::default(),
+            checkpoint_intervals: CheckpointIntervals::default(),
         }
+    }
+
+    pub fn with_checkpoint_intervals(mut self, checkpoint_intervals: CheckpointIntervals) -> Self {
+        self.checkpoint_intervals = checkpoint_intervals;
+        self
+    }
+
+    /// Blocks between checkpoints on `chain`, or `None` if it has none.
+    pub fn checkpoint_interval(&self, chain: Chain) -> Option<u64> {
+        self.checkpoint_intervals.get(chain)
     }
 
     /// Whether `chain`'s stream has caught up.
@@ -612,7 +669,7 @@ impl Backlog {
     /// Set the processed block height for a specific chain.
     /// Returns Some(Checkpoint) if a checkpoint should be created and submitted at this block height.
     pub async fn set_processed_block(&self, chain: Chain, height: u64) -> Option<Checkpoint> {
-        let interval = checkpoint_interval(chain)?;
+        let interval = self.checkpoint_interval(chain)?;
         self.set_processed_block_interval(chain, height, interval)
             .await
     }

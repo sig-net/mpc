@@ -1179,6 +1179,8 @@ mod tests {
     /// Catches up and runs into the cap, then keeps producing blocks until a restart.
     struct RunIntoCapIndexer {
         attempts: Arc<AtomicUsize>,
+        /// Checkpoint interval of the backlog under test.
+        interval: u64,
     }
 
     const TEST_BLOCK_TIME: Duration = Duration::from_secs(10);
@@ -1194,7 +1196,7 @@ mod tests {
         ) -> anyhow::Result<()> {
             let restarted = self.attempts.fetch_add(1, Ordering::SeqCst) > 0;
             events_tx.send(ChainEvent::CatchupCompleted).await?;
-            let interval = crate::backlog::checkpoint_interval(Self::CHAIN).unwrap();
+            let interval = self.interval;
             let last = MAX_PENDING_CHECKPOINTS as u64 + 1;
             if restarted {
                 // A restart resumes after the processed height.
@@ -1234,6 +1236,7 @@ mod tests {
         let attempts = Arc::new(AtomicUsize::new(0));
         let indexer = RunIntoCapIndexer {
             attempts: attempts.clone(),
+            interval: backlog.checkpoint_interval(chain).unwrap(),
         };
         let (sign_tx, sign_rx) = mpsc::channel(8);
         let (ctx, cp_tx, mesh_tx, mut rpc_rx) = test_ctx(backlog.clone(), sign_tx);
@@ -1258,7 +1261,7 @@ mod tests {
             "blocks keep the watchdog quiet"
         );
         assert!(!backlog.is_caught_up(chain), "behind at the cap");
-        let interval = crate::backlog::checkpoint_interval(chain).unwrap();
+        let interval = backlog.checkpoint_interval(chain).unwrap();
         assert_eq!(
             backlog.get_processed_block(chain).await,
             Some(MAX_PENDING_CHECKPOINTS as u64 * interval),

@@ -2699,7 +2699,7 @@ async fn catchup_blocks_vote_for_checkpoints() {
         false,
         ProjectivePoint::GENERATOR.to_affine(),
     );
-    let interval = crate::backlog::checkpoint_interval(chain).unwrap();
+    let interval = ctx.backlog.checkpoint_interval(chain).unwrap();
 
     process_block_event(chain, interval, &ctx, &telemetry)
         .await
@@ -2743,7 +2743,7 @@ async fn live_block_votes_for_checkpoint() {
         true,
         ProjectivePoint::GENERATOR.to_affine(),
     );
-    let interval = crate::backlog::checkpoint_interval(chain).unwrap();
+    let interval = ctx.backlog.checkpoint_interval(chain).unwrap();
 
     process_block_event(chain, interval, &ctx, &telemetry)
         .await

@@ -3,7 +3,7 @@ mod redacted;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use crate::backlog::Backlog;
+use crate::backlog::{Backlog, CheckpointIntervals};
 use crate::build;
 use crate::config::{Config, NetworkConfig};
 use crate::mesh::{self, Mesh, MeshState};
@@ -57,6 +57,19 @@ use url::Url;
 /// Capacity of the SignCommand channel that feeds chain sign events from the
 /// indexers/streams into the SignatureSpawner.
 const MAX_SIGN_COMMANDS: usize = 16384;
+
+/// The production checkpoint cadence.
+#[cfg(not(feature = "test-feature"))]
+fn checkpoint_intervals() -> CheckpointIntervals {
+    CheckpointIntervals::default()
+}
+
+/// Test builds checkpoint every few blocks, so tests on local chains reach a
+/// checkpoint in seconds.
+#[cfg(feature = "test-feature")]
+fn checkpoint_intervals() -> CheckpointIntervals {
+    CheckpointIntervals::fast()
+}
 
 #[derive(Parser, Debug)]
 #[command(version = build::version_with_commit())]
@@ -766,7 +779,8 @@ impl StorageHandles {
         let backlog = Backlog::persisted(CheckpointStorage::Redis(
             redis_pool.clone(),
             account_id.clone(),
-        ));
+        ))
+        .with_checkpoint_intervals(checkpoint_intervals());
         let midnight_dust = Arc::new(MidnightDustStorage::new(redis_pool, account_id));
         Ok(Self {
             keystore,
