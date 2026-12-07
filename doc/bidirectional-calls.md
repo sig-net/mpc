@@ -476,7 +476,7 @@ on target chain head at height h finalised on chain target:
             else:
                 local[rid].outcome = Parked, log why        // M3
         else if txid ignores the signature on target
-          and expiry_block(e.req.tx) is final at or below h
+          and expiry_block(e.req.tx) <= h
           and expiry_scan(e.req.tx) is Absent:                 // M6
             attest(rid, (expiry_block(e.req.tx), Unviable, empty))
 
