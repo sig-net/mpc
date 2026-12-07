@@ -752,6 +752,8 @@ a path from B48 through A15; the first at A12 has none.
 
 ## 6. Notes
 
+* Admission compatibility. All nodes must use the same `processable` rule
+  before any request with a version-dependent verdict is emitted in order to prevent backlogs and chekpoint votes split.
 * The Midnight caller state limit. A node reads the caller state, the
   requesting contract's ledger state, to find the request. `processable`
   bounds its decoded size by `MAX_CALLER_STATE_BYTES`, so admission does
@@ -1223,8 +1225,9 @@ Still to change:
 * Signing at key version 2 (account-derivation.md), once the SDKs support
   it: the key derivation and the MPC's choice of purpose are in place.
 * A root key of its own for each key version after 2.
-* Tron: admission without target-chain reads (Section 4.3), before enabling
-  traffic. No activation height is needed without existing requests.
+* Tron: apply target-state-independent admission (Section 4.3) on every node
+  before enabling requests, with emission gated throughout rollout. No
+  activation height is needed without existing requests.
 * Tron: use the fixed-window M6 walk, with TaPoS only shortening it.
 * Tron: preserve M6 walk progress across 360 s watchdog restarts when
   `expiry_block(tx) < head - 28,800`. Head-relative prune currently discards
