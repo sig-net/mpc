@@ -265,10 +265,11 @@ before the contract upgraded to this library.
   ours for good. A Solana transaction with a recent blockhash has no such
   protection; see Section 6. Solana is not a target today, it appears as a
   design case in this doc. Tron rejects a transaction whose ID is already
-  on chain. At block application it accepts one only while its `expiration`
-  is ahead of the parent head, at most 24 h past it
-  (`MAXIMUM_TIME_UNTIL_EXPIRATION`), and its reference block is on the chain;
-  every block advances to a later 3-second slot. UTXO target chains are out
+  on chain. A block can include a transaction only if the transaction's
+  `expiration` is after the parent block's timestamp, by at most 24 h
+  (java-tron's `MAXIMUM_TIME_UNTIL_EXPIRATION`), and the transaction's
+  reference block is on the chain. Each block takes a later 3-second slot
+  than its parent. UTXO target chains are out
   of scope: their replay protection is a set of outputs, and M4 would need
   a rule for requests whose sets only overlap.
 * Progress. All source and target chains keep producing final blocks.
