@@ -52,13 +52,9 @@ pub(crate) use mailbox::{PositMailbox, SignPositMessage};
 /// Max number of concurrent proposers, with unlimited deliberators.
 const MAX_CONCURRENT_PROPOSERS: usize = 4;
 
-/// Timeout budget for the organizing and posit phases of round 0 (shorter under
-/// test for speed). Later rounds follow [`round_timeout`], which may exceed this.
-const ORGANIZE_POSIT_TIMEOUT: Duration = Duration::from_secs(if cfg!(feature = "test-feature") {
-    5
-} else {
-    20
-});
+/// Timeout budget for the organizing and posit phases of round 0. Later rounds
+/// follow [`round_timeout`], which may exceed this.
+const ORGANIZE_POSIT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A proposer tries to include all eligible deliberators but will go ahead with
 /// a subset after this timeout, if above the minimum threshold.
@@ -1136,15 +1132,10 @@ mod tests {
         assert!(!spawner.test_requests_contains(&sign_id));
     }
 
-    /// Round timing every node must share, pinned for both build flavours.
+    /// Round timing every node must share, pinned.
     #[test]
     fn round_timeouts_are_pinned() {
-        let organize_posit = if cfg!(feature = "test-feature") {
-            5
-        } else {
-            20
-        };
-        assert_eq!(ORGANIZE_POSIT_TIMEOUT, Duration::from_secs(organize_posit));
+        assert_eq!(ORGANIZE_POSIT_TIMEOUT, Duration::from_secs(20));
         assert_eq!(ROUND_TIMEOUT_CEILING, Duration::from_secs(600));
     }
 
