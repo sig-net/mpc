@@ -674,9 +674,8 @@ a path from B48 through A15; the first at A12 has none.
   same replay protection was included in a final block. The node saw it
   itself, or a response reported it, and that response is true by M3.
   Such a transaction blocks req.tx for good (Section 3.3). For an expired
-  req.tx, M6 attests only after finding no inclusion in its packable span
-  without a signature, and since `expiry_block(req.tx)` is the first block
-  at or past expiry, no later block can include it.
+  req.tx, M6 attests only when no block up to `expiry_block(req.tx)`
+  includes it, which needs no signature, and no later block can include it.
 
 * G4, in three steps.
   1. The execution is above e.known: e.known is a height some accepted
