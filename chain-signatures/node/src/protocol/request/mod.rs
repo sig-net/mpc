@@ -88,11 +88,7 @@ const ROUND_TIMEOUT_GROWTH_DEN: u32 = 20;
 /// crossed, low enough that a wedged request keeps rotating visibly instead of
 /// disappearing into a multi-hour round.
 /// tolerable skew < ROUND_TIMEOUT_CEILING - ROUND_TIMEOUT_FLOOR
-const ROUND_TIMEOUT_CEILING: Duration = Duration::from_secs(if cfg!(feature = "test-feature") {
-    30
-} else {
-    600
-});
+const ROUND_TIMEOUT_CEILING: Duration = Duration::from_secs(600);
 
 /// Timeout for round `r`: round 0 gets [`ORGANIZE_POSIT_TIMEOUT`], later rounds
 /// start at [`ROUND_TIMEOUT_FLOOR`] and grow geometrically to
@@ -1143,13 +1139,13 @@ mod tests {
     /// Round timing every node must share, pinned for both build flavours.
     #[test]
     fn round_timeouts_are_pinned() {
-        let (organize_posit, ceiling) = if cfg!(feature = "test-feature") {
-            (5, 30)
+        let organize_posit = if cfg!(feature = "test-feature") {
+            5
         } else {
-            (20, 600)
+            20
         };
         assert_eq!(ORGANIZE_POSIT_TIMEOUT, Duration::from_secs(organize_posit));
-        assert_eq!(ROUND_TIMEOUT_CEILING, Duration::from_secs(ceiling));
+        assert_eq!(ROUND_TIMEOUT_CEILING, Duration::from_secs(600));
     }
 
     #[test]
