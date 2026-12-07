@@ -786,9 +786,8 @@ a path from B48 through A15; the first at A12 has none.
   Its reference block is a validity condition, like the EVM nonce, and
   the MPC signs without reading either. A transaction whose reference
   block is not on the watched network never executes there and is answered
-  Unviable at `expiry_block(tx)` when the fixed window contains no
-  inclusion, but it can execute on a network that holds that block. This is
-  harmless: every MPC
+  Unviable at `expiry_block(req.tx)`, but it can execute on a network that
+  holds that block. This is harmless: every MPC
   deployment has its own root key, so the derived address holds nothing
   elsewhere.
 * Future enhancement: indexed Tron expiry. An authoritative negative
