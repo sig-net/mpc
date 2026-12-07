@@ -578,10 +578,10 @@ Properties:
   height.
 * M5 An attestation binds rid, height, kind and data, with data's length
   in the hash, and describes only target chain state final at that height.
-* M6 The [Tron expiry scan](#tron-expiry-m6) runs only where the
-  transaction ID does not depend on the signature. It attests Unviable at
-  `expiry_block(req.tx)` only for Absent from a complete packable-span walk.
-  Included returns to receipt watching; Deferred yields no attestation.
+* M6 Where the transaction ID does not depend on the signature, the MPC
+  attests Unviable for an expired request only if no block up to
+  `expiry_block(req.tx)` includes req.tx, and attests at that height. Tron
+  checks this with the [expiry scan](#tron-expiry-m6).
 
 ## 5. Why the guarantees hold (sketch)
 
