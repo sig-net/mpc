@@ -979,7 +979,12 @@ mod tests {
         let my_addr = "http://127.0.0.1:3000".parse().unwrap();
         let contract_id: AccountId = "contract.testnet".parse().unwrap();
         NearGovernanceClient::builder()
-            .client(near_fetch::Client::new(url))
+            .client(
+                near_fetch::Client::builder()
+                    .endpoint(url)
+                    .retries_per_endpoint(0)
+                    .build(),
+            )
             .my_addr(&my_addr)
             .sign_sk(&sign_sk)
             .cipher_sk(&cipher_sk)

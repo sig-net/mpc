@@ -11,16 +11,17 @@ use futures::StreamExt;
 use k256::Secp256k1;
 use mpc_contract::primitives::SignRequest;
 use mpc_crypto::ScalarExt as _;
-use mpc_primitives::LATEST_MPC_KEY_VERSION;
+use mpc_primitives::{KeyVersion, LATEST_MPC_KEY_VERSION};
 use near_crypto::InMemorySigner;
 use near_fetch::ops::AsyncTransactionStatus;
 use near_workspaces::Account;
 use near_workspaces::types::{Gas, NearToken};
-use solana_client::nonblocking::{pubsub_client::PubsubClient, rpc_client::RpcClient};
-use solana_client::rpc_config::{
+use solana_commitment_config::CommitmentConfig;
+use solana_pubsub_client::nonblocking::pubsub_client::PubsubClient;
+use solana_rpc_client::nonblocking::rpc_client::RpcClient;
+use solana_rpc_client_api::config::{
     RpcTransactionConfig, RpcTransactionLogsConfig, RpcTransactionLogsFilter,
 };
-use solana_commitment_config::CommitmentConfig;
 use solana_sdk::pubkey::Pubkey;
 use solana_sdk::signature::Signature as SolSignature;
 use solana_sdk::signer::Signer as _;
@@ -30,7 +31,9 @@ use crate::actions::{self, wait_for};
 use crate::cluster::Cluster;
 use crate::containers;
 
-use signet_program::{RespondBidirectionalEvent, SignatureRespondedEvent};
+use mpc_chain_solana::solana_signet_program::events::{
+    RespondBidirectionalEvent, SignatureRespondedEvent,
+};
 
 pub const SIGN_GAS: Gas = Gas::from_tgas(50);
 pub const SIGN_DEPOSIT: NearToken = NearToken::from_yoctonear(1);
@@ -72,7 +75,7 @@ pub struct SignAction<'a> {
     payload: Option<[u8; 32]>,
     payload_hash_override: Option<[u8; 32]>,
     path: String,
-    key_version: u32,
+    key_version: KeyVersion,
     gas: Gas,
     deposit: NearToken,
     algo: String,
@@ -126,7 +129,7 @@ impl<'a> SignAction<'a> {
     }
 
     /// Set the key version of this sign call. If not set, the default key version will be used.
-    pub fn key_version(mut self, key_version: u32) -> Self {
+    pub fn key_version(mut self, key_version: KeyVersion) -> Self {
         self.key_version = key_version;
         self
     }
@@ -222,7 +225,7 @@ impl<'a> SolSignAction<'a> {
     }
 
     /// Set the key version of this sign call.
-    pub fn key_version(mut self, key_version: u32) -> Self {
+    pub fn key_version(mut self, key_version: KeyVersion) -> Self {
         self.inner = self.inner.key_version(key_version);
         self
     }
@@ -295,7 +298,7 @@ pub struct SolSignOutcome {
     pub payload: [u8; 32],
     pub payload_hash: [u8; 32],
     pub path: String,
-    pub key_version: u32,
+    pub key_version: KeyVersion,
     pub algo: String,
     pub dest: String,
     pub params: String,
@@ -390,7 +393,7 @@ impl<'a> SolSignAction<'a> {
         &self,
         payload_hash: [u8; 32],
         path: &str,
-        key_version: u32,
+        key_version: KeyVersion,
         algo: &str,
         dest: &str,
         params: &str,
@@ -587,10 +590,10 @@ async fn parse_signature_responded_events(
     program_id: &Pubkey,
     deadline: tokio::time::Instant,
 ) -> anyhow::Result<Vec<SignatureRespondedEvent>> {
-    use solana_transaction_status::{UiInstruction, UiParsedInstruction};
+    use solana_transaction_status_client_types::{UiInstruction, UiParsedInstruction};
 
     let config = RpcTransactionConfig {
-        encoding: Some(solana_transaction_status::UiTransactionEncoding::JsonParsed),
+        encoding: Some(solana_transaction_status_client_types::UiTransactionEncoding::JsonParsed),
         commitment: Some(CommitmentConfig::confirmed()),
         max_supported_transaction_version: Some(0),
     };
@@ -608,7 +611,9 @@ async fn parse_signature_responded_events(
     };
 
     let inner_sets = match meta.inner_instructions {
-        solana_transaction_status::option_serializer::OptionSerializer::Some(inner) => inner,
+        solana_transaction_status_client_types::option_serializer::OptionSerializer::Some(
+            inner,
+        ) => inner,
         _ => return Ok(Vec::new()),
     };
 
@@ -788,13 +793,15 @@ async fn parse_respond_bidirectional_events(
     signature: &solana_sdk::signature::Signature,
     program_id: &Pubkey,
 ) -> anyhow::Result<Vec<RespondBidirectionalEvent>> {
-    use solana_transaction_status::{UiInstruction, UiParsedInstruction};
+    use solana_transaction_status_client_types::{UiInstruction, UiParsedInstruction};
 
     let tx = rpc_client
         .get_transaction_with_config(
             signature,
             RpcTransactionConfig {
-                encoding: Some(solana_transaction_status::UiTransactionEncoding::JsonParsed),
+                encoding: Some(
+                    solana_transaction_status_client_types::UiTransactionEncoding::JsonParsed,
+                ),
                 commitment: Some(CommitmentConfig::confirmed()),
                 max_supported_transaction_version: Some(0),
             },
@@ -806,7 +813,9 @@ async fn parse_respond_bidirectional_events(
     };
 
     let inner_sets = match meta.inner_instructions {
-        solana_transaction_status::option_serializer::OptionSerializer::Some(inner) => inner,
+        solana_transaction_status_client_types::option_serializer::OptionSerializer::Some(
+            inner,
+        ) => inner,
         _ => return Ok(Vec::new()),
     };
 
@@ -894,7 +903,9 @@ impl SignAction<'_> {
         if let Some(account) = &self.account {
             account.clone()
         } else {
-            self.nodes.worker().dev_create_account().await.unwrap()
+            actions::create_finalized_dev_account(self.nodes)
+                .await
+                .unwrap()
         }
     }
 
@@ -946,7 +957,7 @@ impl SignAction<'_> {
 
 /// Convert a Solana contract signature to FullSignature<Secp256k1>
 fn parse_sol_signature(
-    solana_sig: &signet_program::Signature,
+    solana_sig: &mpc_chain_solana::solana_signet_program::types::Signature,
 ) -> anyhow::Result<(FullSignature<Secp256k1>, u8)> {
     use k256::elliptic_curve::sec1::FromEncodedPoint;
     use k256::{AffinePoint, Scalar};
