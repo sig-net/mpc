@@ -583,26 +583,6 @@ Properties:
   `expiry_block(req.tx)` only for Absent from a complete packable-span walk.
   Included returns to receipt watching; Deferred yields no attestation.
 
-#### Tron expiry (M6)
-
-By the Tron rules in Section 3.3 (expiration at most 24 h after the parent
-block, one block per later 3-second slot), every block that can include tx
-lies in `[max(0, expiry_block(tx) - 28,800), expiry_block(tx)]`, since 24 h
-holds 28,800 slots.
-
-TaPoS can only shorten the walk. `refBlockBytes` gives the reference height
-modulo 65,536, so at most one block in that window can be the reference. If
-bytes `8..16` of its ID equal `refBlockHash`, the walk starts there. That
-start through `expiry_block(tx)` is the *packable span*.
-
-`expiry_scan(tx)` returns Included on finding tx's ID, Absent only after
-reading every block in the packable span with its complete transaction list
-and finding no inclusion, and Deferred when a required read is unavailable
-or incomplete.
-
-Catch-up resumes the scan. The head only gates it, and the attestation
-always carries `expiry_block(tx)`.
-
 ## 5. Why the guarantees hold (sketch)
 
 The sketches treat the MPC as one process, as Section 4.3 writes it. Three
@@ -1072,6 +1052,26 @@ The request id of a Tron request is 7.2 with
 `txParams`, so a request whose `txParams` is a
 `TronTriggerSmartContractTxParams` must have
 `txParamType = tronTriggerSmartContract`, and is refused otherwise.
+
+#### Tron expiry (M6)
+
+By the Tron rules in Section 3.3 (expiration at most 24 h after the parent
+block, one block per later 3-second slot), every block that can include tx
+lies in `[max(0, expiry_block(tx) - 28,800), expiry_block(tx)]`, since 24 h
+holds 28,800 slots.
+
+TaPoS can only shorten the walk. `refBlockBytes` gives the reference height
+modulo 65,536, so at most one block in that window can be the reference. If
+bytes `8..16` of its ID equal `refBlockHash`, the walk starts there. That
+start through `expiry_block(tx)` is the *packable span*.
+
+`expiry_scan(tx)` returns Included on finding tx's ID, Absent only after
+reading every block in the packable span with its complete transaction list
+and finding no inclusion, and Deferred when a required read is unavailable
+or incomplete.
+
+Catch-up resumes the scan. The head only gates it, and the attestation
+always carries `expiry_block(tx)`.
 
 ### 7.5 Responses
 
