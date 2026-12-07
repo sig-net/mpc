@@ -351,7 +351,9 @@ mod tests {
             .await;
         let config = TronConfig {
             endpoint: server.url().parse().unwrap(),
-            ..TronConfig::default()
+            api_key: None,
+            rpc: Default::default(),
+            indexer: Default::default(),
         };
         let client = TronHttp::new(&config).unwrap();
         let view = SolidityView::new(&client, 1, SolidityCache::default());

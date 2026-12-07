@@ -264,6 +264,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
                     near_sign_tx,
                     rpc_client,
                     backlog.clone(),
+                    mpc_chain_near::IndexerConfig::default(),
                 )?;
             }
 
@@ -1474,7 +1475,7 @@ mod tests {
         let canton = CantonConfig {
             json_api_url: "http://127.0.0.1:7575".parse().unwrap(),
             json_api_ws_url: "ws://127.0.0.1:7575".parse().unwrap(),
-            auth: mpc_chain_canton::CantonAuthConfig {
+            auth: mpc_chain_canton::AuthConfig {
                 token_url: "http://127.0.0.1:7575/token".parse().unwrap(),
                 client_id: "client-id".to_string(),
                 client_secret: canton_secret.into(),

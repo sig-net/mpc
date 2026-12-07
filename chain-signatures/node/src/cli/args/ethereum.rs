@@ -21,7 +21,7 @@ fn indexer_config() -> IndexerConfig {
 #[cfg(any(test, feature = "test-feature"))]
 pub fn mock_indexer_config() -> IndexerConfig {
     IndexerConfig {
-        refresh_interval: std::time::Duration::from_millis(100),
+        poll_interval: std::time::Duration::from_millis(100),
         ..Default::default()
     }
 }
@@ -143,10 +143,7 @@ mod tests {
             CONTRACT.parse::<Address>().unwrap()
         );
         assert_eq!(config.network, EthNetwork::Mainnet);
-        assert_eq!(
-            config.indexer.refresh_interval,
-            indexer_config().refresh_interval
-        );
+        assert_eq!(config.indexer.poll_interval, indexer_config().poll_interval);
     }
 
     /// Only anvil skips finality; it never reports finalized blocks.
@@ -210,11 +207,11 @@ mod tests {
     #[test]
     fn cadences_are_pinned() {
         assert_eq!(
-            mock_indexer_config().refresh_interval,
+            mock_indexer_config().poll_interval,
             std::time::Duration::from_millis(100)
         );
         assert_eq!(
-            IndexerConfig::default().refresh_interval,
+            IndexerConfig::default().poll_interval,
             std::time::Duration::from_secs(10)
         );
     }
@@ -224,8 +221,8 @@ mod tests {
     #[test]
     fn production_builds_run_the_default_cadence() {
         assert_eq!(
-            indexer_config().refresh_interval,
-            IndexerConfig::default().refresh_interval
+            indexer_config().poll_interval,
+            IndexerConfig::default().poll_interval
         );
     }
 
@@ -234,8 +231,8 @@ mod tests {
     #[test]
     fn test_builds_run_the_mock_cadence() {
         assert_eq!(
-            indexer_config().refresh_interval,
-            mock_indexer_config().refresh_interval
+            indexer_config().poll_interval,
+            mock_indexer_config().poll_interval
         );
     }
 }

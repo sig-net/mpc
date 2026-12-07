@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-use crate::config::CantonAuthConfig;
+use crate::config::AuthConfig;
 
 const DEFAULT_TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const TOKEN_REFRESH_SKEW: Duration = Duration::from_secs(60);
@@ -29,7 +29,7 @@ struct CachedToken {
 }
 
 impl CantonAuthProvider {
-    pub fn new(config: CantonAuthConfig) -> anyhow::Result<Self> {
+    pub fn new(config: AuthConfig) -> anyhow::Result<Self> {
         let token_url = TokenUrl::from_url(config.token_url.clone());
         let oauth_client = BasicClient::new(ClientId::new(config.client_id))
             .set_client_secret(ClientSecret::new(

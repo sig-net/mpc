@@ -5,12 +5,12 @@ use url::Url;
 
 /// Configuration for the Solana indexer.
 #[derive(Clone, Copy, Debug)]
-pub struct SolIndexerConfig {
+pub struct IndexerConfig {
     /// Delay between polling iterations
     pub poll_interval: Duration,
 }
 
-impl Default for SolIndexerConfig {
+impl Default for IndexerConfig {
     fn default() -> Self {
         Self {
             // The finalized frontier advances ~every 400ms,
@@ -32,7 +32,7 @@ pub struct SolConfig {
     /// The program address to watch
     pub program_address: Pubkey,
     /// Indexer polling tunables.
-    pub indexer: SolIndexerConfig,
+    pub indexer: IndexerConfig,
 }
 
 impl SolConfig {

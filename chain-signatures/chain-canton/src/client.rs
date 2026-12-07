@@ -441,7 +441,7 @@ pub(crate) fn endpoint(base: &Url, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{CantonAuthConfig, CantonConfig};
+    use crate::config::{AuthConfig, CantonConfig};
     use mockito::{Matcher, Server, ServerGuard};
     use mpc_chain_integration_core::utils::retry::{is_retryable, retry_op};
     use mpc_chain_integration_core::{NoopPublisherTelemetry, utils::test::make_publish_action};
@@ -462,7 +462,7 @@ mod tests {
         CantonConfig {
             json_api_url: url.parse().unwrap(),
             json_api_ws_url: url.replace("http", "ws").parse().unwrap(),
-            auth: CantonAuthConfig {
+            auth: AuthConfig {
                 token_url: format!("{url}/token").parse().unwrap(),
                 client_id: "test-client".to_string(),
                 client_secret: "test-secret".into(),

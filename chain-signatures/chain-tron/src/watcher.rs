@@ -267,7 +267,7 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
             }
             tokio::select! {
                 _ = cancel.cancelled() => return Ok(()),
-                _ = tokio::time::sleep(self.config.poll_interval) => {}
+                _ = tokio::time::sleep(self.config.indexer.poll_interval) => {}
             }
         }
     }
@@ -659,14 +659,12 @@ mod tests {
         let server = mockito::Server::new_async().await;
         // Seed 2 retries a 429 on a 300ms cadence — in flight well past
         // the assert window below.
-        let config = TronConfig {
-            retry: RetryConfig {
-                min_delay: Duration::from_millis(300),
-                max_delay: Duration::from_millis(300),
-                max_times: 5,
-                jitter: false,
-            },
-            ..test_config(server.url().parse().unwrap())
+        let mut config = test_config(server.url().parse().unwrap());
+        config.rpc.retry = RetryConfig {
+            min_delay: Duration::from_millis(300),
+            max_delay: Duration::from_millis(300),
+            max_times: 5,
+            jitter: false,
         };
         let mut server = server;
         nowblock_mock(&mut server);

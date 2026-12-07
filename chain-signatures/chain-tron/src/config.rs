@@ -13,19 +13,24 @@ pub struct TronConfig {
     /// Carried as a [`SecretString`] so derived `Debug` redacts it; exposed only
     /// when setting the request header.
     pub api_key: Option<SecretString>,
+    /// HTTP client tunables.
+    pub rpc: RpcConfig,
+    /// Receipt polling tunables.
+    pub indexer: IndexerConfig,
+}
+
+/// Timeout and retry budget for HTTP requests to the provider.
+#[derive(Clone, Copy, Debug)]
+pub struct RpcConfig {
     /// Timeout for HTTP requests to the provider.
     pub request_timeout: Duration,
     /// Retry configuration for HTTP requests to the provider.
     pub retry: RetryConfig,
-    /// Delay between `gettransactioninfobyid` polls per pending watcher.
-    pub poll_interval: Duration,
 }
 
-impl Default for TronConfig {
+impl Default for RpcConfig {
     fn default() -> Self {
         Self {
-            endpoint: Url::parse("https://api.trongrid.io").expect("static URL parses"),
-            api_key: None,
             request_timeout: Duration::from_secs(10),
             retry: RetryConfig {
                 min_delay: Duration::from_millis(500),
@@ -33,13 +38,26 @@ impl Default for TronConfig {
                 max_times: 5,
                 jitter: true,
             },
-            poll_interval: Duration::from_millis(Self::DEFAULT_POLL_INTERVAL_MS),
+        }
+    }
+}
+
+/// Receipt polling for the Tron watcher.
+#[derive(Clone, Copy, Debug)]
+pub struct IndexerConfig {
+    /// Delay between `gettransactioninfobyid` polls per pending watcher.
+    pub poll_interval: Duration,
+}
+
+impl Default for IndexerConfig {
+    fn default() -> Self {
+        Self {
+            poll_interval: Duration::from_secs(15),
         }
     }
 }
 
 impl TronConfig {
-    pub const DEFAULT_POLL_INTERVAL_MS: u64 = 15_000;
     pub fn validate(&self) -> anyhow::Result<()> {
         validate_base_url("endpoint", &self.endpoint)?;
         if let Some(api_key) = &self.api_key {
@@ -49,12 +67,12 @@ impl TronConfig {
             );
         }
         anyhow::ensure!(
-            !self.request_timeout.is_zero(),
-            "tron config: request_timeout must be greater than zero"
+            !self.rpc.request_timeout.is_zero(),
+            "tron config: rpc.request_timeout must be greater than zero"
         );
         anyhow::ensure!(
-            !self.poll_interval.is_zero(),
-            "tron config: poll_interval must be greater than zero"
+            !self.indexer.poll_interval.is_zero(),
+            "tron config: indexer.poll_interval must be greater than zero"
         );
         Ok(())
     }
@@ -82,20 +100,32 @@ fn validate_base_url(field: &str, url: &Url) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    fn config() -> TronConfig {
+        TronConfig {
+            endpoint: Url::parse("https://api.trongrid.io").unwrap(),
+            api_key: None,
+            rpc: RpcConfig::default(),
+            indexer: IndexerConfig::default(),
+        }
+    }
+
     #[test]
     fn defaults_are_pinned() {
-        let config = TronConfig::default();
-        assert_eq!(config.endpoint.as_str(), "https://api.trongrid.io/");
-        assert!(config.api_key.is_none());
-        assert_eq!(config.request_timeout, Duration::from_secs(10));
-        assert_eq!(config.poll_interval, Duration::from_secs(15));
-        config.validate().expect("defaults are valid");
+        assert_eq!(
+            RpcConfig::default().request_timeout,
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            IndexerConfig::default().poll_interval,
+            Duration::from_secs(15)
+        );
+        config().validate().expect("defaults are valid");
     }
 
     #[test]
     fn validate_rejects_each_rule_violation() {
         fn variant(mutate: impl FnOnce(&mut TronConfig)) -> TronConfig {
-            let mut config = TronConfig::default();
+            let mut config = config();
             mutate(&mut config);
             config
         }
@@ -119,11 +149,11 @@ mod tests {
             ("blank api key", variant(|c| c.api_key = Some("  ".into()))),
             (
                 "zero request timeout",
-                variant(|c| c.request_timeout = Duration::ZERO),
+                variant(|c| c.rpc.request_timeout = Duration::ZERO),
             ),
             (
                 "zero poll interval",
-                variant(|c| c.poll_interval = Duration::ZERO),
+                variant(|c| c.indexer.poll_interval = Duration::ZERO),
             ),
         ];
         for (rule, config) in cases {
@@ -136,7 +166,7 @@ mod tests {
         let key = "secret-trongrid-key";
         let config = TronConfig {
             api_key: Some(key.into()),
-            ..TronConfig::default()
+            ..config()
         };
 
         let rendered = format!("{config:?}");
