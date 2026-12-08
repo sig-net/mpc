@@ -192,6 +192,15 @@ impl SolidityCache {
     pub(crate) async fn seed_membership(&self, id: BidirectionalTxId, blocks: HashMap<u64, bool>) {
         self.membership.lock().await.insert(id, blocks);
     }
+
+    #[cfg(test)]
+    pub(crate) async fn min_membership_block(&self, id: BidirectionalTxId) -> Option<u64> {
+        self.membership
+            .lock()
+            .await
+            .get(&id)
+            .and_then(|blocks| blocks.keys().min().copied())
+    }
 }
 
 /// One scan pass's read surface over the shared cache.

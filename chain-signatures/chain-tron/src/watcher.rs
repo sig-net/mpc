@@ -1363,6 +1363,56 @@ mod tests {
         boundary_once.assert_async().await;
     }
 
+    /// The candidate-header failure defers without caching a span:
+    /// pass 2 re-derives the TaPoS start and attests over the
+    /// shortened span, never the provisional floor.
+    #[tokio::test]
+    async fn candidate_header_failure_defers_without_caching_the_span() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        let absent_candidate = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 3 })))
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let (id, _, _) =
+            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+
+        let deferred: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+        assert!(
+            deferred.is_empty(),
+            "the candidate read fails, so nothing attests: {deferred:?}"
+        );
+
+        // Mockito falls through to the ladder's block-3 stub once the
+        // absent stub's expectation is met.
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+        let [event] = events.as_slice() else {
+            panic!("pass 2 attests once: {events:?}")
+        };
+        assert!(
+            matches!(
+                event,
+                ChainEvent::ExecutionConfirmed {
+                    block_height: 32,
+                    result: ExecutionOutcome::Unviable,
+                    ..
+                }
+            ),
+            "{event:?}"
+        );
+        absent_candidate.assert_async().await;
+        assert_eq!(
+            watcher.cache.min_membership_block(id).await,
+            Some(3),
+            "a provisional floor-span would have written keys below the candidate"
+        );
+    }
+
     /// The heights [`SolidityView::first_at_or_after`]'s descent probes
     /// for `expiration` under `head`.
     fn search_probes(head: u64, expiration: i64) -> Vec<u64> {
