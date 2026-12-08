@@ -712,8 +712,6 @@ a path from B48 through A15; the first at A12 has none.
 
 ## 6. Notes
 
-* Admission compatibility. All nodes must use the same `processable` rule
-  before any request with a version-dependent verdict is emitted in order to prevent backlogs and chekpoint votes split.
 * The Midnight caller state limit. A node reads the caller state, the
   requesting contract's ledger state, to find the request. `processable`
   bounds its decoded size by `MAX_CALLER_STATE_BYTES`, so admission does
