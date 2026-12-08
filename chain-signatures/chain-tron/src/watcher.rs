@@ -1206,9 +1206,10 @@ mod tests {
         let (height, _, result) = until_tx_confirmed(&mut run, &id).await;
         assert_eq!(height, 32);
         assert!(matches!(result, ExecutionOutcome::Unviable));
-        assert!(
-            telemetry.deferred_expiry_scans() >= 1,
-            "the failed walk must count as a deferred scan"
+        assert_eq!(
+            telemetry.deferred_expiry_scans(),
+            1,
+            "one failing group surfaces one deferral"
         );
 
         failures.assert_async().await;
