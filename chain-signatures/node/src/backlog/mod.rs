@@ -938,18 +938,27 @@ impl BacklogEntry {
         entry
     }
 
-    /// Whether catchup queues this entry for signing. The first leg is not signed again once a
-    /// signature of it is published, which a failed rebuild can leave beside `Initial`. An
-    /// unanswered marked entry is answered Unviable instead; one already answered still needs
-    /// its response signed.
+    /// Whether catchup queues this entry for signing: its response is outstanding and no
+    /// signature exists yet.
     fn signs_at_catchup(&self) -> bool {
-        let signed_first_leg = !self.tx_ids.is_empty()
-            && matches!(
-                self.status,
-                SignStatus::Bidirectional(BidirectionalProgress::Initial(_))
-            );
-        let unanswered_mark = self.unviable_at.is_some() && self.awaits_execution();
-        self.status.is_pending_generation() && !signed_first_leg && !unanswered_mark
+        self.status.is_pending_generation() && self.awaits_response()
+    }
+
+    /// Whether this entry's source-chain response is still outstanding: a leg is being signed
+    /// or published. The first leg is not once a signature of it is published, which a failed
+    /// rebuild can leave beside `Initial`. An unanswered marked entry is answered Unviable
+    /// instead; one already answered still needs its response signed.
+    fn awaits_response(&self) -> bool {
+        match &self.status {
+            SignStatus::Sign(_)
+            | SignStatus::Bidirectional(BidirectionalProgress::Final { .. }) => true,
+            SignStatus::Bidirectional(BidirectionalProgress::Initial(_)) => {
+                self.tx_ids.is_empty() && self.unviable_at.is_none()
+            }
+            SignStatus::Bidirectional(
+                BidirectionalProgress::Executing(_) | BidirectionalProgress::Parked(_),
+            ) => false,
+        }
     }
 
     /// The source-chain facts the digest covers; indexing times are node-local.
