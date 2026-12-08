@@ -463,6 +463,19 @@ mod tests {
     }
 
     #[test]
+    fn window_constants_hold_their_arithmetic_premises() {
+        assert_eq!(
+            MAX_WALK_SPAN * SLOT_MS,
+            MAX_EXPIRATION_SPAN_MS,
+            "a truncating division would silently narrow the window"
+        );
+        assert!(
+            MAX_WALK_SPAN < TAPOS_MODULUS,
+            "tapos_candidate's uniqueness needs the window narrower than the modulus"
+        );
+    }
+
+    #[test]
     fn tapos_candidate_names_the_unique_in_window_height() {
         assert_eq!(tapos_candidate(0, 32, 32), Some(32), "the boundary itself");
         assert_eq!(tapos_candidate(0, 32, 3), Some(3), "the fixture shape");
