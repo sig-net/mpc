@@ -15,6 +15,7 @@ use crate::sign_bidirectional::derive_user_address;
 use crate::sign_bidirectional::{BidirectionalProgress, SignProgress, SignStatus};
 use crate::sign_bidirectional::{SDK_ALGO, SDK_DEST, SDK_PARAMS};
 use crate::storage::checkpoint_storage::CheckpointStorage;
+use crate::stream::handle_chain_event;
 use crate::stream::ops::process_execution_confirmed;
 use crate::stream::test_utils::{
     make_test_stream_context, make_test_stream_context_with_generator_pk,
@@ -896,7 +897,7 @@ async fn a_marked_request_is_answered_at_catchup() {
         SignStatus::Bidirectional(BidirectionalProgress::Initial(_))
     );
 
-    crate::stream::handle_chain_event(
+    handle_chain_event(
         mpc_primitives::ChainEvent::CatchupCompleted,
         &mut ctx,
         &NoopChainTelemetry,
@@ -1506,7 +1507,7 @@ async fn process_sign_request_rejects_respond_bidirectional_kind() {
 
     let (sign_tx, _sign_rx) = mpsc::channel(4);
     let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
-    let err = process_sign_request(request, &ctx, test_root_pk(), None)
+    let err = process_sign_request(request, &ctx, test_root_pk())
         .await
         .expect_err("RespondBidirectional should be rejected from the sign queue path");
     assert!(err.to_string().contains("Unexpected sign request kind"));
@@ -1592,7 +1593,7 @@ async fn process_sign_request_admits_off_spec_fields_for_now() {
         event,
     ));
 
-    process_sign_request(request, &ctx, root_pk, None)
+    process_sign_request(request, &ctx, root_pk)
         .await
         .expect("off-spec fields only warn for now");
     assert!(backlog.get(Chain::Solana, &sign_id).await.is_some());
@@ -1675,7 +1676,7 @@ async fn process_sign_request_rejects_a_duplicate_tron_destination_id() {
     };
 
     // Process the first request to ensure it is admitted and pending.
-    process_sign_request(request(19), &ctx, root_pk, None)
+    process_sign_request(request(19), &ctx, root_pk)
         .await
         .expect("the first Tron request is admitted");
 
@@ -1687,7 +1688,7 @@ async fn process_sign_request_rejects_a_duplicate_tron_destination_id() {
     );
 
     // Process the second request, which should be rejected due to a duplicate Tron destination ID.
-    let err = process_sign_request(request(20), &ctx, root_pk, None)
+    let err = process_sign_request(request(20), &ctx, root_pk)
         .await
         .expect_err("identical bytes must be rejected while the first is pending");
 
@@ -1706,12 +1707,12 @@ async fn process_sign_request_rejects_a_duplicate_tron_destination_id() {
     );
 }
 
-/// A source block time for the expiry-bound tests, in unix seconds.
+/// A plausible source block time, in unix seconds. Admission must not read
+/// it: §4.3 admits expired and far-future windows alike.
 const SOURCE_BLOCK_S: u64 = 1_700_000_000;
 
 async fn admit_tron_request_with_expiry(
     expiration_ms: i64,
-    block_timestamp: Option<u64>,
     backlog: Backlog,
 ) -> anyhow::Result<bool> {
     let (sign_tx, _sign_rx) = mpsc::channel(4);
@@ -1728,86 +1729,39 @@ async fn admit_tron_request_with_expiry(
             ..event
         },
     ));
-    process_sign_request(request, &ctx, root_pk, block_timestamp).await
+    process_sign_request(request, &ctx, root_pk).await
 }
 
-/// The sign id used for the expiry-bound tests.
 const EXPIRY_SIGN_ID: SignId = SignId::new([0x7e; 32]);
 
-/// Both boundaries: open strictly after the source block, closed within
-/// the cap.
+/// §4.3: admission reads no clock and no target state, so every window is
+/// admitted: the long-expired, the ones the removed source-time bound
+/// rejected (closed at the source block, past its 24 h cap) and the
+/// arbitrarily far.
 #[tokio::test]
-async fn process_sign_request_admits_a_window_within_the_cap() {
+async fn process_sign_request_admits_any_expiry_window() {
     for expiration_ms in [
+        1,
+        SOURCE_BLOCK_S * 1000,
         SOURCE_BLOCK_S * 1000 + 1,
-        SOURCE_BLOCK_S * 1000 + MAX_EXPIRATION_SPAN_MS,
+        SOURCE_BLOCK_S * 1000 + MAX_EXPIRATION_SPAN_MS + 1,
+        i64::MAX as u64,
     ] {
         let backlog = Backlog::new();
-        admit_tron_request_with_expiry(expiration_ms as i64, Some(SOURCE_BLOCK_S), backlog.clone())
+        admit_tron_request_with_expiry(expiration_ms as i64, backlog.clone())
             .await
-            .expect("open window, within the cap");
-        assert!(backlog.get(Chain::Solana, &EXPIRY_SIGN_ID).await.is_some());
+            .unwrap_or_else(|err| panic!("expiration {expiration_ms}: {err:#}"));
+        assert!(
+            backlog.get(Chain::Solana, &EXPIRY_SIGN_ID).await.is_some(),
+            "expiration {expiration_ms}"
+        );
     }
 }
 
+/// The event's block time feeds telemetry only: an expired window is
+/// admitted with a block time present — the removed bound rejected it here.
 #[tokio::test]
-async fn process_sign_request_rejects_a_window_closed_at_the_source_block() {
-    let backlog = Backlog::new();
-    let err = admit_tron_request_with_expiry(
-        (SOURCE_BLOCK_S * 1000) as i64,
-        Some(SOURCE_BLOCK_S),
-        backlog.clone(),
-    )
-    .await
-    .expect_err("the window must open strictly after the source block");
-    let rendered = format!("{err:#}");
-    assert!(
-        rendered.contains("rejecting bidirectional sign request"),
-        "unexpected error: {rendered}"
-    );
-    assert!(
-        rendered.contains("validity window closed at the source block"),
-        "unexpected error: {rendered}"
-    );
-    assert!(backlog.get(Chain::Solana, &EXPIRY_SIGN_ID).await.is_none());
-}
-
-#[tokio::test]
-async fn process_sign_request_rejects_a_window_beyond_the_cap() {
-    let backlog = Backlog::new();
-    let err = admit_tron_request_with_expiry(
-        (SOURCE_BLOCK_S * 1000 + MAX_EXPIRATION_SPAN_MS + 1) as i64,
-        Some(SOURCE_BLOCK_S),
-        backlog.clone(),
-    )
-    .await
-    .expect_err("the window must close within the cap");
-    assert!(
-        format!("{err:#}").contains("exceeds the cap over source block"),
-        "unexpected error: {err:#}"
-    );
-    assert!(backlog.get(Chain::Solana, &EXPIRY_SIGN_ID).await.is_none());
-}
-
-/// No block time (Canton, Hydration, or a Solana block whose estimate is
-/// absent): the bound skips; M6 answers at expiry where the walk spans
-/// the window.
-#[tokio::test]
-async fn process_sign_request_skips_the_expiry_bound_without_a_source_block_time() {
-    let backlog = Backlog::new();
-    admit_tron_request_with_expiry(
-        (SOURCE_BLOCK_S * 1000 + MAX_EXPIRATION_SPAN_MS * 10) as i64,
-        None,
-        backlog.clone(),
-    )
-    .await
-    .expect("no anchor: the bound skips");
-    assert!(backlog.get(Chain::Solana, &EXPIRY_SIGN_ID).await.is_some());
-}
-
-/// The block time from the event is forwarded to the bound, ensuring that the expiration window is correctly enforced.
-#[tokio::test]
-async fn handle_chain_event_forwards_the_block_time_to_the_bound() {
+async fn handle_chain_event_admits_an_expired_window_with_a_block_time() {
     let backlog = Backlog::new();
     let (sign_tx, _sign_rx) = mpsc::channel(4);
     let mut ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, true);
@@ -1822,13 +1776,13 @@ async fn handle_chain_event_forwards_the_block_time_to_the_bound() {
             serialized_transaction: owned_tron_bytes_with_expiry(
                 root_pk,
                 &event,
-                (SOURCE_BLOCK_S * 1000 + MAX_EXPIRATION_SPAN_MS + 1) as i64,
+                (SOURCE_BLOCK_S * 1000 - 1) as i64,
             ),
             ..event
         },
     ));
 
-    let err = crate::stream::handle_chain_event(
+    handle_chain_event(
         mpc_primitives::ChainEvent::SignRequest {
             request,
             block_timestamp: Some(SOURCE_BLOCK_S),
@@ -1839,38 +1793,8 @@ async fn handle_chain_event_forwards_the_block_time_to_the_bound() {
         Chain::Solana,
     )
     .await
-    .expect_err("the out-of-cap window is rejected at the event boundary");
-
-    assert!(
-        format!("{err:#}").contains("exceeds the cap"),
-        "unexpected error: {err:#}"
-    );
-    assert!(backlog.get(Chain::Solana, &EXPIRY_SIGN_ID).await.is_none());
-}
-
-/// An Ethereum target carries no expiry; block time is ignored.
-#[tokio::test]
-async fn process_sign_request_ignores_block_time_for_targets_without_an_expiry() {
-    let backlog = Backlog::new();
-    let (sign_tx, _sign_rx) = mpsc::channel(4);
-    let ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, true);
-    let request = Arc::new(IndexedSignRequest::sign_bidirectional(
-        SignId::new([0x7f; 32]),
-        test_sign_args(0x7f),
-        Chain::Solana,
-        current_unix_timestamp(),
-        bidirectional_event(legacy_contract_call(1)),
-    ));
-
-    process_sign_request(request, &ctx, test_root_pk(), Some(SOURCE_BLOCK_S))
-        .await
-        .expect("Ethereum's transactions carry no expiry to bound");
-    assert!(
-        backlog
-            .get(Chain::Solana, &SignId::new([0x7f; 32]))
-            .await
-            .is_some()
-    );
+    .expect("admission reads no clock");
+    assert!(backlog.get(Chain::Solana, &EXPIRY_SIGN_ID).await.is_some());
 }
 
 /// A Tron request must name its own derived key as owner - copied or misbuilt
@@ -1893,7 +1817,7 @@ async fn process_sign_request_rejects_unowned_tron_bytes() {
     };
 
     let unowned = tron_bidirectional_event(hex::decode(TRON_RAW_HEX).unwrap());
-    let err = process_sign_request(request(21, unowned.clone()), &ctx, root_pk, None)
+    let err = process_sign_request(request(21, unowned.clone()), &ctx, root_pk)
         .await
         .expect_err("bytes naming a foreign owner must be rejected");
     assert!(format!("{err:#}").contains("owner_address"));
@@ -1905,7 +1829,7 @@ async fn process_sign_request_rejects_unowned_tron_bytes() {
     );
 
     let owned = tron_bidirectional_event(owned_tron_bytes(root_pk, &unowned));
-    process_sign_request(request(22, owned), &ctx, root_pk, None)
+    process_sign_request(request(22, owned), &ctx, root_pk)
         .await
         .expect("bytes naming the request's own derived key are admitted");
     assert!(
@@ -1976,14 +1900,14 @@ async fn process_sign_request_rejects_an_unprocessable_output_schema() {
     };
 
     let refused = SignId::new([15u8; 32]);
-    let err = process_sign_request(request(15, b"{"), &ctx, test_root_pk(), None)
+    let err = process_sign_request(request(15, b"{"), &ctx, test_root_pk())
         .await
         .expect_err("a malformed output schema should be rejected at ingestion");
     assert!(format!("{err:#}").contains("unprocessable output schemas"));
     assert!(backlog.get(Chain::Solana, &refused).await.is_none());
 
     let admitted = SignId::new([16u8; 32]);
-    process_sign_request(request(16, b"[]"), &ctx, test_root_pk(), None)
+    process_sign_request(request(16, b"[]"), &ctx, test_root_pk())
         .await
         .expect("an empty output schema should be admitted");
     assert!(backlog.get(Chain::Solana, &admitted).await.is_some());
@@ -2010,12 +1934,12 @@ async fn process_sign_request_rejects_another_networks_chain_id() {
     };
 
     ctx.ethereum_chain_id = None;
-    process_sign_request(request(17, 11_155_111), &ctx, test_root_pk(), None)
+    process_sign_request(request(17, 11_155_111), &ctx, test_root_pk())
         .await
         .expect("without Ethereum configured the check is skipped");
 
     ctx.ethereum_chain_id = Some(1);
-    let err = process_sign_request(request(18, 11_155_111), &ctx, test_root_pk(), None)
+    let err = process_sign_request(request(18, 11_155_111), &ctx, test_root_pk())
         .await
         .expect_err("another network's chain id should be rejected at ingestion");
     assert!(format!("{err:#}").contains("this node executes on 1"));
@@ -2034,7 +1958,7 @@ async fn process_sign_request_rejects_another_networks_chain_id() {
         current_unix_timestamp(),
         bidirectional_event(legacy_contract_call_on(&WIDE_CHAIN_ID.to_vec())),
     ));
-    let err = process_sign_request(wide, &ctx, test_root_pk(), None)
+    let err = process_sign_request(wide, &ctx, test_root_pk())
         .await
         .expect_err("a chain id wider than u64 should be rejected at ingestion");
     assert!(format!("{err:#}").contains("chain id None"), "{err:#}");
@@ -2045,7 +1969,7 @@ async fn process_sign_request_rejects_another_networks_chain_id() {
             .is_none()
     );
 
-    process_sign_request(request(19, 1), &ctx, test_root_pk(), None)
+    process_sign_request(request(19, 1), &ctx, test_root_pk())
         .await
         .expect("the configured network's chain id should be admitted");
     assert!(
@@ -2069,7 +1993,7 @@ async fn process_sign_request_rejects_undecodable_bidirectional_transaction() {
 
     let (sign_tx, _sign_rx) = mpsc::channel(4);
     let ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, true);
-    let err = process_sign_request(request, &ctx, test_root_pk(), None)
+    let err = process_sign_request(request, &ctx, test_root_pk())
         .await
         .expect_err("undecodable serialized_transaction should be rejected at ingestion");
     assert!(format!("{err:#}").contains("undecodable serialized_transaction"));
@@ -2098,7 +2022,7 @@ async fn process_sign_request_rejects_empty_bidirectional_serialized_transaction
 
     let (sign_tx, _sign_rx) = mpsc::channel(4);
     let ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, true);
-    let err = process_sign_request(request, &ctx, test_root_pk(), None)
+    let err = process_sign_request(request, &ctx, test_root_pk())
         .await
         .expect_err("empty serialized_transaction should be rejected at ingestion");
     assert!(format!("{err:#}").contains("empty serialized_transaction"));
@@ -2120,7 +2044,7 @@ async fn process_sign_request_duplicate_is_idempotent() {
     let ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, false);
 
     // First emission inserts a new entry.
-    let was_new = process_sign_request(Arc::clone(&request), &ctx, test_root_pk(), None)
+    let was_new = process_sign_request(Arc::clone(&request), &ctx, test_root_pk())
         .await
         .expect("first sign request should be accepted");
     assert!(was_new, "first insert must report a new entry");
@@ -2128,7 +2052,7 @@ async fn process_sign_request_duplicate_is_idempotent() {
 
     // Replay: the indexer re-emitted the same SignId
     // backlog.insert is keyed on SignId, so the replay is absorbed, not duplicated.
-    let is_new = process_sign_request(request, &ctx, test_root_pk(), None)
+    let is_new = process_sign_request(request, &ctx, test_root_pk())
         .await
         .expect("replayed sign request should be accepted");
     assert!(!is_new, "replayed insert must report an existing entry");
@@ -2153,12 +2077,12 @@ async fn process_sign_request_duplicate_is_idempotent() {
         ))
     };
     assert!(
-        process_sign_request(Arc::clone(&tron(41)), &ctx, root_pk, None)
+        process_sign_request(Arc::clone(&tron(41)), &ctx, root_pk)
             .await
             .expect("first Tron request is admitted")
     );
     assert!(
-        !process_sign_request(tron(41), &ctx, root_pk, None)
+        !process_sign_request(tron(41), &ctx, root_pk)
             .await
             .expect("replaying a pending Tron request is absorbed, not rejected"),
         "the replay must not report a new entry"
@@ -2213,7 +2137,7 @@ async fn process_sign_request_replay_keeps_an_advanced_entry() {
     let ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, true);
 
     // The same request id is emitted again while the first is in flight.
-    let is_new = process_sign_request(request, &ctx, test_root_pk(), None)
+    let is_new = process_sign_request(request, &ctx, test_root_pk())
         .await
         .expect("a replayed sign request is accepted");
 
@@ -2553,7 +2477,7 @@ async fn process_execution_confirmed_waits_for_source_catchup() {
         "second leg signed before source catchup"
     );
 
-    crate::stream::handle_chain_event(
+    handle_chain_event(
         mpc_primitives::ChainEvent::CatchupCompleted,
         &mut ctx,
         &NoopChainTelemetry,
@@ -3740,7 +3664,7 @@ async fn failover_counts_from_the_floor() {
     );
     ctx.observe_lag = Some(Duration::ZERO);
     let before = mpc_utils::time::current_unix_timestamp();
-    crate::stream::handle_chain_event(
+    handle_chain_event(
         mpc_primitives::ChainEvent::CatchupCompleted,
         &mut ctx,
         &NoopChainTelemetry,
@@ -3758,7 +3682,7 @@ async fn failover_counts_from_the_floor() {
 
     ctx.failover_floor = Some(1);
     ctx.caught_up = false;
-    crate::stream::handle_chain_event(
+    handle_chain_event(
         mpc_primitives::ChainEvent::CatchupCompleted,
         &mut ctx,
         &NoopChainTelemetry,
@@ -3793,7 +3717,7 @@ async fn catching_up_deletes_records_without_an_entry() {
     let (sign_tx, _sign_rx) = mpsc::channel(4);
     let mut ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, false);
 
-    crate::stream::handle_chain_event(
+    handle_chain_event(
         mpc_primitives::ChainEvent::CatchupCompleted,
         &mut ctx,
         &NoopChainTelemetry,
