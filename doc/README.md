@@ -40,3 +40,7 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 
 - [Dependencies](dependencies.md): how crates, tools, actions and images are added, pinned, checked and updated.
 - [CI caching](ci-caching.md): cache policy for the GitHub workflows.
+
+## Benchmarking
+
+- [Benchmarking & behavioral tracking design](bench.md): target architecture for multi-layer harnesses, CI delta tracking, baseline storage, production calibration, and optional LLM-assisted triage.
