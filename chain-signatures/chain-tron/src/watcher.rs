@@ -1363,8 +1363,8 @@ mod tests {
         boundary_once.assert_async().await;
     }
 
-    /// The heights [`SolidityView::first_at_or_after`] probes for
-    /// `expiration` under `head`.
+    /// The heights [`SolidityView::first_at_or_after`]'s descent probes
+    /// for `expiration` under `head`.
     fn search_probes(head: u64, expiration: i64) -> Vec<u64> {
         std::iter::successors(Some((0, head)), |&(lo, hi)| {
             let mid = lo + (hi - lo) / 2;

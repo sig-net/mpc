@@ -3,7 +3,7 @@
 //! absence walk. Attestations sit at the deterministic boundary — the
 //! first solidified block at or past the window's end.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -138,6 +138,10 @@ impl SolidityCache {
             .lock()
             .await
             .retain(|number, _| *number >= floor);
+        
+        // Collect the scanning IDs into a set for quick lookup.
+        let scanning: HashSet<_> = scanning.iter().copied().collect();
+        
         // Only departed ids drop: an active id's map holds only the
         // heights `verdict` walked, so it cannot outgrow the window
         self.membership
@@ -576,11 +580,15 @@ mod tests {
     #[tokio::test]
     async fn a_future_reference_walks_the_full_fixed_window() {
         let (mut server, config, _) = expiry_stack().await;
+        let block_one = solid_block_mock_at(&mut server, 1, ladder_ts(1), &[])
+            .expect(1)
+            .create();
         solid_block_ladder(&mut server, &[]);
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
         let tx = retapos(&tx, [0x00, 0x21], [0x03; 8]);
 
         assert_absent(verdict_of(&config, &tx).await, 0..=32);
+        block_one.assert_async().await;
     }
 
     #[tokio::test]
