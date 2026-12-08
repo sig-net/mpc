@@ -1,0 +1,77 @@
+[package]
+name = "mpc-stack"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+alloy = { workspace = true, features = ["provider-anvil-api"] }
+anyhow.workspace = true
+async-process = "2"
+backon.workspace = true
+bollard = "0.21"
+bs58.workspace = true
+cait-sith.workspace = true
+ciborium.workspace = true
+clap.workspace = true
+deadpool-redis.workspace = true
+ecdsa.workspace = true
+elliptic-curve = { version = "0.13.5", default-features = false }
+futures = "0.3"
+hex.workspace = true
+k256.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shell-escape = "0.1.5"
+sysinfo.workspace = true
+testcontainers = "0.28"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid = { version = "1.0", features = ["v4"] }
+
+# solana dependencies
+anchor-client.workspace = true
+solana-commitment-config.workspace = true
+solana-pubsub-client.workspace = true
+solana-rpc-client.workspace = true
+solana-rpc-client-api.workspace = true
+solana-sdk.workspace = true
+solana-transaction-status-client-types.workspace = true
+
+# crypto dependencies
+bip32 = { workspace = true, features = ["secp256k1", "std"] }
+bip39 = "2.2.0"
+
+# near dependencies
+near-account-id.workspace = true
+near-crypto.workspace = true
+near-fetch.workspace = true
+near-jsonrpc-client.workspace = true
+near-primitives.workspace = true
+near-sdk.workspace = true
+near-workspaces.workspace = true
+
+# local chain-signatures dependencies
+mpc-chain-canton.workspace = true
+mpc-chain-ethereum = { workspace = true, features = ["contract-test"] }
+mpc-chain-integration-core.workspace = true
+mpc-chain-midnight = { workspace = true, features = ["sandbox"] }
+mpc-chain-solana.workspace = true
+mpc-contract.workspace = true
+mpc-crypto.workspace = true
+mpc-keys.workspace = true
+mpc-node = { workspace = true, features = ["test-feature", "debug-page"] }
+mpc-primitives.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "mpc-stack"
+path = "src/main.rs"

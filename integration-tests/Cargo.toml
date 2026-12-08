@@ -78,6 +78,7 @@ mpc-chain-midnight = { workspace = true, features = ["sandbox"] }
 mpc-keys.workspace = true
 mpc-node = { workspace = true, features = ["test-feature", "debug-page"] }
 mpc-primitives.workspace = true
+mpc-stack.workspace = true
 mpc-utils.workspace = true
 
 [dev-dependencies]

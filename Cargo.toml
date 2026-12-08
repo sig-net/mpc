@@ -7,7 +7,8 @@ members = [
     "chain-signatures/primitives",
     "signet-crypto",
     "signet-primitives",
-    "integration-tests", 
+    "integration-tests",
+    "mpc-stack",
     "chain-signatures/chain-integration-core", 
     "chain-signatures/chain-canton", 
     "chain-signatures/chain-solana",
@@ -137,6 +138,7 @@ mpc-keys = { path = "./chain-signatures/keys" }
 mpc-utils = { path = "./chain-signatures/utils" }
 mpc-node = { path = "./chain-signatures/node" }
 mpc-primitives = { path = "./chain-signatures/primitives" }
+mpc-stack = { path = "./mpc-stack" }
 signet-crypto = { path = "./signet-crypto" }
 # Pinned to the Midnight serialization the deployed contract was compiled with,
 # not the latest contract packages. midnight-respond-codec's
