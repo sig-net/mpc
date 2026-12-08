@@ -1707,39 +1707,15 @@ async fn process_sign_request_rejects_a_duplicate_tron_destination_id() {
     );
 }
 
-/// A plausible source block time, in unix seconds. Admission must not read
-/// it: §4.3 admits expired and far-future windows alike.
 const SOURCE_BLOCK_S: u64 = 1_700_000_000;
-
-async fn admit_tron_request_with_expiry(
-    expiration_ms: i64,
-    backlog: Backlog,
-) -> anyhow::Result<bool> {
-    let (sign_tx, _sign_rx) = mpsc::channel(4);
-    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
-    let root_pk = test_root_pk();
-    let event = tron_bidirectional_event(Vec::new());
-    let request = Arc::new(IndexedSignRequest::sign_bidirectional(
-        EXPIRY_SIGN_ID,
-        test_sign_args(0x7e),
-        Chain::Solana,
-        current_unix_timestamp(),
-        SignBidirectionalEvent {
-            serialized_transaction: owned_tron_bytes_with_expiry(root_pk, &event, expiration_ms),
-            ..event
-        },
-    ));
-    process_sign_request(request, &ctx, root_pk).await
-}
 
 const EXPIRY_SIGN_ID: SignId = SignId::new([0x7e; 32]);
 
-/// §4.3: admission reads no clock and no target state, so every window is
-/// admitted: the long-expired, the ones the removed source-time bound
-/// rejected (closed at the source block, past its 24 h cap) and the
-/// arbitrarily far.
+/// Admission reads no clock: every window class is admitted with the
+/// event's block time present — the only input that could arm a
+/// source-time bound.
 #[tokio::test]
-async fn process_sign_request_admits_any_expiry_window() {
+async fn handle_chain_event_admits_any_expiry_window_with_a_block_time() {
     for expiration_ms in [
         1,
         SOURCE_BLOCK_S * 1000,
@@ -1748,53 +1724,42 @@ async fn process_sign_request_admits_any_expiry_window() {
         i64::MAX as u64,
     ] {
         let backlog = Backlog::new();
-        admit_tron_request_with_expiry(expiration_ms as i64, backlog.clone())
-            .await
-            .unwrap_or_else(|err| panic!("expiration {expiration_ms}: {err:#}"));
+        let (sign_tx, _sign_rx) = mpsc::channel(4);
+        let mut ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, true);
+        let root_pk = test_root_pk();
+        let event = tron_bidirectional_event(Vec::new());
+        let request = Arc::new(IndexedSignRequest::sign_bidirectional(
+            EXPIRY_SIGN_ID,
+            test_sign_args(0x7e),
+            Chain::Solana,
+            current_unix_timestamp(),
+            SignBidirectionalEvent {
+                serialized_transaction: owned_tron_bytes_with_expiry(
+                    root_pk,
+                    &event,
+                    expiration_ms as i64,
+                ),
+                ..event
+            },
+        ));
+
+        handle_chain_event(
+            mpc_primitives::ChainEvent::SignRequest {
+                request,
+                block_timestamp: Some(SOURCE_BLOCK_S),
+            },
+            &mut ctx,
+            &NoopChainTelemetry,
+            root_pk,
+            Chain::Solana,
+        )
+        .await
+        .unwrap_or_else(|err| panic!("expiration {expiration_ms}: {err:#}"));
         assert!(
             backlog.get(Chain::Solana, &EXPIRY_SIGN_ID).await.is_some(),
             "expiration {expiration_ms}"
         );
     }
-}
-
-/// The event's block time feeds telemetry only: an expired window is
-/// admitted with a block time present — the removed bound rejected it here.
-#[tokio::test]
-async fn handle_chain_event_admits_an_expired_window_with_a_block_time() {
-    let backlog = Backlog::new();
-    let (sign_tx, _sign_rx) = mpsc::channel(4);
-    let mut ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, true);
-    let root_pk = test_root_pk();
-    let event = tron_bidirectional_event(Vec::new());
-    let request = Arc::new(IndexedSignRequest::sign_bidirectional(
-        EXPIRY_SIGN_ID,
-        test_sign_args(0x7e),
-        Chain::Solana,
-        current_unix_timestamp(),
-        SignBidirectionalEvent {
-            serialized_transaction: owned_tron_bytes_with_expiry(
-                root_pk,
-                &event,
-                (SOURCE_BLOCK_S * 1000 - 1) as i64,
-            ),
-            ..event
-        },
-    ));
-
-    handle_chain_event(
-        mpc_primitives::ChainEvent::SignRequest {
-            request,
-            block_timestamp: Some(SOURCE_BLOCK_S),
-        },
-        &mut ctx,
-        &NoopChainTelemetry,
-        root_pk,
-        Chain::Solana,
-    )
-    .await
-    .expect("admission reads no clock");
-    assert!(backlog.get(Chain::Solana, &EXPIRY_SIGN_ID).await.is_some());
 }
 
 /// A Tron request must name its own derived key as owner - copied or misbuilt
