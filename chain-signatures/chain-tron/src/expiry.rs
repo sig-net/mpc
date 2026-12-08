@@ -82,11 +82,15 @@ pub(crate) enum ExpiryVerdict {
     Absent { boundary: u64 },
 }
 
-/// One 3 s slot.
+/// One 3 s slot: a chain holds at most one block per slot —
+/// `DposService.validBlock` rejects a slot not strictly above the
+/// parent's (java-tron GreatVoyage-v4.8.2.4).
 const SLOT_MS: u64 = 3_000;
 
-/// The fixed window's width (doc §7.4): 24 h of 3 s slots, derived
-/// from [`MAX_EXPIRATION_SPAN_MS`].
+/// The fixed window's width (doc §7.4), derived from
+/// [`MAX_EXPIRATION_SPAN_MS`]: the includable parents' timestamps span
+/// 24 h — 28,800 slots — and one block per slot ([`SLOT_MS`]) bounds
+/// the walk whatever the timestamp spacing.
 const MAX_WALK_SPAN: u64 = MAX_EXPIRATION_SPAN_MS / SLOT_MS;
 
 /// TaPoS: `refBlockBytes` holds the reference height's low 16 bits.
