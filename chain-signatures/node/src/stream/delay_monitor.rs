@@ -289,8 +289,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_late_response_records_its_latency_as_expired() {
         let (chain, kind) = (Chain::Canton, RequestKind::Sign);
-        let (delayed_before, expired_before) =
-            (delayed_count(chain, kind), total(chain, kind, "expired"));
+        let (delayed_before, expired_before, in_time_before) = (
+            delayed_count(chain, kind),
+            total(chain, kind, "expired"),
+            total(chain, kind, "in_time"),
+        );
         let monitor = DelayMonitor::spawn();
 
         monitor.watch_until(sign_id(3), kind, chain, 0, after(10));
@@ -301,7 +304,7 @@ mod tests {
 
         assert_eq!(delayed_count(chain, kind) - delayed_before, 1);
         assert_eq!(total(chain, kind, "expired") - expired_before, 1);
-        assert_eq!(total(chain, kind, "in_time"), 0);
+        assert_eq!(total(chain, kind, "in_time") - in_time_before, 0);
     }
 
     #[tokio::test(start_paused = true)]

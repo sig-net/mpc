@@ -261,6 +261,8 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         let exit = loop {
             // At the cap the node is not caught up and discards events until a settlement
             // (doc/checkpoints.md, Section 4); the restart after the wait reads them again.
+            // Watched legs keep their deadlines through the wait, so a response read after it
+            // is in time only if the wait left room.
             let at_cap = !ctx.backlog.checkpoints().has_slot(chain);
             match (at_cap, cap_wait_since) {
                 (true, None) => {

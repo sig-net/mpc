@@ -721,7 +721,7 @@ mod tests {
             self.handle_sign(SignCommand::LegCompleted { sign_id, kind });
         }
 
-        fn retire(&mut self, sign_id: SignId) {
+        fn completion(&mut self, sign_id: SignId) {
             self.handle_sign(SignCommand::Completion(sign_id));
         }
 
@@ -1289,8 +1289,8 @@ mod tests {
         spawner.handle_posit(sign_id, RequestKind::RespondBidirectional, propose(124));
         assert!(spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional));
 
-        // 3. Retire arrives: must retire first leg AND buffered second leg posits, consuming exactly 1 LRU slot
-        spawner.retire(sign_id);
+        // 3. Completion arrives: must retire first leg AND buffered second leg posits, consuming exactly 1 LRU slot
+        spawner.completion(sign_id);
         assert!(!spawner.test_tasks_contains(sign_id, RequestKind::SignBidirectional));
         assert!(!spawner.test_requests_contains(&sign_id));
         assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::SignBidirectional));
