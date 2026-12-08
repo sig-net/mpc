@@ -3,12 +3,13 @@
 use alloy::consensus::SignableTransaction;
 use alloy::consensus::TxEip1559;
 use alloy::eips::eip2930::{AccessList, AccessListItem};
-use alloy::primitives::{keccak256, Address, Bytes, TxKind, B256, U256};
+use alloy::primitives::{Address, B256, Bytes, TxKind, U256, keccak256};
 use alloy::sol_types::SolValue;
 use borsh::{BorshDeserialize, BorshSerialize};
 use mpc_chain_integration_core::utils::payload::bidirectional_payload_scalar;
 use mpc_primitives::{
-    Chain, IndexedSignRequest, ScalarExt, SignArgs, SignBidirectionalEvent, SignId, Signature,
+    Chain, IndexedSignRequest, KeyVersion, ScalarExt, SignArgs, SignBidirectionalEvent, SignId,
+    Signature,
 };
 use signet_crypto::x_coordinate;
 
@@ -48,7 +49,7 @@ pub struct CantonSignBidirectionalRequestedEvent {
     pub request_id: [u8; 32],
     pub serialized_transaction: Vec<u8>,
     pub caip2_id: String,
-    pub key_version: u32,
+    pub key_version: KeyVersion,
     pub path: String,
     pub algo: String,
     pub dest: String,

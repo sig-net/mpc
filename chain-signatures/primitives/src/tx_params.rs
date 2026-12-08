@@ -9,7 +9,7 @@
 #[repr(u8)]
 pub enum TxParamType {
     EvmType2 = 0,
-    Tron = 1,
+    TronTriggerSmartContract = 1,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +22,7 @@ impl std::fmt::Display for TxParamTypeError {
         match self {
             Self::Unsupported(value) => write!(
                 f,
-                "unsupported tx_param_type {value}: the defined types are evmType2 (0) and tron (1)"
+                "unsupported tx_param_type {value}: the defined types are evmType2 (0) and tronTriggerSmartContract (1)"
             ),
         }
     }
@@ -54,7 +54,7 @@ impl TryFrom<u8> for TxParamType {
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
             0 => Ok(Self::EvmType2),
-            1 => Ok(Self::Tron),
+            1 => Ok(Self::TronTriggerSmartContract),
             other => Err(TxParamTypeError::Unsupported(other)),
         }
     }
@@ -64,7 +64,7 @@ impl TryFrom<u8> for TxParamType {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TxParams {
     EvmType2(EvmType2TxParams),
-    Tron(TronTxParams),
+    TronTriggerSmartContract(TronTriggerSmartContractTxParams),
 }
 
 impl TxParams {
@@ -72,7 +72,7 @@ impl TxParams {
     pub fn ty(&self) -> TxParamType {
         match self {
             TxParams::EvmType2(_) => TxParamType::EvmType2,
-            TxParams::Tron(_) => TxParamType::Tron,
+            TxParams::TronTriggerSmartContract(_) => TxParamType::TronTriggerSmartContract,
         }
     }
 }
@@ -144,11 +144,12 @@ pub struct EvmAccessListEntry {
     pub storage_keys: Vec<[u8; 32]>,
 }
 
-/// `txParams` for `txParamType = tron` (§7.4), a `TriggerSmartContract` call.
+/// `txParams` for `txParamType = tronTriggerSmartContract` (§7.4), a
+/// `TriggerSmartContract` call.
 /// `owner_address` is derived from the request's key and the contract type is
 /// fixed, so neither is a record field.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TronTxParams {
+pub struct TronTriggerSmartContractTxParams {
     /// the reference block height's low two bytes, big-endian
     pub ref_block_bytes: [u8; 2],
     /// the reference block id's bytes 8..16
@@ -210,11 +211,12 @@ mod tests {
     #[test]
     fn tx_param_type_decodes_exactly_its_closed_set() {
         assert_eq!(TxParamType::EvmType2 as u8, 0);
-        assert_eq!(TxParamType::Tron as u8, 1);
+        assert_eq!(TxParamType::TronTriggerSmartContract as u8, 1);
         for byte in 0..=u8::MAX {
             assert_eq!(TxParamType::try_from(byte).is_ok(), byte <= 1);
         }
         let err = TxParamType::try_from(2).unwrap_err().to_string();
         assert!(err.contains("tx_param_type 2"), "{err}");
+        assert!(err.contains("tronTriggerSmartContract (1)"), "{err}");
     }
 }

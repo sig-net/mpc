@@ -1,12 +1,12 @@
 //! Shared test fixtures for the `stream` module tests.
 
 use crate::backlog::Backlog;
-use crate::mesh::connection::NodeStatus;
 use crate::mesh::MeshState;
+use crate::mesh::connection::NodeStatus;
 use crate::node_client::NodeClient;
 use crate::protocol::ParticipantInfo;
 use crate::rpc::{ContractStateWatcher, RpcAction, RpcChannel};
-use crate::stream::{supervisor::run_supervised, StreamContext};
+use crate::stream::{StreamContext, supervisor::run_supervised};
 use crate::types::SignCommand;
 
 use alloy::primitives::{Address, B256};
@@ -33,7 +33,7 @@ pub fn test_bidirectional_tx(id: u8, source_chain: Chain, target_chain: Chain) -
         source_chain,
         target_chain,
         caip2_id: target_chain.caip2_chain_id().to_string(),
-        key_version: 1,
+        key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
         deposit: 1000,
         path: "test_path".to_string(),
         algo: "ECDSA".to_string(),
@@ -54,7 +54,7 @@ pub fn test_sign_args(id: u8) -> SignArgs {
         epsilon: Scalar::from(1u64),
         payload: Scalar::from(2u64),
         path: "test".to_string(),
-        key_version: 1,
+        key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
     }
 }
 
@@ -76,7 +76,7 @@ pub fn test_canton_sign_bidirectional_request(
             sender: [7u8; 32],
             serialized_transaction: vec![1, 2, 3],
             caip2_id: Chain::Ethereum.caip2_chain_id().to_string(),
-            key_version: 1,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
             deposit: 0,
             path: "test_path".to_string(),
             algo: "ECDSA".to_string(),
@@ -147,15 +147,15 @@ pub fn make_test_stream_context(
     let (cp_tx, cp_rx) = watch::channel(None);
     let node_client = NodeClient::new();
     let (rpc, rpc_rx) = test_rpc_channel(8);
-    let mut ctx = StreamContext::new(
-        backlog,
-        sign_tx,
-        rpc,
-        contract_watcher,
-        mesh_rx,
-        node_client,
-        cp_rx,
-    );
+    let mut ctx = StreamContext::builder()
+        .backlog(backlog)
+        .sign_tx(sign_tx)
+        .rpc(rpc)
+        .contract_watcher(contract_watcher)
+        .mesh_state(mesh_rx)
+        .node_client(node_client)
+        .checkpoints_rx(cp_rx)
+        .build();
     set_caught_up(&mut ctx, caught_up);
     (ctx, cp_tx, mesh_tx, rpc_rx)
 }
@@ -173,15 +173,15 @@ pub fn make_test_stream_context_with_rpc(
     let (_cp_tx, cp_rx) = watch::channel(None);
     let node_client = NodeClient::new();
     let (rpc, rpc_rx) = test_rpc_channel(8);
-    let mut ctx = StreamContext::new(
-        backlog,
-        sign_tx,
-        rpc,
-        contract_watcher,
-        mesh_rx,
-        node_client,
-        cp_rx,
-    );
+    let mut ctx = StreamContext::builder()
+        .backlog(backlog)
+        .sign_tx(sign_tx)
+        .rpc(rpc)
+        .contract_watcher(contract_watcher)
+        .mesh_state(mesh_rx)
+        .node_client(node_client)
+        .checkpoints_rx(cp_rx)
+        .build();
     set_caught_up(&mut ctx, caught_up);
     (ctx, rpc_rx)
 }
@@ -249,15 +249,15 @@ pub async fn run_stream_with_two_node_mesh<I: ChainIndexer>(
 
     run_supervised(
         indexer,
-        StreamContext::new(
-            backlog,
-            sign_tx,
-            rpc,
-            contract_watcher,
-            mesh_state_rx,
-            node_client,
-            cp_rx,
-        ),
+        StreamContext::builder()
+            .backlog(backlog)
+            .sign_tx(sign_tx)
+            .rpc(rpc)
+            .contract_watcher(contract_watcher)
+            .mesh_state(mesh_state_rx)
+            .node_client(node_client)
+            .checkpoints_rx(cp_rx)
+            .build(),
         NoopChainTelemetry,
     )
     .await

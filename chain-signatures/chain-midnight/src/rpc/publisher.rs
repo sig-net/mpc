@@ -2,11 +2,11 @@
 //! the read-verdict carrier every read error carries.
 
 use anyhow::Context as _;
+use subxt::SubstrateConfig;
 use subxt::backend::legacy::LegacyRpcMethods;
 use subxt::backend::rpc::RpcClient;
 use subxt::client::OnlineClient;
 use subxt::utils::H256;
-use subxt::SubstrateConfig;
 
 use super::reads::{
     attach_read_carrier, network_id, publisher_contract_state, unwrap_runtime_api_result,
@@ -88,6 +88,23 @@ impl MidnightPublisherRpc {
             blocks: Default::default(),
             network_id: NetworkId::Undeployed,
         }
+    }
+
+    /// Pre-populates the per-block client cache so cached reads avoid remote
+    /// metadata fetches.
+    #[cfg(test)]
+    pub(super) fn seed_block_client(&self, at: H256, metadata: subxt::Metadata) {
+        let client = OnlineClient::<SubstrateConfig>::from_rpc_client_with(
+            self.genesis_hash,
+            subxt::client::RuntimeVersion {
+                spec_version: 1,
+                transaction_version: 1,
+            },
+            metadata,
+            self.rpc.clone(),
+        )
+        .expect("build the seeded subxt client");
+        remember(&mut self.blocks().clients, at, client);
     }
 
     pub async fn connect(config: &MidnightConfig) -> anyhow::Result<Self> {
@@ -283,18 +300,18 @@ mod tests {
     use super::*;
     use crate::rpc::support::*;
     use jsonrpsee::server::ServerBuilder;
-    use std::sync::atomic::Ordering;
     use std::sync::Arc;
+    use std::sync::atomic::Ordering;
 
     use crate::rpc::reads::is_oversized_contract_state;
-    use crate::rpc::submit::Landing;
+    use crate::rpc::submit::{Landing, SubmitChain};
     use crate::rpc::support::captured_applied_status_record;
     use crate::types::LedgerTxHash;
     use http::StatusCode;
-    use jsonrpsee::types::error::OVERSIZED_RESPONSE_CODE;
     use jsonrpsee::RpcModule;
+    use jsonrpsee::types::error::OVERSIZED_RESPONSE_CODE;
     use mpc_chain_integration_core::utils::retry::{
-        is_provider_throttled, is_retryable, RpcFailure,
+        RpcFailure, is_provider_throttled, is_retryable,
     };
     use serde_json::json;
     use std::time::Duration;
@@ -307,6 +324,7 @@ mod tests {
         for (status, reason, retryable, throttled) in [
             (403u16, "Forbidden", false, false),
             (409, "Conflict", true, false),
+            (402, "Payment Required", true, true),
             (429, "Too Many Requests", true, true),
             (500, "Internal Server Error", true, false),
         ] {
@@ -324,6 +342,22 @@ mod tests {
                     .await
                     .expect_err("an HTTP rejection must fail the read"),
                 PinnedReads::ledger_parameters(&rpc, &at_hash)
+                    .await
+                    .expect_err("an HTTP rejection must fail the read"),
+                // The watch's reads: against an all-rejecting transport each
+                // fails at its first legacy call; subxt's wrappers forward
+                // source() to RawRpcError regardless (subxt 0.44.3
+                // error/mod.rs).
+                SubmitChain::block_number(&rpc, &at_hash)
+                    .await
+                    .expect_err("an HTTP rejection must fail the read"),
+                SubmitChain::block_hash_at(&rpc, 1)
+                    .await
+                    .expect_err("an HTTP rejection must fail the read"),
+                SubmitChain::block_time(&rpc, &at_hash)
+                    .await
+                    .expect_err("an HTTP rejection must fail the read"),
+                SubmitChain::landing(&rpc, &at_hash, LedgerTxHash::from_bytes([0x42; 32]))
                     .await
                     .expect_err("an HTTP rejection must fail the read"),
             ] {
@@ -673,8 +707,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_block_time_names_the_block_hash_in_full() {
-        use crate::native::SubmitChain as _;
-
         let block = BlockHash::from_0x_hex(&hash_of_byte(0x43)).unwrap();
         let (rpc, _handle, _log) = captured_landing_node(Vec::new(), None).await;
         let err = rpc
@@ -688,8 +720,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_publisher_reads_a_landing_and_the_block_time_from_a_captured_block() {
-        use crate::native::SubmitChain as _;
-
         let applied = LedgerTxHash::from_bytes(crate::test_utils::hex_32(
             "ba41ac43f2cfa97e32357877b85210a7f2105f4930b60515e19aa9ec00bb0f5d",
         ));
@@ -734,8 +764,6 @@ mod tests {
     /// are each read once.
     #[tokio::test]
     async fn the_publisher_reads_a_block_header_and_runtime_once() {
-        use crate::native::SubmitChain as _;
-
         let applied = LedgerTxHash::from_bytes(crate::test_utils::hex_32(
             "ba41ac43f2cfa97e32357877b85210a7f2105f4930b60515e19aa9ec00bb0f5d",
         ));
@@ -808,8 +836,6 @@ mod tests {
     /// 17th evicts the oldest, which is then read again.
     #[tokio::test]
     async fn the_publisher_keeps_the_last_sixteen_headers() {
-        use crate::native::SubmitChain as _;
-
         let (rpc, _handle, reads) = numbered_header_node().await;
         for byte in 1u8..=17 {
             assert_eq!(
