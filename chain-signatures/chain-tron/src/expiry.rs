@@ -225,18 +225,21 @@ impl<'a> SolidityView<'a> {
             .map(|_| lo)
     }
 
-    /// The TaPoS-shortened walk start: `Some` only for an in-window
-    /// candidate whose ID bytes 8..16 equal `ref_block_hash`; `None`
-    /// walks the full fixed window, a read failure defers.
-    async fn tapos_start(&self, window: &TxWindow, boundary: u64) -> anyhow::Result<Option<u64>> {
+    /// The walk's start: the in-window candidate whose ID bytes 8..16
+    /// equal `ref_block_hash`, else the fixed window's floor; a read
+    /// failure defers.
+    async fn walk_start(&self, window: &TxWindow, boundary: u64) -> anyhow::Result<u64> {
         let floor = boundary.saturating_sub(MAX_WALK_SPAN);
         let residue = u16::from_be_bytes(window.ref_block_bytes);
         let Some(candidate) = tapos_candidate(floor, boundary, residue) else {
-            return Ok(None);
+            return Ok(floor);
         };
         Ok(
-            (self.require_header(candidate).await?.ref_slice == window.ref_block_hash)
-                .then_some(candidate),
+            if self.require_header(candidate).await?.ref_slice == window.ref_block_hash {
+                candidate
+            } else {
+                floor
+            },
         )
     }
 
@@ -249,10 +252,7 @@ impl<'a> SolidityView<'a> {
         window: &TxWindow,
     ) -> anyhow::Result<ExpiryVerdict> {
         let boundary = self.first_at_or_after(window.expiration).await?;
-        let start = self
-            .tapos_start(window, boundary)
-            .await?
-            .unwrap_or_else(|| boundary.saturating_sub(MAX_WALK_SPAN));
+        let start = self.walk_start(window, boundary).await?;
         let included = iter(start..=boundary)
             .map(|number| self.contains(tx_id, number))
             .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)
