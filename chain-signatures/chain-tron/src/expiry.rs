@@ -133,8 +133,8 @@ impl SolidityCache {
             .lock()
             .await
             .retain(|number, _| *number >= floor);
-        // Only departed ids drop: an active id's map is self-bounded
-        // to its walk window.
+        // Only departed ids drop: an active id's map holds only the
+        // heights `verdict` walked, so it cannot outgrow the window
         self.membership
             .lock()
             .await
@@ -460,6 +460,32 @@ mod tests {
             }
             other => panic!("absence over {span:?} expected, got {other:?}"),
         }
+    }
+
+    /// The retention invariant behind `prune`: writes land only on
+    /// walked heights, across heads.
+    #[tokio::test]
+    async fn membership_writes_stay_within_the_walked_span() {
+        let (mut server, config, _) = expiry_stack().await;
+        solid_block_ladder(&mut server, &[]);
+        let client = TronHttp::new(&config).unwrap();
+        let cache = SolidityCache::default();
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+        let window = tx_window(&tx).unwrap();
+
+        for head in [32, LADDER_TOP] {
+            let view = SolidityView::new(&client, head, cache.clone());
+            assert_absent(view.verdict(tx.id, &window).await, 3..=32);
+        }
+
+        let membership = cache.membership.lock().await;
+        let blocks = &membership[&tx.id];
+        assert_eq!(
+            blocks.keys().min(),
+            Some(&3),
+            "the candidate is the lowest write"
+        );
+        assert_eq!(blocks.len(), 30, "one bit per walked block");
     }
 
     #[test]
