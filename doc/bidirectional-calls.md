@@ -774,11 +774,11 @@ a path from B48 through A15; the first at A12 has none.
   replay protection, unless the request's replay protection was used up
   before the request was made: then it can never execute, and no later
   transaction takes its place. Nothing bounds the entries nobody clears.
-  Tron has no such cancel. For an already-expired request with
-  `expiry_block(req.tx) <= last_seen[target]` when made, the M6 Response
-  clears the MPC entry but C3c drops it, leaving the application entry
-  outstanding.
-  Applications requiring settlement must not submit such requests.
+  Tron has no such cancel: a Tron entry lasts until `expiry_block(req.tx)`,
+  however far its expiry. For a request made with
+  `expiry_block(req.tx) <= last_seen[target]`, C3c drops the M6 response, so
+  the MPC entry ends but the application entry stays outstanding.
+  Applications must not submit such requests.
 * A Tron transaction carries no chain id, so it commits to no network.
   Its reference block is a validity condition, like the EVM nonce, and
   the MPC signs without reading either. A transaction whose reference
