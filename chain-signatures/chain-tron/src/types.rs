@@ -92,7 +92,7 @@ impl TronReceipt {
 
     /// The attested outcome from the request's own schemas:
     /// `contractResult[0]` is the top call's return data — the bytes
-    /// EVM's `callTracer` top frame yields (§7.5.2.2). The consumer
+    /// EVM's `callTracer` top frame yields (bidirectional-tron §5). The consumer
     /// parks a [`ExtractionFailure::Terminal`] as
     /// [`ExecutionOutcome::ExtractionFailed`].
     pub fn execution_outcome(

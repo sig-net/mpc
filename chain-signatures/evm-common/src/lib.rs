@@ -1,5 +1,5 @@
-//! Output recovery for EVM-family target chains (§7.5.2.2 of
-//! `doc/bidirectional-calls.md`): ABI-decode a call's return data against
+//! Output recovery for EVM-family target chains (§4 of
+//! `doc/bidirectional-evm.md`): ABI-decode a call's return data against
 //! the request's output schema and re-serialize it for the source chain.
 //! The decision table is shared by every EVM-family integration —
 //! Ethereum's `callTracer` top frame and Tron's receipt `contractResult`

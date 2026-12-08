@@ -131,7 +131,7 @@ A short hash that stands for a larger structure. The docs use two:
 - The attestation digest, which nodes sign. It stands for an
   [attestation](#attestation), the statement of a [bidirectional
   request](#bidirectional-request)'s outcome. See [bidirectional-calls.md
-  §7.5.2.1](bidirectional-calls.md#7521-attestation-digest).
+  §7.3.2.1](bidirectional-calls.md#7321-attestation-digest).
 
 ## Entropy
 
