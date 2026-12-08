@@ -399,13 +399,11 @@ protocol whose result is what this process outputs, and Section 5 says what
 that rests on. The state below is per source chain, so a rid from one chain
 never meets a rid from another.
 
-Admission is a function of req, its finalised source-chain evidence, the
-backlog at that source height, and the deployment configuration at that
-height. It reads neither target-chain state nor wall-clock time. Structural
-checks still apply, but target validity conditions such as nonces,
-references and expiry play no role in admission; where a target has expiry,
-the transaction may already be expired or expire arbitrarily far in the
-future. Target-chain validation and outcome watching happen after admission.
+Admission depends only on req, its final source-chain evidence, and the
+backlog and deployment configuration at that source height. It reads no
+target-chain state and no clock, so nonces, reference blocks and expiry play
+no part: an admitted transaction may already be expired, or expire
+arbitrarily late. Target-chain checks and watching come after admission.
 
 ```
 
