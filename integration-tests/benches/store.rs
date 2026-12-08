@@ -77,7 +77,9 @@ fn env() -> (Runtime, SyncEnv) {
     let env = rt.block_on(async move {
         let network = DockerNetwork::named("bench-protocol-sync").await.unwrap();
 
-        let redis = Redis::run(&network).await;
+        let redis = Redis::run(&network)
+            .await
+            .expect("start benchmark Redis container");
         let triples = redis.triple_storage(&node_id, me);
         let presignatures = redis.presignature_storage(&node_id, me);
         for i in 0..1024 {

@@ -173,7 +173,7 @@ mean for a parameter:
   The release notes are the only warning: name every retired variable.
 - **P5. The previous release must keep starting.** The compatibility test is
   a required check and starts the previous release from the same harness.
-  Where its arguments differ, `integration-tests/src/node_args.rs` renders
+  Where its arguments differ, `mpc-stack/src/node_args.rs` renders
   the old ones (`is_current_node`). Remove that branch after the release.
 - **P6. A rename changes both spellings and every user in the repository**:
   the harness, examples, benches and docs. The node has no code that turns a
