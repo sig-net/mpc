@@ -138,10 +138,10 @@ impl SolidityCache {
             .lock()
             .await
             .retain(|number, _| *number >= floor);
-        
+
         // Collect the scanning IDs into a set for quick lookup.
         let scanning: HashSet<_> = scanning.iter().copied().collect();
-        
+
         // Only departed ids drop: an active id's map holds only the
         // heights `verdict` walked, so it cannot outgrow the window
         self.membership
