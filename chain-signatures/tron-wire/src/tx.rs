@@ -19,9 +19,12 @@ use prost_types::Any;
 use sha2::{Digest, Sha256};
 
 /// java-tron's own cap: `expiration` at most 24 h past the parent
-/// block (`Constant.MAXIMUM_TIME_UNTIL_EXPIRATION`,
-/// `Manager.validateCommon` at b33eed89a6a4). The fixed expiry window
-/// of doc/bidirectional-calls.md §7.4 derives its width from this cap.
+/// block — `Constant.MAXIMUM_TIME_UNTIL_EXPIRATION`, checked in
+/// `Manager.validateCommon` and enforced per transaction at block
+/// application by `Manager.processTransaction` (b33eed89a6a4), so it
+/// bounds what can be included, not only what wallets submit. The
+/// fixed expiry window of doc/bidirectional-calls.md §7.4 derives its
+/// width from this cap.
 pub const MAX_EXPIRATION_SPAN_MS: u64 = 24 * 60 * 60 * 1000;
 
 impl RawTransaction {

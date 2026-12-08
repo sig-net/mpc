@@ -106,9 +106,8 @@ pub(crate) enum ExpiryVerdict {
     Absent { boundary: u64, start: u64 },
 }
 
-/// One 3 s slot: a chain holds at most one block per slot —
-/// `DposService.validBlock` rejects a slot not strictly above the
-/// parent's (java-tron GreatVoyage-v4.8.2.4).
+/// One 3 s slot — java-tron `Parameter.ChainConstant.BLOCK_PRODUCED_INTERVAL`
+/// (GreatVoyage-v4.8.2.4): one block per slot (`DposService.validBlock`).
 const SLOT_MS: u64 = 3_000;
 
 /// The fixed window's width (doc §7.4), derived from
@@ -182,7 +181,7 @@ impl SolidityCache {
             .lock()
             .await
             .retain(|id, _| scanning.contains(id));
-        
+
         // Same lifecycle as membership.
         self.spans
             .lock()
