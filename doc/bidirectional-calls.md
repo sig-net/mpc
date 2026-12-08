@@ -510,8 +510,9 @@ tell which of the signatures and attestations it holds are already
 published. Once caught up, it acts on each entry only for what is missing:
 it does not sign an entry that has a published signature, one it holds, or
 an `unviable_at`, and does not attest an entry it holds an attestation for.
-It attests Unviable for an `unviable_at` with no outcome, and resumes M6
-for an expiry with `expiry_block(req.tx)` final and no outcome.
+It attests Unviable for an `unviable_at` with no outcome, and runs the
+expiry check again for an entry with `expiry_block(req.tx)` final and no
+outcome.
 
 The MPC looks for a request's execution by transaction ID, under every
 signature published for the request, in any final block, so a node that
