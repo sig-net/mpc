@@ -79,7 +79,7 @@ pub(crate) fn closed_groups(pending: Vec<WatchedExecution>, head: &SolidifiedBlo
 #[derive(Debug)]
 pub(crate) enum ExpiryVerdict {
     Included,
-    Absent { boundary: u64 },
+    Absent { boundary: u64, start: u64 },
 }
 
 /// One 3 s slot: a chain holds at most one block per slot —
@@ -261,7 +261,7 @@ impl<'a> SolidityView<'a> {
         if included {
             return Ok(ExpiryVerdict::Included);
         }
-        Ok(ExpiryVerdict::Absent { boundary })
+        Ok(ExpiryVerdict::Absent { boundary, start })
     }
 
     /// Whether `txid` is resident in block `number`; an absent block
@@ -453,10 +453,12 @@ mod tests {
     }
 
     /// Asserts that the given verdict indicates an absent expiry at the specified boundary.
-    fn assert_absent(verdict: anyhow::Result<ExpiryVerdict>, boundary: u64) {
+    fn assert_absent(verdict: anyhow::Result<ExpiryVerdict>, span: std::ops::RangeInclusive<u64>) {
         match verdict.unwrap() {
-            ExpiryVerdict::Absent { boundary: actual } => assert_eq!(actual, boundary),
-            other => panic!("absence at {boundary} expected, got {other:?}"),
+            ExpiryVerdict::Absent { boundary, start } => {
+                assert_eq!(start..=boundary, span, "the walked span");
+            }
+            other => panic!("absence over {span:?} expected, got {other:?}"),
         }
     }
 
@@ -490,7 +492,7 @@ mod tests {
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
         let tx = retapos(&tx, [0x00, 0x03], [0xee; 8]);
 
-        assert_absent(verdict_of(&config, &tx).await, 32);
+        assert_absent(verdict_of(&config, &tx).await, 0..=32);
         block_one.assert_async().await;
     }
 
@@ -505,7 +507,7 @@ mod tests {
         solid_block_ladder(&mut server, &[]);
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
 
-        assert_absent(verdict_of(&config, &tx).await, 32);
+        assert_absent(verdict_of(&config, &tx).await, 3..=32);
         below_reference.assert_async().await;
     }
 
@@ -516,7 +518,7 @@ mod tests {
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
         let tx = retapos(&tx, [0x00, 0x21], [0x03; 8]);
 
-        assert_absent(verdict_of(&config, &tx).await, 32);
+        assert_absent(verdict_of(&config, &tx).await, 0..=32);
     }
 
     #[tokio::test]
@@ -554,7 +556,7 @@ mod tests {
         let expiration = (ladder_ts(30) + 3_000) as u64;
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, expiration);
 
-        assert_absent(verdict_of(&config, &tx).await, 31);
+        assert_absent(verdict_of(&config, &tx).await, 3..=31);
     }
 
     #[tokio::test]

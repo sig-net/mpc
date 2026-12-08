@@ -206,11 +206,11 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
                 }
                 Vec::new()
             }
-            Ok(ExpiryVerdict::Absent { boundary }) => group
+            Ok(ExpiryVerdict::Absent { boundary, start }) => group
                 .into_iter()
                 .map(|(sign_id, tx, _)| {
                     tracing::info!(?sign_id, ?tx.id, source = ?tx.source_chain,
-                        boundary,
+                        start, boundary,
                         "validity window closed without inclusion; attesting unexecutable");
                     expired_event(sign_id, &tx, boundary)
                 })
