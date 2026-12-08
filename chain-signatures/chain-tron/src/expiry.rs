@@ -104,8 +104,10 @@ fn tapos_candidate(floor: u64, boundary: u64, residue: u16) -> Option<u64> {
     boundary.checked_sub(back).filter(|number| *number >= floor)
 }
 
-/// Bounds in-flight provider requests across both arms and the span
-/// walk.
+/// Bounds in-flight requests per buffered level; the scan nests two
+/// levels (groups × blocks), so its real ceiling is the square.
+// TODO: one shared semaphore in `TronHttp` capping all provider
+// calls, so nesting depth stops multiplying the ceiling.
 pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;
 
 /// One block's search surface.
