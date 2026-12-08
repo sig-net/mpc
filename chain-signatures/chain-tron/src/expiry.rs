@@ -93,6 +93,16 @@ const SLOT_MS: u64 = 3_000;
 /// the walk whatever the timestamp spacing.
 const MAX_WALK_SPAN: u64 = MAX_EXPIRATION_SPAN_MS / SLOT_MS;
 
+// Compile-time pins for window and TaPoS modulus consistency.
+const _: () = assert!(
+    MAX_WALK_SPAN * SLOT_MS == MAX_EXPIRATION_SPAN_MS,
+    "a truncating division would silently narrow the window"
+);
+const _: () = assert!(
+    MAX_WALK_SPAN < TAPOS_MODULUS,
+    "tapos_candidate's uniqueness needs the window narrower than the modulus"
+);
+
 /// TaPoS: `refBlockBytes` holds the reference height's low 16 bits.
 const TAPOS_MODULUS: u64 = 1 << 16;
 
@@ -513,19 +523,6 @@ mod tests {
             "the candidate is the lowest write"
         );
         assert_eq!(blocks.len(), 30, "one bit per walked block");
-    }
-
-    #[test]
-    fn window_constants_hold_their_arithmetic_premises() {
-        assert_eq!(
-            MAX_WALK_SPAN * SLOT_MS,
-            MAX_EXPIRATION_SPAN_MS,
-            "a truncating division would silently narrow the window"
-        );
-        assert!(
-            MAX_WALK_SPAN < TAPOS_MODULUS,
-            "tapos_candidate's uniqueness needs the window narrower than the modulus"
-        );
     }
 
     #[test]
