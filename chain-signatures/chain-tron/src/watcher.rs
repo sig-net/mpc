@@ -1318,11 +1318,10 @@ mod tests {
         run.stop().await;
     }
 
-    /// Memoization spans passes: a block one pass fetched is never
-    /// re-fetched by the next.
     #[tokio::test]
     async fn walk_progress_survives_across_passes() {
         let (mut server, config, state) = expiry_stack().await;
+        // Head 41 floors the prune at 0: this pins membership only — the span memo (SolidityCache::spans) is unexercised.
         solidity_nowblock_mock(&mut server);
         let boundary_once = server
             .mock("POST", "/walletsolidity/getblockbynum")
@@ -1410,7 +1409,7 @@ mod tests {
             .seed_membership(id, (3..32).map(|number| (number, false)).collect())
             .await;
 
-        // Two passes over the expiry scan: the first triggers the walk, the second resumes from cached membership.
+        // pass-2 reads nothing: SolidityCache::spans memoizes the span across the prune.
         for pass in 0..2 {
             let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
             let [event] = events.as_slice() else {

@@ -88,7 +88,7 @@ pub(crate) fn closed_groups(pending: Vec<WatchedExecution>, head: &SolidifiedBlo
             "pending Tron windows more than 24h out; unscannable until they close"
         );
     }
-    
+
     let groups: HashMap<BidirectionalTxId, Vec<_>> = windows
         .into_iter()
         .filter(|(.., window)| head.timestamp >= window.expiration)
