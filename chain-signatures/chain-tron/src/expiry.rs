@@ -122,18 +122,23 @@ pub(crate) struct SolidityCache {
 }
 
 impl SolidityCache {
-    /// Prunes cached headers and membership entries outside the capped span and no longer scanning transactions.
     pub(crate) async fn prune(&self, head: u64, scanning: &[BidirectionalTxId]) {
         let floor = head.saturating_sub(MAX_WALK_SPAN);
         self.headers
             .lock()
             .await
             .retain(|number, _| *number >= floor);
-        let mut membership = self.membership.lock().await;
-        membership.retain(|id, _| scanning.contains(id));
-        for blocks in membership.values_mut() {
-            blocks.retain(|number, _| *number >= floor);
-        }
+        // Only departed ids drop: an active id's map is self-bounded
+        // to its walk window.
+        self.membership
+            .lock()
+            .await
+            .retain(|id, _| scanning.contains(id));
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn seed_membership(&self, id: BidirectionalTxId, blocks: HashMap<u64, bool>) {
+        self.membership.lock().await.insert(id, blocks);
     }
 }
 
@@ -301,7 +306,7 @@ mod tests {
     use mpc_tron_wire::pb::{Message as _, RawTransaction};
 
     #[tokio::test]
-    async fn prune_keeps_one_capped_span_and_scanning_membership() {
+    async fn prune_keeps_active_memberships_whole_and_drops_departed_ids() {
         let head = 2 * MAX_WALK_SPAN;
         let floor = MAX_WALK_SPAN;
         let cache = SolidityCache::default();
@@ -318,21 +323,24 @@ mod tests {
                 );
             }
             let mut membership = cache.membership.lock().await;
-            membership.insert(scanning, HashMap::from([(floor - 1, true), (floor, false)]));
+            membership.insert(
+                scanning,
+                HashMap::from([(1, true), (floor - 1, false), (floor, false)]),
+            );
             membership.insert(BidirectionalTxId([2; 32]), HashMap::from([(floor, true)]));
         }
 
         cache.prune(head, &[scanning]).await;
 
         let headers = cache.headers.lock().await;
-        assert_eq!(headers.len(), 2, "only the capped span survives");
+        assert_eq!(headers.len(), 2, "only the head span survives");
         assert!(!headers.contains_key(&(floor - 1)));
         let membership = cache.membership.lock().await;
-        assert_eq!(membership.len(), 1, "entries no longer scanning drop");
+        assert_eq!(membership.len(), 1, "departed ids drop");
         assert_eq!(
             membership[&scanning],
-            HashMap::from([(floor, false)]),
-            "scanning keeps only its in-span blocks"
+            HashMap::from([(1, true), (floor - 1, false), (floor, false)]),
+            "an active membership survives whole, however far below the head"
         );
     }
 

@@ -1356,4 +1356,73 @@ mod tests {
         }
         boundary_once.assert_async().await;
     }
+
+    /// The heights [`SolidityView::first_at_or_after`] probes for
+    /// `expiration` under `head`.
+    fn search_probes(head: u64, expiration: i64) -> Vec<u64> {
+        std::iter::successors(Some((0, head)), |&(lo, hi)| {
+            let mid = lo + (hi - lo) / 2;
+            Some(if ladder_ts(mid) >= expiration {
+                (lo, mid)
+            } else {
+                (mid + 1, hi)
+            })
+        })
+        .take_while(|&(lo, hi)| lo < hi)
+        .map(|(lo, hi)| lo + (hi - lo) / 2)
+        .collect()
+    }
+
+    /// The budgets pin the resume: only the search probes, the TaPoS
+    /// candidate and the boundary's membership read reach the provider.
+    #[tokio::test]
+    async fn an_ancient_walk_resumes_from_cached_membership() {
+        const ANCIENT_HEAD: u64 = 40_000;
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_head_at(&mut server, ANCIENT_HEAD);
+        let expiration = (SOLIDITY_TS - 40_000) as i64;
+        let probes = search_probes(ANCIENT_HEAD, expiration);
+        let (id, _, _) =
+            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let mut budgeted = Vec::new();
+        for number in 3..=32u64 {
+            let mut fetches = probes.iter().filter(|&&probe| probe == number).count();
+            // 3: candidate header; 32: the boundary's membership read.
+            fetches += (number == 3) as usize + (number == 32) as usize;
+            budgeted.push(
+                solid_block_mock_at(&mut server, number, ladder_ts(number), &[])
+                    .expect(fetches)
+                    .create(),
+            );
+        }
+        // The remaining probes; nothing else answers block reads.
+        for &mid in probes.iter().filter(|&&mid| !(3..=32).contains(&mid)) {
+            solid_block_mock_at(&mut server, mid, ladder_ts(mid), &[]).create();
+        }
+
+        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        watcher
+            .cache
+            .seed_membership(id, (3..32).map(|number| (number, false)).collect())
+            .await;
+
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+        let [event] = events.as_slice() else {
+            panic!("one attestation: {events:?}")
+        };
+        assert!(
+            matches!(
+                event,
+                ChainEvent::ExecutionConfirmed {
+                    block_height: 32,
+                    result: ExecutionOutcome::Unviable,
+                    ..
+                }
+            ),
+            "{event:?}"
+        );
+        for mock in budgeted {
+            mock.assert_async().await;
+        }
+    }
 }
