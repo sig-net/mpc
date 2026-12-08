@@ -124,6 +124,9 @@ pub(crate) struct SolidityCache {
     headers: Arc<Mutex<HashMap<u64, BlockHeader>>>,
     /// Memoized membership for each transaction ID, keyed by block number.
     membership: Arc<Mutex<HashMap<BidirectionalTxId, HashMap<u64, bool>>>>,
+    /// The cached span for each transaction ID, keyed by the ID.
+    /// The tuple holds `(boundary, start)`.
+    spans: Arc<Mutex<HashMap<BidirectionalTxId, (u64, u64)>>>,
 }
 
 impl SolidityCache {
@@ -136,6 +139,10 @@ impl SolidityCache {
         // Only departed ids drop: an active id's map holds only the
         // heights `verdict` walked, so it cannot outgrow the window
         self.membership
+            .lock()
+            .await
+            .retain(|id, _| scanning.contains(id));
+        self.spans
             .lock()
             .await
             .retain(|id, _| scanning.contains(id));
@@ -251,8 +258,20 @@ impl<'a> SolidityView<'a> {
         tx_id: BidirectionalTxId,
         window: &TxWindow,
     ) -> anyhow::Result<ExpiryVerdict> {
-        let boundary = self.first_at_or_after(window.expiration).await?;
-        let start = self.walk_start(window, boundary).await?;
+        let cached = self.cache.spans.lock().await.get(&tx_id).copied();
+        let (boundary, start) = match cached {
+            Some(span) => span,
+            None => {
+                let boundary = self.first_at_or_after(window.expiration).await?;
+                let start = self.walk_start(window, boundary).await?;
+                self.cache
+                    .spans
+                    .lock()
+                    .await
+                    .insert(tx_id, (boundary, start));
+                (boundary, start)
+            }
+        };
         let included = iter(start..=boundary)
             .map(|number| self.contains(tx_id, number))
             .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)

@@ -1379,8 +1379,6 @@ mod tests {
         .collect()
     }
 
-    /// The budgets pin the resume: only the search probes, the TaPoS
-    /// candidate and the boundary's membership read reach the provider.
     #[tokio::test]
     async fn an_ancient_walk_resumes_from_cached_membership() {
         const ANCIENT_HEAD: u64 = 40_000;
@@ -1412,21 +1410,24 @@ mod tests {
             .seed_membership(id, (3..32).map(|number| (number, false)).collect())
             .await;
 
-        let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
-        let [event] = events.as_slice() else {
-            panic!("one attestation: {events:?}")
-        };
-        assert!(
-            matches!(
-                event,
-                ChainEvent::ExecutionConfirmed {
-                    block_height: 32,
-                    result: ExecutionOutcome::Unviable,
-                    ..
-                }
-            ),
-            "{event:?}"
-        );
+        // Two passes over the expiry scan: the first triggers the walk, the second resumes from cached membership.
+        for pass in 0..2 {
+            let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+            let [event] = events.as_slice() else {
+                panic!("pass {pass}: one attestation: {events:?}")
+            };
+            assert!(
+                matches!(
+                    event,
+                    ChainEvent::ExecutionConfirmed {
+                        block_height: 32,
+                        result: ExecutionOutcome::Unviable,
+                        ..
+                    }
+                ),
+                "pass {pass}: {event:?}"
+            );
+        }
         for mock in budgeted {
             mock.assert_async().await;
         }
