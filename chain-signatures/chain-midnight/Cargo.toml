@@ -12,6 +12,7 @@ anyhow.workspace = true
 async-trait.workspace = true
 bip32 = { workspace = true, features = ["alloc", "secp256k1"] }
 bytes = "1"
+crc32c = "0.6"
 futures-util.workspace = true
 google-cloud-storage = "1.17.0"
 google-cloud-auth = { workspace = true, optional = true }

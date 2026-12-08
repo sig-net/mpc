@@ -4499,14 +4499,13 @@ dependencies = [
 
 [[package]]
 name = "google-cloud-storage"
-version = "1.17.0"
+version = "1.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9227f65175fa91a6e41f246797917697efdadfe09dd8ea84ad8b737a71efbd28"
+checksum = "c214db1087a270e413b9aee0adfd4fc31da9916bb72bb4421cb7916c936f1b13"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
- "chrono",
  "crc32c",
  "futures",
  "google-cloud-auth",
@@ -4521,6 +4520,7 @@ dependencies = [
  "hex",
  "http",
  "http-body",
+ "jiff 0.2.46",
  "md5",
  "percent-encoding",
  "prost 0.14.6",
@@ -6932,6 +6932,7 @@ dependencies = [
  "async-trait",
  "bip32",
  "bytes",
+ "crc32c",
  "futures-util",
  "google-cloud-auth",
  "google-cloud-storage",
