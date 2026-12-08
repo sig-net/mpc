@@ -4,6 +4,7 @@
 //! Daml templates from `signet-signer-v1`. Derived from the `.daml` source files in
 //! the `sig-net/canton` repository (`daml-packages/signet-signer-v1/daml/`).
 
+use mpc_primitives::KeyVersion;
 use serde::{Deserialize, Serialize};
 use serde_aux::field_attributes::deserialize_number_from_string;
 
@@ -58,7 +59,7 @@ pub struct SignBidirectionalRequestedEvent {
         deserialize_with = "deserialize_number_from_string",
         serialize_with = "serialize_number_to_string"
     )]
-    pub key_version: u32,
+    pub key_version: KeyVersion,
     pub path: String,
     pub algo: String,
     pub dest: String,

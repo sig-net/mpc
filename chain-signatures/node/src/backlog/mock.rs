@@ -14,6 +14,10 @@ use mpc_primitives::{
 };
 use std::sync::Arc;
 
+/// The key version of the bidirectional mocks. Fixed rather than the latest: the
+/// checkpoint digest pins hash these mocks.
+const MOCK_BIDI_KEY_VERSION: mpc_primitives::KeyVersion = mpc_primitives::MPC_KEY_VERSION_2;
+
 mod sealed {
     pub trait Sealed {}
     impl Sealed for crate::backlog::Backlog {}
@@ -163,7 +167,7 @@ pub fn mock_sign_request(id: SignId, chain: Chain) -> Arc<IndexedSignRequest> {
             epsilon: k256::Scalar::from(1u64),
             payload: k256::Scalar::from(2u64),
             path: "test".to_string(),
-            key_version: 1,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
         },
         chain,
         0,
@@ -185,7 +189,7 @@ pub fn mock_bidi_request(id: SignId, chain: Chain) -> Arc<IndexedSignRequest> {
             epsilon: k256::Scalar::from(1u64),
             payload: k256::Scalar::from(2u64),
             path: "test".to_string(),
-            key_version: 1,
+            key_version: MOCK_BIDI_KEY_VERSION,
         },
         chain,
         0,
@@ -194,7 +198,7 @@ pub fn mock_bidi_request(id: SignId, chain: Chain) -> Arc<IndexedSignRequest> {
             serialized_transaction: mock_unsigned_eth_tx(0, 0),
             dest: SDK_DEST.to_string(),
             caip2_id: target_chain.caip2_chain_id().to_string(),
-            key_version: 1,
+            key_version: MOCK_BIDI_KEY_VERSION,
             deposit: 0,
             path: "test".to_string(),
             algo: SDK_ALGO.to_string(),
@@ -221,7 +225,7 @@ pub fn mock_bidirectional_tx(id: SignId, source_chain: Chain) -> BidirectionalTx
         source_chain,
         target_chain,
         caip2_id: target_chain.caip2_chain_id().to_string(),
-        key_version: 1,
+        key_version: MOCK_BIDI_KEY_VERSION,
         deposit: 0,
         path: "test".to_string(),
         algo: "ECDSA".to_string(),
@@ -273,7 +277,7 @@ pub fn mock_bidi_response_request(
             epsilon: k256::Scalar::from(1u64),
             payload: k256::Scalar::from(2u64),
             path: "test".to_string(),
-            key_version: 1,
+            key_version: MOCK_BIDI_KEY_VERSION,
         },
         chain,
         0,
