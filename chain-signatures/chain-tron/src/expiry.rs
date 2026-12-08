@@ -66,12 +66,36 @@ pub(crate) fn expired_event(sign_id: SignId, tx: &BidirectionalTx, boundary: u64
 
 /// Groups pending entries whose TaPoS windows have closed relative to the given head block.
 pub(crate) fn closed_groups(pending: Vec<WatchedExecution>, head: &SolidifiedBlock) -> Vec<Group> {
-    let mut groups: HashMap<BidirectionalTxId, Vec<_>> = HashMap::new();
-    for WatchedExecution { sign_id, tx } in pending {
-        if let Some(window) = tx_window(&tx).filter(|w| head.timestamp >= w.expiration) {
-            groups.entry(tx.id).or_default().push((sign_id, tx, window));
-        }
+    let windows: Vec<_> = pending
+        .into_iter()
+        .filter_map(|WatchedExecution { sign_id, tx }| {
+            // Unparsable bytes are warned in tx_window.
+            tx_window(&tx).map(|window| (sign_id, tx, window))
+        })
+        .collect();
+
+    // Gate-less admission allows any expiration. Windows more than a
+    // full span out stay on the receipt arm for a long time (doc §6).
+    let far_future = windows
+        .iter()
+        .filter(|(.., window)| window.expiration - head.timestamp > MAX_EXPIRATION_SPAN_MS as i64)
+        .count();
+
+    if far_future > 0 {
+        tracing::warn!(
+            count = far_future,
+            head = head.timestamp,
+            "pending Tron windows more than 24h out; unscannable until they close"
+        );
     }
+    
+    let groups: HashMap<BidirectionalTxId, Vec<_>> = windows
+        .into_iter()
+        .filter(|(.., window)| head.timestamp >= window.expiration)
+        .fold(HashMap::new(), |mut groups, (sign_id, tx, window)| {
+            groups.entry(tx.id).or_default().push((sign_id, tx, window));
+            groups
+        });
     groups.into_values().collect()
 }
 
