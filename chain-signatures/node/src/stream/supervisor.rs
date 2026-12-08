@@ -1074,6 +1074,11 @@ mod tests {
         };
         let (sign_tx, mut sign_rx) = mpsc::channel(8);
         let (ctx, cp_tx, _mesh_tx, mut rpc_rx) = test_ctx(backlog, sign_tx);
+        let monitor = ctx.delay_monitor.clone();
+        let mut request = (*mock_sign_request(SignId::new([92; 32]), chain)).clone();
+        request.unix_timestamp_indexed = Some(mpc_utils::time::current_unix_timestamp());
+        monitor.watch(&request);
+        assert_eq!(monitor.watched_legs(chain), 1);
 
         let task = tokio::spawn(run_supervised_with_watchdog(
             indexer,
@@ -1114,6 +1119,8 @@ mod tests {
                 .expect("regression should abort sign tasks immediately"),
             Some(SignCommand::AbortChain(Chain::Ethereum))
         ));
+        // The regression drops the chain's watches.
+        assert_eq!(monitor.watched_legs(chain), 0);
         first_cancel.notified().await;
         // Unblock the restart's consensus alignment (no peers serve the digest).
         cp_tx.send(None).unwrap();

@@ -44,6 +44,11 @@ fn validate_midnight_signing_request(request: &IndexedSignRequest) -> anyhow::Re
     Ok(())
 }
 
+/// Whether the node signs `request`. One it refuses gets no response, so it is not watched.
+pub(crate) fn signs(request: &IndexedSignRequest) -> bool {
+    !claims_attestation_key(request) && validate_midnight_signing_request(request).is_ok()
+}
+
 pub(crate) async fn process_sign_request(
     sign_request: Arc<IndexedSignRequest>,
     ctx: &StreamContext,
@@ -194,8 +199,7 @@ pub(crate) async fn requeue_pending_sign_requests(
 ) -> anyhow::Result<()> {
     // Register the whole batch before the first enqueue can block, including signed legs.
     for request in ctx.backlog.unanswered_legs(source_chain).await {
-        if !claims_attestation_key(&request) && validate_midnight_signing_request(&request).is_ok()
-        {
+        if signs(&request) {
             ctx.delay_monitor.watch(&request);
         }
     }

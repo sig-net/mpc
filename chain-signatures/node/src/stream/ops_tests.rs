@@ -15,6 +15,7 @@ use crate::sign_bidirectional::derive_user_address;
 use crate::sign_bidirectional::{BidirectionalProgress, SignProgress, SignStatus};
 use crate::sign_bidirectional::{SDK_ALGO, SDK_DEST, SDK_PARAMS};
 use crate::storage::checkpoint_storage::CheckpointStorage;
+use crate::stream::delay_monitor::Outcome;
 use crate::stream::ops::process_execution_confirmed;
 use crate::stream::test_utils::{
     make_test_stream_context, make_test_stream_context_with_generator_pk,
@@ -3947,15 +3948,10 @@ async fn midnight_counts_response_after_its_nonce_sibling_is_enqueued() {
     let sibling = nonce_request(82, chain, "p", 7, 2);
     ctx.backlog.insert_bidirectional(sibling.clone()).await;
     let response = midnight_response(&taker, AttestationOutcomeKind::Executed, 500);
-    let count = || {
-        crate::metrics::requests::request_latency_count(
-            chain,
-            SignRequestStep::Total,
-            "in_time",
-            RequestKind::RespondBidirectional,
-        )
+    let outcomes = || {
+        ctx.delay_monitor
+            .outcomes(chain, taker.id, RequestKind::RespondBidirectional)
     };
-    let before = count();
     let mut handling = Box::pin(process_respond_bidirectional_event(
         response,
         &ctx,
@@ -3972,10 +3968,91 @@ async fn midnight_counts_response_after_its_nonce_sibling_is_enqueued() {
             .kind,
         SignKind::RespondBidirectional(_)
     ));
-    assert_eq!(count(), before);
+    assert_eq!(outcomes(), []);
     // One free slot takes the sibling; the taker is reported before its own send blocks.
     rx.recv().await.unwrap();
     assert!(futures_util::poll!(&mut handling).is_pending());
-    assert!(count() > before);
+    assert_eq!(outcomes(), [Outcome::InTime]);
     assert!(ctx.backlog.get(chain, &taker.id).await.is_none());
+}
+
+/// A node that holds the executing taker of a nonce beside `sibling`, an unsigned request at
+/// that nonce it indexed now and watches as at admission. The source chain is not caught up,
+/// so no second leg is watched: these tests then leave the process-wide counters alone.
+async fn node_watching_a_sibling(
+    chain: Chain,
+) -> (
+    StreamContext,
+    mpsc::Receiver<SignCommand>,
+    Arc<BidirectionalTx>,
+    Arc<IndexedSignRequest>,
+) {
+    let backlog = Backlog::new();
+    let taker = nonce_request(1, chain, "p", 7, 1);
+    let taker_tx = signed_tx(&taker, 7);
+    seed_executing_entry(&backlog, taker, Arc::clone(&taker_tx)).await;
+    let mut sibling = nonce_request(2, chain, "p", 7, 2);
+    Arc::make_mut(&mut sibling).unix_timestamp_indexed = Some(current_unix_timestamp());
+    backlog.insert_bidirectional(Arc::clone(&sibling)).await;
+    let (sign_tx, sign_rx) = mpsc::channel(8);
+    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+    ctx.backlog.set_caught_up(chain, false);
+    ctx.delay_monitor.watch(&sibling);
+    (ctx, sign_rx, taker_tx, sibling)
+}
+
+/// A second leg created while its source chain is behind is not watched then; that chain's
+/// catch-up watches it.
+#[tokio::test]
+async fn second_leg_is_watched_once_its_source_is_caught_up() {
+    let (chain, leg) = (Chain::Solana, RequestKind::RespondBidirectional);
+    let (ctx, _sign_rx, taker_tx, _sibling) = node_watching_a_sibling(chain).await;
+    let taker = taker_tx.sign_id();
+    confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
+        .await
+        .unwrap();
+    assert!(!ctx.delay_monitor.is_watched(chain, taker, leg));
+
+    ctx.backlog.set_caught_up(chain, true);
+    requeue_pending_sign_requests(&ctx, chain).await.unwrap();
+    assert!(ctx.delay_monitor.is_watched(chain, taker, leg));
+}
+
+/// The signing loop refuses a request on the reserved attestation path, so it gets no
+/// response and no stream watches it, live or at catch-up. It still reaches the loop.
+#[tokio::test]
+async fn a_request_the_node_refuses_to_sign_is_not_watched() {
+    let chain = Chain::Solana;
+    for (id, caught_up) in [(201, true), (202, false)] {
+        let mut request = (*mock_sign_request(SignId::new([id; 32]), chain)).clone();
+        request.unix_timestamp_indexed = Some(current_unix_timestamp());
+        request.args.key_version = mpc_primitives::LEGACY_MPC_KEY_VERSION_1;
+        request.args.path = mpc_crypto::kdf::reserved_path(request.args.key_version, chain)
+            .unwrap()
+            .to_string();
+        let request = Arc::new(request);
+        let (sign_tx, mut sign_rx) = mpsc::channel(8);
+        let ctx = make_test_stream_context_with_generator_pk(Backlog::new(), sign_tx, caught_up);
+
+        process_sign_request(Arc::clone(&request), &ctx, test_root_pk(), None)
+            .await
+            .unwrap();
+        if !caught_up {
+            requeue_pending_sign_requests(&ctx, chain).await.unwrap();
+        }
+
+        let case = format!("caught up at indexing: {caught_up}");
+        assert!(
+            !ctx.delay_monitor
+                .is_watched(chain, request.id, RequestKind::Sign),
+            "{case}"
+        );
+        assert!(
+            matches!(
+                sign_rx.try_recv(),
+                Ok(SignCommand::Request(entry)) if entry.sign_id() == request.id
+            ),
+            "{case}"
+        );
+    }
 }

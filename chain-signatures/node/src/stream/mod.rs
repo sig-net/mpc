@@ -82,7 +82,9 @@ impl StreamContext {
     /// Pre-catchup commands are dropped: the backlog retains the request and re-enqueues it on `CatchupCompleted`.
     pub(crate) async fn try_enqueue(&self, entry: SignEntry<Generating>) -> anyhow::Result<()> {
         if self.caught_up {
-            self.delay_monitor.watch(entry.request());
+            if ops::signs(entry.request()) {
+                self.delay_monitor.watch(entry.request());
+            }
             self.sign_tx
                 .send(SignCommand::Request(entry))
                 .await

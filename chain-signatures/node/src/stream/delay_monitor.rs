@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use lru::LruCache;
@@ -24,12 +24,27 @@ struct Watched {
     indexed: u64,
 }
 
+/// How a watched leg ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// Answered before its deadline.
+    InTime,
+    /// Its deadline passed with no response.
+    Delayed,
+    /// Answered at or after its deadline, before the deadline task counted it.
+    DelayedAnswered,
+    /// Answered after it was counted as delayed.
+    Expired,
+}
+
 #[derive(Debug)]
 struct State {
     watched: HashMap<Leg, Watched>,
     deadlines: BTreeSet<(Instant, Leg)>,
     // Remember unanswered late legs across a rebase and for their eventual latency.
     late: LruCache<Leg, u64>,
+    #[cfg(test)]
+    outcomes: Vec<(Leg, Outcome)>,
 }
 
 /// The deadline of a request indexed at `unix_timestamp_indexed`, `None` if it
@@ -65,6 +80,8 @@ impl DelayMonitor {
             watched: HashMap::new(),
             deadlines: BTreeSet::new(),
             late: LruCache::new(NonZeroUsize::new(MAX_LATE).unwrap()),
+            #[cfg(test)]
+            outcomes: Vec::new(),
         }));
         let monitor = Self {
             started: Instant::now(),
@@ -102,6 +119,24 @@ impl DelayMonitor {
     }
 
     #[cfg(test)]
+    pub(crate) fn is_watched(&self, chain: Chain, id: SignId, kind: RequestKind) -> bool {
+        let state = self.state.lock().unwrap();
+        state.watched.contains_key(&(chain, id, kind))
+    }
+
+    /// The outcomes this monitor recorded for the leg, in order.
+    #[cfg(test)]
+    pub(crate) fn outcomes(&self, chain: Chain, id: SignId, kind: RequestKind) -> Vec<Outcome> {
+        let state = self.state.lock().unwrap();
+        let leg = (chain, id, kind);
+        state
+            .outcomes
+            .iter()
+            .filter_map(|&(l, outcome)| (l == leg).then_some(outcome))
+            .collect()
+    }
+
+    #[cfg(test)]
     fn watch_until(
         &self,
         id: SignId,
@@ -126,9 +161,7 @@ impl DelayMonitor {
         }
         if deadline <= Instant::now() {
             state.late.put(leg, indexed);
-            drop(state);
-            record_delayed(leg, indexed);
-            return;
+            return finish(state, leg, indexed, Outcome::Delayed);
         }
         let wake = state
             .deadlines
@@ -144,23 +177,19 @@ impl DelayMonitor {
     pub(crate) fn responded(&self, chain: Chain, id: SignId, kind: RequestKind) {
         let leg = (chain, id, kind);
         let mut state = self.state.lock().unwrap();
-        let (indexed, status) = if let Some(watch) = state.watched.remove(&leg) {
+        let (indexed, outcome) = if let Some(watch) = state.watched.remove(&leg) {
             state.deadlines.remove(&(watch.deadline, leg));
-            let in_time = Instant::now() < watch.deadline;
-            drop(state);
-            if in_time {
-                (watch.indexed, "in_time")
+            if Instant::now() < watch.deadline {
+                (watch.indexed, Outcome::InTime)
             } else {
-                record_delayed(leg, watch.indexed);
-                (watch.indexed, "expired")
+                (watch.indexed, Outcome::DelayedAnswered)
             }
         } else if let Some(indexed) = state.late.pop(&leg) {
-            drop(state);
-            (indexed, "expired")
+            (indexed, Outcome::Expired)
         } else {
             return;
         };
-        record_request_latency_since(chain, SignRequestStep::Total, status, kind, indexed);
+        finish(state, leg, indexed, outcome);
     }
 
     pub(crate) fn abort_chain(&self, chain: Chain) {
@@ -193,8 +222,7 @@ impl DelayMonitor {
                         .remove(&leg)
                         .expect("queued deadline has a watch");
                     state.late.put(leg, watched.indexed);
-                    drop(state);
-                    record_delayed(leg, watched.indexed);
+                    finish(state, leg, watched.indexed, Outcome::Delayed);
                     continue;
                 }
                 next
@@ -211,17 +239,35 @@ impl DelayMonitor {
     }
 }
 
-fn record_delayed((chain, sign_id, kind): Leg, indexed: u64) {
-    tracing::warn!(
-        ?sign_id,
-        ?chain,
-        kind = kind.as_str(),
-        elapsed_secs = unix_elapsed(indexed).as_secs(),
-        "signature request delayed beyond expected response time"
-    );
-    SIGN_REQUEST_DELAYED
-        .with_label_values(&[chain.as_str(), kind.as_str()])
-        .inc();
+/// Release the lock, then count the leg's outcome.
+fn finish(state: MutexGuard<'_, State>, leg: Leg, indexed: u64, outcome: Outcome) {
+    #[cfg(test)]
+    let state = {
+        let mut state = state;
+        state.outcomes.push((leg, outcome));
+        state
+    };
+    drop(state);
+
+    let (chain, sign_id, kind) = leg;
+    if matches!(outcome, Outcome::Delayed | Outcome::DelayedAnswered) {
+        tracing::warn!(
+            ?sign_id,
+            ?chain,
+            kind = kind.as_str(),
+            elapsed_secs = unix_elapsed(indexed).as_secs(),
+            "signature request delayed beyond expected response time"
+        );
+        SIGN_REQUEST_DELAYED
+            .with_label_values(&[chain.as_str(), kind.as_str()])
+            .inc();
+    }
+    let status = match outcome {
+        Outcome::InTime => "in_time",
+        Outcome::DelayedAnswered | Outcome::Expired => "expired",
+        Outcome::Delayed => return,
+    };
+    record_request_latency_since(chain, SignRequestStep::Total, status, kind, indexed);
 }
 
 #[cfg(test)]

@@ -303,7 +303,7 @@ impl SignatureSpawner {
     }
 
     /// Spawn a fresh incarnation for every retained request; the caller must
-    /// have aborted previous incarnations. Not a retirement: mailboxes,
+    /// have aborted previous incarnations. Not a retirement: mailboxes
     /// and dedup state survive.
     fn spawn_tasks(&mut self, governance: &GovernanceInfo, signature_timeout: Duration) {
         let requests: Vec<Arc<IndexedSignRequest>> = self
