@@ -18,10 +18,10 @@ use mpc_primitives::{Calldata, CompactMaybe, TronTriggerSmartContractTxParams};
 use prost_types::Any;
 use sha2::{Digest, Sha256};
 
-/// java-tron's own cap: `expiration` at most 24 h past the producing
-/// head (`Constant.MAXIMUM_TIME_UNTIL_EXPIRATION`,
-/// `Manager.validateCommon` at b33eed89a6a4) — §4.3's cap, anchored
-/// at the source block.
+/// java-tron's own cap: `expiration` at most 24 h past the parent
+/// block (`Constant.MAXIMUM_TIME_UNTIL_EXPIRATION`,
+/// `Manager.validateCommon` at b33eed89a6a4). The fixed expiry window
+/// of doc/bidirectional-calls.md §7.4 derives its width from this cap.
 pub const MAX_EXPIRATION_SPAN_MS: u64 = 24 * 60 * 60 * 1000;
 
 impl RawTransaction {
