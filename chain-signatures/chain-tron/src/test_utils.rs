@@ -228,6 +228,17 @@ pub(crate) fn ladder_ts(number: u64) -> i64 {
 }
 
 pub(crate) fn solid_block_mock(server: &mut mockito::ServerGuard, number: u64, txids: &[[u8; 32]]) {
+    solid_block_mock_at(server, number, ladder_ts(number), txids).create();
+}
+
+/// The un-created block mock at an explicit timestamp — callers chain
+/// `.create()` or `.expect(n).create()`.
+pub(crate) fn solid_block_mock_at(
+    server: &mut mockito::ServerGuard,
+    number: u64,
+    timestamp: i64,
+    txids: &[[u8; 32]],
+) -> mockito::Mock {
     let transactions: Vec<String> = txids
         .iter()
         .map(|id| format!(r#"{{ "txID": "{}" }}"#, hex::encode(id)))
@@ -238,13 +249,11 @@ pub(crate) fn solid_block_mock(server: &mut mockito::ServerGuard, number: u64, t
         .with_header("content-type", "application/json")
         .with_body(format!(
             r#"{{ "blockID": "{}",
-             "block_header": {{ "raw_data": {{ "number": {number}, "timestamp": {} }} }},
+             "block_header": {{ "raw_data": {{ "number": {number}, "timestamp": {timestamp} }} }},
              "transactions": [{}] }}"#,
             hex::encode([number as u8; 32]),
-            ladder_ts(number),
             transactions.join(",")
         ))
-        .create();
 }
 
 pub(crate) fn solid_block_ladder(server: &mut mockito::ServerGuard, resident: &[(u64, [u8; 32])]) {

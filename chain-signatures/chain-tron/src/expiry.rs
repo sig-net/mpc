@@ -85,10 +85,20 @@ pub(crate) enum ExpiryVerdict {
 /// One 3 s slot.
 const SLOT_MS: u64 = 3_000;
 
-/// Bounds the linear absence walk at one 24 h window of 3 s slots,
-/// the ceiling the admission rule sets (doc §4.3, anchored on the
-/// source block's time) — derived from [`MAX_EXPIRATION_SPAN_MS`].
+/// The fixed window's width (doc §7.4): 24 h of 3 s slots, derived
+/// from [`MAX_EXPIRATION_SPAN_MS`].
 const MAX_WALK_SPAN: u64 = MAX_EXPIRATION_SPAN_MS / SLOT_MS;
+
+/// TaPoS: `refBlockBytes` holds the reference height's low 16 bits.
+const TAPOS_MODULUS: u64 = 1 << 16;
+
+/// The one height in `floor..=boundary` ≡ `residue` mod the TaPoS
+/// modulus — the window is narrower than the modulus.
+fn tapos_candidate(floor: u64, boundary: u64, residue: u16) -> Option<u64> {
+    let residue = residue as u64;
+    let back = (boundary % TAPOS_MODULUS + TAPOS_MODULUS - residue) % TAPOS_MODULUS;
+    boundary.checked_sub(back).filter(|number| *number >= floor)
+}
 
 /// Bounds in-flight provider requests across both arms and the span
 /// walk.
@@ -132,7 +142,6 @@ impl SolidityCache {
 pub(crate) struct SolidityView<'a> {
     client: &'a TronHttp,
     head: u64,
-    pub(crate) span_cap: u64,
     cache: SolidityCache,
 }
 
@@ -141,7 +150,6 @@ impl<'a> SolidityView<'a> {
         Self {
             client,
             head,
-            span_cap: MAX_WALK_SPAN,
             cache,
         }
     }
@@ -207,41 +215,34 @@ impl<'a> SolidityView<'a> {
             .map(|_| lo)
     }
 
-    /// The walk's lower bound: the TaPoS reference block, after which
-    /// alone the tx can land. The residue names the height mod 2^16,
-    /// and at most one such height fits in the capped span — the
-    /// candidate matches `ref_block_hash`, or the reference is lying
-    /// or too old, and defers.
-    async fn ref_block_start(&self, window: &TxWindow, boundary: u64) -> anyhow::Result<u64> {
-        let residue = u16::from_be_bytes(window.ref_block_bytes) as u64;
+    /// The TaPoS-shortened walk start: `Some` only for an in-window
+    /// candidate whose ID bytes 8..16 equal `ref_block_hash`; `None`
+    /// walks the full fixed window, a read failure defers.
+    async fn tapos_start(&self, window: &TxWindow, boundary: u64) -> anyhow::Result<Option<u64>> {
         let floor = boundary.saturating_sub(MAX_WALK_SPAN);
-        let back = (boundary % 65_536 + 65_536 - residue) % 65_536;
-        let candidate = boundary
-            .checked_sub(back)
-            .filter(|number| *number >= floor)
-            .with_context(|| format!("TaPoS reference unresolved within {floor}..={boundary}"))?;
-        anyhow::ensure!(
-            self.require_header(candidate).await?.ref_slice == window.ref_block_hash,
-            "TaPoS reference unresolved within {floor}..={boundary}"
-        );
-        Ok(candidate)
+        let residue = u16::from_be_bytes(window.ref_block_bytes);
+        let Some(candidate) = tapos_candidate(floor, boundary, residue) else {
+            return Ok(None);
+        };
+        Ok(
+            (self.require_header(candidate).await?.ref_slice == window.ref_block_hash)
+                .then_some(candidate),
+        )
     }
 
-    /// Inclusion over the packable span — from the TaPoS reference to
-    /// the first block past the window's end, which can no longer
-    /// pack it — the whole M6 proof.
+    /// The M6 proof over the packable span (doc §7.4): `Absent` only
+    /// after every block in the span supplied its complete
+    /// transaction list.
     pub(crate) async fn verdict(
         &self,
         tx_id: BidirectionalTxId,
         window: &TxWindow,
     ) -> anyhow::Result<ExpiryVerdict> {
         let boundary = self.first_at_or_after(window.expiration).await?;
-        let start = self.ref_block_start(window, boundary).await?;
-        anyhow::ensure!(
-            boundary - start <= self.span_cap,
-            "packable span {start}..={boundary} exceeds the {}-block walk cap",
-            self.span_cap
-        );
+        let start = self
+            .tapos_start(window, boundary)
+            .await?
+            .unwrap_or_else(|| boundary.saturating_sub(MAX_WALK_SPAN));
         let included = iter(start..=boundary)
             .map(|number| self.contains(tx_id, number))
             .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)
@@ -295,8 +296,9 @@ mod tests {
     use super::*;
     use crate::config::TronConfig;
     use crate::test_utils::*;
+    use mockito::Matcher;
     use mpc_primitives::{Chain, ExecutionOutcome};
-    use mpc_tron_wire::pb::RawTransaction;
+    use mpc_tron_wire::pb::{Message as _, RawTransaction};
 
     #[tokio::test]
     async fn prune_keeps_one_capped_span_and_scanning_membership() {
@@ -368,8 +370,6 @@ mod tests {
 
     #[test]
     fn tx_window_rejects_malformed_tapos_fields() {
-        use mpc_tron_wire::pb::Message as _;
-
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, 1_728_000_060_000);
         let mut malformed = (*tx).clone();
         let mut raw = RawTransaction::parse(&tx.serialized_transaction).unwrap();
@@ -415,26 +415,151 @@ mod tests {
         assert!(groups.is_empty(), "unparsable bytes never scan");
     }
 
-    /// A span past the cap defers; below it, the same walk resolves the
-    /// boundary.
+    /// Returns a new transaction with modified TaPoS fields.
+    fn retapos(tx: &Arc<BidirectionalTx>, bytes: [u8; 2], hash: [u8; 8]) -> Arc<BidirectionalTx> {
+        let mut raw = RawTransaction::parse(&tx.serialized_transaction).unwrap();
+        raw.ref_block_bytes = bytes.to_vec();
+        raw.ref_block_hash = hash.to_vec();
+        let raw = raw.encode_to_vec();
+        let mut tx = (**tx).clone();
+        tx.id = BidirectionalTxId(RawTransaction::parse(&raw).unwrap().txid());
+        tx.serialized_transaction = raw;
+        Arc::new(tx)
+    }
+
+    /// Returns the expiry verdict for a given transaction using the provided Tron configuration.
+    async fn verdict_of(
+        config: &TronConfig,
+        tx: &BidirectionalTx,
+    ) -> anyhow::Result<ExpiryVerdict> {
+        let client = TronHttp::new(config).unwrap();
+        let view = SolidityView::new(&client, LADDER_TOP, SolidityCache::default());
+        view.verdict(tx.id, &tx_window(tx).unwrap()).await
+    }
+
+    /// Asserts that the given verdict indicates an absent expiry at the specified boundary.
+    fn assert_absent(verdict: anyhow::Result<ExpiryVerdict>, boundary: u64) {
+        match verdict.unwrap() {
+            ExpiryVerdict::Absent { boundary: actual } => assert_eq!(actual, boundary),
+            other => panic!("absence at {boundary} expected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tapos_candidate_names_the_unique_in_window_height() {
+        assert_eq!(tapos_candidate(0, 32, 32), Some(32), "the boundary itself");
+        assert_eq!(tapos_candidate(0, 32, 3), Some(3), "the fixture shape");
+        assert_eq!(tapos_candidate(3, 32, 3), Some(3), "the floor is inclusive");
+        assert_eq!(
+            tapos_candidate(65_536, 65_536, 0),
+            Some(65_536),
+            "modulus wrap"
+        );
+        assert_eq!(
+            tapos_candidate(0, 65_541, 65_530),
+            Some(65_530),
+            "previous cycle"
+        );
+        assert_eq!(tapos_candidate(0, 70_000, 4_460), Some(69_996));
+        assert_eq!(tapos_candidate(4, 32, 3), None, "below the floor");
+        assert_eq!(tapos_candidate(0, 2, 3), None, "a future reference");
+    }
+
     #[tokio::test]
-    async fn verdict_refuses_spans_past_the_cap() {
+    async fn an_unmatched_reference_walks_the_full_fixed_window() {
+        let (mut server, config, _) = expiry_stack().await;
+        let block_one = solid_block_mock_at(&mut server, 1, ladder_ts(1), &[])
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+        let tx = retapos(&tx, [0x00, 0x03], [0xee; 8]);
+
+        assert_absent(verdict_of(&config, &tx).await, 32);
+        block_one.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn a_resolved_reference_shortens_the_walk() {
+        let (mut server, config, _) = expiry_stack().await;
+        let below_reference = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 1 })))
+            .expect(0)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+
+        assert_absent(verdict_of(&config, &tx).await, 32);
+        below_reference.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn a_future_reference_walks_the_full_fixed_window() {
         let (mut server, config, _) = expiry_stack().await;
         solid_block_ladder(&mut server, &[]);
-        let client = TronHttp::new(&config).unwrap();
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
-        let window = tx_window(&tx).unwrap();
+        let tx = retapos(&tx, [0x00, 0x21], [0x03; 8]);
 
-        let mut view = SolidityView::new(&client, LADDER_TOP, SolidityCache::default());
-        view.span_cap = 8;
-        let err = format!("{:#}", view.verdict(tx.id, &window).await.unwrap_err());
-        assert!(err.contains("walk cap"), "{err}");
+        assert_absent(verdict_of(&config, &tx).await, 32);
+    }
 
-        view.span_cap = 32;
-        match view.verdict(tx.id, &window).await.unwrap() {
-            ExpiryVerdict::Absent { boundary } => assert_eq!(boundary, 32),
-            other => panic!("absence expected, got {other:?}"),
+    #[tokio::test]
+    async fn inclusion_at_the_boundary_is_included() {
+        let (mut server, config, _) = expiry_stack().await;
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+        solid_block_ladder(&mut server, &[(32, tx.id.0)]);
+
+        let verdict = verdict_of(&config, &tx).await.unwrap();
+        assert!(matches!(verdict, ExpiryVerdict::Included), "{verdict:?}");
+    }
+
+    #[tokio::test]
+    async fn inclusion_at_the_window_floor_is_included() {
+        let (mut server, config, _) = expiry_stack().await;
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+        let tx = retapos(&tx, [0x00, 0x03], [0xee; 8]);
+        solid_block_ladder(&mut server, &[(0, tx.id.0)]);
+
+        let verdict = verdict_of(&config, &tx).await.unwrap();
+        assert!(matches!(verdict, ExpiryVerdict::Included), "{verdict:?}");
+    }
+
+    #[tokio::test]
+    async fn missed_slots_preserve_the_window() {
+        let (mut server, config, _) = expiry_stack().await;
+        for number in 0..=LADDER_TOP {
+            let timestamp = if number <= 30 {
+                ladder_ts(number)
+            } else {
+                ladder_ts(30) + (number - 30) as i64 * 9_000
+            };
+            solid_block_mock_at(&mut server, number, timestamp, &[]).create();
         }
+        let expiration = (ladder_ts(30) + 3_000) as u64;
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, expiration);
+
+        assert_absent(verdict_of(&config, &tx).await, 31);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_candidate_header_defers() {
+        let (mut server, config, _) = expiry_stack().await;
+        for number in 0..=LADDER_TOP {
+            if number != 3 {
+                solid_block_mock(&mut server, number, &[]);
+            }
+        }
+        server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 3 })))
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .create();
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+
+        let err = format!("{:#}", verdict_of(&config, &tx).await.unwrap_err());
+        assert!(err.contains("block 3"), "{err}");
     }
 
     #[test]
