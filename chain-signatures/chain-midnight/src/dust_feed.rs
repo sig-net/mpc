@@ -309,7 +309,7 @@ fn tls() -> anyhow::Result<std::sync::Arc<rustls::ClientConfig>> {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
     let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .context("configuring TLS for the indexer subscription")?

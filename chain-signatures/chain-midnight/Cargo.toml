@@ -46,7 +46,7 @@ mpc-utils.workspace = true
 rand.workspace = true
 # The indexer subscription's TLS, with its crypto provider named: the graph enables
 # two, so rustls has no process default to fall back on.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
