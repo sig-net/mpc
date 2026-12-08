@@ -117,6 +117,7 @@ struct BlockHeader {
 
 /// Solidified reads memoized across passes;
 /// full blocks are never retained, only their distilled verdicts.
+/// In-memory by design: a process restart re-walks the pending windows.
 #[derive(Clone, Default)]
 pub(crate) struct SolidityCache {
     /// Memoized block headers, keyed by block number.
@@ -266,6 +267,8 @@ impl<'a> SolidityView<'a> {
     /// Whether `txid` is resident in block `number`; an absent block
     /// defers — reading it as empty would attest over a block the
     /// walk never saw.
+    // TODO: a union-of-spans walk would fetch each shared block once
+    // for every covered id instead of once per id.
     async fn contains(&self, txid: BidirectionalTxId, number: u64) -> anyhow::Result<bool> {
         if let Some(hit) = self
             .cache
