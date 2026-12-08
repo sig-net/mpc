@@ -291,8 +291,8 @@ mod tests {
     use super::*;
     use crate::test_utils::*;
 
-    /// Counts `bidirectional_extraction_failed`, as the Ethereum watcher
-    /// tests do.
+    /// Counts `bidirectional_extraction_failed` and
+    /// `expiry_scan_deferred` calls.
     #[derive(Clone, Default)]
     struct CountingTelemetry {
         retryable: Arc<AtomicUsize>,

@@ -151,8 +151,7 @@ struct BlockHeader {
     ref_slice: [u8; 8],
 }
 
-/// Solidified reads memoized across passes;
-/// full blocks are never retained, only their distilled verdicts.
+/// Solidified reads memoized across passes, never the full blocks.
 /// In-memory by design: a process restart re-walks the pending windows.
 #[derive(Clone, Default)]
 pub(crate) struct SolidityCache {
@@ -166,6 +165,8 @@ pub(crate) struct SolidityCache {
 }
 
 impl SolidityCache {
+    /// Trims headers to the head span, keeps scanning ids' membership
+    /// and spans whole.
     pub(crate) async fn prune(&self, head: u64, scanning: &[BidirectionalTxId]) {
         let floor = head.saturating_sub(MAX_WALK_SPAN);
         self.headers
@@ -173,15 +174,16 @@ impl SolidityCache {
             .await
             .retain(|number, _| *number >= floor);
 
-        // Collect the scanning IDs into a set for quick lookup.
         let scanning: HashSet<_> = scanning.iter().copied().collect();
 
         // Only departed ids drop: an active id's map holds only the
-        // heights `verdict` walked, so it cannot outgrow the window
+        // heights `verdict` walked, so it cannot outgrow the window.
         self.membership
             .lock()
             .await
             .retain(|id, _| scanning.contains(id));
+        
+        // Same lifecycle as membership.
         self.spans
             .lock()
             .await
@@ -522,7 +524,7 @@ mod tests {
         view.verdict(tx.id, &tx_window(tx).unwrap()).await
     }
 
-    /// Asserts that the given verdict indicates an absent expiry at the specified boundary.
+    /// Asserts an `Absent` verdict whose walked span equals `span`.
     fn assert_absent(verdict: anyhow::Result<ExpiryVerdict>, span: std::ops::RangeInclusive<u64>) {
         match verdict.unwrap() {
             ExpiryVerdict::Absent { boundary, start } => {
