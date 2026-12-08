@@ -949,16 +949,16 @@ impl BacklogEntry {
     /// rebuild can leave beside `Initial`. An unanswered marked entry is answered Unviable
     /// instead; one already answered still needs its response signed.
     fn awaits_response(&self) -> bool {
-        if !self.status.is_pending_generation() && self.status.publishing().is_none() {
-            return false;
+        match &self.status {
+            SignStatus::Sign(_)
+            | SignStatus::Bidirectional(BidirectionalProgress::Final { .. }) => true,
+            SignStatus::Bidirectional(BidirectionalProgress::Initial(_)) => {
+                self.tx_ids.is_empty() && self.unviable_at.is_none()
+            }
+            SignStatus::Bidirectional(
+                BidirectionalProgress::Executing(_) | BidirectionalProgress::Parked(_),
+            ) => false,
         }
-        let signed_first_leg = !self.tx_ids.is_empty()
-            && matches!(
-                self.status,
-                SignStatus::Bidirectional(BidirectionalProgress::Initial(_))
-            );
-        let unanswered_mark = self.unviable_at.is_some() && self.awaits_execution();
-        !signed_first_leg && !unanswered_mark
     }
 
     /// The source-chain facts the digest covers; indexing times are node-local.
