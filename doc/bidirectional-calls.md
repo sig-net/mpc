@@ -23,6 +23,8 @@ Organization:
 * Section 6 collects notes: limits of the design and what is still open.
 * Section 7 gives the canonical structures on the wire.
 * Section 8 says which of it is implemented.
+* [bidirectional-evm.md](bidirectional-evm.md) and
+  [bidirectional-tron.md](bidirectional-tron.md) give what each target chain adds.
 
 ## 1. Entities and happy path
 
@@ -117,7 +119,7 @@ Happy path:
 * *Attestation*: a statement (rid, height, outcome) signed with the
   attestation key of rid's contract at the request's key version. The MPC
   nodes sign `attestationDigest(rid, att)` as defined in
-  [Section 7.5.2.1](#7521-attestation-digest), where
+  [Section 7.3.2.1](#7321-attestation-digest), where
   `att = (height, outcome.kind, outcome.data)`. The digest commits to its
   domain tag and the output length, so no signed statement can be read as
   two different outcomes. `height` is the height, in the target
@@ -264,12 +266,9 @@ before the contract upgraded to this library.
   at most once, and a different transaction using the same nonce blocks
   ours for good. A Solana transaction with a recent blockhash has no such
   protection; see Section 6. Solana is not a target today, it appears as a
-  design case in this doc. Tron rejects a transaction whose ID is already
-  on chain. A block can include a transaction only if the transaction's
-  `expiration` is after the parent block's timestamp, by at most 24 h
-  (java-tron's `MAXIMUM_TIME_UNTIL_EXPIRATION`), and the transaction's
-  reference block is on the chain. Each block takes a later 3-second slot
-  than its parent. UTXO target chains are out
+  design case in this doc. Tron's replay protection and inclusion rules
+  are in [bidirectional-tron.md](bidirectional-tron.md#1-inclusion-rules).
+  UTXO target chains are out
   of scope: their replay protection is a set of outputs, and M4 would need
   a rule for requests whose sets only overlap.
 * Progress. All source and target chains keep producing final blocks.
@@ -278,12 +277,10 @@ before the contract upgraded to this library.
   reaches the head from wherever it starts.
 * History. A node can look up any final target chain transaction and its
   receipt by transaction ID, however old, and recover its output (Section
-  7.5.2.2). Some clients keep a bounded transaction index by default, so
-  the providers the nodes use must serve the full history. Tron's expiry
-  check (Section 7.4) also needs final blocks by height, with their IDs and
-  complete transaction lists. On EVM the output is recovered by re-executing
-  the transaction on its parent block's state, which full nodes prune, so the
-  providers must keep archive state.
+  7.3.2.2). Some clients keep a bounded transaction index by default, so
+  the providers the nodes use must serve the full history. EVM and Tron add
+  requirements of their own ([bidirectional-evm.md](bidirectional-evm.md#1-history),
+  [bidirectional-tron.md](bidirectional-tron.md#2-history)).
 * One network per chain id. A chain id names a chain family, e.g., `eip155:1`
   for every Ethereum network, and an MPC deployment watches one network
   per family. So within a deployment an id names one network, and no two
@@ -576,7 +573,7 @@ Properties:
 * M6 Where the transaction ID does not depend on the signature, the MPC
   attests Unviable for an expired request only if no block up to
   `expiry_block(req.tx)` includes req.tx, and attests at that height. Tron
-  checks this with the [expiry scan](#tron-expiry-m6).
+  checks this with the [expiry scan](bidirectional-tron.md#4-tron-expiry-m6).
 
 ## 5. Why the guarantees hold (sketch)
 
@@ -733,8 +730,9 @@ a path from B48 through A15; the first at A12 has none.
   not use: a binary search on the account's nonce over block heights
   finds the block where req.tx's nonce was used up, and with it the
   transaction that used it. The archive state that History requires on
-  EVM serves the account state at old blocks this needs. On Solana,
-  listing the account's transactions does the same.
+  EVM ([bidirectional-evm.md](bidirectional-evm.md#1-history)) serves the
+  account state at old blocks this needs. On Solana, listing the account's
+  transactions does the same.
 * Other signing APIs. A request on another signing API, a plain sign
   request for instance, names only a payload hash, so the MPC could not
   find a transaction it signed. With the same key as a bidirectional
@@ -772,22 +770,7 @@ a path from B48 through A15; the first at A12 has none.
   `expiry_block(req.tx) <= last_seen[target]`, C3c drops the M6 response, so
   the MPC entry ends but the application entry stays outstanding.
   Applications must not submit such requests.
-* A Tron transaction carries no chain id, so it commits to no network.
-  Its reference block is a validity condition, like the EVM nonce, and
-  the MPC signs without reading either. A transaction whose reference
-  block is not on the watched network never executes there and is answered
-  Unviable at `expiry_block(req.tx)`, but it can execute on a network that
-  holds that block. This is harmless: every MPC
-  deployment has its own root key, so the derived address holds nothing
-  elsewhere.
-* Future enhancement: indexed Tron expiry. An authoritative negative
-  result from a full-history transaction-ID index synchronized through a
-  final head past expiry could replace the packable walk while still
-  attesting at `expiry_block(req.tx)`, settling expired requests without
-  block reads and clearing the MPC backlog through normal Response handling.
-  Today's
-  empty response is inconclusive: provider lag, pruning and index
-  completeness need vendor-backed guarantees before it can attest absence.
+* Tron-specific notes are in [bidirectional-tron.md](bidirectional-tron.md#6-notes).
 
 ## 7. Canonical Protocol Structures
 
@@ -857,7 +840,7 @@ stay out.
 | `path` | `bytes(32)` | yes | key derivation path |
 | `algo` | `enum MPCSignatureAlgorithm` | yes | [signing scheme](glossary.md#signing-scheme) |
 | `txParamType` | `enum TxParamType` | yes | which transaction structure `txParams` holds |
-| `txParams` | per `txParamType` (7.3, 7.4) | as its digest | the transaction |
+| `txParams` | per `txParamType` ([EVM](bidirectional-evm.md#2-evm-type-2-transaction-evmtype2txparams), [Tron](bidirectional-tron.md#3-tron-transaction)) | as its digest | the transaction |
 | `executionDest` | `bytes(64)` | yes | CAIP-2 id of the target chain family in ASCII, zero padded, matched exactly; one fixed id per family, `eip155:1` for every Ethereum network and `tron:728126428` for every Tron network. Which network the MPC executes on is set per deployment. An id contains no zero byte, so the padding is unambiguous |
 | `signatureDest` | `enum MPCDestination` | no | reserved, request construction refuses any value except `unused` |
 | `params` | `bytes(64)` | no | reserved, request construction refuses any non-zero byte |
@@ -871,11 +854,8 @@ Enums: `MPCSignatureAlgorithm { ecdsa, reserved }`,
 `bigR`, an affine point `{ x: bytes(32), y: bytes(32) }`, `s: bytes(32)`
 and `recoveryId: u8`, the recovery flag that recovers the signer from the
 supplied signature, with coordinates and `s` encoded as big-endian SEC1
-values. When converting a high-`s` signature to low-`s`, replace `s` with
-`n - s` (where `n` is the curve's group order) and flip the recovery parity
-bit together. EVM transactions require the low-`s` form. The recovery flag
-must match the supplied `s`, even if `bigR` retains the nonce point from
-before that conversion.
+values. EVM's form is in
+[bidirectional-evm.md](bidirectional-evm.md#3-signature-form).
 
 ### 7.2 Request id: RequestIdPreimageV1
 
@@ -890,183 +870,18 @@ rid = bytes32(H(E[
 ]))
 ```
 
-`D` is defined with each transaction type (7.3 for `evmType2`). It covers
+`D` is defined with each transaction type
+([bidirectional-evm.md](bidirectional-evm.md#2-evm-type-2-transaction-evmtype2txparams)
+for `evmType2`). It covers
 the entries up to their declared counts and nothing else, so one transaction
 has one rid whatever capacities the requester compiled its structure with
 and whatever bytes sit in unused slots.
 
-### 7.3 EVM type 2 transaction: EvmType2TxParams
-
-The transaction for `txParamType = evmType2`, an EIP-1559 transaction.
-Every variable-length part is a capacity the requesting contract fixes (`w`
-calldata words, `e` access-list entries, `k` storage keys per entry) plus a
-count of how many leading slots are used. Field order is the EIP-1559 RLP
-order.
-
-| field | type | meaning |
-|---|---|---|
-| `chainId` | `u64` | EIP-155 chain id |
-| `nonce` | `u64` | nonce of the derived account |
-| `maxPriorityFeePerGas` | `u128` | wei |
-| `maxFeePerGas` | `u128` | wei |
-| `gasLimit` | `u64` | |
-| `to` | `bytes(20)` | recipient |
-| `value` | `u128` | wei |
-| `calldata` | optional `{ selector: bytes(4), noWords: u16, words: bytes(32)[w] }` | absent for a plain transfer; `words` are canonical ABI words, `noWords` of them used |
-| `accessListEntryCount` | `u8` | used entries |
-| `accessList` | `{ address: bytes(20), storageKeyCount: u8, storageKeys: bytes(32)[k] }[e]` | EIP-2930 entries, `storageKeyCount` keys used per entry |
-
-The digest `D_evmType2(txParams)`:
-
-```
-noWords  = calldata present ? calldata.noWords  : 0
-selector = calldata present ? calldata.selector : bytes(4) of zero
-require noWords <= w,
-        accessListEntryCount <= e,
-        and storageKeyCount <= k for every used entry
-
-acc = H(E[
-    HashDomain.evmType2TxHeader: u8,
-    chainId: u64,
-    nonce: u64,
-    maxPriorityFeePerGas: u128,
-    maxFeePerGas: u128,
-    gasLimit: u64,
-    to: bytes(20),
-    value: u128,
-    calldata present: bool,
-    selector: bytes(4),
-    noWords: u16,
-    accessListEntryCount: u8
-])
-
-for each calldata word at index < noWords, in order:
-    acc = H(E[
-        HashDomain.evmType2TxWord: u8,
-        acc: hash,
-        word: bytes(32)
-    ])
-
-for each access-list entry at index < accessListEntryCount, in order:
-    keys = hash zero
-    for each storage key at index < entry.storageKeyCount, in order:
-        keys = H(E[
-            HashDomain.evmType2TxStorageKey: u8,
-            keys: hash,
-            key: bytes(32)
-        ])
-    acc = H(E[
-        HashDomain.evmType2TxAccessEntry: u8,
-        acc: hash,
-        entry.address: bytes(20),
-        entry.storageKeyCount: u8,
-        keys: hash
-    ])
-
-D = bytes32(acc)
-```
-
-Each count is hashed beside its entries, so the encoding commits to its
-length. Slots past a count are skipped, and an absent calldata contributes
-only its absence.
-
-The request id of an EVM type 2 request is 7.2 with
-`txParamsDigest = D_evmType2(txParams)`. `txParamType` names the type of
-`txParams`, so a request whose `txParams` is an `EvmType2TxParams` must have
-`txParamType = evmType2`, and is refused otherwise.
-
-### 7.4 Tron transaction
-
-The request's `txParams` for Tron carries the transaction's fields: the
-reference block fields (`ref_block_bytes`, `ref_block_hash`),
-`timestamp`, `expiration` and `fee_limit`, the target contract, call
-value and call data, the way `evmType2` carries chain id and nonce.
-Nodes assemble the protobuf `raw` message from them, fixing the contract
-type to `TriggerSmartContract` and setting `owner_address` from the
-request's derived key. They neither fill nor refresh any field and read
-nothing from Tron. The signed digest is sha256 of those bytes, which is
-also the transaction ID (Section 2).
-
-The transaction for `txParamType = tronTriggerSmartContract`, a
-`TriggerSmartContract` call.
-
-| field | type | meaning |
-|---|---|---|
-| `refBlockBytes` | `bytes(2)` | the reference block height's low two bytes, big-endian |
-| `refBlockHash` | `bytes(8)` | the reference block id's bytes 8..16 |
-| `timestamp` | `u64` | milliseconds |
-| `expiration` | `u64` | milliseconds |
-| `feeLimit` | `u64` | sun |
-| `contractAddress` | `bytes(21)` | the target contract, `0x41` followed by its 20-byte address |
-| `callValue` | `u64` | sun |
-| `calldata` | optional `{ selector: bytes(4), noWords: u16, words: bytes(32)[w] }` | absent for a plain transfer; `words` are canonical ABI words, `noWords` of them used |
-
-The variable-length part is one capacity, `w` calldata words, plus a count
-of how many leading slots are used.
-
-The digest `D_tron(txParams)`:
-
-```
-noWords  = calldata present ? calldata.noWords  : 0
-selector = calldata present ? calldata.selector : bytes(4) of zero
-require noWords <= w
-
-acc = H(E[
-    HashDomain.tronTriggerSmartContractTxHeader: u8,
-    refBlockBytes: bytes(2),
-    refBlockHash: bytes(8),
-    timestamp: u64,
-    expiration: u64,
-    feeLimit: u64,
-    contractAddress: bytes(21),
-    callValue: u64,
-    calldata present: bool,
-    selector: bytes(4),
-    noWords: u16
-])
-
-for each calldata word at index < noWords, in order:
-    acc = H(E[
-        HashDomain.tronTriggerSmartContractTxWord: u8,
-        acc: hash,
-        word: bytes(32)
-    ])
-
-D = bytes32(acc)
-```
-
-The request id of a Tron request is 7.2 with
-`txParamsDigest = D_tron(txParams)`. `txParamType` names the type of
-`txParams`, so a request whose `txParams` is a
-`TronTriggerSmartContractTxParams` must have
-`txParamType = tronTriggerSmartContract`, and is refused otherwise.
-
-#### Tron expiry (M6)
-
-By the Tron rules in Section 3.3 (expiration at most 24 h after the parent
-block, one block per later 3-second slot), every block that can include tx
-lies in `[max(0, expiry_block(tx) - 28,800), expiry_block(tx)]`, since 24 h
-holds 28,800 slots.
-
-TaPoS can only shorten the walk. `refBlockBytes` gives the reference height
-modulo 65,536, so at most one block in that window can be the reference. The
-walk starts at that block when bytes `8..16` of its ID equal `refBlockHash`,
-and at the window's start otherwise; that start through `expiry_block(tx)`
-is the *packable span*.
-
-`expiry_scan(tx)` returns Included on finding tx's ID, Absent only after
-reading every block in the packable span with its complete transaction list
-and finding no inclusion, and Deferred when a required read is unavailable
-or incomplete.
-
-Catch-up resumes the scan. The head only gates it, and the attestation
-always carries `expiry_block(tx)`.
-
-### 7.5 Responses
+### 7.3 Responses
 
 The MPC publishes these responses to a `SignBidirectionalEventV1` request.
 
-#### 7.5.1 Signature Responded Event
+#### 7.3.1 Signature Responded Event
 
 `SignatureRespondedEventV1`, the signature a request asked for:
 
@@ -1075,7 +890,7 @@ The MPC publishes these responses to a `SignBidirectionalEventV1` request.
 | `requestId` | `RequestId` | the request it answers |
 | `signature` | `Signature` | over the transaction the request describes, by the request's key |
 
-#### 7.5.2 Respond Bidirectional Event
+#### 7.3.2 Respond Bidirectional Event
 
 `RespondBidirectionalEventV1` attests the requested transaction's outcome:
 `executed`, `failed` or `unviable`. The first two
@@ -1093,13 +908,13 @@ The event carries:
 | `outputKind` | `enum OutputKind { executed, failed, unviable }` | the outcome's kind |
 | `serializedOutputLength` | `u64` | byte width of the serialized output |
 | `outputHash` | `bytes(32)` | hash of the serialized output |
-| `digest` | `bytes(32)` | the [attestation digest](#7521-attestation-digest) |
+| `digest` | `bytes(32)` | the [attestation digest](#7321-attestation-digest) |
 | `signature` | `Signature` | over `digest`, by the attestation key of `requestId`'s contract at the request's key version |
 
 A verifier recomputes `digest` from the other fields and checks `signature`
 against that; it does not trust the carried `digest`.
 
-##### 7.5.2.1 Attestation Digest
+##### 7.3.2.1 Attestation Digest
 
 The attestation digest covers a hash of the serialized output the
 request's schema produced (empty for `failed` and `unviable`), so anyone
@@ -1127,7 +942,7 @@ enough, since `E` need not encode a byte string's width: in Compact, the
 outputs `01` and `0100` have the same `outputHash`. The signed digest
 covers `serializedOutputLength`, which tells them apart.
 
-##### 7.5.2.2 Output Recovery
+##### 7.3.2.2 Output Recovery
 
 The output itself travels off chain. Clients are responsible for recovering
 it from the target chain so they can deliver the exact serialized
@@ -1135,23 +950,9 @@ output the MPC attested to the application contract. Each target chain
 integration must document how the MPC obtains the output so clients can
 follow the same procedure. The recovery method is chain-specific.
 
-###### EVM
-
-The MPC reads a mined call's return data with the `debug_traceTransaction`
-RPC method, using `callTracer`'s top call frame. A client retrieves that
-data, decodes it with the request's `outputDeserializationSchema` and
-re-serializes it in the source chain's encoding, which that schema
-determines, reproducing the MPC's conversions.
-
-###### Tron
-
-The MPC reads the executed transaction's receipt with
-`/walletsolidity/gettransactioninfobyid`. The receipt's `contractResult` field carries the top call's return
-data (the same bytes `callTracer`'s top frame yields on EVM). A client
-retrieves the receipt, decodes that data with the request's
-`outputDeserializationSchema` and re-serializes it in the source chain's
-encoding, reproducing the MPC's conversions. Events are not read: a
-contract that reports a result only through an event has no output, same as on EVM.
+The EVM and Tron methods are in
+[bidirectional-evm.md](bidirectional-evm.md#4-output-recovery) and
+[bidirectional-tron.md](bidirectional-tron.md#5-output-recovery).
 
 As a convenience, MPC nodes may serve the serialized output they attest in
 a public cache. This helps dApp developers who lack access to a node that

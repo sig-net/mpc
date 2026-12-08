@@ -113,7 +113,7 @@ pub(crate) enum ExpiryVerdict {
 /// (GreatVoyage-v4.8.2.4): one block per slot (`DposService.validBlock`).
 const SLOT_MS: u64 = 3_000;
 
-/// The fixed window's width (doc §7.4), derived from
+/// The fixed window's width (bidirectional-tron §4), derived from
 /// [`MAX_EXPIRATION_SPAN_MS`]: the includable parents' timestamps span
 /// 24 h — 28,800 slots — and one block per slot ([`SLOT_MS`]) bounds
 /// the walk whatever the timestamp spacing.
@@ -368,7 +368,7 @@ impl<'a> SolidityView<'a> {
     /// The walk's start: the in-window candidate whose ID bytes 8..16
     /// equal `ref_block_hash`, else the fixed window's floor; a read
     /// failure defers.
-    // TODO(spec doc/bidirectional-calls.md §7.4): after amendment,
+    // TODO(spec doc/bidirectional-tron.md §4): after amendment,
     // check the previous-cycle reference too; two mismatches prove
     // absence and a match shortens the walk through the candidate.
     async fn walk_start(&self, window: &TxWindow, boundary: u64) -> Result<u64, Deferral> {
@@ -447,9 +447,9 @@ impl<'a> SolidityView<'a> {
         .flatten()
     }
 
-    /// The M6 proof over the packable span (doc/bidirectional-calls.md
-    /// §7.4): complete false results over every block are the evidence
-    /// for `Absent`. `covering` is every derived id's frozen span, the
+    /// The M6 proof over the packable span (bidirectional-tron §4):
+    /// complete false results over every block are the evidence for
+    /// `Absent`. `covering` is every derived id's frozen span, the
     /// walker's own included.
     async fn walk(
         &self,
@@ -467,8 +467,8 @@ impl<'a> SolidityView<'a> {
     /// Whether `txid` is resident in block `number`; absent/failed reads
     /// cache nothing, so later covering walks may retry. Successful
     /// writes preserve existing bits. Every covering id relies on the
-    /// provider's complete transaction list (doc/bidirectional-calls.md
-    /// §3.3) for the widened fan-out.
+    /// provider's complete transaction list (bidirectional-tron §2) for
+    /// the widened fan-out.
     // TODO: a per-pass set of failed block numbers would let later walks fail
     // on that block at once instead of each retrying it (~75 s per covering
     // id). `Absent` still needs complete reads and the next pass retries.
