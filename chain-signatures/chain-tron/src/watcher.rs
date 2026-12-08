@@ -217,6 +217,7 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
                 .collect(),
             Err(err) => {
                 tracing::warn!(?tx.id, ?sign_id, "expiry walk failed; deferring: {err:#}");
+                self.telemetry.expiry_scan_deferred();
                 Vec::new()
             }
         }
@@ -1185,7 +1186,7 @@ mod tests {
     }
 
     /// One retry cycle of read failures during the walk defers the
-    /// pass; the entry attests once reads recover.
+    /// pass, counted like a head-failure deferral.
     #[tokio::test]
     async fn walk_read_failure_defers_then_attests_on_recovery() {
         let (mut server, config, state) = expiry_stack().await;
@@ -1199,11 +1200,16 @@ mod tests {
         let (id, _, _) =
             pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
 
-        let mut run = spawn_watcher(config, state, NoopChainTelemetry);
+        let telemetry = CountingTelemetry::default();
+        let mut run = spawn_watcher(config, state, telemetry.clone());
         first_is_catchup_completed(&mut run).await;
         let (height, _, result) = until_tx_confirmed(&mut run, &id).await;
         assert_eq!(height, 32);
         assert!(matches!(result, ExecutionOutcome::Unviable));
+        assert!(
+            telemetry.deferred_expiry_scans() >= 1,
+            "the failed walk must count as a deferred scan"
+        );
 
         failures.assert_async().await;
         run.stop().await;
