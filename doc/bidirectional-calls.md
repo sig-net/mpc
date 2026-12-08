@@ -1056,9 +1056,10 @@ lies in `[max(0, expiry_block(tx) - 28,800), expiry_block(tx)]`, since 24 h
 holds 28,800 slots.
 
 TaPoS can only shorten the walk. `refBlockBytes` gives the reference height
-modulo 65,536, so at most one block in that window can be the reference. If
-bytes `8..16` of its ID equal `refBlockHash`, the walk starts there. That
-start through `expiry_block(tx)` is the *packable span*.
+modulo 65,536, so at most one block in that window can be the reference. The
+walk starts at that block when bytes `8..16` of its ID equal `refBlockHash`,
+and at the window's start otherwise; that start through `expiry_block(tx)`
+is the *packable span*.
 
 `expiry_scan(tx)` returns Included on finding tx's ID, Absent only after
 reading every block in the packable span with its complete transaction list
