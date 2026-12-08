@@ -223,8 +223,8 @@ G1 to G3 are safety, G4 and G5 are liveness. G2 and G4 together give
   response handler fails, or (iii) the transaction's ID depends on its
   signature and that signature is never published.
 * G5 Unviable. If another of your requests takes this one's place and is
-  answered, or your transaction's expiry closes after the request was made
-  and before the transaction runs, you are told that it can never run.
+  answered, or your transaction expires after the request was made without
+  having run, you are told that it can never run.
   Precisely: suppose the MPC admitted req, and either (a) the transaction
   of another request has the same replay protection as req.tx on the same
   target chain, the same account and nonce on EVM for instance, is included
