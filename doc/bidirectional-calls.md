@@ -279,8 +279,8 @@ before the contract upgraded to this library.
 * History. A node can look up any final target chain transaction and its
   receipt by transaction ID, however old, and recover its output (Section
   7.5.2.2). Some clients keep a bounded transaction index by default, so
-  the providers the nodes use must serve the full history. Tron M6 also
-  requires historical blocks by number, with their headers, block IDs and
+  the providers the nodes use must serve the full history. Tron's expiry
+  check (Section 7.4) also needs final blocks by height, with their IDs and
   complete transaction lists. On EVM the output is recovered by re-executing
   the transaction on its parent block's state, which full nodes prune, so the
   providers must keep archive state.
