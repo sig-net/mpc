@@ -1,14 +1,14 @@
 //! The M6 expiry evidence layer: windows extracted from serialized
 //! transactions, a cross-pass memoized solidified-block cache, and the
-//! absence walk. Attestations sit at the deterministic boundary — the
-//! first solidified block at or past the window's end.
+//! absence walk over the union of every closed id's span — each block is
+//! read once however many ids cover it. Attestations sit at the boundary
+//! every node derives: the first solidified block at or past the window's end.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::ops::RangeInclusive;
+use std::sync::{Arc, Mutex as StdMutex};
 
-use anyhow::Context;
-use futures_util::TryStreamExt;
-use futures_util::stream::{StreamExt, iter};
+use futures_util::stream::{Stream, StreamExt, iter, once};
 use mpc_chain_integration_core::{WatchedExecution, unexecutable_outcome};
 use mpc_primitives::{BidirectionalTx, BidirectionalTxId, ChainEvent, SignId};
 use mpc_tron_wire::{MAX_EXPIRATION_SPAN_MS, pb::RawTransaction};
@@ -18,6 +18,7 @@ use crate::client::TronHttp;
 use crate::types::SolidifiedBlock;
 
 /// The TaPoS window extracted from a serialized transaction.
+#[derive(Clone)]
 pub(crate) struct TxWindow {
     /// The expiration timestamp of the transaction.
     expiration: i64,
@@ -108,6 +109,30 @@ pub(crate) enum ExpiryVerdict {
     Absent { boundary: u64, start: u64 },
 }
 
+/// Why an id's scan deferred this pass. `Clone` because one failed block
+/// defers every id whose span covers it; each id then gets its own `anyhow`
+/// wrapper at [`SolidityView::verdicts`], so the chain stays whole and the
+/// arm stays reachable through `downcast_ref`.
+#[derive(Debug, Clone, thiserror::Error)]
+pub(crate) enum Deferral {
+    /// A solidified block below the head is absent on the serving instance.
+    #[error(
+        "solidified block {number} below the scan head {head} is absent: \
+         pruned history or a lagging instance"
+    )]
+    Absent { number: u64, head: u64 },
+    /// Nothing solidified at or past `ts` yet.
+    #[error("nothing solidified at or past {ts}")]
+    NothingSolidified { ts: i64 },
+    /// The provider read for block `number` failed.
+    #[error("block {number} read failed: {cause}")]
+    Provider {
+        number: u64,
+        #[source]
+        cause: Arc<anyhow::Error>,
+    },
+}
+
 /// One 3 s slot — java-tron `Parameter.ChainConstant.BLOCK_PRODUCED_INTERVAL`
 /// (GreatVoyage-v4.8.2.4): one block per slot (`DposService.validBlock`).
 const SLOT_MS: u64 = 3_000;
@@ -139,10 +164,11 @@ fn tapos_candidate(floor: u64, boundary: u64, residue: u16) -> Option<u64> {
     boundary.checked_sub(back).filter(|number| *number >= floor)
 }
 
-/// Bounds in-flight requests per buffered level; the scan nests two
-/// levels (groups × blocks), so its real ceiling is the square.
-// TODO: one shared semaphore in `TronHttp` capping all provider
-// calls, so nesting depth stops multiplying the ceiling.
+/// Bounds in-flight provider requests per scan phase: spans derive eight
+/// at a time, then the union walk reads eight blocks at a time, never both.
+// TODO: one shared semaphore in `TronHttp` capping every call path
+// (receipt arm, heads, scans) at the resource, so this per-phase bound
+// is no longer the only ceiling.
 pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;
 
 /// One block's search surface.
@@ -225,7 +251,7 @@ impl<'a> SolidityView<'a> {
 
     /// A block's header; `None` when not solidified on the serving
     /// instance.
-    async fn header(&self, number: u64) -> anyhow::Result<Option<BlockHeader>> {
+    async fn header(&self, number: u64) -> Result<Option<BlockHeader>, Deferral> {
         if let Some(hit) = self.cache.headers.lock().await.get(&number) {
             return Ok(Some(*hit));
         }
@@ -234,8 +260,15 @@ impl<'a> SolidityView<'a> {
 
     /// One provider fetch, its header memoized; `None` when not
     /// solidified on the serving instance.
-    async fn fetched_block(&self, number: u64) -> anyhow::Result<Option<SolidifiedBlock>> {
-        let block = self.client.get_block_solidity(number).await?;
+    async fn fetched_block(&self, number: u64) -> Result<Option<SolidifiedBlock>, Deferral> {
+        let block = self
+            .client
+            .get_block_solidity(number)
+            .await
+            .map_err(|source| Deferral::Provider {
+                number,
+                cause: Arc::new(source),
+            })?;
         if let Some(block) = &block {
             self.cache
                 .headers
@@ -248,18 +281,11 @@ impl<'a> SolidityView<'a> {
 
     /// A header that must resolve; misreading absent as ancient would
     /// converge on a wrong boundary, the height every node shares.
-    async fn require_header(&self, number: u64) -> anyhow::Result<BlockHeader> {
-        self.header(number)
-            .await?
-            .with_context(|| self.absent_below_head(number))
-    }
-
-    fn absent_below_head(&self, number: u64) -> anyhow::Error {
-        anyhow::anyhow!(
-            "solidified block {number} below the scan head {} is absent: \
-             pruned history or a lagging instance",
-            self.head
-        )
+    async fn require_header(&self, number: u64) -> Result<BlockHeader, Deferral> {
+        self.header(number).await?.ok_or(Deferral::Absent {
+            number,
+            head: self.head,
+        })
     }
 
     /// The first block number at or past `ts`, deferring when nothing
@@ -268,7 +294,7 @@ impl<'a> SolidityView<'a> {
     // TODO: require a genesis block ID check before enabling Tron
     // requests - with the floor fallback, a wrong-network provider can
     // attest Absent for a transaction executed on the intended network.
-    async fn first_at_or_after(&self, ts: i64) -> anyhow::Result<u64> {
+    async fn first_at_or_after(&self, ts: i64) -> Result<u64, Deferral> {
         let (mut lo, mut hi) = (0, self.head);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
@@ -283,7 +309,7 @@ impl<'a> SolidityView<'a> {
         self.header(lo)
             .await?
             .filter(|header| header.timestamp >= ts)
-            .with_context(|| format!("nothing solidified at or past {ts}"))
+            .ok_or(Deferral::NothingSolidified { ts })
             .map(|_| lo)
     }
 
@@ -293,7 +319,7 @@ impl<'a> SolidityView<'a> {
     // TODO(spec doc/bidirectional-calls.md §7.4): after amendment,
     // check the previous-cycle reference too; two mismatches prove
     // absence and a match shortens the walk through the candidate.
-    async fn walk_start(&self, window: &TxWindow, boundary: u64) -> anyhow::Result<u64> {
+    async fn walk_start(&self, window: &TxWindow, boundary: u64) -> Result<u64, Deferral> {
         let floor = boundary.saturating_sub(MAX_WALK_SPAN);
         let residue = u16::from_be_bytes(window.ref_block_bytes);
         let Some(candidate) = tapos_candidate(floor, boundary, residue) else {
@@ -308,69 +334,179 @@ impl<'a> SolidityView<'a> {
         )
     }
 
+    /// The id's `(boundary, start)`, derived once and memoized across
+    /// passes; a read failure defers without caching.
+    async fn span(
+        &self,
+        tx_id: BidirectionalTxId,
+        window: &TxWindow,
+    ) -> Result<(u64, u64), Deferral> {
+        if let Some(span) = self.cache.spans.lock().await.get(&tx_id).copied() {
+            return Ok(span);
+        }
+        let boundary = self.first_at_or_after(window.expiration).await?;
+        let start = self.walk_start(window, boundary).await?;
+        self.cache
+            .spans
+            .lock()
+            .await
+            .insert(tx_id, (boundary, start));
+        Ok((boundary, start))
+    }
+
     /// The M6 proof over the packable span (doc §7.4): `Absent` only
-    /// after every block in the span supplied its complete
-    /// transaction list.
+    /// after every block in the span supplied its complete transaction
+    /// list — one target through [`Self::verdicts`].
     pub(crate) async fn verdict(
         &self,
         tx_id: BidirectionalTxId,
         window: &TxWindow,
     ) -> anyhow::Result<ExpiryVerdict> {
-        let cached = self.cache.spans.lock().await.get(&tx_id).copied();
-        let (boundary, start) = match cached {
-            Some(span) => span,
-            None => {
-                let boundary = self.first_at_or_after(window.expiration).await?;
-                let start = self.walk_start(window, boundary).await?;
-                self.cache
-                    .spans
-                    .lock()
-                    .await
-                    .insert(tx_id, (boundary, start));
-                (boundary, start)
-            }
-        };
-        let included = iter(start..=boundary)
-            .map(|number| self.contains(tx_id, number))
-            .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)
-            .try_any(std::future::ready)
-            .await?;
-        if included {
-            return Ok(ExpiryVerdict::Included);
-        }
-        Ok(ExpiryVerdict::Absent { boundary, start })
+        let mut results = Box::pin(self.clone().verdicts(vec![(tx_id, window.clone())]));
+        results
+            .next()
+            .await
+            .map(|(_, result)| result)
+            .expect("every target meets its boundary block in the union walk")
     }
 
-    /// Whether `txid` is resident in block `number`; an absent block
-    /// defers — reading it as empty would attest over a block the
-    /// walk never saw.
-    // TODO: a union-of-spans walk would fetch each shared block once
-    // for every covered id instead of once per id. Non-overlapping
-    // windows (possible under gate-less admission) still cost N walks.
-    async fn contains(&self, txid: BidirectionalTxId, number: u64) -> anyhow::Result<bool> {
-        if let Some(hit) = self
-            .cache
-            .membership
-            .lock()
-            .await
-            .get(&txid)
-            .and_then(|blocks| blocks.get(&number))
-        {
-            return Ok(*hit);
+    /// Resolves every target exactly once. Spans derive first, eight at a
+    /// time, a failure deferring its id; the walk then reads the union of
+    /// the derived spans block by block, each block once however many ids
+    /// it serves. Results stream as the walk ascends, so a pass cut by the
+    /// stall budget loses only the tail and every bit read survives in
+    /// the cache for the next one.
+    pub(crate) fn verdicts(
+        self,
+        targets: Vec<(BidirectionalTxId, TxWindow)>,
+    ) -> impl Stream<Item = (BidirectionalTxId, anyhow::Result<ExpiryVerdict>)> + Send + 'a {
+        let deriving = self.clone();
+        let spans = iter(targets)
+            .map(move |(tx_id, window)| {
+                let view = deriving.clone();
+                async move { (tx_id, view.span(tx_id, &window).await) }
+            })
+            .buffered(MAX_CONCURRENT_PROVIDER_REQUESTS);
+        let walking = self;
+        once(async move {
+            let mut spans = Box::pin(spans);
+            let (mut derived, mut deferred) = (
+                Vec::new(),
+                Vec::<(BidirectionalTxId, anyhow::Result<ExpiryVerdict>)>::new(),
+            );
+            while let Some((tx_id, span)) = spans.next().await {
+                match span {
+                    Ok((boundary, start)) => derived.push((tx_id, boundary, start)),
+                    Err(deferral) => deferred.push((tx_id, Err(anyhow::Error::new(deferral)))),
+                }
+            }
+            iter(deferred).chain(walking.walk(derived))
+        })
+        .flatten()
+    }
+
+    /// The union walk: ascending and ordered — an `Absent` at a boundary
+    /// is sound only once every earlier block's failure has deferred its
+    /// ids, so results are consumed in block order, not completion order.
+    fn walk(
+        self,
+        spans: Vec<(BidirectionalTxId, u64, u64)>,
+    ) -> impl Stream<Item = (BidirectionalTxId, anyhow::Result<ExpiryVerdict>)> + Send + 'a {
+        let walk = Walk::new(spans);
+        let blocks: Vec<u64> = merged_spans(walk.ranges()).into_iter().flatten().collect();
+        let (serving_view, serving, applying) = (self.clone(), walk.clone(), walk);
+        iter(blocks)
+            .map(move |number| {
+                let (view, walk) = (serving_view.clone(), serving.clone());
+                async move { view.serve(number, &walk).await }
+            })
+            .buffered(MAX_CONCURRENT_PROVIDER_REQUESTS)
+            .then(move |served| {
+                let (view, walk) = (self.clone(), applying.clone());
+                async move { view.apply(served, &walk).await }
+            })
+            .flat_map(iter)
+    }
+
+    /// One block's read for the searching ids whose span covers it and
+    /// that hold no bit for it yet; a block every covering id knows is
+    /// not read, which keeps a resumed pass at zero requests.
+    async fn serve(&self, number: u64, walk: &Walk) -> Served {
+        let served = walk.to_read(&*self.cache.membership.lock().await, number);
+        if served.is_empty() {
+            return Served::Known { number };
         }
-        let block = self
-            .fetched_block(number)
-            .await?
-            .with_context(|| self.absent_below_head(number))?;
-        let resident = block.txids.contains(&txid.0);
-        self.cache
-            .membership
-            .lock()
-            .await
-            .entry(txid)
-            .or_default()
-            .insert(number, resident);
-        Ok(resident)
+        match self.fetched_block(number).await {
+            Ok(Some(block)) => Served::Read {
+                number,
+                served,
+                block,
+            },
+            Ok(None) => Served::Failed {
+                number,
+                served,
+                deferral: Deferral::Absent {
+                    number,
+                    head: self.head,
+                },
+            },
+            Err(deferral) => Served::Failed {
+                number,
+                served,
+                deferral,
+            },
+        }
+    }
+
+    /// Fans one block's outcome out to the ids it served and settles the
+    /// ids whose boundary it is; their results, in resolution order.
+    async fn apply(
+        &self,
+        served: Served,
+        walk: &Walk,
+    ) -> Vec<(BidirectionalTxId, anyhow::Result<ExpiryVerdict>)> {
+        let number = served.number();
+        let mut results = Vec::new();
+        match served {
+            Served::Known { .. } => {}
+            Served::Failed {
+                served, deferral, ..
+            } => results.extend(
+                served
+                    .into_iter()
+                    .filter_map(|i| walk.defer(i))
+                    .map(|id| (id, Err(anyhow::Error::new(deferral.clone())))),
+            ),
+            Served::Read {
+                number,
+                served,
+                block,
+            } => {
+                let residents: HashSet<[u8; 32]> = block.txids.iter().copied().collect();
+                let included = {
+                    let mut membership = self.cache.membership.lock().await;
+                    served
+                        .into_iter()
+                        .filter_map(|i| walk.searching(i))
+                        .filter_map(|(i, id)| {
+                            let resident = residents.contains(&id.0);
+                            membership.entry(id).or_default().insert(number, resident);
+                            resident.then_some((i, id))
+                        })
+                        .collect::<Vec<_>>()
+                };
+                for (i, id) in included {
+                    walk.resolve(i, Status::Included);
+                    results.push((id, Ok(ExpiryVerdict::Included)));
+                }
+            }
+        }
+        results.extend(
+            walk.settle(number)
+                .into_iter()
+                .map(|(id, boundary, start)| (id, Ok(ExpiryVerdict::Absent { boundary, start }))),
+        );
+        results
     }
 }
 
@@ -379,6 +515,152 @@ fn header_of(block: &SolidifiedBlock) -> BlockHeader {
         timestamp: block.timestamp,
         ref_slice: block.ref_slice,
     }
+}
+
+/// One block's read outcome for the ids it served.
+enum Served {
+    /// Every covering searching id already held a bit; nothing was read.
+    Known { number: u64 },
+    Read {
+        number: u64,
+        served: Vec<usize>,
+        block: SolidifiedBlock,
+    },
+    Failed {
+        number: u64,
+        served: Vec<usize>,
+        deferral: Deferral,
+    },
+}
+
+impl Served {
+    fn number(&self) -> u64 {
+        match self {
+            Self::Known { number } | Self::Read { number, .. } | Self::Failed { number, .. } => {
+                *number
+            }
+        }
+    }
+}
+
+/// One walk's per-id progress; the bits live in the cache, the status here.
+#[derive(Clone)]
+struct Walk(Arc<StdMutex<Vec<Target>>>);
+
+struct Target {
+    id: BidirectionalTxId,
+    boundary: u64,
+    start: u64,
+    status: Status,
+}
+
+impl Target {
+    fn covers(&self, number: u64) -> bool {
+        self.start <= number && number <= self.boundary
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Status {
+    Searching,
+    Included,
+    Absent,
+    Deferred,
+}
+
+/// Per-id membership bits, as cached.
+type Membership = HashMap<BidirectionalTxId, HashMap<u64, bool>>;
+
+impl Walk {
+    fn new(spans: Vec<(BidirectionalTxId, u64, u64)>) -> Self {
+        Self(Arc::new(StdMutex::new(
+            spans
+                .into_iter()
+                .map(|(id, boundary, start)| Target {
+                    id,
+                    boundary,
+                    start,
+                    status: Status::Searching,
+                })
+                .collect(),
+        )))
+    }
+
+    fn ranges(&self) -> Vec<RangeInclusive<u64>> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|target| target.start..=target.boundary)
+            .collect()
+    }
+
+    /// The searching ids whose span covers `number` and hold no bit for it.
+    fn to_read(&self, membership: &Membership, number: u64) -> Vec<usize> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, target)| {
+                target.status == Status::Searching
+                    && target.covers(number)
+                    && !membership
+                        .get(&target.id)
+                        .is_some_and(|blocks| blocks.contains_key(&number))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// `(i, id)` while `i` is still searching.
+    fn searching(&self, i: usize) -> Option<(usize, BidirectionalTxId)> {
+        let targets = self.0.lock().unwrap();
+        (targets[i].status == Status::Searching).then(|| (i, targets[i].id))
+    }
+
+    /// Marks `i` deferred; its id if it was still searching.
+    fn defer(&self, i: usize) -> Option<BidirectionalTxId> {
+        let mut targets = self.0.lock().unwrap();
+        (targets[i].status == Status::Searching).then(|| {
+            targets[i].status = Status::Deferred;
+            targets[i].id
+        })
+    }
+
+    fn resolve(&self, i: usize, status: Status) {
+        self.0.lock().unwrap()[i].status = status;
+    }
+
+    /// Settles every searching id whose boundary is `number` as `Absent`.
+    fn settle(&self, number: u64) -> Vec<(BidirectionalTxId, u64, u64)> {
+        let mut targets = self.0.lock().unwrap();
+        targets
+            .iter_mut()
+            .filter(|target| target.status == Status::Searching && target.boundary == number)
+            .map(|target| {
+                target.status = Status::Absent;
+                (target.id, target.boundary, target.start)
+            })
+            .collect()
+    }
+}
+
+/// The union of spans as disjoint ascending ranges; adjacent ones merge
+/// so the walk never visits a block twice.
+fn merged_spans(spans: impl IntoIterator<Item = RangeInclusive<u64>>) -> Vec<RangeInclusive<u64>> {
+    let mut spans: Vec<_> = spans.into_iter().collect();
+    spans.sort_by_key(|span| *span.start());
+    let mut merged: Vec<RangeInclusive<u64>> = Vec::with_capacity(spans.len());
+    for span in spans {
+        match merged.last_mut() {
+            Some(last) if *span.start() <= *last.end() + 1 => {
+                *last = *last.start()..=(*last.end()).max(*span.end());
+            }
+            _ => merged.push(span),
+        }
+    }
+    merged
 }
 
 #[cfg(test)]
@@ -430,12 +712,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn memoized_reads_skip_the_provider() {
+    async fn memoized_headers_skip_the_provider() {
         let mut server = mockito::Server::new_async().await;
-        // The header fetch and the membership fetch, once each.
+        // The membership memo is pinned by `membership_writes_stay_within_
+        // the_walked_span` and the watcher's pass tests.
         let block = server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .expect(2)
+            .expect(1)
             .with_header("content-type", "application/json")
             .with_body(
                 r#"{ "blockID": "00000000000000000000000000000000000000000000000000000000000000ff",
@@ -456,7 +739,6 @@ mod tests {
                 view.header(1).await.unwrap().unwrap().timestamp,
                 1_730_000_000_000
             );
-            assert!(!view.contains(BidirectionalTxId([9; 32]), 1).await.unwrap());
         }
         block.assert_async().await;
     }
@@ -540,7 +822,7 @@ mod tests {
     }
 
     /// Asserts an `Absent` verdict whose walked span equals `span`.
-    fn assert_absent(verdict: anyhow::Result<ExpiryVerdict>, span: std::ops::RangeInclusive<u64>) {
+    fn assert_absent(verdict: anyhow::Result<ExpiryVerdict>, span: RangeInclusive<u64>) {
         match verdict.unwrap() {
             ExpiryVerdict::Absent { boundary, start } => {
                 assert_eq!(start..=boundary, span, "the walked span");
@@ -593,6 +875,75 @@ mod tests {
         assert_eq!(tapos_candidate(0, 70_000, 4_460), Some(69_996));
         assert_eq!(tapos_candidate(4, 32, 3), None, "below the floor");
         assert_eq!(tapos_candidate(0, 2, 3), None, "a future reference");
+    }
+
+    /// A seeded id's bits never suppress a read a fresh id needs, and a
+    /// block both need is read once — the two ways a union walk could
+    /// diverge from one walk per id.
+    #[tokio::test]
+    async fn an_id_with_memoized_bits_shares_the_walk_with_a_new_id() {
+        let (mut server, config, _) = expiry_stack().await;
+        let (_, _, memoized) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+        let (_, _, fresh) = expiry_tx(2, Chain::Midnight, SOLIDITY_TS - 40_000);
+        // Neither is a boundary-search probe; each precedes the ladder.
+        let ten = solid_block_mock_at(&mut server, 10, ladder_ts(10), &[])
+            .expect(1)
+            .create();
+        let twenty_five = solid_block_mock_at(&mut server, 25, ladder_ts(25), &[])
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let client = TronHttp::new(&config).unwrap();
+        let cache = SolidityCache::default();
+        cache
+            .seed_membership(
+                memoized.id,
+                (3..=20).map(|number| (number, false)).collect(),
+            )
+            .await;
+        let view = SolidityView::new(&client, LADDER_TOP, cache.clone());
+
+        let targets = [&memoized, &fresh]
+            .map(|tx| (tx.id, tx_window(tx).unwrap()))
+            .to_vec();
+        let results: HashMap<_, _> = view.verdicts(targets).collect().await;
+
+        for tx in [&memoized, &fresh] {
+            match &results[&tx.id] {
+                Ok(ExpiryVerdict::Absent {
+                    boundary: 32,
+                    start: 3,
+                }) => {}
+                other => panic!("{:?}: {other:?}", tx.id),
+            }
+        }
+        assert_eq!(
+            cache.min_membership_block(fresh.id).await,
+            Some(3),
+            "the fresh id walked from the candidate"
+        );
+        assert_eq!(
+            cache.membership.lock().await[&memoized.id].len(),
+            30,
+            "one bit per block of the span"
+        );
+        ten.assert_async().await;
+        twenty_five.assert_async().await;
+    }
+
+    #[test]
+    fn merged_spans_are_disjoint_and_ascending() {
+        let merged = merged_spans([40..=41, 3..=32, 10..=20, 33..=35, 100..=100]);
+        assert_eq!(
+            merged,
+            [3..=35, 40..=41, 100..=100],
+            "contained and adjacent spans merge; disjoint ones stay apart"
+        );
+        let blocks: u64 = merged
+            .iter()
+            .map(|span| span.end() - span.start() + 1)
+            .sum();
+        assert_eq!(blocks, 33 + 2 + 1, "each block appears once");
     }
 
     #[tokio::test]
@@ -692,8 +1043,79 @@ mod tests {
             .create();
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
 
-        let err = format!("{:#}", verdict_of(&config, &tx).await.unwrap_err());
-        assert!(err.contains("block 3"), "{err}");
+        let err = verdict_of(&config, &tx).await.unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<Deferral>(),
+                Some(Deferral::Absent {
+                    number: 3,
+                    head: LADDER_TOP,
+                })
+            ),
+            "{err:#}"
+        );
+        assert!(
+            format!("{err:#}").contains("block 3"),
+            "the chain renders: {err:#}"
+        );
+    }
+
+    /// A failed block read defers as `Deferral::Provider`, with the
+    /// `post_text` status error still in the rendered chain.
+    #[tokio::test]
+    async fn a_failed_block_read_defers_as_a_provider_failure() {
+        let (mut server, config, _) = expiry_stack().await;
+        let failed = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 10 })))
+            .with_status(500)
+            .with_header("content-type", "application/json")
+            .with_body("upstream unavailable")
+            // Every attempt (1 + RETRY.max_times) must fail: mockito serves an
+            // expectation-less stub once, then falls through to the ladder's 200.
+            .expect_at_least(RETRY.max_times + 1)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+
+        let err = verdict_of(&config, &tx).await.unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<Deferral>(),
+                Some(Deferral::Provider { number: 10, .. })
+            ),
+            "{err:#}"
+        );
+        let chain = format!("{err:#}");
+        assert!(chain.starts_with("block 10 read failed: "), "{chain}");
+        assert!(
+            chain.contains("tron http walletsolidity/getblockbynum: 500"),
+            "{chain}"
+        );
+        failed.assert_async().await;
+    }
+
+    /// A head older than the expiration defers as `Deferral::NothingSolidified`
+    /// from `first_at_or_after`, which never walks below the boundary.
+    #[tokio::test]
+    async fn a_head_before_the_expiration_defers_nothing_solidified() {
+        let (mut server, config, _) = expiry_stack().await;
+        solid_block_ladder(&mut server, &[]);
+        const EXPIRATION: u64 = SOLIDITY_TS - 40_000;
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, EXPIRATION);
+
+        let err = verdict_at(&config, &tx, 10).await.unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<Deferral>(),
+                Some(Deferral::NothingSolidified { ts }) if *ts == EXPIRATION as i64
+            ),
+            "{err:#}"
+        );
+        assert!(
+            format!("{err:#}").contains("nothing solidified at or past"),
+            "{err:#}"
+        );
     }
 
     #[tokio::test]
