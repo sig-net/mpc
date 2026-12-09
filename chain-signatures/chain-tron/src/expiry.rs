@@ -289,6 +289,9 @@ impl<'a> SolidityView<'a> {
     /// The walk's start: the in-window candidate whose ID bytes 8..16
     /// equal `ref_block_hash`, else the fixed window's floor; a read
     /// failure defers.
+    // TODO(spec doc/bidirectional-calls.md §7.4): after amendment,
+    // check the previous-cycle reference too; two mismatches prove
+    // absence and a match shortens the walk through the candidate.
     async fn walk_start(&self, window: &TxWindow, boundary: u64) -> anyhow::Result<u64> {
         let floor = boundary.saturating_sub(MAX_WALK_SPAN);
         let residue = u16::from_be_bytes(window.ref_block_bytes);
