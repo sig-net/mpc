@@ -227,6 +227,21 @@ pub(crate) fn ladder_ts(number: u64) -> i64 {
     SOLIDITY_TS as i64 - (LADDER_TOP as i64 - number as i64) * 3_000
 }
 
+/// The heights the boundary descent probes for `expiration` under `head`.
+pub(crate) fn search_probes(head: u64, expiration: i64) -> Vec<u64> {
+    std::iter::successors(Some((0, head)), |&(lo, hi)| {
+        let mid = lo + (hi - lo) / 2;
+        Some(if ladder_ts(mid) >= expiration {
+            (lo, mid)
+        } else {
+            (mid + 1, hi)
+        })
+    })
+    .take_while(|&(lo, hi)| lo < hi)
+    .map(|(lo, hi)| lo + (hi - lo) / 2)
+    .collect()
+}
+
 pub(crate) fn solid_block_mock(server: &mut mockito::ServerGuard, number: u64, txids: &[[u8; 32]]) {
     solid_block_mock_at(server, number, ladder_ts(number), txids).create();
 }

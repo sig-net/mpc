@@ -513,14 +513,23 @@ mod tests {
         Arc::new(tx)
     }
 
+    /// Returns the expiry verdict for a given transaction at a specific block height using the provided Tron configuration.
+    async fn verdict_at(
+        config: &TronConfig,
+        tx: &BidirectionalTx,
+        head: u64,
+    ) -> anyhow::Result<ExpiryVerdict> {
+        let client = TronHttp::new(config).unwrap();
+        let view = SolidityView::new(&client, head, SolidityCache::default());
+        view.verdict(tx.id, &tx_window(tx).unwrap()).await
+    }
+
     /// Returns the expiry verdict for a given transaction using the provided Tron configuration.
     async fn verdict_of(
         config: &TronConfig,
         tx: &BidirectionalTx,
     ) -> anyhow::Result<ExpiryVerdict> {
-        let client = TronHttp::new(config).unwrap();
-        let view = SolidityView::new(&client, LADDER_TOP, SolidityCache::default());
-        view.verdict(tx.id, &tx_window(tx).unwrap()).await
+        verdict_at(config, tx, LADDER_TOP).await
     }
 
     /// Asserts an `Absent` verdict whose walked span equals `span`.
@@ -678,6 +687,47 @@ mod tests {
 
         let err = format!("{:#}", verdict_of(&config, &tx).await.unwrap_err());
         assert!(err.contains("block 3"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_boundary_past_the_window_walks_from_the_floor() {
+        const BOUNDARY: u64 = 30_000;
+        let (mut server, config, _) = expiry_stack().await;
+        let expiration = ladder_ts(BOUNDARY) as u64;
+        for number in search_probes(BOUNDARY, expiration as i64) {
+            solid_block_mock_at(&mut server, number, ladder_ts(number), &[]).create();
+        }
+        solid_block_mock_at(&mut server, BOUNDARY, ladder_ts(BOUNDARY), &[])
+            .expect(1)
+            .create();
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, expiration);
+        let tx = retapos(&tx, [0x00, 0x03], [0xee; 8]);
+        // Inclusion at the floor short-circuits the walk on the first
+        // batch; the membership minimum pins the start.
+        solid_block_mock_at(
+            &mut server,
+            BOUNDARY - MAX_WALK_SPAN,
+            ladder_ts(BOUNDARY - MAX_WALK_SPAN),
+            &[tx.id.0],
+        )
+        .expect(1)
+        .create();
+        server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .with_header("content-type", "application/json")
+            .with_body(r#"{ "block_header": { "raw_data": {} }, "transactions": [] }"#)
+            .create();
+
+        let client = TronHttp::new(&config).unwrap();
+        let cache = SolidityCache::default();
+        let view = SolidityView::new(&client, BOUNDARY, cache.clone());
+        let verdict = view.verdict(tx.id, &tx_window(&tx).unwrap()).await.unwrap();
+        assert!(matches!(verdict, ExpiryVerdict::Included), "{verdict:?}");
+        assert_eq!(
+            cache.min_membership_block(tx.id).await,
+            Some(BOUNDARY - MAX_WALK_SPAN),
+            "the walk started at the floor"
+        );
     }
 
     #[test]

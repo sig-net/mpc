@@ -1413,22 +1413,6 @@ mod tests {
         );
     }
 
-    /// The heights [`SolidityView::first_at_or_after`]'s descent probes
-    /// for `expiration` under `head`.
-    fn search_probes(head: u64, expiration: i64) -> Vec<u64> {
-        std::iter::successors(Some((0, head)), |&(lo, hi)| {
-            let mid = lo + (hi - lo) / 2;
-            Some(if ladder_ts(mid) >= expiration {
-                (lo, mid)
-            } else {
-                (mid + 1, hi)
-            })
-        })
-        .take_while(|&(lo, hi)| lo < hi)
-        .map(|(lo, hi)| lo + (hi - lo) / 2)
-        .collect()
-    }
-
     #[tokio::test]
     async fn an_ancient_walk_resumes_from_cached_membership() {
         const ANCIENT_HEAD: u64 = 40_000;
