@@ -78,7 +78,9 @@ pub(crate) fn closed_groups(pending: Vec<WatchedExecution>, head: &SolidifiedBlo
     // full span out stay on the receipt arm for a long time (doc §6).
     let far_future = windows
         .iter()
-        .filter(|(.., window)| window.expiration - head.timestamp > MAX_EXPIRATION_SPAN_MS as i64)
+        .filter(|(.., window)| {
+            window.expiration.saturating_sub(head.timestamp) > MAX_EXPIRATION_SPAN_MS as i64
+        })
         .count();
 
     if far_future > 0 {
