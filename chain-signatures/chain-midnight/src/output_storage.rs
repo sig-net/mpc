@@ -11,6 +11,10 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::config::OutputStorageConfig;
 use crate::types::{MidnightAddress, NetworkId};
 
+/// Leads every object name, `v1/<network>/<central address>/<request id>.bin`;
+/// readers depend on this layout, so a change to it bumps the version.
+pub const OUTPUT_OBJECT_PREFIX: &str = "v1";
+
 #[async_trait]
 pub(crate) trait OutputStore: Send + Sync {
     async fn ensure_output(
@@ -152,8 +156,7 @@ impl GcsOutputStore {
             client,
             bucket: format!("projects/_/buckets/{}", config.bucket),
             prefix: format!(
-                "{}/{}/{}",
-                config.prefix.trim_matches('/'),
+                "{OUTPUT_OBJECT_PREFIX}/{}/{}",
                 network_id.as_str(),
                 central_address.to_hex(),
             ),
@@ -167,6 +170,9 @@ impl GcsOutputStore {
             .write_object(&self.bucket, object, Bytes::copy_from_slice(output))
             .set_content_type("application/octet-stream")
             .set_if_generation_match(0)
+            // Known up front, so the client skips the trailing checksum part, which
+            // fake-gcs-server stores as object data.
+            .with_known_crc32c(crc32c::crc32c(output))
             .send_unbuffered()
             .await;
         match result {
@@ -220,7 +226,7 @@ mod tests {
     use mockito::{Matcher, Server};
 
     const METADATA: AttestationMetadata = AttestationMetadata {
-        key_version: 1,
+        key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
         block_height: 42,
         outcome_kind: mpc_primitives::AttestationOutcomeKind::Executed,
     };
@@ -235,11 +241,7 @@ mod tests {
             .await
             .unwrap();
         GcsOutputStore::new(
-            &OutputStorageConfig::new(
-                "outputs".into(),
-                "v1/test-deployment".into(),
-                Duration::from_secs(2),
-            ),
+            &OutputStorageConfig::new("outputs".into(), Duration::from_secs(2)),
             NetworkId::Preprod,
             MidnightAddress::from_bytes([0xab; 32]),
             client,
@@ -248,11 +250,7 @@ mod tests {
     }
 
     fn object_name() -> String {
-        format!(
-            "v1/test-deployment/preprod/{}/{}.bin",
-            "ab".repeat(32),
-            "5c".repeat(32)
-        )
+        format!("v1/preprod/{}/{}.bin", "ab".repeat(32), "5c".repeat(32))
     }
 
     fn upload(server: &mut Server) -> mockito::Mock {
@@ -294,7 +292,9 @@ mod tests {
                     format!("\r\n--{boundary}--\r\n").as_bytes(),
                 ]
                 .concat();
-                request.body().unwrap().ends_with(&suffix)
+                let crc32c = br#""crc32c":"7pq1ow==""#;
+                let body = request.body().unwrap();
+                body.ends_with(&suffix) && body.windows(crc32c.len()).any(|part| part == crc32c)
             })
             .with_status(200)
             .with_body(r#"{"bucket":"outputs","generation":"1"}"#)
@@ -360,7 +360,7 @@ mod tests {
             .await
             .unwrap();
         let store = GcsOutputStore::new(
-            &OutputStorageConfig::new("outputs".into(), "v1".into(), Duration::from_millis(100)),
+            &OutputStorageConfig::new("outputs".into(), Duration::from_millis(100)),
             NetworkId::Preprod,
             MidnightAddress::from_bytes([0xab; 32]),
             client,
@@ -387,16 +387,17 @@ mod tests {
     #[test]
     fn invalid_configuration_is_rejected_before_spawning_initialization() {
         for config in [
-            OutputStorageConfig::new("".into(), "v1".into(), Duration::from_secs(2)),
-            OutputStorageConfig::new("outputs".into(), "".into(), Duration::from_secs(2)),
-            OutputStorageConfig::new("outputs".into(), "v1".into(), Duration::ZERO),
+            OutputStorageConfig::new("".into(), Duration::from_secs(2)),
+            OutputStorageConfig::new("outputs".into(), Duration::ZERO),
         ] {
-            assert!(RecoveringOutputStore::start(
-                Some(&config),
-                NetworkId::Preprod,
-                MidnightAddress::from_bytes([0xab; 32]),
-            )
-            .is_err());
+            assert!(
+                RecoveringOutputStore::start(
+                    Some(&config),
+                    NetworkId::Preprod,
+                    MidnightAddress::from_bytes([0xab; 32]),
+                )
+                .is_err()
+            );
         }
     }
 
@@ -484,8 +485,7 @@ mod tests {
     #[cfg(feature = "sandbox")]
     #[tokio::test]
     async fn client_initialization_failure_keeps_storage_available_for_retries() {
-        let mut config =
-            OutputStorageConfig::new("outputs".into(), "v1".into(), Duration::from_secs(2));
+        let mut config = OutputStorageConfig::new("outputs".into(), Duration::from_secs(2));
         config.emulator_endpoint = Some("http://[invalid".into());
         let address = MidnightAddress::from_bytes([0xab; 32]);
         assert!(
@@ -497,24 +497,23 @@ mod tests {
             .unwrap()
             .unwrap();
         tokio::task::yield_now().await;
-        assert!(store
-            .ensure_output(&REQUEST_ID, &METADATA, &[1])
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("initializing"));
+        assert!(
+            store
+                .ensure_output(&REQUEST_ID, &METADATA, &[1])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("initializing")
+        );
     }
 
     #[test]
     fn output_storage_configuration_rejects_empty_buckets_and_invalid_tuning() {
-        let mut config = OutputStorageConfig::new(" ".into(), "v1".into(), Duration::from_secs(30));
+        let mut config = OutputStorageConfig::new(" ".into(), OutputStorageConfig::DEFAULT_TIMEOUT);
         assert!(config.validate().is_err());
         config.bucket = "outputs".into();
         config.validate().unwrap();
         config.timeout = Duration::ZERO;
-        assert!(config.validate().is_err());
-        config.timeout = Duration::from_secs(1);
-        config.prefix = String::new();
         assert!(config.validate().is_err());
     }
 }

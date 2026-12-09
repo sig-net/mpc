@@ -1,6 +1,6 @@
 [package]
 name = "mpc-chain-midnight"
-edition = "2021"
+edition.workspace = true
 version.workspace = true
 publish.workspace = true
 description = "Midnight chain integration for MPC"
@@ -12,6 +12,7 @@ anyhow.workspace = true
 async-trait.workspace = true
 bip32 = { workspace = true, features = ["alloc", "secp256k1"] }
 bytes = "1"
+crc32c = "0.6"
 futures-util.workspace = true
 google-cloud-storage = "1.17.0"
 google-cloud-auth = { workspace = true, optional = true }
@@ -46,7 +47,7 @@ mpc-utils.workspace = true
 rand.workspace = true
 # The indexer subscription's TLS, with its crypto provider named: the graph enables
 # two, so rustls has no process default to fall back on.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true

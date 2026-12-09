@@ -105,7 +105,7 @@ mod tests {
     use crate::publisher::NearClient;
     use crate::test_utils::{
         access_key_envelope, block_envelope, contract_id, handler_error_envelope,
-        malformed_view_envelope, method_mock, respond, signer, warm_client,
+        malformed_view_envelope, method_mock, respond, rpc_client, signer, warm_client,
     };
     use mockito::{Mock, Server, ServerGuard};
     use mpc_chain_integration_core::utils::retry::{
@@ -325,7 +325,7 @@ mod tests {
                 ),
             ))),
             NearFetchError::RpcTransactionError(Box::new(JsonRpcError::ServerError(
-                JsonRpcServerError::HandlerError(RpcTransactionError::TimeoutError),
+                JsonRpcServerError::HandlerError(RpcTransactionError::TimeoutError(None)),
             ))),
             NearFetchError::RpcTransactionError(Box::new(JsonRpcError::ServerError(
                 JsonRpcServerError::InternalError { info: None },
@@ -413,7 +413,7 @@ mod tests {
             RpcTransactionError::InternalError {
                 debug_info: "at line 1 column 401 of 429".into(),
             },
-            RpcTransactionError::TimeoutError,
+            RpcTransactionError::TimeoutError(None),
         ];
         assert_eq!(
             handler_errors.len(),
@@ -440,7 +440,7 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        let client = near_fetch::Client::new(&server.url());
+        let client = rpc_client(&server.url());
 
         let err = view_json::<u64>(
             client
@@ -577,7 +577,8 @@ mod tests {
     }
 
     // A connection that is accepted but never answered cannot wedge the
-    // publish: `near_fetch::Client` sets no timeout of its own.
+    // publish: near-fetch 0.13 bounds each attempt with its own 30s
+    // request_timeout, surfacing its synthesized TimeoutError to retry_rpc!.
     #[tokio::test(start_paused = true)]
     async fn a_never_answering_endpoint_still_ends_the_publish() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -589,7 +590,7 @@ mod tests {
                 held.push(socket);
             }
         });
-        let near = publisher(near_fetch::Client::new(&url), SharedBackoff::new());
+        let near = publisher(rpc_client(&url), SharedBackoff::new());
 
         let bounded =
             tokio::time::timeout(Duration::from_secs(200), near.publish_signature(&action())).await;
@@ -597,7 +598,10 @@ mod tests {
         let err = bounded
             .expect("the publish ends within its attempt bound")
             .unwrap_err();
-        assert!(format!("{err:#}").contains("timed out"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("timeout error"),
+            "{err:#}",
+        );
         hold.abort();
     }
 

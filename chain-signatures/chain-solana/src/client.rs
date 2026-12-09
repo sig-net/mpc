@@ -1,22 +1,24 @@
 use anyhow::Context as _;
 use futures_util::StreamExt;
 use mpc_chain_integration_core::{
-    utils::retry::{is_retryable, retry_rpc, RetryConfig, RpcFailure, SharedBackoff},
     PublisherTelemetry,
+    utils::retry::{RetryConfig, RpcFailure, SharedBackoff, is_retryable, retry_rpc},
 };
 use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use solana_client::{
-    rpc_config::{RpcBlockConfig, RpcSignaturesForAddressConfig},
-    rpc_custom_error::{
+use solana_commitment_config::CommitmentConfig;
+use solana_rpc_client_api::{
+    config::{RpcBlockConfig, RpcSignaturesForAddressConfig},
+    custom_error::{
         JSON_RPC_SERVER_ERROR_LONG_TERM_STORAGE_SLOT_SKIPPED, JSON_RPC_SERVER_ERROR_SLOT_SKIPPED,
     },
-    rpc_response::RpcConfirmedTransactionStatusWithSignature,
+    response::RpcConfirmedTransactionStatusWithSignature,
 };
-use solana_commitment_config::CommitmentConfig;
 use solana_sdk::{pubkey::Pubkey, signature::Signature, signer::keypair::Keypair};
-use solana_transaction_status::{TransactionDetails, UiConfirmedBlock, UiTransactionEncoding};
+use solana_transaction_status_client_types::{
+    TransactionDetails, UiConfirmedBlock, UiTransactionEncoding,
+};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     str::FromStr,
@@ -258,7 +260,7 @@ impl SolanaClient {
 
     pub fn block_fetch_config() -> RpcBlockConfig {
         RpcBlockConfig {
-            encoding: Some(UiTransactionEncoding::JsonParsed),
+            encoding: Some(UiTransactionEncoding::Base64),
             transaction_details: Some(TransactionDetails::Full),
             rewards: Some(false),
             commitment: Some(CommitmentConfig::finalized()),
@@ -613,10 +615,10 @@ mod tests {
     use super::*;
     use crate::test_utils::{signature_entry, signatures_response};
     use mpc_chain_integration_core::{
-        utils::retry::{is_provider_throttled, is_retryable},
         NoopPublisherTelemetry,
+        utils::retry::{is_provider_throttled, is_retryable},
     };
-    use solana_client::rpc_custom_error::{
+    use solana_rpc_client_api::custom_error::{
         JSON_RPC_SERVER_ERROR_BLOCK_CLEANED_UP, JSON_RPC_SERVER_ERROR_BLOCK_NOT_AVAILABLE,
         JSON_RPC_SERVER_ERROR_BLOCK_STATUS_NOT_AVAILABLE_YET,
         JSON_RPC_SERVER_ERROR_LONG_TERM_STORAGE_UNREACHABLE, JSON_RPC_SERVER_ERROR_NODE_UNHEALTHY,
@@ -664,7 +666,7 @@ mod tests {
     #[test]
     fn block_fetch_config_fields() {
         let config = SolanaClient::block_fetch_config();
-        assert_eq!(config.encoding, Some(UiTransactionEncoding::JsonParsed));
+        assert_eq!(config.encoding, Some(UiTransactionEncoding::Base64));
         assert_eq!(config.transaction_details, Some(TransactionDetails::Full));
         assert_eq!(config.rewards, Some(false));
         assert_eq!(
@@ -762,7 +764,7 @@ mod tests {
             .match_body(mockito::Matcher::Json(json!({
                 "jsonrpc": "2.0", "id": 0, "method": "getBlock",
                 "params": [HEIGHT, {
-                    "encoding": "jsonParsed",
+                    "encoding": "base64",
                     "transactionDetails": "full",
                     "rewards": false,
                     "commitment": "finalized",

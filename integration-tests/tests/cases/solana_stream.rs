@@ -3,24 +3,24 @@ use cait_sith::protocol::Participant;
 use integration_tests::containers::Solana;
 use k256::{AffinePoint, Scalar};
 use mpc_chain_integration_core::{
-    utils::{retry::SharedBackoff, test::ChainIndexerStream},
     ChainPublisher, NoopChainTelemetry, NoopPublisherTelemetry, PublishAction, StateManager,
+    utils::{retry::SharedBackoff, test::ChainIndexerStream},
 };
 use mpc_chain_solana::{SolConfig, SolanaClient, SolanaIndexer};
-use mpc_node::backlog::mock::{mock_bidi_response_request, mock_signature_output, BacklogTestExt};
 use mpc_node::backlog::Backlog;
-use mpc_node::mesh::connection::NodeStatus;
+use mpc_node::backlog::mock::{BacklogTestExt, mock_bidi_response_request, mock_signature_output};
 use mpc_node::mesh::MeshState;
+use mpc_node::mesh::connection::NodeStatus;
 use mpc_node::node_client::NodeClient;
 use mpc_node::protocol::contract::primitives::{ParticipantInfo, Participants};
 use mpc_node::rpc::{ContractStateWatcher, RpcAction, RpcChannel};
 
 use mpc_node::storage::checkpoint_storage::CheckpointStorage;
-use mpc_node::stream::{supervisor::run_supervised, StreamContext};
+use mpc_node::stream::{StreamContext, supervisor::run_supervised};
 use mpc_node::types::SignCommand;
 use mpc_primitives::{
-    BidirectionalTxId, Chain, ChainEvent, IndexedSignRequest, ScalarExt, SignId, Signature,
-    LATEST_MPC_KEY_VERSION,
+    BidirectionalTxId, Chain, ChainEvent, IndexedSignRequest, LATEST_MPC_KEY_VERSION, ScalarExt,
+    SignId, Signature,
 };
 use near_primitives::types::AccountId;
 use solana_sdk::signer::Signer;
@@ -28,8 +28,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
-use tokio::time::timeout;
 use tokio::time::Instant;
+use tokio::time::timeout;
 
 use std::time::Duration;
 
@@ -100,6 +100,8 @@ async fn next_sign_command(
 
 /// Spawn a supervised Solana indexer over `backlog` (test wiring for
 /// `run_supervised`).
+/// Checkpoint votes settle as in a 1-of-1 governance contract: each vote's
+/// digest is pushed to the consensus watch, so the base advances with indexing.
 /// Returns its abort handle and sign command receiver.
 async fn spawn_supervised_stream(
     config: SolConfig,
@@ -119,9 +121,6 @@ async fn spawn_supervised_stream(
     let (sign_tx, sign_rx) = mpsc::channel::<SignCommand>(16);
     let (rpc_tx, mut rpc_rx) = mpsc::channel::<RpcAction>(16);
     let rpc = RpcChannel { tx: rpc_tx };
-    // Checkpoint votes go out on this channel; drain it so a restart can
-    // resubmit the votes it recovers instead of failing on a closed channel.
-    tokio::spawn(async move { while rpc_rx.recv().await.is_some() {} });
 
     let account_id: AccountId = "test.near".parse().unwrap();
     let (contract_watcher, _contract_tx) = ContractStateWatcher::with_running(
@@ -139,12 +138,24 @@ async fn spawn_supervised_stream(
     );
     let (_mesh_tx, mesh_rx) = watch::channel(mesh_state);
     let node_client = NodeClient::new();
-    let (_cp_tx, checkpoints_rx) = watch::channel(None);
+    let (cp_tx, checkpoints_rx) = watch::channel(None);
 
-    // We need to forget the tx handles because they are not used after this point
-    // and we don't want them to be dropped and close the channels.
-    // The indexer will use the channels internally.
-    std::mem::forget((_mesh_tx, _cp_tx));
+    // This harness is a one-node network, so every checkpoint vote settles its
+    // own digest immediately, as a 1-of-1 governance contract would. The base
+    // then advances with indexing instead of stalling at the pending cap, and
+    // draining here still keeps the bounded RPC channel from blocking the
+    // supervised stream's senders.
+    tokio::spawn(async move {
+        while let Some(action) = rpc_rx.recv().await {
+            if let RpcAction::VoteCheckpoint { checkpoint, .. } = action {
+                let _ = cp_tx.send(Some(checkpoint));
+            }
+        }
+    });
+
+    // The mesh sender is not used after this point and must not be dropped,
+    // or the channel closes under the indexer.
+    std::mem::forget(_mesh_tx);
 
     let run_handle = tokio::spawn(async move {
         run_supervised(
@@ -222,11 +233,11 @@ async fn test_solana_stream_emits_blocks() -> Result<()> {
     let mut found_block = false;
     let deadline = Instant::now() + FINALIZED_EVENT_TIMEOUT;
     while Instant::now() < deadline {
-        if let Ok(Some(event)) = timeout(Duration::from_secs(1), indexer.next_event()).await {
-            if matches!(event, ChainEvent::Block(_)) {
-                found_block = true;
-                break;
-            }
+        if let Ok(Some(event)) = timeout(Duration::from_secs(1), indexer.next_event()).await
+            && matches!(event, ChainEvent::Block(_))
+        {
+            found_block = true;
+            break;
         }
     }
 
@@ -613,10 +624,10 @@ async fn test_solana_stream_republishes_pending_publish_after_checkpoint_recover
         .context("rpc channel closed before publish action")?;
 
     while let Ok(Some(message)) = timeout(Duration::from_millis(50), sign_rx.recv()).await {
-        if let SignCommand::Request(req) = &message {
-            if req.sign_id() == sign_id {
-                anyhow::bail!("recovered publish request was incorrectly requeued for signing");
-            }
+        if let SignCommand::Request(req) = &message
+            && req.sign_id() == sign_id
+        {
+            anyhow::bail!("recovered publish request was incorrectly requeued for signing");
         }
     }
 

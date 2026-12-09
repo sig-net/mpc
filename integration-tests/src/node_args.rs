@@ -114,11 +114,6 @@ impl Args {
         );
         if let Some(storage) = &publisher.output_storage {
             self.flag("--midnight-output-storage-bucket", &storage.bucket);
-            self.flag("--midnight-output-storage-prefix", &storage.prefix);
-            self.flag(
-                "--midnight-output-storage-timeout-secs",
-                storage.timeout.as_secs(),
-            );
             if let Some(endpoint) = &storage.emulator_endpoint {
                 self.flag("--midnight-output-storage-emulator-endpoint", endpoint);
             }

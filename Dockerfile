@@ -5,7 +5,7 @@ FROM redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714
 # What the Midnight publisher proves with: the responder's packaged keys and IR, the
 # KZG parameters its circuits and the DUST spend need, and the DUST spend's keys. The
 # node fetches a missing file at runtime, so baking them in keeps proving offline.
-FROM debian:bookworm-20261104-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS midnight-artifacts
+FROM debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS midnight-artifacts
 RUN apt-get update && apt-get install --assume-yes --no-install-recommends ca-certificates curl
 WORKDIR /tmp/midnight
 RUN curl -fsSL --retry 4 -o responder.tgz \
@@ -45,7 +45,7 @@ COPY Cargo.toml .
 COPY Cargo.lock .
 RUN cargo build --release --locked --package mpc-node
 
-FROM debian:bookworm-20261104-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS runtime
+FROM debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 RUN apt-get update && apt-get install --assume-yes libssl-dev ca-certificates curl
 
 RUN update-ca-certificates
@@ -62,6 +62,10 @@ RUN echo "#!/bin/bash\nredis-server /etc/redis/redis.conf &\nexec env RUST_LOG=$
     && chmod +x /start.sh
 
 WORKDIR /usr/local/bin
+
+# Mitigates memory growth until #1760: glibc's default arenas kept ~2 GB of
+# freed memory and got nodes OOM-killed; 4 arenas cut memory ~3x.
+ENV MALLOC_ARENA_MAX=4
 
 # Start Redis and the Rust application
 ENTRYPOINT [ "/start.sh" ]

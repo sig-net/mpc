@@ -9,11 +9,11 @@ use alloy::sol_types::SolEvent;
 use k256::elliptic_curve::sec1::FromEncodedPoint;
 use k256::{AffinePoint as K256AffinePoint, EncodedPoint, FieldBytes, Scalar};
 use mpc_primitives::{
-    Chain, ChainEvent, IndexedSignRequest, SignArgs, SignId, Signature as MpcSignature,
-    SignatureRespondedEvent, MAX_SECP256K1_SCALAR,
+    Chain, ChainEvent, IndexedSignRequest, KeyVersion, MAX_SECP256K1_SCALAR, SignArgs, SignId,
+    Signature as MpcSignature, SignatureRespondedEvent,
 };
 use mpc_utils::time::current_unix_timestamp;
-use signet_crypto::{derive_epsilon, KeyPurpose, ScalarExt as _};
+use signet_crypto::{KeyPurpose, ScalarExt as _, derive_epsilon};
 use tokio::sync::mpsc;
 
 /// Derives request-specific entropy from the finalized containing block and request ID.
@@ -194,7 +194,7 @@ struct SignatureRequestedEvent {
     requester: Address,
     payload_hash: [u8; 32],
     path: String,
-    key_version: u32,
+    key_version: KeyVersion,
     chain_id: U256,
     algo: String,
     dest: String,
@@ -209,7 +209,7 @@ pub fn generate_request_id(
     sender: Address,
     payload: &[u8; 32],
     path: &str,
-    key_version: u32,
+    key_version: KeyVersion,
     chain_id: U256,
     algo: &str,
     dest: &str,
@@ -240,7 +240,7 @@ mod tests {
         ChainSignatures::SignatureRequested {
             sender: Address::from([0x11; 20]),
             payload: FixedBytes::from([0x22; 32]),
-            keyVersion: 1,
+            keyVersion: mpc_primitives::LATEST_MPC_KEY_VERSION,
             deposit: U256::from(1000u64),
             chainId: U256::from(31337u64),
             path: "m/44'/60'/0'/0/0".to_string(),

@@ -207,6 +207,16 @@ pub async fn method_mock(
         .await
 }
 
+/// A single-shot client for wire pins: near-fetch 0.13 retries a refused or
+/// refused-status request twice per endpoint by default, which would blur the
+/// attempt counts the mocks assert. retry_rpc!/gates own all retries.
+pub fn rpc_client(url: &str) -> near_fetch::Client {
+    near_fetch::Client::builder()
+        .endpoint(url)
+        .retries_per_endpoint(0)
+        .build()
+}
+
 /// A client whose nonce cache is warm, as the node's shared client is after
 /// its first transaction: every later send starts with a `block` query, not
 /// an access-key query (near-fetch 0.12.0 `fetch_nonce` → `cached_nonce`).
@@ -221,7 +231,7 @@ pub async fn warm_client(server: &mut ServerGuard) -> near_fetch::Client {
         1,
     )
     .await;
-    let client = near_fetch::Client::new(&server.url());
+    let client = rpc_client(&server.url());
     NearRpcGates::new(SharedBackoff::new())
         .transact(respond(&client, &signer()))
         .await
