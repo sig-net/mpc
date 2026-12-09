@@ -5,8 +5,7 @@ Each entry names the code that implements the term, if any: the symbol and
 its file. Paths are relative to `chain-signatures/node/src/`,
 except those starting with `chain-signatures/` or `signet-`, which are
 relative to the repository root.  
-Some entries note under *Code today* where the code does not match yet, with
-the tracking issue where there is one.
+Some entries note under *Code today* where the code does not match yet.
 
 ## Active set
 
@@ -53,8 +52,7 @@ key of the [request](#request)'s contract at the request's key version, over
 its [digest](#digest). See [bidirectional-calls.md
 §2](bidirectional-calls.md#2-vocabulary).
 
-*Code today:* only for requests from Midnight
-([#1429](https://github.com/sig-net/mpc/issues/1429)).
+*Code today:* only for requests from Midnight.
 
 ## Backlog
 
@@ -238,8 +236,7 @@ transaction, one of three kinds:
 
 See [bidirectional-calls.md §2](bidirectional-calls.md#2-vocabulary).
 
-*Code today:* Unviable is attested only for requests from Midnight
-([#1429](https://github.com/sig-net/mpc/issues/1429)).
+*Code today:* Unviable is attested only for requests from Midnight.
 
 ## Owner
 

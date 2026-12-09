@@ -41,10 +41,9 @@ requests in the same block distinct proposer-election seeds.
 
 Changing the entropy source changes `SignArgs::entropy` without changing the
 request ID, so nodes on different rules derive different values for the same
-request. Since [#1595](https://github.com/sig-net/mpc/pull/1595) the checkpoint
-digest covers `request.args` (entropy included), such a split shows up as
-diverging digests: it heals by rebase while one rule still has `t` nodes, and
-otherwise Ethereum checkpoints stall.
+request. The checkpoint digest covers `request.args` (entropy included), so
+such a split shows up as diverging digests: it heals by rebase while one rule
+still has `t` nodes, and otherwise Ethereum checkpoints stall.
 
 ## Entropy of a response
 
