@@ -15,8 +15,9 @@ implements the two that do chain work: `ChainIndexer` (read the chain)
 and `ChainPublisher` (write to it). The node implements the two that
 provide node services: `StateManager` (state the chains read and write)
 and the telemetry traits (metrics), and passes them to the chain
-implementations. Every interaction between the node and a chain goes
-through one of these traits.
+implementations. Most interactions between the node and a chain go
+through these traits; a chain crate can add its own (Midnight's
+`ResponseAwaiter` and `DustCheckpointStore` are implemented by the node).
 
 | trait | role |
 |---|---|
