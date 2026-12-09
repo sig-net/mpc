@@ -44,8 +44,8 @@ error-message matching:
   node's RPC endpoint is `Retryable`.
 - **`RpcFailure`** (`utils::retry`): classifies HTTP status and JSON-RPC
   error codes into `Retryable` or `Terminal`, carries `Retry-After`, and
-  feeds the `is_retryable_typed` / `is_provider_throttled` helpers that the
-  retry macros and supervisor loops branch on.
+  feeds `is_retryable` (the retry macros), `is_retryable_typed` (the
+  supervisor loops) and `is_provider_throttled` (the cooldown gate).
 
 The chain-specific half of the classification lives in the chain crates:
 each maps its own error taxonomy onto these two classes, so the verdicts
