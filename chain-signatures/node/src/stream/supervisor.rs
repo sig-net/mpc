@@ -940,10 +940,10 @@ mod tests {
         );
     }
 
-    /// A rebase found by recovery after a watchdog restart replaces the watched requests,
-    /// like one found while the stream runs.
+    /// A watchdog restart keeps the watched requests. A rebase found by recovery replaces
+    /// them, like one found while the stream runs.
     #[tokio::test]
-    async fn a_rebase_during_recovery_drops_the_stale_watches() {
+    async fn recovery_drops_the_watches_only_on_a_rebase() {
         /// First run catches up, indexes a request and stalls until cancelled; the rerun exits.
         struct IndexThenStallIndexer {
             attempts: Arc<AtomicUsize>,
@@ -980,45 +980,53 @@ mod tests {
         }
 
         let chain = Chain::Ethereum;
-        let cancelled = Arc::new(Notify::new());
-        let indexer = IndexThenStallIndexer {
-            attempts: Arc::new(AtomicUsize::new(0)),
-            cancelled: cancelled.clone(),
-        };
-        let (sign_tx, _sign_rx) = mpsc::channel(8);
-        let (ctx, cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
-        let monitor = ctx.delay_monitor.clone();
-        let watching = monitor.clone();
-        let (watched_tx, watched_rx) = tokio::sync::oneshot::channel();
-        // The reset arrives during the restart backoff, so recovery finds the rebase.
-        tokio::spawn(async move {
-            cancelled.notified().await;
-            watched_tx.send(watching.watched_legs(chain)).unwrap();
-            cp_tx
-                .send(Some(CheckpointDigest {
-                    chain,
-                    height: 42,
-                    digest: mpc_primitives::reset_checkpoint_digest(chain, 42),
-                }))
-                .unwrap();
-        });
+        for rebase in [true, false] {
+            let cancelled = Arc::new(Notify::new());
+            let indexer = IndexThenStallIndexer {
+                attempts: Arc::new(AtomicUsize::new(0)),
+                cancelled: cancelled.clone(),
+            };
+            let (sign_tx, _sign_rx) = mpsc::channel(8);
+            let (ctx, cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
+            let cp_tx = Arc::new(cp_tx);
+            let monitor = ctx.delay_monitor.clone();
+            let watching = monitor.clone();
+            let reset = rebase.then(|| Arc::clone(&cp_tx));
+            let (watched_tx, watched_rx) = tokio::sync::oneshot::channel();
+            // A reset arriving during the restart backoff makes recovery find the rebase.
+            tokio::spawn(async move {
+                cancelled.notified().await;
+                watched_tx.send(watching.watched_legs(chain)).unwrap();
+                if let Some(reset) = reset {
+                    reset
+                        .send(Some(CheckpointDigest {
+                            chain,
+                            height: 42,
+                            digest: mpc_primitives::reset_checkpoint_digest(chain, 42),
+                        }))
+                        .unwrap();
+                }
+            });
 
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            run_supervised_with_watchdog(
-                indexer,
-                ctx,
-                NoopChainTelemetry,
-                Duration::from_millis(50),
-            ),
-        )
-        .await
-        .expect("supervisor should shut down after the rerun exits")
-        .expect("supervisor should exit cleanly");
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                run_supervised_with_watchdog(
+                    indexer,
+                    ctx,
+                    NoopChainTelemetry,
+                    Duration::from_millis(50),
+                ),
+            )
+            .await
+            .expect("supervisor should shut down after the rerun exits")
+            .expect("supervisor should exit cleanly");
 
-        // Watched by the stalled run, then dropped by the rebase.
-        assert_eq!(watched_rx.await.unwrap(), 1);
-        assert_eq!(monitor.watched_legs(chain), 0);
+            let case = format!("rebase: {rebase}");
+            // Watched by the stalled run, then kept across the restart unless it rebased.
+            assert_eq!(watched_rx.await.unwrap(), 1, "{case}");
+            let kept = if rebase { 0 } else { 1 };
+            assert_eq!(monitor.watched_legs(chain), kept, "{case}");
+        }
     }
 
     #[tokio::test]
