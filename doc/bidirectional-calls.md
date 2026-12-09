@@ -298,7 +298,7 @@ has no effect.
 
 ### 4.1 Library (inside the application contract)
 
-The behaviour the application contract has to show. Marked `SDK` is what
+The behavior the application contract has to show. Marked `SDK` is what
 `@sig-net/midnight` supplies; the rest is code the integrator guide gives
 each contract to include, and C1 to C4 hold for a contract that does.
 
@@ -410,7 +410,7 @@ arbitrarily late. Target-chain checks and watching come after admission.
 state:
     backlog: RequestId -> Entry
     Entry = { req, tx_ids: Set<TxId>, unviable_at: Height? }
-    // backlog is a function of the finalised source chain only,
+    // backlog is a function of the finalized source chain only,
     // the same on every correct node that processed the same height
 
     local: RequestId -> Local
@@ -420,7 +420,7 @@ state:
     // outcome and attestation are empty at first
     // local may differ between nodes that processed the same height
 
-on SignRequest { rid, req } finalised on the source chain:
+on SignRequest { rid, req } finalized on the source chain:
     if not authentic(rid, req):                           // M1
         drop
     if rid in backlog or not processable(req):            // M2
@@ -452,13 +452,13 @@ processable(req): bool
       notification comes from a partially successful transaction
       (Section 6)
 
-on Signature { rid, signature } finalised on the source chain:
+on Signature { rid, signature } finalized on the source chain:
     e = backlog[rid] if rid in backlog
     if e and signature verifies over e.req.tx
       under derived_key(e.req.sender, e.req.key):
         e.tx_ids.add(txid(signature, e.req.tx))
 
-on target chain head at height h finalised on chain target:
+on target chain head at height h finalized on chain target:
     for (rid, e) in backlog for target and no local[rid].outcome:
         if txid ignores the signature on target:
             ours = { txid(e.req.tx) }
@@ -488,7 +488,7 @@ attest(rid, att):
     local[rid].attestation = (att, sig)    // stored before publishing
     publish_response(e.req.sender, rid, att, sig)
 
-on Response { rid, att, sig } finalised on the source chain:
+on Response { rid, att, sig } finalized on the source chain:
     e = backlog[rid] if rid in backlog
     if e and sig verifies over attestationDigest(rid, att)
       under attestation_key(e.req.sender, e.req.key.key_version):
@@ -503,7 +503,7 @@ on Response { rid, att, sig } finalised on the source chain:
 ```
 
 A node is *caught up* on a source chain when it has processed it up to its
-finalised head. A node that is behind, after a restart for instance, does
+finalized head. A node that is behind, after a restart for instance, does
 not start to sign, attest or publish while it runs the handlers above: its
 backlog still holds requests the chain has already answered, and it cannot
 tell which of the signatures and attestations it holds are already
@@ -788,7 +788,7 @@ a path from B48 through A15; the first at A12 has none.
   deployment has its own root key, so the derived address holds nothing
   elsewhere.
 * Future enhancement: indexed Tron expiry. An authoritative negative
-  result from a full-history transaction-ID index synchronised through a
+  result from a full-history transaction-ID index synchronized through a
   final head past expiry could replace the packable walk while still
   attesting at `expiry_block(req.tx)`, settling expired requests without
   block reads and clearing the MPC backlog through normal Response handling.
@@ -849,7 +849,7 @@ The names of Section 2 map onto the fields below as follows.
 | req.key | `keyVersion`, `path`, `algo` |
 | req.schema | `outputDeserializationSchema` |
 | rid | `RequestId` |
-| height, outcome | `blockHeight`, `outputKind` with the serialised output |
+| height, outcome | `blockHeight`, `outputKind` with the serialized output |
 
 ### 7.1 Request: SignBidirectionalEventV1
 
@@ -1098,8 +1098,8 @@ The event carries:
 | `requestId` | `RequestId` | the request it settles |
 | `blockHeight` | `u64` | height of the final target chain block, in that chain's numbering |
 | `outputKind` | `enum OutputKind { executed, failed, unviable }` | the outcome's kind |
-| `serializedOutputLength` | `u64` | byte width of the serialised output |
-| `outputHash` | `bytes(32)` | hash of the serialised output |
+| `serializedOutputLength` | `u64` | byte width of the serialized output |
+| `outputHash` | `bytes(32)` | hash of the serialized output |
 | `digest` | `bytes(32)` | the [attestation digest](#7521-attestation-digest) |
 | `signature` | `Signature` | over `digest`, by the attestation key of `requestId`'s contract at the request's key version |
 
@@ -1108,7 +1108,7 @@ against that; it does not trust the carried `digest`.
 
 ##### 7.5.2.1 Attestation Digest
 
-The attestation digest covers a hash of the serialised output the
+The attestation digest covers a hash of the serialized output the
 request's schema produced (empty for `failed` and `unviable`), so anyone
 can check an event without the output:
 
@@ -1137,7 +1137,7 @@ covers `serializedOutputLength`, which tells them apart.
 ##### 7.5.2.2 Output Recovery
 
 The output itself travels off chain. Clients are responsible for recovering
-it from the target chain so they can deliver the exact serialised
+it from the target chain so they can deliver the exact serialized
 output the MPC attested to the application contract. Each target chain
 integration must document how the MPC obtains the output so clients can
 follow the same procedure. The recovery method is chain-specific.
@@ -1147,7 +1147,7 @@ follow the same procedure. The recovery method is chain-specific.
 The MPC reads a mined call's return data with the `debug_traceTransaction`
 RPC method, using `callTracer`'s top call frame. A client retrieves that
 data, decodes it with the request's `outputDeserializationSchema` and
-re-serialises it in the source chain's encoding, which that schema
+re-serializes it in the source chain's encoding, which that schema
 determines, reproducing the MPC's conversions.
 
 ###### Tron
@@ -1156,16 +1156,16 @@ The MPC reads the executed transaction's receipt with
 `/walletsolidity/gettransactioninfobyid`. The receipt's `contractResult` field carries the top call's return
 data (the same bytes `callTracer`'s top frame yields on EVM). A client
 retrieves the receipt, decodes that data with the request's
-`outputDeserializationSchema` and re-serialises it in the source chain's
+`outputDeserializationSchema` and re-serializes it in the source chain's
 encoding, reproducing the MPC's conversions. Events are not read: a
 contract that reports a result only through an event has no output, same as on EVM.
 
-As a convenience, MPC nodes may serve the serialised output they attest in
+As a convenience, MPC nodes may serve the serialized output they attest in
 a public cache. This helps dApp developers who lack access to a node that
 supports the required recovery method. For example, EVM RPC providers often
 make `debug_traceTransaction` available only on paid tiers.
 
-A node configured to provide this cache writes the serialised output to
+A node configured to provide this cache writes the serialized output to
 `v1/<networkId>/<signetContractAddress>/<requestId>.bin` before posting
 the attestation to the source chain. Here `networkId` identifies the source
 network and `signetContractAddress` its signet contract (on Midnight, the
@@ -1173,7 +1173,7 @@ singleton, not the responder). Clients can fetch
 the bytes by request ID from the endpoint advertised for their deployment
 and retry while they are not yet available. Providing a cache is optional.
 
-For `failed` and `unviable`, the serialised output is empty. So is a
+For `failed` and `unviable`, the serialized output is empty. So is a
 Midnight output for an `executed` call without a return value or for a
 plain transfer; both require an empty output schema there. ABI and Borsh
 sources instead encode a default per respond-schema field in both cases —
