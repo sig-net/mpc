@@ -16,8 +16,9 @@ deployment, or configure one node.
 
 - **S - static protocol semantics:** [chain identity](account-derivation.md#chain-identification)
   (the mainnet CAIP-2 ID whatever network a deployment executes on, so Sepolia
-  signs as `eip155:1`), and deterministic request/response rules, including
-  target signing schemes and `Unviable` support.
+  signs as `eip155:1`), and deterministic request/response rules: the
+  [bidirectional-calls](bidirectional-calls.md) rules apply to every chain, but
+  the signing scheme a target accepts and whether a source emits `Unviable` are fixed per chain.
 - **D - deployment-wide values:** values shared by every node, including
   contracts/programs, execution networks, [`checkpoint_interval`](checkpoints.md#7-implementation-status),
   finality/observation/response expectations, and stall/feed-stall budgets.
