@@ -652,6 +652,7 @@ pub async fn process_execution_confirmed(
         .unwatch_nonce_siblings(source_chain, entry.execution_tx(), root_pk)
         .await;
     for sibling in siblings {
+        supersede_unsigned_first_leg(ctx, sibling.chain, sibling.sign_id()).await;
         let sibling_id = sibling.execution_tx().id;
         tracing::info!(
             ?sibling_id,
@@ -711,12 +712,26 @@ async fn mark_nonce_siblings(
         tracing::warn!(?sign_id, "cannot derive the nonce a Response used");
         return;
     };
-    ctx.backlog
+    let marked = ctx
+        .backlog
         .mark_unviable(event.chain, &taker, published.block_height)
         .await;
+    for sibling in marked {
+        supersede_unsigned_first_leg(ctx, event.chain, sibling).await;
+    }
     // A node that is behind or was rebased answers from the entry at catchup.
     if ctx.caught_up {
         answer_unviable(event.chain, ctx, root_pk).await;
+    }
+}
+
+/// Stop watching the first leg of a nonce sibling (M4) with no signature of it recorded: the
+/// request is answered instead, so that leg gets no response. Counted only if already late.
+async fn supersede_unsigned_first_leg(ctx: &StreamContext, chain: Chain, sign_id: SignId) {
+    let stored = ctx.backlog.entry(chain, &sign_id).await;
+    if stored.is_some_and(|entry| entry.tx_ids.is_empty()) {
+        ctx.delay_monitor
+            .superseded(chain, sign_id, RequestKind::SignBidirectional);
     }
 }
 
