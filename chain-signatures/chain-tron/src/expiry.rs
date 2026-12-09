@@ -341,7 +341,8 @@ impl<'a> SolidityView<'a> {
     /// defers — reading it as empty would attest over a block the
     /// walk never saw.
     // TODO: a union-of-spans walk would fetch each shared block once
-    // for every covered id instead of once per id.
+    // for every covered id instead of once per id. Non-overlapping
+    // windows (possible under gate-less admission) still cost N walks.
     async fn contains(&self, txid: BidirectionalTxId, number: u64) -> anyhow::Result<bool> {
         if let Some(hit) = self
             .cache
