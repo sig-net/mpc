@@ -14,9 +14,10 @@ The matrices use these labels for role availability and implementation status:
 Settings are classified by whether they define protocol semantics, describe the
 deployment, or configure one node.
 
-- **S - static protocol semantics:** [chain identity](account-derivation.md#chain-identification),
-  reused across dev/test networks, and deterministic request/response rules,
-  including target signing schemes and `Unviable` support.
+- **S - static protocol semantics:** [chain identity](account-derivation.md#chain-identification)
+  (the mainnet CAIP-2 ID whatever network a deployment executes on, so Sepolia
+  signs as `eip155:1`), and deterministic request/response rules, including
+  target signing schemes and `Unviable` support.
 - **D - deployment-wide values:** values shared by every node, including
   contracts/programs, execution networks, [`checkpoint_interval`](checkpoints.md#7-implementation-status),
   finality/observation/response expectations, and stall/feed-stall budgets.
@@ -91,7 +92,7 @@ finality, and output semantics, see [Target-chain semantics](#target-chain-seman
 | Target | Target signing (C2) | Unexecutable model (C3) | Execution watcher (C3) | Without configuration | Network selection | Static identity |
 |---|---|---|---|---|---|---|
 | **Ethereum** | Implemented, signature-dependent txID, EIP-155 semantics via C2 (see below). | Observed nonce replacement resolves siblings, and an unknown nonce taker produces no verdict. | Config-gated with source configuration. | No execution watcher, and the EIP-155 admission check is also skipped. | Explicit: `EthNetwork` **D · CLI/env** - Mainnet/Sepolia. | `eip155:1` |
-| **Tron** | Implemented, flat txID, owner/expiry semantics via C2 (see below). | Validity-window expiry via absence walk, and spans beyond its 24-hour walk cap receive no verdict. | Config-gated separately (watcher only). | Admitted/signed requests remain `Executing` without execution/expiry watch. | Implicit: endpoint **L**. | `tron:mainnet` |
+| **Tron** | Implemented, flat txID, owner/expiry semantics via C2 (see below). | Validity-window expiry via absence walk, and spans beyond its 24-hour walk cap receive no verdict. | Config-gated separately (watcher only). | Admitted/signed requests remain `Executing` without execution/expiry watch. | Implicit: endpoint **L**. | `tron:728126428` |
 | **Zcash** (planned) | Planned: single-input P2PKH, ZIP-244 signing, and flat txID (see below). | Planned: outpoint-based sibling resolution. Unknown spenders and cross-source aliases receive no verdict. No validity window. | Planned: config-gated. | Planned: requests remain `Executing` without a watcher. | Planned, explicit: `--zcash-network` **D · CLI/env** - Mainnet/Testnet/Regtest. | `bip122:00040fe8ec8471911baa1db1266ea15` |
 
 
