@@ -8,7 +8,7 @@ mod publisher;
 pub mod test_utils;
 mod util;
 
-pub use gates::{is_signer_error, view_json, NearRpcGates};
-pub use indexer::{run, SignCommand};
+pub use gates::{NearRpcGates, is_signer_error, view_json};
+pub use indexer::{SignCommand, run};
 pub use publisher::NearClient;
 pub use util::AffinePointExt;

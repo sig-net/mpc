@@ -101,7 +101,7 @@ fn render_chain(error: &NearFetchError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gates::{view_json, NearRpcGates};
+    use crate::gates::{NearRpcGates, view_json};
     use crate::publisher::NearClient;
     use crate::test_utils::{
         access_key_envelope, block_envelope, contract_id, handler_error_envelope,
@@ -109,8 +109,8 @@ mod tests {
     };
     use mockito::{Mock, Server, ServerGuard};
     use mpc_chain_integration_core::utils::retry::{
-        http_status_read_retryable, http_status_retryable, is_provider_throttled, is_retryable,
-        is_throttle_status, SharedBackoff,
+        SharedBackoff, http_status_read_retryable, http_status_retryable, is_provider_throttled,
+        is_retryable, is_throttle_status,
     };
     use mpc_chain_integration_core::utils::test::make_publish_action;
     use mpc_chain_integration_core::{ChainPublisher as _, NoopPublisherTelemetry};
@@ -598,10 +598,7 @@ mod tests {
         let err = bounded
             .expect("the publish ends within its attempt bound")
             .unwrap_err();
-        assert!(
-            format!("{err:#}").contains("timeout error"),
-            "{err:#}",
-        );
+        assert!(format!("{err:#}").contains("timeout error"), "{err:#}",);
         hold.abort();
     }
 

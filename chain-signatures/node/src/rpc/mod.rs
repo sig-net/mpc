@@ -912,10 +912,10 @@ mod tests {
         BacklogTestExt as _, mock_bidi_request, mock_bidi_response, mock_bidirectional_tx,
         mock_sign_request,
     };
+    use crate::protocol::Governance as _;
     use crate::protocol::ProtocolState;
     use crate::protocol::contract::primitives::{ParticipantInfo, Participants};
     use crate::protocol::contract::{ResharingContractState, RunningContractState};
-    use crate::protocol::Governance as _;
     use mpc_chain_integration_core::GatedPublisher;
     use mpc_chain_integration_core::utils::retry::RpcFailure;
     use mpc_chain_integration_core::utils::retry::{is_provider_throttled, is_retryable};
@@ -1043,8 +1043,7 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        let near =
-            test_governance_client(rpc_client(&server.url()), SharedBackoff::new());
+        let near = test_governance_client(rpc_client(&server.url()), SharedBackoff::new());
 
         let err = near.read(vec![Read::State]).await.unwrap_err();
         assert!(!is_retryable(&err), "401 on a read is terminal");
@@ -1085,8 +1084,7 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        let near =
-            test_governance_client(rpc_client(&server.url()), SharedBackoff::new());
+        let near = test_governance_client(rpc_client(&server.url()), SharedBackoff::new());
 
         let aborted =
             tokio::time::timeout(Duration::from_millis(300), near.read(vec![Read::State])).await;
@@ -1104,8 +1102,7 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        let near =
-            test_governance_client(rpc_client(&server.url()), SharedBackoff::new());
+        let near = test_governance_client(rpc_client(&server.url()), SharedBackoff::new());
         let account_id: AccountId = "candidate.testnet".parse().unwrap();
 
         let err = near.candidate_info(&account_id).await.unwrap_err();
@@ -1123,8 +1120,7 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        let near =
-            test_governance_client(rpc_client(&server.url()), SharedBackoff::new());
+        let near = test_governance_client(rpc_client(&server.url()), SharedBackoff::new());
         let account_id: AccountId = "candidate.testnet".parse().unwrap();
 
         // Two Joining ticks, one round trip: the second answers from the park.
@@ -1360,8 +1356,7 @@ mod tests {
         consensus[Chain::Ethereum] = consensus_rx;
 
         let (tx, mut rx) = mpsc::channel(16);
-        let near =
-            test_governance_client(rpc_client(&server.url()), SharedBackoff::new());
+        let near = test_governance_client(rpc_client(&server.url()), SharedBackoff::new());
         for height in [10, 20] {
             tx.send(RpcAction::VoteCheckpoint {
                 checkpoint: checkpoint_digest(Chain::Ethereum, height, 1),
@@ -1861,8 +1856,7 @@ mod tests {
             .create_async()
             .await;
 
-        let near =
-            test_governance_client(rpc_client(&server.url()), SharedBackoff::new());
+        let near = test_governance_client(rpc_client(&server.url()), SharedBackoff::new());
 
         let (tx, mut rx) = mpsc::channel(16);
         let publishers = HashMap::new();

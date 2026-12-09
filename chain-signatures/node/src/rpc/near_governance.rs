@@ -1,8 +1,8 @@
 use crate::protocol::Governance;
 use mpc_chain_integration_core::utils::retry::{
-    is_retryable, retry_rpc, RetryConfig, RpcFailure, SharedBackoff,
+    RetryConfig, RpcFailure, SharedBackoff, is_retryable, retry_rpc,
 };
-use mpc_chain_near::{view_json, NearRpcGates};
+use mpc_chain_near::{NearRpcGates, view_json};
 use mpc_contract::errors::CheckpointError;
 pub use mpc_contract::primitives::{Read, View};
 use mpc_keys::hpke;
