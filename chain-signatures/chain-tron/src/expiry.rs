@@ -265,8 +265,9 @@ impl<'a> SolidityView<'a> {
     /// The first block number at or past `ts`, deferring when nothing
     /// that new is solidified. Timestamps strictly increase with
     /// height, so a lower-bound binary search.
-    // TODO: check the network's genesis block ID at process start —
-    // Tron has no chain id, so a wrong-network provider stalls silently.
+    // TODO: require a genesis block ID check before enabling Tron
+    // requests - with the floor fallback, a wrong-network provider can
+    // attest Absent for a transaction executed on the intended network.
     async fn first_at_or_after(&self, ts: i64) -> anyhow::Result<u64> {
         let (mut lo, mut hi) = (0, self.head);
         while lo < hi {
