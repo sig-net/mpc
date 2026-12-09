@@ -4,6 +4,11 @@
 
 How to write and update these docs: [Documentation conventions](../CONTRIBUTING.md#documentation).
 
+## Code
+
+- [Code style](style.md): readability, low cognitive load, early returns, and idiomatic Rust.
+- [Codebase conventions](conventions.md): crate layout, error handling, builders, concurrency, observability, and testing.
+
 ## Protocol
 
 - [System model](system-model.md): what the protocol docs assume about nodes, faults, the network and the chains.
@@ -36,3 +41,7 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 
 - [Dependencies](dependencies.md): how crates, tools, actions and images are added, pinned, checked and updated.
 - [CI caching](ci-caching.md): cache policy for the GitHub workflows.
+
+## Benchmarking
+
+- [Benchmarking & behavioral tracking design](bench.md): target architecture for multi-layer harnesses, CI delta tracking, baseline storage, production calibration, and optional LLM-assisted triage.

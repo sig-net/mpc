@@ -59,6 +59,13 @@ pub(crate) enum SubmitError {
         #[source]
         source: anyhow::Error,
     },
+    /// A post-submit scan read refused with a classic client error; terminal
+    /// via its verdict, unlike the throttled escape (`NativeIntentClient::post`).
+    #[error("[read_refused] a post-submit scan read failed")]
+    ReadRefused {
+        #[source]
+        source: anyhow::Error,
+    },
 }
 
 impl SubmitError {
@@ -76,6 +83,7 @@ impl SubmitError {
             Self::StateConflict(_) => "state_conflict",
             Self::Ambiguous(_) => "ambiguous_submit",
             Self::Internal(_) | Self::Node { .. } => "internal",
+            Self::ReadRefused { .. } => "read_refused",
         }
     }
 
@@ -108,7 +116,8 @@ impl SubmitError {
             | Self::ProvingTimeout(_)
             | Self::StateConflict(_)
             | Self::Ambiguous(_)
-            | Self::Node { .. } => false,
+            | Self::Node { .. }
+            | Self::ReadRefused { .. } => false,
         }
     }
 
@@ -120,6 +129,10 @@ impl SubmitError {
             Self::Node { source } => {
                 let failure = read_verdict(&source);
                 anyhow::Error::new(failure).context(Self::Node { source })
+            }
+            Self::ReadRefused { source } => {
+                let failure = read_verdict(&source);
+                anyhow::Error::new(failure).context(Self::ReadRefused { source })
             }
             Self::GateRefusal { source } => {
                 let failure = RpcFailure::terminal(format!("{source:#}"));
@@ -151,7 +164,7 @@ mod tests {
     #[test]
     fn every_class_is_counted_with_its_code_and_verdicts() {
         type Class = (fn() -> SubmitError, bool, bool);
-        let classes: [Class; 12] = [
+        let classes: [Class; 13] = [
             (
                 || SubmitError::BadRequest("reason".to_string()),
                 false,
@@ -203,6 +216,13 @@ mod tests {
             (|| SubmitError::Internal("reason".to_string()), true, true),
             (
                 || SubmitError::Node {
+                    source: anyhow::anyhow!("reason"),
+                },
+                true,
+                false,
+            ),
+            (
+                || SubmitError::ReadRefused {
                     source: anyhow::anyhow!("reason"),
                 },
                 true,
@@ -312,5 +332,32 @@ mod tests {
         .into_publish_error();
         assert!(!is_retryable(&terminal), "{terminal:#}");
         assert!(!is_provider_throttled(&terminal), "{terminal:#}");
+    }
+
+    #[test]
+    fn both_node_forms_classify_alike_over_every_status() {
+        // `Node`'s two producer shapes agree at every status: carrier-less
+        // (`SubmitRefusal::Unsent`) and carrier-carrying (`scan_read_rejected`,
+        // the shape `landing_watch`'s scan reads return).
+        for code in 100..=599u16 {
+            let bare = SubmitError::Node {
+                source: rejected_http(code),
+            }
+            .into_publish_error();
+            let carried = SubmitError::Node {
+                source: crate::chain_mock::scan_read_rejected(code),
+            }
+            .into_publish_error();
+            assert_eq!(
+                is_retryable(&bare),
+                is_retryable(&carried),
+                "status {code}: {bare:#} vs {carried:#}"
+            );
+            assert_eq!(
+                is_provider_throttled(&bare),
+                is_provider_throttled(&carried),
+                "status {code}: {bare:#} vs {carried:#}"
+            );
+        }
     }
 }
