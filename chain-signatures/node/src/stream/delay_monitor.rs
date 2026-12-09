@@ -15,6 +15,7 @@ use crate::metrics::requests::{
     SIGN_REQUEST_DELAYED, SignRequestStep, record_request_latency_since,
 };
 
+// Past this many unanswered late legs, a later catch-up counts the oldest again.
 const MAX_LATE: usize = 8192;
 type Leg = (Chain, SignId, RequestKind);
 

@@ -988,9 +988,12 @@ mod tests {
         let (sign_tx, _sign_rx) = mpsc::channel(8);
         let (ctx, cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
         let monitor = ctx.delay_monitor.clone();
+        let watching = monitor.clone();
+        let (watched_tx, watched_rx) = tokio::sync::oneshot::channel();
         // The reset arrives during the restart backoff, so recovery finds the rebase.
         tokio::spawn(async move {
             cancelled.notified().await;
+            watched_tx.send(watching.watched_legs(chain)).unwrap();
             cp_tx
                 .send(Some(CheckpointDigest {
                     chain,
@@ -1013,6 +1016,8 @@ mod tests {
         .expect("supervisor should shut down after the rerun exits")
         .expect("supervisor should exit cleanly");
 
+        // Watched by the stalled run, then dropped by the rebase.
+        assert_eq!(watched_rx.await.unwrap(), 1);
         assert_eq!(monitor.watched_legs(chain), 0);
     }
 

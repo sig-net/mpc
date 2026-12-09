@@ -2269,12 +2269,25 @@ async fn process_respond_event_rejects_invalid_signature() {
 
     let (sign_tx, _sign_rx) = mpsc::channel(4);
     let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+    watch_as_indexed_now(&ctx, entry.request());
 
     let err = process_respond_event(event, &ctx, public_key)
         .await
         .expect_err("invalid signature should be rejected");
     assert!(err.to_string().contains("invalid signature"));
     assert!(ctx.backlog.get(Chain::Ethereum, &sign_id).await.is_some());
+    // An unverified response leaves the leg watched.
+    assert!(
+        ctx.delay_monitor
+            .is_watched(Chain::Ethereum, sign_id, RequestKind::Sign)
+    );
+}
+
+/// Watch `request` as if this node indexed it now; mock requests carry no indexing time.
+fn watch_as_indexed_now(ctx: &StreamContext, request: &IndexedSignRequest) {
+    let mut request = request.clone();
+    request.unix_timestamp_indexed = Some(current_unix_timestamp());
+    ctx.delay_monitor.watch(&request);
 }
 
 #[tokio::test]
@@ -2339,12 +2352,19 @@ async fn process_respond_bidirectional_event_rejects_invalid_signature() {
 
     let (sign_tx, _sign_rx) = mpsc::channel(4);
     let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+    watch_as_indexed_now(&ctx, entry.request());
 
     let err = process_respond_bidirectional_event(event, &ctx, public_key)
         .await
         .expect_err("invalid signature should be rejected");
     assert!(err.to_string().contains("invalid signature"));
     assert!(ctx.backlog.get(Chain::Solana, &sign_id).await.is_some());
+    // An unverified response leaves the leg watched.
+    assert!(ctx.delay_monitor.is_watched(
+        Chain::Solana,
+        sign_id,
+        RequestKind::RespondBidirectional
+    ));
 }
 
 #[tokio::test]
@@ -3978,7 +3998,7 @@ async fn midnight_counts_response_after_its_nonce_sibling_is_enqueued() {
 
 /// A node that holds the executing taker of a nonce beside `sibling`, an unsigned request at
 /// that nonce it indexed now and watches as at admission. The source chain is not caught up,
-/// so no second leg is watched: these tests then leave the process-wide counters alone.
+/// so no second leg is watched.
 async fn node_watching_a_sibling(
     chain: Chain,
 ) -> (
