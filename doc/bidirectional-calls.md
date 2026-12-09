@@ -1205,9 +1205,4 @@ Still to change:
 * Tron: apply target-state-independent admission (Section 4.3) on every node
   before enabling requests, with emission gated throughout rollout. No
   activation height is needed without existing requests.
-* Tron: use the fixed-window M6 walk, with TaPoS only shortening it.
-* Tron: keep M6 walk progress across watchdog restarts (`stall_timeout_secs`)
-  when `expiry_block(tx)` is more than 28,800 blocks below the head. The
-  head-relative prune drops those cached reads, so a long walk can keep
-  restarting without progress.
 * Solana and Canton: structures of Section 7, and Unviable.
