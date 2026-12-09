@@ -526,14 +526,23 @@ impl Backlog {
 
     /// Record that a Response at `height` reports `taker` included, on every request of `chain`
     /// it leaves unexecutable. A source-chain fact, so set whatever this node's progress.
-    pub(crate) async fn mark_unviable(&self, chain: Chain, taker: &BidirectionalTx, height: u64) {
+    /// Returns the requests it marked.
+    pub(crate) async fn mark_unviable(
+        &self,
+        chain: Chain,
+        taker: &BidirectionalTx,
+        height: u64,
+    ) -> Vec<SignId> {
         let mut pending = self.pending(&chain).write().await;
+        let mut marked = Vec::new();
         for entry in pending.requests.values_mut() {
             if entry.unviable_at.is_none() && entry.is_nonce_sibling(taker) {
                 tracing::info!(sign_id = ?entry.sign_id(), height, "nonce used up by a Response");
                 entry.unviable_at = Some(height);
+                marked.push(entry.sign_id());
             }
         }
+        marked
     }
 
     /// Unwatch and return the entries of `chain` a Response left unexecutable that this node has

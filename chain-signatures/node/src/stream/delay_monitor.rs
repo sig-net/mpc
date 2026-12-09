@@ -36,6 +36,8 @@ pub(crate) enum Outcome {
     DelayedAnswered,
     /// Answered after it was counted as delayed.
     Expired,
+    /// Superseded before its deadline: counted nowhere.
+    Superseded,
 }
 
 #[derive(Debug)]
@@ -207,6 +209,24 @@ impl DelayMonitor {
         finish(state, leg, indexed, outcome);
     }
 
+    /// Forget a leg that gets no response because its request was answered another way. Not
+    /// counted, unless its deadline has passed: then it is delayed, without a latency.
+    pub(crate) fn superseded(&self, chain: Chain, id: SignId, kind: RequestKind) {
+        let leg = (chain, id, kind);
+        let mut state = self.state.lock().unwrap();
+        let Some(watch) = state.watched.remove(&leg) else {
+            return;
+        };
+        state.deadlines.remove(&(watch.deadline, leg));
+        let outcome = if watch.deadline <= Instant::now() {
+            state.late.put(leg, watch.indexed);
+            Outcome::Delayed
+        } else {
+            Outcome::Superseded
+        };
+        finish(state, leg, watch.indexed, outcome);
+    }
+
     pub(crate) fn abort_chain(&self, chain: Chain) {
         let mut state = self.state.lock().unwrap();
         let State {
@@ -280,7 +300,7 @@ fn finish(state: MutexGuard<'_, State>, leg: Leg, indexed: u64, outcome: Outcome
     let status = match outcome {
         Outcome::InTime => "in_time",
         Outcome::DelayedAnswered | Outcome::Expired => "expired",
-        Outcome::Delayed => return,
+        Outcome::Delayed | Outcome::Superseded => return,
     };
     record_request_latency_since(chain, SignRequestStep::Total, status, kind, indexed);
 }
@@ -523,6 +543,63 @@ mod tests {
         monitor.responded(chain, id, kind);
         assert_eq!(delayed_count(chain, kind) - late, 1);
         assert_eq!(total(chain, kind, "expired") - expired, 1);
+        assert_eq!(total(chain, kind, "in_time") - in_time, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_superseded_leg_is_not_counted() {
+        let (chain, kind) = (Chain::Tron, RequestKind::SignBidirectional);
+        let counts = || {
+            (
+                delayed_count(chain, kind),
+                total(chain, kind, "in_time"),
+                total(chain, kind, "expired"),
+            )
+        };
+        let before = counts();
+        let monitor = DelayMonitor::spawn();
+
+        monitor.watch_until(sign_id(16), kind, chain, 0, after(20));
+        settle(5).await;
+        monitor.superseded(chain, sign_id(16), kind);
+        settle(30).await;
+
+        assert_eq!(counts(), before);
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(16), kind),
+            [Outcome::Superseded]
+        );
+        // The deadline task survived the superseded deadline: it still counts a later leg.
+        monitor.watch_until(sign_id(18), kind, chain, 0, after(10));
+        settle(20).await;
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(18), kind),
+            [Outcome::Delayed]
+        );
+    }
+
+    /// Without the deadline task, superseding at the deadline still counts the leg.
+    #[tokio::test(start_paused = true)]
+    async fn superseding_at_deadline_before_timer_runs_counts_as_delayed() {
+        let (chain, kind) = (Chain::Bitcoin, RequestKind::SignBidirectional);
+        let (late, expired, in_time) = (
+            delayed_count(chain, kind),
+            total(chain, kind, "expired"),
+            total(chain, kind, "in_time"),
+        );
+        let (monitor, _changed) = DelayMonitor::new();
+        let id = sign_id(17);
+        monitor.watch_until(id, kind, chain, 0, after(20));
+
+        tokio::time::advance(Duration::from_millis(20)).await;
+        monitor.superseded(chain, id, kind);
+        // Counted once: the leg is no longer watched.
+        monitor.superseded(chain, id, kind);
+        // Remembered as late, so a catch-up that watches it again does not recount it.
+        monitor.watch_until(id, kind, chain, 0, after(0));
+
+        assert_eq!(delayed_count(chain, kind) - late, 1);
+        assert_eq!(total(chain, kind, "expired") - expired, 0);
         assert_eq!(total(chain, kind, "in_time") - in_time, 0);
     }
 
