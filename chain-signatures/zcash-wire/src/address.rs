@@ -37,7 +37,7 @@ pub fn hash160(bytes: &[u8]) -> [u8; 20] {
 /// A transparent P2PKH address: `prefix ‖ hash160`, base58check-encoded
 /// on the wire. Only constructible from a hash160 or a parsed string, so
 /// the prefix is always one of the two P2PKH prefixes.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TAddress([u8; 22]);
 
 impl TAddress {
