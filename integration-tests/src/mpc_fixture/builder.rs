@@ -549,8 +549,10 @@ impl MpcFixtureNodeBuilder {
 
         let flat_mock_streams = self.mock_streams.values().cloned().collect::<Vec<_>>();
         let (checkpoint_tx, checkpoints_rx) = watch::channel(None);
+        let delay_monitor = mpc_node::stream::DelayMonitor::spawn();
         fixture_tasks::start_mock_stream_tasks(&flat_mock_streams, || {
             StreamContext::builder()
+                .delay_monitor(delay_monitor.clone())
                 .backlog(backlog.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())

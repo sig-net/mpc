@@ -215,6 +215,8 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
             if rebased {
                 // Every node rebasing brings back old stamps, so count again.
                 ctx.failover_floor = None;
+                // The adopted backlog replaced the watched requests.
+                ctx.delay_monitor.abort_chain(chain);
             }
             // Failing here retries: without its records the node would sign again.
             ctx.local_records = ctx
@@ -259,6 +261,8 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         let exit = loop {
             // At the cap the node is not caught up and discards events until a settlement
             // (doc/checkpoints.md, Section 4); the restart after the wait reads them again.
+            // Watched legs keep their deadlines through the wait, so a response read after it
+            // is in time only if the wait left room.
             let at_cap = !ctx.backlog.checkpoints().has_slot(chain);
             match (at_cap, cap_wait_since) {
                 (true, None) => {
@@ -322,6 +326,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                             // survive it. One sent just before the clear is still held
                             // at publish until the source catches up.
                             ctx.backlog.set_caught_up(chain, false);
+                            ctx.delay_monitor.abort_chain(chain);
                             ctx.rpc.abort_checkpoints(chain).await;
                             if let Err(err) =
                                 ctx.sign_tx.send(SignCommand::AbortChain(chain)).await
@@ -935,6 +940,95 @@ mod tests {
         );
     }
 
+    /// A watchdog restart keeps the watched requests. A rebase found by recovery replaces
+    /// them, like one found while the stream runs.
+    #[tokio::test]
+    async fn recovery_drops_the_watches_only_on_a_rebase() {
+        /// First run catches up, indexes a request and stalls until cancelled; the rerun exits.
+        struct IndexThenStallIndexer {
+            attempts: Arc<AtomicUsize>,
+            cancelled: Arc<Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl ChainIndexer for IndexThenStallIndexer {
+            const CHAIN: Chain = Chain::Ethereum;
+
+            async fn run(
+                &self,
+                events_tx: mpsc::Sender<ChainEvent>,
+                cancel: CancellationToken,
+            ) -> anyhow::Result<()> {
+                if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    events_tx.send(ChainEvent::CatchupCompleted).await.unwrap();
+                    let mut request =
+                        (*mock_sign_request(SignId::new([91; 32]), Self::CHAIN)).clone();
+                    request.unix_timestamp_indexed =
+                        Some(mpc_utils::time::current_unix_timestamp());
+                    events_tx
+                        .send(ChainEvent::SignRequest {
+                            request: Arc::new(request),
+                            block_timestamp: None,
+                        })
+                        .await
+                        .unwrap();
+                    cancel.cancelled().await;
+                    self.cancelled.notify_one();
+                }
+                Ok(())
+            }
+        }
+
+        let chain = Chain::Ethereum;
+        for rebase in [true, false] {
+            let cancelled = Arc::new(Notify::new());
+            let indexer = IndexThenStallIndexer {
+                attempts: Arc::new(AtomicUsize::new(0)),
+                cancelled: cancelled.clone(),
+            };
+            let (sign_tx, _sign_rx) = mpsc::channel(8);
+            let (ctx, cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
+            let cp_tx = Arc::new(cp_tx);
+            let monitor = ctx.delay_monitor.clone();
+            let watching = monitor.clone();
+            let reset = rebase.then(|| Arc::clone(&cp_tx));
+            let (watched_tx, watched_rx) = tokio::sync::oneshot::channel();
+            // A reset arriving during the restart backoff makes recovery find the rebase.
+            tokio::spawn(async move {
+                cancelled.notified().await;
+                watched_tx.send(watching.watched_legs(chain)).unwrap();
+                if let Some(reset) = reset {
+                    reset
+                        .send(Some(CheckpointDigest {
+                            chain,
+                            height: 42,
+                            digest: mpc_primitives::reset_checkpoint_digest(chain, 42),
+                        }))
+                        .unwrap();
+                }
+            });
+
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                run_supervised_with_watchdog(
+                    indexer,
+                    ctx,
+                    NoopChainTelemetry,
+                    Duration::from_millis(50),
+                ),
+            )
+            .await
+            .expect("supervisor should shut down after the rerun exits")
+            .expect("supervisor should exit cleanly");
+
+            let case = format!("rebase: {rebase}");
+            // Watched by the stalled run, then kept across the restart unless it rebased.
+            assert_eq!(watched_rx.await.unwrap(), 1, "{case}");
+            let kept = if rebase { 0 } else { 1 };
+            assert_eq!(monitor.watched_legs(chain), kept, "{case}");
+        }
+    }
+
     #[tokio::test]
     async fn a_supervisor_that_dies_clears_the_caught_up_flag() {
         /// Catches up, then runs until cancelled.
@@ -993,6 +1087,11 @@ mod tests {
         };
         let (sign_tx, mut sign_rx) = mpsc::channel(8);
         let (ctx, cp_tx, _mesh_tx, mut rpc_rx) = test_ctx(backlog, sign_tx);
+        let monitor = ctx.delay_monitor.clone();
+        let mut request = (*mock_sign_request(SignId::new([92; 32]), chain)).clone();
+        request.unix_timestamp_indexed = Some(mpc_utils::time::current_unix_timestamp());
+        monitor.watch(&request);
+        assert_eq!(monitor.watched_legs(chain), 1);
 
         let task = tokio::spawn(run_supervised_with_watchdog(
             indexer,
@@ -1033,6 +1132,8 @@ mod tests {
                 .expect("regression should abort sign tasks immediately"),
             Some(SignCommand::AbortChain(Chain::Ethereum))
         ));
+        // The regression drops the chain's watches.
+        assert_eq!(monitor.watched_legs(chain), 0);
         first_cancel.notified().await;
         // Unblock the restart's consensus alignment (no peers serve the digest).
         cp_tx.send(None).unwrap();

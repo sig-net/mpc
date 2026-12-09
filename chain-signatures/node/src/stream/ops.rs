@@ -10,8 +10,8 @@ use crate::metrics::requests::{
 };
 use crate::protocol::publish_failover::{observe_lag, publish_deadline};
 use crate::respond_bidirectional::{
-    published_failure, published_midnight_payload, published_midnight_signing_args,
-    published_output_payload, published_output_signing_args,
+    claims_attestation_key, published_failure, published_midnight_payload,
+    published_midnight_signing_args, published_output_payload, published_output_signing_args,
 };
 use crate::sign_bidirectional::{
     BidirectionalProgress, BidirectionalTxId, ExpiryWindow, SignBidirectionalEventExt, SignStatus,
@@ -42,6 +42,11 @@ fn validate_midnight_signing_request(request: &IndexedSignRequest) -> anyhow::Re
     }
 
     Ok(())
+}
+
+/// Whether the node signs `request`. One it refuses gets no response, so it is not watched.
+pub(crate) fn signs(request: &IndexedSignRequest) -> bool {
+    !claims_attestation_key(request) && validate_midnight_signing_request(request).is_ok()
 }
 
 pub(crate) async fn process_sign_request(
@@ -98,7 +103,7 @@ pub(crate) async fn process_sign_request(
         tracing::debug!(?sign_id, "sign request already pending; keeping its entry");
         return Ok(false);
     }
-    ctx.try_enqueue(SignCommand::Request(entry)).await?;
+    ctx.try_enqueue(entry).await?;
 
     Ok(true)
 }
@@ -192,9 +197,14 @@ pub(crate) async fn requeue_pending_sign_requests(
     ctx: &StreamContext,
     source_chain: Chain,
 ) -> anyhow::Result<()> {
+    // Register the whole batch before the first enqueue can block, including signed legs.
+    for request in ctx.backlog.unanswered_legs(source_chain).await {
+        if signs(&request) {
+            ctx.delay_monitor.watch(&request);
+        }
+    }
     for entry in ctx.backlog.requeueable_requests(source_chain).await {
         let sign_id = entry.sign_id();
-        let source_chain = entry.chain();
         if let Err(error) = validate_midnight_signing_request(entry.request()) {
             tracing::error!(?sign_id, %source_chain, ?error, "leaving incompatible restored Midnight request pending without signing");
             continue;
@@ -293,24 +303,23 @@ pub(crate) async fn process_respond_event(
         return Ok(());
     };
 
-    if let Some(entry) = entry.cast::<Sign<AnyProgress>>() {
+    let (kind, command) = if let Some(entry) = entry.cast::<Sign<AnyProgress>>() {
         entry.verify_signature(root_pk, &respond_event.signature)?;
         tracing::info!(?sign_id, "sign request completed successfully");
         entry.complete().await;
-        // Sent even during catchup: unlike a request, nothing requeues it later.
-        ctx.sign_tx
-            .send(SignCommand::Completion(sign_id))
-            .await
-            .context("sign command channel closed")?;
-        return Ok(());
-    }
-
-    if let Some(entry) = entry.cast::<Bidirectional<Initial<AnyProgress>>>() {
+        (RequestKind::Sign, SignCommand::Completion(sign_id))
+    } else if let Some(entry) = entry.cast::<Bidirectional<Initial<AnyProgress>>>() {
         entry.verify_signature(root_pk, &respond_event.signature)?;
-        return advance_bidirectional_to_execution(entry, respond_event, root_pk, ctx).await;
-    }
-
-    if let Some(entry) = entry.cast::<Bidirectional<BidirectionalProgress>>() {
+        let Some(kind) = advance_bidirectional_to_execution(entry, respond_event, root_pk).await?
+        else {
+            return Ok(());
+        };
+        // The leg's task runs until told to stop, holding the sign id the next leg
+        // reuses. Bypasses the catchup gate: nothing replays a stop event.
+        (kind, SignCommand::LegCompleted { sign_id, kind })
+    } else if let Some(entry) = entry.cast::<Bidirectional<BidirectionalProgress>>() {
+        // A later signature of a first leg that already advanced: recorded or quarantined,
+        // never a response.
         let kept = entry
             .record_published_transaction_signature(respond_event.signature, root_pk)
             .await?;
@@ -320,18 +329,29 @@ pub(crate) async fn process_respond_event(
                 .await
                 .context("sign command channel closed")?;
         }
-    }
+        return Ok(());
+    } else {
+        return Ok(());
+    };
+
+    // Only a verified, applied response reaches here, after its backlog update and before
+    // the leg's own queue send can block.
+    ctx.delay_monitor.responded(source_chain, sign_id, kind);
+    // Sent even during catchup: unlike a request, nothing requeues it later.
+    ctx.sign_tx
+        .send(command)
+        .await
+        .context("sign command channel closed")?;
     Ok(())
 }
 
 /// Advance a bidirectional sign request from "signature responded" to
-/// "pending execution".
+/// "pending execution". Returns the leg's kind, or `None` for a quarantined request.
 async fn advance_bidirectional_to_execution(
     entry: SignEntry<Bidirectional<Initial<AnyProgress>>>,
     respond_event: SignatureRespondedEvent,
     root_pk: mpc_primitives::PublicKey,
-    ctx: &StreamContext,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<RequestKind>> {
     let sign_id = entry.sign_id();
     let source_chain = entry.chain();
     let leg_kind = entry.request().request_kind();
@@ -351,7 +371,7 @@ async fn advance_bidirectional_to_execution(
             "quarantining bidirectional request that can never advance"
         );
         entry.complete().await;
-        return Ok(());
+        return Ok(None);
     }
 
     let tx = Arc::new(event.to_bidirectional_tx(
@@ -365,17 +385,7 @@ async fn advance_bidirectional_to_execution(
     })?;
 
     tracing::info!(?sign_id, "advance bidirectional tx to execution successful");
-    // The leg's task runs until told to stop, holding the sign id the next leg
-    // reuses. Bypasses the catchup gate: nothing replays a stop event.
-    ctx.sign_tx
-        .send(SignCommand::LegCompleted {
-            sign_id,
-            kind: leg_kind,
-        })
-        .await
-        .context("sign command channel closed")?;
-
-    Ok(())
+    Ok(Some(leg_kind))
 }
 
 pub(crate) async fn process_respond_bidirectional_event(
@@ -391,15 +401,45 @@ pub(crate) async fn process_respond_bidirectional_event(
         tracing::warn!(?sign_id, "bidirectional tx not found on completion");
         return Ok(());
     };
-    let entry = match entry.try_into::<Bidirectional<Final<AnyProgress>>>() {
-        Ok(entry) => entry,
+    let applied = match entry.try_into::<Bidirectional<Final<AnyProgress>>>() {
+        Ok(entry) => {
+            settle_observed_response(entry, &event, ctx, root_pk).await?;
+            true
+        }
         Err(entry) if source_chain == Chain::Midnight => {
-            return settle_unobserved_midnight_response(entry, &event, ctx, root_pk).await;
+            settle_unobserved_midnight_response(entry, &event, ctx, root_pk).await?
         }
-        Err(entry) => {
-            return settle_unobserved_response(entry, &event, ctx, root_pk).await;
-        }
+        Err(entry) => settle_unobserved_response(entry, &event, ctx, root_pk).await?,
     };
+    if !applied {
+        return Ok(());
+    }
+
+    // Only a verified, applied response reaches here, after the entry is removed (so a
+    // destination stream cannot register leg two late) and before the queue send can block.
+    // Midnight marks nonce siblings first; if that blocks on a full queue past the deadline,
+    // this leg counts as delayed.
+    ctx.delay_monitor
+        .responded(source_chain, sign_id, RequestKind::RespondBidirectional);
+    // Sent even during catchup: unlike a request, nothing requeues it later.
+    ctx.sign_tx
+        .send(SignCommand::Completion(sign_id))
+        .await
+        .context("sign command channel closed")?;
+
+    Ok(())
+}
+
+/// Settle a request whose execution this node observed: check the published response,
+/// mark the nonce siblings it answers, and remove the entry.
+async fn settle_observed_response(
+    entry: SignEntry<Bidirectional<Final<AnyProgress>>>,
+    event: &RespondBidirectionalEvent,
+    ctx: &StreamContext,
+    root_pk: mpc_primitives::PublicKey,
+) -> anyhow::Result<()> {
+    let sign_id = entry.sign_id();
+    let source_chain = entry.chain();
 
     // Check the response the event publishes, not this node's own: then every node removes the
     // request on this event, whatever it computed itself.
@@ -425,7 +465,7 @@ pub(crate) async fn process_respond_bidirectional_event(
             mpc_crypto::verify_signature(root_pk, request.args.epsilon, payload, &event.signature)
                 .context("respond event carried invalid signature")?;
             if let Some(published) = &event.attestation {
-                mark_nonce_siblings(&event, published, ctx, root_pk).await;
+                mark_nonce_siblings(event, published, ctx, root_pk).await;
             }
         }
         None => entry.verify_signature(root_pk, &event.signature)?,
@@ -443,7 +483,7 @@ pub(crate) async fn process_respond_bidirectional_event(
             Some(elapsed) => record_request_latency(
                 source_chain,
                 SignRequestStep::BidirectionalTotal,
-                execution_status(published_failure(&event, response)),
+                execution_status(published_failure(event, response)),
                 RequestKind::RespondBidirectional,
                 elapsed,
             ),
@@ -457,12 +497,6 @@ pub(crate) async fn process_respond_bidirectional_event(
 
     entry.complete().await;
     tracing::info!(?sign_id, "bidirectional tx completed");
-    // Sent even during catchup: unlike a request, nothing requeues it later.
-    ctx.sign_tx
-        .send(SignCommand::Completion(sign_id))
-        .await
-        .context("sign command channel closed")?;
-
     Ok(())
 }
 
@@ -470,16 +504,17 @@ pub(crate) async fn process_respond_bidirectional_event(
 /// every input of the attestation digest (height, kind, output length and output hash), so
 /// every node recomputes it for this request and settles the response at the same source
 /// event. A contract's responses under one key version share an attestation key: only that
-/// recomputed digest ties the signature to this request.
+/// recomputed digest ties the signature to this request. Returns whether the request was
+/// settled.
 async fn settle_unobserved_midnight_response(
     entry: SignEntry,
     event: &RespondBidirectionalEvent,
     ctx: &StreamContext,
     root_pk: mpc_primitives::PublicKey,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let sign_id = entry.sign_id();
     let Some(tx) = unobserved_tx(&entry, ctx, root_pk).await else {
-        return Ok(());
+        return Ok(false);
     };
     let published = event
         .attestation
@@ -490,37 +525,40 @@ async fn settle_unobserved_midnight_response(
     )?;
     mark_nonce_siblings(event, &published, ctx, root_pk).await;
 
-    settle_unobserved(entry, &tx, ctx).await
+    settle_unobserved(entry, &tx, ctx).await;
+    Ok(true)
 }
 
 /// Settle a request whose execution this node has not seen yet, on a source chain other than
 /// Midnight. The response is signed over the request id and the output, and the event carries
 /// the output, so the node can check the signature without having seen the execution.
+/// Returns whether the request was settled.
 async fn settle_unobserved_response(
     entry: SignEntry,
     event: &RespondBidirectionalEvent,
     ctx: &StreamContext,
     root_pk: mpc_primitives::PublicKey,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let sign_id = entry.sign_id();
     let Some(tx) = unobserved_tx(&entry, ctx, root_pk).await else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(output) = &event.output else {
         tracing::warn!(
             ?sign_id,
             "response carries no output to check; keeping the request"
         );
-        return Ok(());
+        return Ok(false);
     };
     let (epsilon, payload) = published_output_signing_args(&tx, output)?;
     let verified = mpc_crypto::verify_signature(root_pk, epsilon, payload, &event.signature);
     if verified.is_err() {
         tracing::warn!(?sign_id, "response does not verify; keeping the request");
-        return Ok(());
+        return Ok(false);
     }
 
-    settle_unobserved(entry, &tx, ctx).await
+    settle_unobserved(entry, &tx, ctx).await;
+    Ok(true)
 }
 
 /// The transaction to check a Response against. A node that has not seen a signature yet
@@ -546,11 +584,7 @@ async fn unobserved_tx(
     }
 }
 
-async fn settle_unobserved(
-    entry: SignEntry,
-    tx: &BidirectionalTx,
-    ctx: &StreamContext,
-) -> anyhow::Result<()> {
+async fn settle_unobserved(entry: SignEntry, tx: &BidirectionalTx, ctx: &StreamContext) {
     let sign_id = entry.sign_id();
     // An unviable transaction is never mined, so no execution event would retire its watch.
     ctx.backlog.unwatch_execution(WatchKey::of(tx)).await;
@@ -559,13 +593,6 @@ async fn settle_unobserved(
         ?sign_id,
         "bidirectional tx completed without an observed outcome"
     );
-    // Sent even during catchup: unlike a request, nothing requeues it later.
-    ctx.sign_tx
-        .send(SignCommand::Completion(sign_id))
-        .await
-        .context("sign command channel closed")?;
-
-    Ok(())
 }
 
 fn execution_status(failed: bool) -> &'static str {
@@ -734,7 +761,13 @@ async fn answer_execution(
     );
 
     let execution_tx = Arc::clone(entry.execution_tx());
-    let entry = match entry.advance(result, block_height).await {
+    let entry = match entry
+        .advance_observing(result, block_height, |request| {
+            ctx.delay_monitor
+                .watch_if(request, || ctx.backlog.is_caught_up(source_chain));
+        })
+        .await
+    {
         Ok(entry) => entry,
         Err(err) if matches!(err.downcast_ref(), Some(BacklogError::AlreadyAnswered)) => {
             tracing::info!(?sign_id, ?tx_id, "request was answered by another path");

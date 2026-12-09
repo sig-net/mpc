@@ -17,24 +17,20 @@ use crate::storage::presignature_storage::{PresignatureReservation, Presignature
 use crate::storage::{Initializing, PresignatureStorage};
 use crate::types::SignCommand;
 
-use mpc_utils::{
-    task::JoinMap,
-    time::{TimeoutBudget, unix_elapsed},
-};
+use mpc_utils::{task::JoinMap, time::TimeoutBudget};
 
 use cait_sith::protocol::Participant;
 use enum_map::EnumMap;
 use lru::LruCache;
-use mpc_primitives::{ChainConfig as _, IndexedSignRequest, RequestKind, SignId};
+use mpc_primitives::{IndexedSignRequest, RequestKind, SignId};
 use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
-mod delay_monitor;
 mod limiter;
 mod mailbox;
 mod metrics;
@@ -43,7 +39,6 @@ mod posit;
 mod state;
 mod task;
 
-use delay_monitor::DelayMonitor;
 use limiter::SignLimiter;
 use task::SignTask;
 
@@ -164,17 +159,14 @@ impl DeadKinds {
     }
 }
 
-/// A retained in-flight request. `is_proposer` is shared with the current
-/// task incarnation and read by the deadline watcher; `round` carries the
-/// posit round across respawns.
+/// A retained request and its posit round across respawns.
 struct SignEntry {
     entry: backlog::SignEntry<Generating>,
-    is_proposer: Arc<AtomicBool>,
     round: Arc<AtomicUsize>,
 }
 
 /// Router and lifecycle owner for all in-flight sign tasks: one task per
-/// `sign_id`, plus the posit mailboxes, delayed-response watchers, and dedup state
+/// `sign_id`, plus the posit mailboxes and dedup state
 /// that outlive individual tasks. (TODO: needs refactoring)
 pub struct SignatureSpawner {
     contract: ContractStateWatcher,
@@ -186,8 +178,6 @@ pub struct SignatureSpawner {
     /// task spawns. Segregating by RequestKind prevents second leg posits from entering
     /// first leg mailboxes.
     posit_mailboxes: HashMap<SignTaskKey, Arc<PositMailbox>>,
-    /// Monitor alerting when signature requests exceed their expected response time.
-    delay_monitor: DelayMonitor,
     /// In-flight requests: enables chain-scoped abort and respawning.
     requests: HashMap<SignId, SignEntry>,
     /// Recently completed/aborted sign IDs and leg kinds; prevents late peer posit messages from recreating orphan mailboxes.
@@ -221,7 +211,6 @@ impl SignatureSpawner {
             presignatures,
             tasks: JoinMap::new(),
             posit_mailboxes: HashMap::new(),
-            delay_monitor: DelayMonitor::spawn(),
             requests: HashMap::new(),
             dead_ids: LruCache::new(NonZeroUsize::new(MAX_DEAD_IDS).unwrap()),
             mesh_state,
@@ -237,7 +226,7 @@ impl SignatureSpawner {
         crate::metrics::requests::SIGN_QUEUE_SIZE.set(self.tasks.len() as i64);
     }
 
-    /// Admit a request: retain it, start its deadline watcher, and spawn its
+    /// Admit a request: retain it and spawn its
     /// task (held until `spawn_tasks` when governance is not running).
     fn add_request(
         &mut self,
@@ -250,34 +239,13 @@ impl SignatureSpawner {
         // Ensure we don't retain the dead tag from a prior incarnation of this
         // sign ID (e.g. after regression recovery re-queues a completed request).
         self.unmark_dead(sign_id, kind);
-        let is_proposer = Arc::new(AtomicBool::new(false));
-        let chain = entry.chain();
         let request = Arc::clone(entry.request());
         self.requests.insert(
             sign_id,
             SignEntry {
                 entry,
-                is_proposer: Arc::clone(&is_proposer),
                 round: Arc::new(AtomicUsize::new(0)),
             },
-        );
-
-        // Watcher that increments the delayed metric if not completed within the expected response time.
-        // An adopted request has no indexing time, so its budget starts here.
-        let unix_timestamp_indexed = request
-            .unix_timestamp_indexed
-            .unwrap_or_else(mpc_utils::time::current_unix_timestamp);
-        let expected_response_time_secs = chain.expected_response_time_secs();
-        let already_elapsed = unix_elapsed(unix_timestamp_indexed);
-        let remaining_time =
-            Duration::from_secs(expected_response_time_secs).saturating_sub(already_elapsed);
-        self.delay_monitor.watch(
-            sign_id,
-            chain,
-            request.request_kind(),
-            unix_timestamp_indexed,
-            remaining_time,
-            Arc::clone(&is_proposer),
         );
 
         if !governance.is_running {
@@ -297,16 +265,10 @@ impl SignatureSpawner {
         let sign_id = request.id;
         tracing::info!(?sign_id, "spawning signature task");
 
-        let (is_proposer, round, entry) = self
+        let (round, entry) = self
             .requests
             .get(&sign_id)
-            .map(|q| {
-                (
-                    Arc::clone(&q.is_proposer),
-                    Arc::clone(&q.round),
-                    q.entry.clone(),
-                )
-            })
+            .map(|q| (Arc::clone(&q.round), q.entry.clone()))
             .expect("sign request entry must exist when spawning its task");
 
         let kind = request.request_kind();
@@ -327,7 +289,6 @@ impl SignatureSpawner {
             msg: self.msg.clone(),
             rpc: self.rpc.clone(),
             signature_timeout,
-            is_proposer,
             round,
             limiter: self.limiters[request.chain].clone(),
             node_account_id: self.node_account_id.clone(),
@@ -342,8 +303,8 @@ impl SignatureSpawner {
     }
 
     /// Spawn a fresh incarnation for every retained request; the caller must
-    /// have aborted previous incarnations. Not a retirement: mailboxes,
-    /// watchers, and dedup state survive.
+    /// have aborted previous incarnations. Not a retirement: mailboxes
+    /// and dedup state survive.
     fn spawn_tasks(&mut self, governance: &GovernanceInfo, signature_timeout: Duration) {
         let requests: Vec<Arc<IndexedSignRequest>> = self
             .requests
@@ -465,8 +426,8 @@ impl SignatureSpawner {
     }
 
     /// Common teardown when a sign request ends: abort its task if one is still
-    /// running, mark the id and leg kind dead, forget the request, drop its mailbox and
-    /// unwatch its delay monitoring. Returns whether a task was aborted.
+    /// running, mark the id and leg kind dead, forget the request and drop its
+    /// mailbox. Returns whether a task was aborted.
     fn retire_task(&mut self, sign_id: SignId, kind: RequestKind, reason: &'static str) -> bool {
         self.mark_dead(sign_id, kind);
         let aborted = self.tasks.abort((sign_id, kind));
@@ -474,15 +435,15 @@ impl SignatureSpawner {
             && tracked.entry.request().request_kind() == kind
         {
             self.requests.remove(&sign_id);
-            self.delay_monitor.unwatch(sign_id, reason);
+            tracing::info!(?sign_id, ?kind, %reason, "retired sign request");
         }
         self.posit_mailboxes.remove(&(sign_id, kind));
         aborted
     }
 
     /// Complete teardown when a sign request completes, is refused, or aborts on chain regression:
-    /// abort tasks and drop mailboxes for all kinds, mark all kinds dead, forget the request,
-    /// and unwatch its delay monitoring. Returns whether any task was aborted.
+    /// abort tasks and drop mailboxes for all kinds, mark all kinds dead and forget the
+    /// request. Returns whether any task was aborted.
     fn retire_all(&mut self, sign_id: SignId, reason: &'static str) -> bool {
         self.mark_dead_all(sign_id);
         let mut aborted = false;
@@ -495,7 +456,7 @@ impl SignatureSpawner {
             self.posit_mailboxes.remove(&(sign_id, kind));
         }
         if self.requests.remove(&sign_id).is_some() {
-            self.delay_monitor.unwatch(sign_id, reason);
+            tracing::info!(?sign_id, %reason, "retired sign request");
         }
         aborted
     }
@@ -892,7 +853,6 @@ mod tests {
             probe_id,
             SignEntry {
                 entry,
-                is_proposer: Arc::new(AtomicBool::new(false)),
                 round: Arc::new(AtomicUsize::new(0)),
             },
         );

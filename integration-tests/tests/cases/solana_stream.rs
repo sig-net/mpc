@@ -161,6 +161,7 @@ async fn spawn_supervised_stream(
         run_supervised(
             indexer,
             StreamContext::builder()
+                .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
                 .backlog(backlog)
                 .sign_tx(sign_tx)
                 .rpc(rpc)
@@ -594,6 +595,7 @@ async fn test_solana_stream_republishes_pending_publish_after_checkpoint_recover
         run_supervised(
             indexer,
             StreamContext::builder()
+                .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
                 .backlog(recovered_backlog.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc.clone())
