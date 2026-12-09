@@ -7270,7 +7270,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-zcash-wire"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "anyhow",
  "blake2b_simd",
@@ -7279,7 +7279,7 @@ dependencies = [
  "k256 0.13.4",
  "ripemd 0.2.0",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "thiserror 1.0.69",
 ]
 

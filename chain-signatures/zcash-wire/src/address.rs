@@ -106,7 +106,6 @@ impl FromStr for TAddress {
 
 /// Transparent address parsing errors.
 #[derive(Debug, thiserror::Error)]
-#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ParseTAddressError {
     #[error("invalid base58: {0}")]
