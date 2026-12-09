@@ -120,6 +120,20 @@ impl DelayMonitor {
     }
 
     #[cfg(test)]
+    pub(crate) fn deadline_of(
+        &self,
+        chain: Chain,
+        id: SignId,
+        kind: RequestKind,
+    ) -> Option<Instant> {
+        let state = self.state.lock().unwrap();
+        state
+            .watched
+            .get(&(chain, id, kind))
+            .map(|watch| watch.deadline)
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_watched(&self, chain: Chain, id: SignId, kind: RequestKind) -> bool {
         let state = self.state.lock().unwrap();
         state.watched.contains_key(&(chain, id, kind))
@@ -426,18 +440,19 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_request_without_an_indexing_time_is_watched_from_now() {
         let chain = Chain::Ethereum;
-        let leg = (chain, sign_id(15), RequestKind::Sign);
         let monitor = DelayMonitor::spawn();
-        let mut request = (*crate::backlog::mock::mock_sign_request(leg.1, chain)).clone();
+        let mut request = (*crate::backlog::mock::mock_sign_request(sign_id(15), chain)).clone();
         request.unix_timestamp_indexed = None;
 
         monitor.watch(&request);
-        assert!(monitor.is_watched(leg.0, leg.1, leg.2));
-        let expected = chain.expected_response_time_secs();
-        tokio::time::sleep(Duration::from_secs(expected - 2)).await;
-        assert!(monitor.outcomes(leg.0, leg.1, leg.2).is_empty());
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        assert_eq!(monitor.outcomes(leg.0, leg.1, leg.2), [Outcome::Delayed]);
+        let deadline = monitor.deadline_of(chain, request.id, RequestKind::Sign);
+        let left = deadline.expect("watched") - Instant::now();
+        // Whole-second timestamps can put the deadline up to a second early.
+        let budget = Duration::from_secs(chain.expected_response_time_secs());
+        assert!(
+            left <= budget && left + Duration::from_secs(1) >= budget,
+            "{left:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

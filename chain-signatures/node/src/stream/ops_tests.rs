@@ -3865,18 +3865,13 @@ async fn catchup_watches_an_adopted_request_from_then() {
     .await
     .unwrap();
 
-    assert!(ctx.delay_monitor.is_watched(chain, request.id, leg));
-    let expected = chain.expected_response_time_secs();
-    tokio::time::sleep(Duration::from_secs(expected - 2)).await;
+    let deadline = ctx.delay_monitor.deadline_of(chain, request.id, leg);
+    let left = deadline.expect("watched") - tokio::time::Instant::now();
+    // Whole-second timestamps can put the deadline up to a second early.
+    let budget = Duration::from_secs(chain.expected_response_time_secs());
     assert!(
-        ctx.delay_monitor
-            .outcomes(chain, request.id, leg)
-            .is_empty()
-    );
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(
-        ctx.delay_monitor.outcomes(chain, request.id, leg),
-        [Outcome::Delayed]
+        left <= budget && left + Duration::from_secs(1) >= budget,
+        "{left:?}"
     );
 }
 
