@@ -1,8 +1,7 @@
 # Chain integration capability and settings matrix
 
 Current and planned chain-integration capabilities, with settings classified as
-static, deployment-wide, or node-local. The **chain integration playbook**
-(follow-up PR) will describe how to add an integration.
+static, deployment-wide, or node-local.
 
 The matrices use these labels for role availability and implementation status:
 
@@ -62,9 +61,6 @@ and bidirectional source flows, and C2 and C3 belong to the
 A chain can be a source, a target, or both. Source request/response handling
 (C1/C4), target signing (C2), and execution watching (C3) are separate
 capabilities.
-
-> **Note:** The playbook will cover test setup, CI, live validation, and tool
-> versions. Network columns here cover identity and selection only.
 
 ### Source capabilities
 
