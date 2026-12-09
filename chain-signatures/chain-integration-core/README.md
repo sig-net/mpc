@@ -65,7 +65,8 @@ Concrete components the `chain-*` crates reuse instead of reimplementing:
   - `retry_until_ok_or_terminal`: the unit-shaped form of the same loop
   - `SharedBackoff`: the shared cooldown gate
 - [`utils::hashing`]: request-id computation (ABI-encode plus keccak256)
-  and payload hashing, one derivation scheme shared across chains.
+  and payload hashing, used by chains whose contract uses this scheme
+  (Ethereum and Midnight derive their ids in their own crates).
 - [`utils::payload`]: the signing payload of a bidirectional request, per
   target chain, and the key derivation that binds the request owner
   (`public_key_to_address`, `derive_user_address`).
