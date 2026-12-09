@@ -12,7 +12,7 @@ use mpc_primitives::{
     BidirectionalTx, BidirectionalTxId, Calldata, Chain, CompactMaybe, SignId,
     TronTriggerSmartContractTxParams,
 };
-use mpc_tron_wire::pb::RawTransaction;
+use mpc_tron_wire::pb::{Message as _, RawTransaction};
 use mpc_tron_wire::{TronAddress, to_unsigned_tron_tx};
 use url::Url;
 
@@ -260,7 +260,7 @@ pub(crate) fn solid_block_mock_at(
         .collect();
     server
         .mock("POST", "/walletsolidity/getblockbynum")
-        .match_body(Matcher::PartialJson(serde_json::json!({ "num": number })))
+        .match_body(Matcher::Json(serde_json::json!({ "num": number })))
         .with_header("content-type", "application/json")
         .with_body(format!(
             r#"{{ "blockID": "{}",
@@ -371,6 +371,23 @@ pub(crate) fn expiry_tx_assembled_at(
     tx.serialized_transaction = raw;
     tx.source_chain = source;
     (tx.id, sign_id, Arc::new(tx))
+}
+
+/// The id is recomputed from the re-encoded bytes, so the fixture stays a
+/// distinct flat id from the one it was derived of.
+pub(crate) fn retapos(
+    tx: &Arc<BidirectionalTx>,
+    bytes: [u8; 2],
+    hash: [u8; 8],
+) -> Arc<BidirectionalTx> {
+    let mut raw = RawTransaction::parse(&tx.serialized_transaction).unwrap();
+    raw.ref_block_bytes = bytes.to_vec();
+    raw.ref_block_hash = hash.to_vec();
+    let raw = raw.encode_to_vec();
+    let mut tx = (**tx).clone();
+    tx.id = BidirectionalTxId(RawTransaction::parse(&raw).unwrap().txid());
+    tx.serialized_transaction = raw;
+    Arc::new(tx)
 }
 
 /// Registers an `expiry_tx` as an `Executing` backlog entry.

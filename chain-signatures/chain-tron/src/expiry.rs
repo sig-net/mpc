@@ -354,28 +354,9 @@ impl<'a> SolidityView<'a> {
         Ok((boundary, start))
     }
 
-    /// The M6 proof over the packable span (doc §7.4): `Absent` only
-    /// after every block in the span supplied its complete transaction
-    /// list — one target through [`Self::verdicts`].
-    pub(crate) async fn verdict(
-        &self,
-        tx_id: BidirectionalTxId,
-        window: &TxWindow,
-    ) -> anyhow::Result<ExpiryVerdict> {
-        let mut results = Box::pin(self.clone().verdicts(vec![(tx_id, window.clone())]));
-        results
-            .next()
-            .await
-            .map(|(_, result)| result)
-            .expect("every target meets its boundary block in the union walk")
-    }
-
-    /// Resolves every target exactly once. Spans derive first, eight at a
-    /// time, a failure deferring its id; the walk then reads the union of
-    /// the derived spans block by block, each block once however many ids
-    /// it serves. Results stream as the walk ascends, so a pass cut by the
-    /// stall budget loses only the tail and every bit read survives in
-    /// the cache for the next one.
+    /// The M6 proof over the packable span (doc §7.4): `Absent` only after every block in the span supplied its complete transaction list.
+    /// Resolves every target exactly once: spans derive first, eight at a time, a failure deferring its id; the walk then reads the union of the derived spans block by block, each block once however many ids it serves.
+    /// Results stream as the walk ascends, so a pass cut by the stall budget loses only the tail and every bit read survives in the cache for the next one.
     pub(crate) fn verdicts(
         self,
         targets: Vec<(BidirectionalTxId, TxWindow)>,
@@ -792,16 +773,15 @@ mod tests {
         assert!(groups.is_empty(), "unparsable bytes never scan");
     }
 
-    /// Returns a new transaction with modified TaPoS fields.
-    fn retapos(tx: &Arc<BidirectionalTx>, bytes: [u8; 2], hash: [u8; 8]) -> Arc<BidirectionalTx> {
-        let mut raw = RawTransaction::parse(&tx.serialized_transaction).unwrap();
-        raw.ref_block_bytes = bytes.to_vec();
-        raw.ref_block_hash = hash.to_vec();
-        let raw = raw.encode_to_vec();
-        let mut tx = (**tx).clone();
-        tx.id = BidirectionalTxId(RawTransaction::parse(&raw).unwrap().txid());
-        tx.serialized_transaction = raw;
-        Arc::new(tx)
+    /// One target's verdict through `verdicts`, the only path.
+    async fn verdict_from(
+        view: &SolidityView<'_>,
+        tx: &BidirectionalTx,
+    ) -> anyhow::Result<ExpiryVerdict> {
+        let targets = vec![(tx.id, tx_window(tx).unwrap())];
+        let mut results: Vec<_> = view.clone().verdicts(targets).collect().await;
+        assert_eq!(results.len(), 1, "one target yields one verdict");
+        results.pop().unwrap().1
     }
 
     /// Returns the expiry verdict for a given transaction at a specific block height using the provided Tron configuration.
@@ -812,7 +792,7 @@ mod tests {
     ) -> anyhow::Result<ExpiryVerdict> {
         let client = TronHttp::new(config).unwrap();
         let view = SolidityView::new(&client, head, SolidityCache::default());
-        view.verdict(tx.id, &tx_window(tx).unwrap()).await
+        verdict_from(&view, tx).await
     }
 
     /// Returns the expiry verdict for a given transaction using the provided Tron configuration.
@@ -842,11 +822,10 @@ mod tests {
         let client = TronHttp::new(&config).unwrap();
         let cache = SolidityCache::default();
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
-        let window = tx_window(&tx).unwrap();
 
         for head in [32, LADDER_TOP] {
             let view = SolidityView::new(&client, head, cache.clone());
-            assert_absent(view.verdict(tx.id, &window).await, 3..=32);
+            assert_absent(verdict_from(&view, &tx).await, 3..=32);
         }
 
         let membership = cache.membership.lock().await;
@@ -1152,7 +1131,7 @@ mod tests {
         let client = TronHttp::new(&config).unwrap();
         let cache = SolidityCache::default();
         let view = SolidityView::new(&client, BOUNDARY, cache.clone());
-        let verdict = view.verdict(tx.id, &tx_window(&tx).unwrap()).await.unwrap();
+        let verdict = verdict_from(&view, &tx).await.unwrap();
         assert!(matches!(verdict, ExpiryVerdict::Included), "{verdict:?}");
         assert_eq!(
             cache.min_membership_block(tx.id).await,
