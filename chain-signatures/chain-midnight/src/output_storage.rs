@@ -170,6 +170,9 @@ impl GcsOutputStore {
             .write_object(&self.bucket, object, Bytes::copy_from_slice(output))
             .set_content_type("application/octet-stream")
             .set_if_generation_match(0)
+            // Known up front, so the client skips the trailing checksum part, which
+            // fake-gcs-server stores as object data.
+            .with_known_crc32c(crc32c::crc32c(output))
             .send_unbuffered()
             .await;
         match result {
@@ -289,7 +292,9 @@ mod tests {
                     format!("\r\n--{boundary}--\r\n").as_bytes(),
                 ]
                 .concat();
-                request.body().unwrap().ends_with(&suffix)
+                let crc32c = br#""crc32c":"7pq1ow==""#;
+                let body = request.body().unwrap();
+                body.ends_with(&suffix) && body.windows(crc32c.len()).any(|part| part == crc32c)
             })
             .with_status(200)
             .with_body(r#"{"bucket":"outputs","generation":"1"}"#)
