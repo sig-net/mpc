@@ -19,7 +19,8 @@
 These rules apply to the pages under [`doc/`](doc/).
 
 - Constants, types and states appear as in the code, in backticks (`MAX_OUTBOX_PAYLOAD_LIMIT`, `ReservedKind::Using`), not paraphrased.
-- What is not implemented is marked: design options sit under a heading that says so, and a gap names the issue or PR that tracks it.
+- What is not implemented is marked: design options sit under a heading that says so, and a gap says what the code does today.
+- Docs don't link GitHub issues or PRs: a doc describes the system as it is, and links go stale. The issue links to the doc section it changes instead.
 - Don't copy lists the code already produces. Flags, env vars and metrics are in `--help` and `/metrics`; the doc says where to look and explains only what that output does not (sources, precedence, semantics).
 - Diagrams are Mermaid, not generated images.
 - A term is defined once, in the doc that introduces it, and other pages link to that definition. The [glossary](doc/glossary.md) collects all terms.

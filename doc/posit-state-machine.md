@@ -346,8 +346,8 @@ because the round timeout ran out.
   (`carried_round`). Peers read a round reset as time travel; `set_round` is the
   only write path.
 - **At most one proposer per round**: exactly one node is elected. Election reads only `r`, membership and entropy — never
-  the local active set. Filtering by local state is what caused the permanent
-  divergence in #907.
+  the local active set. Filtering by local state lets nodes elect different
+  proposers and diverge permanently.
 - **`ACCEPT` is sent at most once per round**, on the edge out of
   `Propose received`; a deliberator that never gets a `PROPOSE` sends nothing.
 - **The proposer's `START` set is a subset of the accepters**, so every node in
