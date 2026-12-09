@@ -4096,9 +4096,9 @@ async fn answering_a_nonce_sibling_supersedes_its_unsigned_first_leg() {
 #[tokio::test]
 async fn a_response_marking_a_sibling_supersedes_its_unsigned_first_leg() {
     let (chain, leg) = (Chain::Midnight, RequestKind::SignBidirectional);
-    let (ctx, _sign_rx, _taker_tx, sibling) = node_watching_a_sibling(chain).await;
-    let taker = nonce_request(1, chain, "p", 7, 1);
-    let response = midnight_response(&taker, AttestationOutcomeKind::Executed, 123);
+    let (ctx, _sign_rx, taker_tx, sibling) = node_watching_a_sibling(chain).await;
+    let taker = ctx.backlog.get(chain, &taker_tx.sign_id()).await.unwrap();
+    let response = midnight_response(taker.request(), AttestationOutcomeKind::Executed, 123);
     process_respond_bidirectional_event(response, &ctx, test_root_pk())
         .await
         .unwrap();
