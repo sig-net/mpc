@@ -432,7 +432,17 @@ impl<'a> SolidityView<'a> {
     /// that hold no bit for it yet; a block every covering id knows is
     /// not read, which keeps a resumed pass at zero requests.
     async fn serve(&self, number: u64, walk: &Walk) -> Served {
-        let served = walk.to_read(&*self.cache.membership.lock().await, number);
+        let covering = walk.searching_covering(number);
+        let membership = self.cache.membership.lock().await;
+        let served: Vec<_> = covering
+            .into_iter()
+            .filter(|(_, id)| {
+                !membership
+                    .get(id)
+                    .is_some_and(|blocks| blocks.contains_key(&number))
+            })
+            .collect();
+        drop(membership);
         if served.is_empty() {
             return Served::Known { number };
         }
@@ -474,8 +484,8 @@ impl<'a> SolidityView<'a> {
             } => results.extend(
                 served
                     .into_iter()
-                    .filter_map(|i| walk.defer(i))
-                    .map(|id| (id, Err(anyhow::Error::new(deferral.clone())))),
+                    .filter(|(i, _)| walk.defer(*i))
+                    .map(|(_, id)| (id, Err(anyhow::Error::new(deferral.clone())))),
             ),
             Served::Read {
                 number,
@@ -487,16 +497,16 @@ impl<'a> SolidityView<'a> {
                     let mut membership = self.cache.membership.lock().await;
                     served
                         .into_iter()
-                        .filter_map(|i| walk.searching(i))
-                        .filter_map(|(i, id)| {
+                        .filter(|(i, _)| walk.searching(*i))
+                        .filter(|(_, id)| {
                             let resident = residents.contains(&id.0);
-                            membership.entry(id).or_default().insert(number, resident);
-                            resident.then_some((i, id))
+                            membership.entry(*id).or_default().insert(number, resident);
+                            resident
                         })
                         .collect::<Vec<_>>()
                 };
                 for (i, id) in included {
-                    walk.resolve(i, Status::Included);
+                    walk.set_status(i, Status::Included);
                     results.push((id, Ok(ExpiryVerdict::Included)));
                 }
             }
@@ -517,18 +527,18 @@ fn header_of(block: &SolidifiedBlock) -> BlockHeader {
     }
 }
 
-/// One block's read outcome for the ids it served.
+/// One block's read outcome for the `(index, id)` pairs it was issued for.
 enum Served {
     /// Every covering searching id already held a bit; nothing was read.
     Known { number: u64 },
     Read {
         number: u64,
-        served: Vec<usize>,
+        served: Vec<(usize, BidirectionalTxId)>,
         block: SolidifiedBlock,
     },
     Failed {
         number: u64,
-        served: Vec<usize>,
+        served: Vec<(usize, BidirectionalTxId)>,
         deferral: Deferral,
     },
 }
@@ -568,9 +578,6 @@ enum Status {
     Deferred,
 }
 
-/// Per-id membership bits, as cached.
-type Membership = HashMap<BidirectionalTxId, HashMap<u64, bool>>;
-
 impl Walk {
     fn new(spans: Vec<(BidirectionalTxId, u64, u64)>) -> Self {
         Self(Arc::new(StdMutex::new(
@@ -595,40 +602,35 @@ impl Walk {
             .collect()
     }
 
-    /// The searching ids whose span covers `number` and hold no bit for it.
-    fn to_read(&self, membership: &Membership, number: u64) -> Vec<usize> {
+    /// The ids ride along so `Served` can name them without a second
+    /// lookup once statuses may have moved on.
+    fn searching_covering(&self, number: u64) -> Vec<(usize, BidirectionalTxId)> {
         self.0
             .lock()
             .unwrap()
             .iter()
             .enumerate()
-            .filter(|(_, target)| {
-                target.status == Status::Searching
-                    && target.covers(number)
-                    && !membership
-                        .get(&target.id)
-                        .is_some_and(|blocks| blocks.contains_key(&number))
-            })
-            .map(|(i, _)| i)
+            .filter(|(_, target)| target.status == Status::Searching && target.covers(number))
+            .map(|(i, target)| (i, target.id))
             .collect()
     }
 
-    /// `(i, id)` while `i` is still searching.
-    fn searching(&self, i: usize) -> Option<(usize, BidirectionalTxId)> {
-        let targets = self.0.lock().unwrap();
-        (targets[i].status == Status::Searching).then(|| (i, targets[i].id))
+    fn searching(&self, i: usize) -> bool {
+        self.0.lock().unwrap()[i].status == Status::Searching
     }
 
-    /// Marks `i` deferred; its id if it was still searching.
-    fn defer(&self, i: usize) -> Option<BidirectionalTxId> {
+    /// The first outcome wins: a settled target is never moved back to `Deferred`.
+    fn defer(&self, i: usize) -> bool {
         let mut targets = self.0.lock().unwrap();
-        (targets[i].status == Status::Searching).then(|| {
+        let still_searching = targets[i].status == Status::Searching;
+        if still_searching {
             targets[i].status = Status::Deferred;
-            targets[i].id
-        })
+        }
+        still_searching
     }
 
-    fn resolve(&self, i: usize, status: Status) {
+    /// Skips the searching check: within one `apply` the caller has just made it.
+    fn set_status(&self, i: usize, status: Status) {
         self.0.lock().unwrap()[i].status = status;
     }
 
