@@ -3839,6 +3839,47 @@ async fn catching_up_deletes_records_without_an_entry() {
     assert_eq!(records, vec![(kept.id, record)]);
 }
 
+/// A request adopted from a peer's checkpoint has no indexing time on this node, so catching
+/// up watches it from then.
+#[tokio::test(start_paused = true)]
+async fn catchup_watches_an_adopted_request_from_then() {
+    use mpc_primitives::ChainConfig as _;
+    let (chain, leg) = (Chain::Solana, RequestKind::Sign);
+    let peer = Backlog::new();
+    let request = mock_sign_request(SignId::new([96; 32]), chain);
+    peer.insert(Arc::clone(&request)).await;
+    let body = crate::backlog::Checkpoint::from(peer.checkpoint(chain).await.unwrap().facts());
+    let (sign_tx, _sign_rx) = mpsc::channel(8);
+    let mut ctx = make_test_stream_context_with_generator_pk(Backlog::new(), sign_tx, false);
+    ctx.backlog.regress(&body, test_root_pk()).await.unwrap();
+    let adopted = ctx.backlog.get(chain, &request.id).await.unwrap();
+    assert_eq!(adopted.request().unix_timestamp_indexed, None);
+
+    crate::stream::handle_chain_event(
+        mpc_primitives::ChainEvent::CatchupCompleted,
+        &mut ctx,
+        &NoopChainTelemetry,
+        test_root_pk(),
+        chain,
+    )
+    .await
+    .unwrap();
+
+    assert!(ctx.delay_monitor.is_watched(chain, request.id, leg));
+    let expected = chain.expected_response_time_secs();
+    tokio::time::sleep(Duration::from_secs(expected - 2)).await;
+    assert!(
+        ctx.delay_monitor
+            .outcomes(chain, request.id, leg)
+            .is_empty()
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, request.id, leg),
+        [Outcome::Delayed]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn indexed_leg_counts_delayed_while_sign_queue_is_full() {
     use mpc_primitives::ChainConfig as _;

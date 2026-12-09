@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use lru::LruCache;
 use mpc_primitives::{Chain, ChainConfig as _, IndexedSignRequest, RequestKind, SignId};
-use mpc_utils::time::unix_elapsed;
+use mpc_utils::time::{current_unix_timestamp, unix_elapsed};
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until};
 
@@ -96,12 +96,12 @@ impl DelayMonitor {
         self.watch_if(request, || true);
     }
 
-    /// A request adopted from a peer's checkpoint facts carries no indexing time: this node did
-    /// not index it, so it is not counted here. An old-format body taken whole keeps the peer's.
+    /// A request adopted from a peer's checkpoint facts carries no indexing time, so its deadline
+    /// counts from when catch-up watches it. An old-format body taken whole keeps the peer's.
     pub(crate) fn watch_if(&self, request: &IndexedSignRequest, enabled: impl FnOnce() -> bool) {
-        let Some(indexed) = request.unix_timestamp_indexed else {
-            return;
-        };
+        let indexed = request
+            .unix_timestamp_indexed
+            .unwrap_or_else(current_unix_timestamp);
         let expected = Duration::from_secs(request.chain.expected_response_time_secs());
         if let Some(deadline) = deadline(indexed, expected) {
             self.register(
@@ -421,19 +421,23 @@ mod tests {
         assert_eq!(total(chain, leg2, "in_time") - leg2_in_time_before, 1);
     }
 
+    /// A request with no indexing time, like one adopted from a peer's checkpoint, is watched
+    /// from now.
     #[tokio::test(start_paused = true)]
-    async fn a_request_without_an_indexing_time_is_not_watched() {
+    async fn a_request_without_an_indexing_time_is_watched_from_now() {
         let chain = Chain::Ethereum;
+        let leg = (chain, sign_id(15), RequestKind::Sign);
         let monitor = DelayMonitor::spawn();
-        let mut request = (*crate::backlog::mock::mock_sign_request(sign_id(15), chain)).clone();
-
+        let mut request = (*crate::backlog::mock::mock_sign_request(leg.1, chain)).clone();
         request.unix_timestamp_indexed = None;
-        monitor.watch(&request);
-        assert_eq!(monitor.watched_legs(chain), 0);
 
-        request.unix_timestamp_indexed = Some(mpc_utils::time::current_unix_timestamp());
         monitor.watch(&request);
-        assert_eq!(monitor.watched_legs(chain), 1);
+        assert!(monitor.is_watched(leg.0, leg.1, leg.2));
+        let expected = chain.expected_response_time_secs();
+        tokio::time::sleep(Duration::from_secs(expected - 2)).await;
+        assert!(monitor.outcomes(leg.0, leg.1, leg.2).is_empty());
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(monitor.outcomes(leg.0, leg.1, leg.2), [Outcome::Delayed]);
     }
 
     #[tokio::test(start_paused = true)]
