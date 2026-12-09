@@ -788,7 +788,7 @@ a path from B48 through A15; the first at A12 has none.
   deployment has its own root key, so the derived address holds nothing
   elsewhere.
 * Future enhancement: indexed Tron expiry. An authoritative negative
-  result from a full-history transaction-ID index synchronised through a
+  result from a full-history transaction-ID index synchronized through a
   final head past expiry could replace the packable walk while still
   attesting at `expiry_block(req.tx)`, settling expired requests without
   block reads and clearing the MPC backlog through normal Response handling.

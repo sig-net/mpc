@@ -119,7 +119,7 @@ Each starts at `Organizing` and ends at `Generating` (agreement) or back at
 ```mermaid
 stateDiagram-v2
     state "Organizing" as OrgIn
-    state "<b>Propose sent</b>
+    state "<b>PROPOSE sent</b>
     1. tally ACCEPT and REJECT
     2. once enough ACCEPTs, commit the presignature
     3. send START to accepters" as ProposeSent
@@ -139,15 +139,15 @@ stateDiagram-v2
 stateDiagram-v2
     state "Organizing" as OrgIn
 
-    state "<b>Waiting for Propose</b>
+    state "<b>Waiting for PROPOSE</b>
     1. wait for PROPOSE from the elected proposer
     2. reject any other proposer for r" as WaitingForPropose
 
-    state "<b>Propose received</b>
+    state "<b>PROPOSE received</b>
     1. check I hold proposed presignature
     2. send ACCEPT to the proposer" as ProposeReceived
 
-    state "<b>Waiting for Start</b>
+    state "<b>Waiting for START</b>
     1. wait for START from the proposer" as WaitingForStart
 
     state "Generating" as GenOut
@@ -167,10 +167,10 @@ stateDiagram-v2
 
 Timeout details are in §6.
 
-`Propose received` is the only instantaneous state; the others can hold for the
+`PROPOSE received` is the only instantaneous state; the others can hold for the
 full round timeout.
 
-The edge back from `Propose received` to `Waiting for Propose` is not an abort:
+The edge back from `PROPOSE received` to `Waiting for PROPOSE` is not an abort:
 the round is not bumped. A deliberator that lacks the presignature sends
 `REJECT MissingArtifact` and resumes waiting for a `PROPOSE` that a correct proposer
 will not resend, so it sits out the rest of the round and leaves via the timeout.
@@ -187,7 +187,7 @@ None of the four messages is a cluster-wide broadcast.
 | `REJECT` | whoever sent the message being rejected |
 
 A member outside the `PROPOSE` set is never told that round `r` is running. It
-sits in `Waiting for Propose` until its timeout expires and bumps to `r+1`,
+sits in `Waiting for PROPOSE` until its timeout expires and bumps to `r+1`,
 where it may be elected proposer and reserve a *second* presignature for a
 request that is already being signed. Holders still generating reject it with
 `AlreadyGenerating`, which can end the round early (§8.3); holders that already
@@ -260,10 +260,10 @@ round `r'`, through a three-way test before any state above sees it.
 stateDiagram-v2
     state peer_round <<choice>>
     [*] --> peer_round
-    peer_round --> Reject: peer_round r' < r<br/>reply REJECT StaleRound(r)
+    peer_round --> REJECT: peer_round r' < r<br/>reply REJECT StaleRound(r)
     peer_round --> Buffer: peer_round r' > r<br/>keep one message per sender
     peer_round --> Process: peer_round r' = r
-    Reject --> [*]
+    REJECT --> [*]
     Buffer --> [*]
     Process --> [*]
 ```
@@ -280,7 +280,7 @@ Three rules make this work:
 Buffering keeps one slot per sender, and a message above `highest_seen_round`
 clears the whole buffer and raises `highest_seen_round` to `r'`; one below it is
 dropped. On replay the node takes senders in arbitrary order, and only once
-`highest_seen_round == r`, in `Waiting for Propose`.
+`highest_seen_round == r`, in `Waiting for PROPOSE`.
 
 One slot per sender means a second message from the same sender for the same
 round overwrites the first, in arrival order. Two layers do this: the ingress
@@ -331,12 +331,12 @@ different times.
 | Waiting for participants | none |
 | Reserving | round timeout, less `ROUND_TIMEOUT_FLOOR` |
 | Sitting out | rest of the round timeout |
-| Waiting for Propose | round timeout |
-| Propose sent | round timeout |
-| Waiting for Start | round timeout, but at least `2 * ACCEPT_POSIT_TIMEOUT` |
+| Waiting for PROPOSE | round timeout |
+| PROPOSE sent | round timeout |
+| Waiting for START | round timeout, but at least `2 * ACCEPT_POSIT_TIMEOUT` |
 | Acquiring, Signing | the generation protocol's own timeouts |
 
-`Waiting for Start` is the only state with a floor under its wait. That floor
+`Waiting for START` is the only state with a floor under its wait. That floor
 keeps an `ACCEPT` binding: a node that promised to participate cannot leave just
 because the round timeout ran out.
 
@@ -349,7 +349,7 @@ because the round timeout ran out.
   the local active set. Filtering by local state is what caused the permanent
   divergence in #907.
 - **`ACCEPT` is sent at most once per round**, on the edge out of
-  `Propose received`; a deliberator that never gets a `PROPOSE` sends nothing.
+  `PROPOSE received`; a deliberator that never gets a `PROPOSE` sends nothing.
 - **The proposer's `START` set is a subset of the accepters**, so every node in
   `Generating` has agreed to the same presignature for the same round.
 - **The proposer commits its presignature before `START` goes out.** Accepters
@@ -369,7 +369,7 @@ because the round timeout ran out.
 2. **A late accepter burns a full round.** A node that catches up mid-round
    sends `ACCEPT` after the proposer already sent `START`. The proposer is
    in `Generating` and drops `ACCEPT` there, so the late node waits out its
-   timeout in `Waiting for Start` and only rejoins at `r+1`.
+   timeout in `Waiting for START` and only rejoins at `r+1`.
 3. **`REJECT MissingArtifact` can cost a whole round.** The proposer selects the presignature's holders that are active, itself included, and that set is only guaranteed to reach t. It abandons the round once the rejects exceed the set's size minus t. So at exactly threshold size it has no slack at all: every one of the other t−1 members must accept, and one reject ends the round. With k members of slack it takes k+1. Only if the rejects end the round does the proposer send each `MissingArtifact` rejector back through state sync.
 4. **One slot per sender assumes an ordering which is not guaranteed.**
    Buffers are overwritten on arrival, so the later of two messages for one

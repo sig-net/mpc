@@ -32,12 +32,13 @@ cryptographic protocol.
 Each protocol invocation has a list of `Participants`; one of them, the
 [proposer](glossary.md#proposer), starts it. For triple and presignature
 generation the proposer becomes the [owner](glossary.md#owner) of the new
-artifact; for a signature it is the node elected for the round.
+artifact; for a signature the proposer is instead elected for the round.
 
-Only an artifact's owner decides about it and the invocations that use it;
-the other participants follow. This keeps two nodes from deciding differently
-on the same invocation. It is not Byzantine fault-tolerant, and does not try
-to be.
+Only an artifact's owner decides about it, and only an invocation the owner
+proposes can consume it. Within an invocation the proposer alone fixes the
+participant list; the other participants follow. This keeps two nodes from
+deciding differently on the same invocation. It is not Byzantine
+fault-tolerant, and does not try to be.
 
 ## Triple and Presignature State Machine
 
