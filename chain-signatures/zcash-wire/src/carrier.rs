@@ -247,7 +247,7 @@ impl ZcashCarrier {
 
         // SIGHASH_ALL (0x01), the only hash type the carrier supports
         // (zcash/src/script/interpreter.h)
-        let mut sig = crate::signature::encode(r, s)?;
+        let mut sig = signature.to_der().as_bytes().to_vec();
         sig.push(0x01);
         // both pushes are at most 75 bytes, so each is a single length
         // byte (zcash/src/script/opcode.h)
