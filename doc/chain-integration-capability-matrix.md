@@ -7,8 +7,6 @@ The matrices use these labels for role availability and implementation status:
 
 - **Config-gated:** the role is implemented and constructed when its chain
   configuration is present.
-- **Always-on:** the runtime role is constructed regardless of optional chain
-  configuration.
 - **Planned:** the row describes required work, not production behavior.
 
 ## Settings
@@ -52,15 +50,26 @@ and bidirectional source flows, and C2 and C3 belong to the
   and `Failed` elsewhere.
 - **C4 - publishing:** publish source responses with dispatch, retries, and
   failover.
-- **C5 - checkpoint voting and recovery:** Ethereum, Solana, Canton, and
-  Midnight vote on checkpoints. Settled checkpoints drive backlog recovery and
-  supervision ([checkpoint contract](checkpoints.md#2-digest-and-interfaces)).
+- **C5 - checkpoint voting and recovery:** nodes vote on Ethereum, Solana,
+  Canton, and Midnight checkpoints through the governance contract on NEAR.
+  Settled checkpoints drive backlog recovery and supervision
+  ([checkpoint contract](checkpoints.md#2-digest-and-interfaces)).
+
+## Governance chain
+
+NEAR is neither a source nor a target; it appears here only because the
+[governance contract](glossary.md#governance-contract) is deployed on it, so
+its settings are required rather than config-gated.
+
+| Chain | Network selection | Settings |
+|---|---|---|
+| **NEAR** | Implicit: mainnet, no network flag. | **S:** `near:mainnet`, no checkpoints. **D · CLI/env:** `mpc_contract_id`. **L · CLI/env:** `--near-rpc`, `--account-id`, `--account-sk`. |
 
 ## Capability matrices
 
-A chain can be a source, a target, or both. Source request/response handling
-(C1/C4), target signing (C2), and execution watching (C3) are separate
-capabilities.
+Apart from the governance chain above, a chain can be a source, a target, or
+both. Source request/response handling (C1/C4), target signing (C2), and
+execution watching (C3) are separate capabilities.
 
 ### Source capabilities
 
@@ -69,7 +78,6 @@ Canton, and Midnight. Without it, both are disabled.
 
 | Source | Request types | Responses | Network selection | Network-wide settings |
 |---|---|---|---|---|
-| **NEAR** (test only) | Test-only [plain](glossary.md#plain-sign-request). Production role is governance only. | Integration tests only, always-on publisher. | Implicit: RPC **L** + `mpc_contract_id` **D**. | **S:** `near:mainnet`, no checkpoints. **D · CLI/env:** `mpc_contract_id`. |
 | **Ethereum** | Plain | Config-gated publishing. | Explicit: `EthNetwork` **D · CLI/env** - Mainnet/Sepolia. | **S:** `eip155:1` identity. **D · CLI/env:** `contract_address`. **D · constant:** checkpoints every 20 blocks. |
 | **Solana** | Plain + [bidirectional](glossary.md#bidirectional-request) | **S:** Borsh responses, config-gated publishing. | Implicit: RPC **L** + `program_address` **D**. | **S:** fixed mainnet identity. **D · CLI/env:** `program_address`. **D · constant:** checkpoints every 1200 slots. |
 | **Canton** | Bidirectional only | **S:** ABI responses, config-gated publishing. | Implicit: ledger APIs **L** + signer IDs **D**. | **S:** synthetic `canton:global`. **D · CLI/env:** `signer_contract_id`, `signer_template_id`. **D · constant:** checkpoints every 50 offsets. |
