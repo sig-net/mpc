@@ -41,7 +41,7 @@ to be.
 
 ## Triple and Presignature State Machine
 
-Triples (T) and presignatures (P) are persistently stored on each node. They go through
+Triple pairs (T) and presignatures (P) are persistently stored on each node. They go through
 the following lifecycle. Nodes must keep track of them in order for state sync
 to work.
 
