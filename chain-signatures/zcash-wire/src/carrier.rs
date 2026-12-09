@@ -129,12 +129,18 @@ impl ZcashCarrier {
             ensure!(output.value <= MAX_MONEY, "output value exceeds MAX_MONEY");
         }
 
-        let input_amount = u64::from_le_bytes(trailer[..8].try_into().unwrap());
+        let input_amount = u64::from_le_bytes(
+            trailer[..8]
+                .try_into()
+                .expect("trailer was split at TRAILER_LEN (33) bytes"),
+        );
         ensure!(
             input_amount <= MAX_MONEY,
             "input amount exceeds MAX_MONEY — ZIP-244 serializes amounts as i64"
         );
-        let input_script_pubkey: [u8; 25] = trailer[8..].try_into().unwrap();
+        let input_script_pubkey: [u8; 25] = trailer[8..]
+            .try_into()
+            .expect("trailer was split at TRAILER_LEN (33) bytes");
         ensure!(
             is_p2pkh(&input_script_pubkey),
             "input scriptPubKey is not canonical P2PKH"
