@@ -40,7 +40,8 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 
 - [Dependencies](dependencies.md): how crates, tools, actions and images are added, pinned, checked and updated.
 - [CI caching](ci-caching.md): cache policy for the GitHub workflows.
-- [Release profiles](release-profiles.md): how the deployed `mpc-node` binary is optimised (`--profile prod`, `x86-64-v3`), and the measurements behind it.
+- [Release profiles](release-profiles.md): the required configuration of the deployed `mpc-node` binary (`--profile prod`, `x86-64-v3`, PGO).
+- [Build optimisation](build-optimization.md): the techniques behind that configuration (codegen flags, `target-cpu` baselines, PGO training, allocator/crypto-backend evaluation) and the protocol for measuring a build change before adopting it.
 
 ## Benchmarking
 
