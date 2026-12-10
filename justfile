@@ -60,7 +60,9 @@ alias tk := test-keep
 
 # Run clippy (mirrors CI). --all-features/--all-targets so dead code behind
 # feature gates (bench, test-feature, debug-page, ...) is checked too.
+# Also requires every #[allow] to carry a justification comment (doc/style.md).
 lint:
+    ./scripts/check-allow-justifications.sh
     cargo clippy --workspace --all-targets --all-features -- -Dclippy::all
 
 # Check formatting without modifying files (mirrors CI)

@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods)] // test support may read the environment (see clippy.toml).
 
 use std::path::{Path, PathBuf};
 

@@ -97,7 +97,7 @@ struct MockedNodeContext {
     contract_state: ContractStateWatcher,
     observe_lag: Option<std::time::Duration>,
 
-    #[allow(dead_code)]
+    #[allow(dead_code)] // retained for the fixture paths that read it.
     node_account_id: AccountId,
 }
 

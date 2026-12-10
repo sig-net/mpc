@@ -616,7 +616,7 @@ impl PresignatureSpawner {
                         id.pair_id
                     )));
                 };
-                PendingTriples::Available(taken)
+                PendingTriples::Available(Box::new(taken))
             }
             Positor::Deliberator(_) => PendingTriples::InStorage(id.pair_id, self.triples.clone()),
         };
@@ -902,9 +902,8 @@ impl Drop for PresignatureSpawnerTask {
 
 /// Represents a triple pair that is either available immediately or will eventually be available within
 /// the storage, in which case the `fetch` method will block until they are available alongside a timeout.
-#[allow(clippy::large_enum_variant)]
 enum PendingTriples {
-    Available(TriplesTaken),
+    Available(Box<TriplesTaken>),
     InStorage(TripleId, TripleStorage),
 }
 
@@ -912,7 +911,7 @@ impl PendingTriples {
     async fn fetch(self, owner: Participant, timeout: Duration) -> Option<TriplesTaken> {
         let (pair_id, storage) = match self {
             Self::InStorage(pair_id, storage) => (pair_id, storage),
-            Self::Available(triples) => return Some(triples),
+            Self::Available(triples) => return Some(*triples),
         };
 
         let triples = tokio::time::timeout(timeout, async {

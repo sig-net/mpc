@@ -522,7 +522,7 @@ fn execution_status(failed: bool) -> &'static str {
 
 /// Process an execution confirmation emitted by a chain client.
 /// The target chain is the chain where the execution was observed.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the parameters mirror the fields of the execution event being processed.
 pub async fn process_execution_confirmed(
     tx_id: mpc_primitives::BidirectionalTxId,
     sign_id: SignId,

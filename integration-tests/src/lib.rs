@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods)] // test crate may read the environment (see clippy.toml).
 
 pub mod actions;
 pub mod canton;

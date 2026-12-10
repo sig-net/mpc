@@ -1,4 +1,4 @@
-#![allow(deprecated)]
+#![allow(deprecated)] // this module defines the deprecated pre-1.23 config types on purpose.
 
 use near_sdk::serde::ser::SerializeStruct;
 use near_sdk::serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -54,14 +54,14 @@ pub struct SignatureConfig {
     pub garbage_timeout: u64,
 }
 
-#[allow(deprecated)]
+#[allow(deprecated)] // the deprecated types reference each other by definition.
 impl Default for ProtocolConfig {
     fn default() -> Self {
         Self::from_floors(512, 512, 16)
     }
 }
 
-#[allow(deprecated)]
+#[allow(deprecated)] // the deprecated types reference each other by definition.
 impl ProtocolConfig {
     pub fn from_floors(triple_pairs: u32, presignatures: u32, generations: u32) -> Self {
         Self {
@@ -88,7 +88,7 @@ impl ProtocolConfig {
     }
 }
 
-#[allow(deprecated)]
+#[allow(deprecated)] // the deprecated types reference each other by definition.
 impl Serialize for ProtocolConfig {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -109,7 +109,7 @@ impl Serialize for ProtocolConfig {
     }
 }
 
-#[allow(deprecated)]
+#[allow(deprecated)] // the deprecated types reference each other by definition.
 impl<'de> Deserialize<'de> for ProtocolConfig {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -170,7 +170,7 @@ impl<'de> Deserialize<'de> for ProtocolConfig {
     }
 }
 
-#[allow(deprecated)]
+#[allow(deprecated)] // the deprecated types reference each other by definition.
 impl Serialize for TripleConfig {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -184,7 +184,7 @@ impl Serialize for TripleConfig {
     }
 }
 
-#[allow(deprecated)]
+#[allow(deprecated)] // the deprecated types reference each other by definition.
 impl<'de> Deserialize<'de> for TripleConfig {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -218,7 +218,7 @@ impl<'de> Deserialize<'de> for TripleConfig {
     }
 }
 
-#[allow(deprecated)]
+#[allow(deprecated)] // the deprecated types reference each other by definition.
 impl Serialize for PresignatureConfig {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -232,7 +232,7 @@ impl Serialize for PresignatureConfig {
     }
 }
 
-#[allow(deprecated)]
+#[allow(deprecated)] // the deprecated types reference each other by definition.
 impl<'de> Deserialize<'de> for PresignatureConfig {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -266,7 +266,7 @@ impl<'de> Deserialize<'de> for PresignatureConfig {
     }
 }
 
-#[allow(deprecated)]
+#[allow(deprecated)] // the deprecated types reference each other by definition.
 impl Serialize for SignatureConfig {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -280,7 +280,7 @@ impl Serialize for SignatureConfig {
     }
 }
 
-#[allow(deprecated)]
+#[allow(deprecated)] // the deprecated types reference each other by definition.
 impl<'de> Deserialize<'de> for SignatureConfig {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where

@@ -458,7 +458,7 @@ fn shutdown_signal() -> CancellationToken {
     token
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // the watchers tuple is built and destructured by its single caller.
 fn checkpoint_watchers() -> (
     EnumMap<Chain, watch::Sender<Option<CheckpointDigest>>>,
     EnumMap<Chain, watch::Receiver<Option<CheckpointDigest>>>,

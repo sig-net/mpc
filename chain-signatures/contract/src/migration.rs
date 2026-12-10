@@ -124,7 +124,7 @@ impl From<ProtocolConfig> for PreviousConfig {
 }
 
 #[derive(BorshDeserialize, BorshSerialize)]
-#[allow(dead_code)]
+#[allow(dead_code)] // fields are never read; retained for the Borsh layout of the previous state version.
 pub struct PreviousRunningContractState {
     pub epoch: u64,
     pub participants: Participants,

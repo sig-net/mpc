@@ -242,7 +242,10 @@ pub fn batch_block(number: u64, logs: Vec<Log>) -> CatchupItem {
         .expect("block_response has a result envelope")
         .clone();
     let block: Block = serde_json::from_value(value).expect("block fixture should deserialize");
-    CatchupItem::BatchBlock { block, logs }
+    CatchupItem::BatchBlock {
+        block: Box::new(block),
+        logs,
+    }
 }
 
 /// Build a `Bloom` marked as potentially containing logs from `address`.

@@ -1,6 +1,6 @@
 //! Shared helpers for the Solana benchmark examples.
 
-#![allow(clippy::disallowed_methods)]
+#![allow(clippy::disallowed_methods)] // example code may read the environment (see clippy.toml).
 
 use anyhow::anyhow;
 use mpc_chain_integration_core::{

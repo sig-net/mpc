@@ -6,7 +6,6 @@ use crate::{
 };
 
 /// Unified event produced by a chain stream
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub enum ChainEvent {
     SignRequest {

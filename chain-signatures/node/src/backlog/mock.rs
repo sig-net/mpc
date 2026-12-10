@@ -24,7 +24,7 @@ mod sealed {
 }
 
 /// Sealed test extension trait providing ergonomic helpers on [`Backlog`] for tests.
-#[allow(async_fn_in_trait)]
+#[allow(async_fn_in_trait)] // test-only sealed trait, never used as a trait object.
 pub trait BacklogTestExt: sealed::Sealed {
     async fn insert_mock_sign(&self, id: SignId, chain: Chain) -> SignEntry<Sign<Generating>>;
 

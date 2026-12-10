@@ -42,7 +42,7 @@ pub fn client(
     Ok((client, address))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the parameter list mirrors the SignatureRequested fields hashed into the request id.
 pub fn compute_request_id(
     requester: Address,
     payload: [u8; 32],

@@ -296,7 +296,7 @@ pub struct CheckpointQuery {
 }
 
 impl CheckpointQuery {
-    #[allow(clippy::result_large_err)]
+    #[allow(clippy::result_large_err)] // called once per checkpoint query; the error is not on a hot path.
     fn parse(self) -> Result<Vec<ChainAndDigest>, Error> {
         let Some(query) = self.query else {
             return Ok(Chain::iter()
