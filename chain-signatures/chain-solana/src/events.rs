@@ -358,19 +358,9 @@ pub fn chain_events(
                     bidirectional,
                     "solana sign request parsed",
                 );
-                // A bidirectional request needs its block time as the §4.3
-                // anchor; Null on a finalized block is a
-                // serving fault, so the block holds.
-                let block_timestamp = match (bidirectional, block_time) {
-                    (_, Some(seconds)) => Some(seconds),
-                    (true, None) => {
-                        anyhow::bail!("block carries a bidirectional request but no block time")
-                    }
-                    (false, None) => None,
-                };
                 ChainEvent::SignRequest {
                     request: Arc::new(request),
-                    block_timestamp,
+                    block_timestamp: block_time,
                 }
             }
             CpiEvent::RespondBidirectional(ev) => {
