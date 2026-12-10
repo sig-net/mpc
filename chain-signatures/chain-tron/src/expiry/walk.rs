@@ -144,35 +144,25 @@ impl<'a> SolidityView<'a> {
         Ok((boundary, start))
     }
 
-    /// Ids whose cached bits hold a true somewhere in their span. Bits
-    /// are only written by [`Self::apply`], from a fully read block, so
-    /// a true bit proves the id was included: return it without walking
-    /// or asking the provider. A fresh span has no bits, so a first
-    /// pass never resumes.
-    async fn resumed_included(
-        &self,
-        spans: &[(BidirectionalTxId, u64, u64)],
-    ) -> Vec<BidirectionalTxId> {
+    /// Marks spans with a cached true bit, which proves inclusion: bits
+    /// are only written by [`Self::apply`] from fully read blocks.
+    async fn mark_resumed(&self, spans: &mut [DerivedSpan]) {
         let membership = self.cache.membership.lock().await;
-        spans
-            .iter()
-            .filter(|(tx_id, boundary, start)| {
-                let span = *start..=*boundary;
-                membership.get(tx_id).is_some_and(|bits| {
-                    bits.iter()
-                        .any(|(&number, &resident)| resident && span.contains(&number))
-                })
-            })
-            .map(|(tx_id, _, _)| *tx_id)
-            .collect()
+        for span in spans {
+            let range = span.start..=span.boundary;
+            span.resumed = membership.get(&span.id).is_some_and(|bits| {
+                bits.iter()
+                    .any(|(&number, &resident)| resident && range.contains(&number))
+            });
+        }
     }
 
     /// Resolves every target exactly once (doc §7.4: `Absent` only after
     /// every block of the span supplied its full transaction list).
     /// Results stream as the walk ascends: a pass cut by the stall budget
-    /// loses only the unsent tail, and every bit read survives in the
-    /// cache. A cached true bit in the span therefore returns `Included`
-    /// again on the next pass, with no reads ([`Self::resumed_included`]).
+    /// loses only the unsent tail. Every bit survives in the cache, so a
+    /// cached true bit returns `Included` again next pass, with no reads
+    /// ([`Self::mark_resumed`]).
     pub(crate) fn verdicts(
         self,
         targets: Vec<(BidirectionalTxId, TxWindow)>,
@@ -188,17 +178,22 @@ impl<'a> SolidityView<'a> {
         once(async move {
             let mut spans = Box::pin(spans);
             let (mut derived, mut deferred) = (
-                Vec::new(),
+                Vec::<DerivedSpan>::new(),
                 Vec::<(BidirectionalTxId, anyhow::Result<ExpiryVerdict>)>::new(),
             );
             while let Some((tx_id, span)) = spans.next().await {
                 match span {
-                    Ok((boundary, start)) => derived.push((tx_id, boundary, start)),
+                    Ok((boundary, start)) => derived.push(DerivedSpan {
+                        id: tx_id,
+                        boundary,
+                        start,
+                        resumed: false,
+                    }),
                     Err(deferral) => deferred.push((tx_id, Err(anyhow::Error::new(deferral)))),
                 }
             }
-            let resumed = walking.resumed_included(&derived).await;
-            iter(deferred).chain(walking.walk(derived, resumed))
+            walking.mark_resumed(&mut derived).await;
+            iter(deferred).chain(walking.walk(derived))
         })
         .flatten()
     }
@@ -207,11 +202,14 @@ impl<'a> SolidityView<'a> {
     /// only once every earlier block's result, failures included, is applied.
     fn walk(
         self,
-        spans: Vec<(BidirectionalTxId, u64, u64)>,
-        resumed: Vec<BidirectionalTxId>,
+        spans: Vec<DerivedSpan>,
     ) -> impl Stream<Item = (BidirectionalTxId, anyhow::Result<ExpiryVerdict>)> + Send + 'a {
-        let walk = Walk::new(spans, resumed);
-        let resumed = walk.resumed_ids();
+        let resumed = spans
+            .iter()
+            .filter(|span| span.resumed)
+            .map(|span| span.id)
+            .collect::<Vec<_>>();
+        let walk = Walk::new(spans);
         let blocks: Vec<u64> = merged_spans(walk.ranges()).into_iter().flatten().collect();
         let (serving_view, serving, applying) = (self.clone(), walk.clone(), walk);
         iter(
@@ -235,8 +233,7 @@ impl<'a> SolidityView<'a> {
     }
 
     /// Reads `number` only for searching ids that still lack a bit for
-    /// it — if every covering id already holds a bit, no request is
-    /// made. Resumed ids are not searching, so they never reach here.
+    /// it — a block every covering id holds a bit for costs no request.
     async fn serve(&self, number: u64, walk: &Walk) -> Served {
         let covering = walk.searching_covering(number);
         let membership = self.cache.membership.lock().await;
@@ -283,9 +280,8 @@ impl<'a> SolidityView<'a> {
         let number = served.number();
         let mut results = Vec::new();
         match served {
-            // A searching id never holds a true bit — `resumed_included`
-            // already returned it as `Included` — so every bit here is a
-            // false one and doing nothing is correct.
+            // No searching id holds a true bit (`mark_resumed` marked
+            // them all), so every bit here is false: nothing to do.
             Served::Known { .. } => {}
             Served::Failed {
                 served, deferral, ..
@@ -381,6 +377,14 @@ impl Served {
     }
 }
 
+/// One derived span participating in a single walk pass.
+struct DerivedSpan {
+    id: BidirectionalTxId,
+    boundary: u64,
+    start: u64,
+    resumed: bool,
+}
+
 /// One walk's per-id progress; the bits live in the cache, the status here.
 #[derive(Clone)]
 struct Walk(Arc<StdMutex<Vec<Target>>>);
@@ -401,24 +405,31 @@ impl Target {
 #[derive(Clone, Copy, PartialEq)]
 enum Status {
     Searching,
-    /// The id's cached bits hold a true in its span: it returns
-    /// `Included` before the walk starts, with no read this pass.
+    /// A cached true bit in the span: returns `Included` before the
+    /// walk, with no read this pass.
     Resumed,
     Included,
     Absent,
     Deferred,
 }
 
+impl Status {
+    /// Only searching ids take part in the walk.
+    fn is_searching(self) -> bool {
+        matches!(self, Self::Searching)
+    }
+}
+
 impl Walk {
-    fn new(spans: Vec<(BidirectionalTxId, u64, u64)>, resumed: Vec<BidirectionalTxId>) -> Self {
+    fn new(spans: Vec<DerivedSpan>) -> Self {
         Self(Arc::new(StdMutex::new(
             spans
                 .into_iter()
-                .map(|(id, boundary, start)| Target {
-                    id,
-                    boundary,
-                    start,
-                    status: if resumed.contains(&id) {
+                .map(|span| Target {
+                    id: span.id,
+                    boundary: span.boundary,
+                    start: span.start,
+                    status: if span.resumed {
                         Status::Resumed
                     } else {
                         Status::Searching
@@ -428,28 +439,14 @@ impl Walk {
         )))
     }
 
-    /// Only spans of ids still searching: a resumed id returns
-    /// `Included` before the first block, so its span adds none.
+    /// Spans of ids still searching; resumed spans add no blocks.
     fn ranges(&self) -> Vec<RangeInclusive<u64>> {
         self.0
             .lock()
             .unwrap()
             .iter()
-            .filter(|target| target.status == Status::Searching)
+            .filter(|target| target.status.is_searching())
             .map(|target| target.start..=target.boundary)
-            .collect()
-    }
-
-    /// The ids to return as `Included` before the block stream starts.
-    /// They stay `Resumed` for the whole walk: never served, deferred,
-    /// or settled.
-    fn resumed_ids(&self) -> Vec<BidirectionalTxId> {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|target| target.status == Status::Resumed)
-            .map(|target| target.id)
             .collect()
     }
 
@@ -460,19 +457,19 @@ impl Walk {
             .unwrap()
             .iter()
             .enumerate()
-            .filter(|(_, target)| target.status == Status::Searching && target.covers(number))
+            .filter(|(_, target)| target.status.is_searching() && target.covers(number))
             .map(|(i, target)| (i, target.id))
             .collect()
     }
 
     fn searching(&self, i: usize) -> bool {
-        self.0.lock().unwrap()[i].status == Status::Searching
+        self.0.lock().unwrap()[i].status.is_searching()
     }
 
     /// The first outcome wins: a settled target is never moved back to `Deferred`.
     fn defer(&self, i: usize) -> bool {
         let mut targets = self.0.lock().unwrap();
-        let still_searching = targets[i].status == Status::Searching;
+        let still_searching = targets[i].status.is_searching();
         if still_searching {
             targets[i].status = Status::Deferred;
         }
@@ -489,7 +486,7 @@ impl Walk {
         let mut targets = self.0.lock().unwrap();
         targets
             .iter_mut()
-            .filter(|target| target.status == Status::Searching && target.boundary == number)
+            .filter(|target| target.status.is_searching() && target.boundary == number)
             .map(|target| {
                 target.status = Status::Absent;
                 (target.id, target.boundary, target.start)
@@ -660,9 +657,8 @@ mod tests {
         twenty_five.assert_async().await;
     }
 
-    /// A cached true bit in the span returns `Included` at span-join:
-    /// no reads, no re-checking, and no `Absent` verdict over a block
-    /// that holds the transaction.
+    /// A cached true bit in the span returns `Included` — no reads, no
+    /// `Absent` verdict.
     #[tokio::test]
     async fn a_cached_true_bit_resumes_as_included_without_reads() {
         let (mut server, config, _) = expiry_stack().await;
@@ -677,12 +673,7 @@ mod tests {
             .collect::<Vec<_>>();
         let client = TronHttp::new(&config).unwrap();
         let cache = SolidityCache::default();
-        cache.seed_spans(tx.id, (32, 3)).await;
-        // A lone true bit cannot occur: the walk writes one bit per
-        // block read, so a cut pass leaves a run of false bits behind.
-        cache
-            .seed_membership(tx.id, (3..=20).map(|n| (n, n == 10)).collect())
-            .await;
+        seed_cut_pass(&cache, tx.id).await;
         let view = SolidityView::new(&client, LADDER_TOP, cache);
 
         let verdict = verdict_from(&view, &tx).await.unwrap();

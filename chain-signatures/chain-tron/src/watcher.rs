@@ -1732,9 +1732,8 @@ mod tests {
         }
     }
 
-    /// The receipt arm missed, so the scan reruns for a pending id whose
-    /// cached bits already prove inclusion: `Included` with no reads,
-    /// nothing attests, and the id stays on the receipt arm.
+    /// A pending id with a cached true bit reruns as `Included`: no
+    /// reads, no attestation, still on the receipt arm.
     #[tokio::test]
     async fn a_cached_true_bit_resumes_as_included() {
         let (mut server, config, state) = expiry_stack().await;
@@ -1742,13 +1741,7 @@ mod tests {
         let (id, _, _) =
             pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
         let watcher = TronWatcher::new(config, state.clone(), NoopChainTelemetry).unwrap();
-        watcher.cache.seed_spans(id, (32, 3)).await;
-        // A lone true bit can't happen: expiry/walk.rs `SolidityView::apply`
-        // writes a bit per block it reads, so the cut pass left 3..=20.
-        watcher
-            .cache
-            .seed_membership(id, (3..=20).map(|n| (n, n == 10)).collect())
-            .await;
+        seed_cut_pass(&watcher.cache, id).await;
         let covered = (3..=32)
             .map(|number| {
                 solid_block_mock_at(&mut server, number, ladder_ts(number), &[])
