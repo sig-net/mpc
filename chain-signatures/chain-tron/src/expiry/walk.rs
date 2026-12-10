@@ -1,8 +1,7 @@
-//! The scan's only provider reader: derives each id's span from solidified
-//! headers, then walks the union of spans block by block, each block read
-//! once however many ids it serves. Consumption is ordered — an `Absent`
-//! at a boundary is sound only once every earlier block's failure has
-//! deferred its ids.
+//! The scan's only provider reader: derives each id's span, then walks
+//! the union of spans block by block, reading each block once for every
+//! id it covers. Results are consumed in block order — an `Absent` at a
+//! boundary is sound only after every earlier failure has deferred its ids.
 
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
@@ -18,11 +17,9 @@ use super::{
 use crate::client::TronHttp;
 use crate::types::SolidifiedBlock;
 
-/// Bounds in-flight provider requests per scan phase: spans derive eight
-/// at a time, then the union walk reads eight blocks at a time, never both.
-// TODO: one shared semaphore in `TronHttp` capping every call path
-// (receipt arm, heads, scans) at the resource, so this per-phase bound
-// is no longer the only ceiling.
+/// In-flight cap per phase — spans, then blocks; never both at once.
+// TODO: one semaphore in `TronHttp` capping every call path (receipts,
+// heads, scans); this per-phase cap is not a resource-wide ceiling.
 pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;
 
 /// One scan pass's read surface over the shared cache.
@@ -127,8 +124,8 @@ impl<'a> SolidityView<'a> {
         )
     }
 
-    /// The id's `(boundary, start)`, derived once and memoized across
-    /// passes; a read failure defers without caching.
+    /// The id's `(boundary, start)`, memoized across passes. A failed
+    /// read caches nothing: a provisional span would attest over the wrong blocks.
     async fn span(
         &self,
         tx_id: BidirectionalTxId,
@@ -147,9 +144,10 @@ impl<'a> SolidityView<'a> {
         Ok((boundary, start))
     }
 
-    /// The M6 proof over the packable span (doc §7.4): `Absent` only after every block in the span supplied its complete transaction list.
-    /// Resolves every target exactly once: spans derive first, eight at a time, a failure deferring its id; the walk then reads the union of the derived spans block by block, each block once however many ids it serves.
-    /// Results stream as the walk ascends, so a pass cut by the stall budget loses only the tail and every bit read survives in the cache for the next one.
+    /// Resolves every target exactly once (doc §7.4: `Absent` only after
+    /// every block of the span supplied its full transaction list). Results
+    /// stream as the walk ascends, so a pass cut by the stall budget loses
+    /// only the unsent tail; every bit read survives in the cache.
     pub(crate) fn verdicts(
         self,
         targets: Vec<(BidirectionalTxId, TxWindow)>,
@@ -179,9 +177,8 @@ impl<'a> SolidityView<'a> {
         .flatten()
     }
 
-    /// The union walk: ascending and ordered — an `Absent` at a boundary
-    /// is sound only once every earlier block's failure has deferred its
-    /// ids, so results are consumed in block order, not completion order.
+    /// Block order, not completion order: a boundary may settle `Absent`
+    /// only once every earlier block's result, failures included, is applied.
     fn walk(
         self,
         spans: Vec<(BidirectionalTxId, u64, u64)>,
@@ -202,9 +199,8 @@ impl<'a> SolidityView<'a> {
             .flat_map(iter)
     }
 
-    /// One block's read for the searching ids whose span covers it and
-    /// that hold no bit for it yet; a block every covering id knows is
-    /// not read, which keeps a resumed pass at zero requests.
+    /// Reads `number` only for searching ids that still lack a bit for
+    /// it — a fully known block costs no request, so a resumed pass reads nothing.
     async fn serve(&self, number: u64, walk: &Walk) -> Served {
         let covering = walk.searching_covering(number);
         let membership = self.cache.membership.lock().await;
@@ -242,8 +238,7 @@ impl<'a> SolidityView<'a> {
         }
     }
 
-    /// Fans one block's outcome out to the ids it served and settles the
-    /// ids whose boundary it is; their results, in resolution order.
+    /// One block's outcome becomes per-id results, in resolution order.
     async fn apply(
         &self,
         served: Served,
@@ -301,21 +296,18 @@ fn header_of(block: &SolidifiedBlock) -> BlockHeader {
     }
 }
 
-// Clone keeps one failed block from dropping sibling ids' verdicts; each id re-wraps in
-// [`SolidityView::verdicts`].
-/// A scan pass ended without a verdict for an id.
+/// Why a pass ended without a verdict for an id. `Clone` because one
+/// failed block defers every id it covers; `verdicts` wraps each copy in
+/// its own `anyhow::Error`, so both the chain and the arm survive.
 #[derive(Debug, Clone, thiserror::Error)]
 enum Deferral {
-    /// The solidified block {number} is absent below the scan head {head}.
     #[error(
         "solidified block {number} below the scan head {head} is absent: \
          pruned history or a lagging instance"
     )]
     Absent { number: u64, head: u64 },
-    /// No solidified block exists at or past timestamp {ts}.
     #[error("nothing solidified at or past {ts}")]
     NothingSolidified { ts: i64 },
-    /// The provider read for block {number} failed.
     #[error("block {number} read failed: {cause}")]
     Provider {
         number: u64,
@@ -399,8 +391,7 @@ impl Walk {
             .collect()
     }
 
-    /// The ids ride along so `Served` can name them without a second
-    /// lookup once statuses may have moved on.
+    /// Ids ride along: by the time a read lands, statuses may have moved on.
     fn searching_covering(&self, number: u64) -> Vec<(usize, BidirectionalTxId)> {
         self.0
             .lock()
@@ -461,8 +452,7 @@ mod tests {
     #[tokio::test]
     async fn memoized_headers_skip_the_provider() {
         let mut server = mockito::Server::new_async().await;
-        // The membership memo is pinned by `membership_writes_stay_within_
-        // the_walked_span` and the watcher's pass tests.
+        // Membership memoization is pinned by `membership_writes_stay_within_the_walked_span`.
         let block = server
             .mock("POST", "/walletsolidity/getblockbynum")
             .expect(1)
@@ -555,9 +545,8 @@ mod tests {
         assert_eq!(blocks.len(), 30, "one bit per walked block");
     }
 
-    /// A seeded id's bits never suppress a read a fresh id needs, and a
-    /// block both need is read once — the two ways a union walk could
-    /// diverge from one walk per id.
+    /// A seeded id's bits must not suppress a fresh id's read, and a
+    /// block both need is read once.
     #[tokio::test]
     async fn an_id_with_memoized_bits_shares_the_walk_with_a_new_id() {
         let (mut server, config, _) = expiry_stack().await;
@@ -758,8 +747,7 @@ mod tests {
         failed.assert_async().await;
     }
 
-    /// A head older than the expiration defers as `Deferral::NothingSolidified`
-    /// from `first_at_or_after`, which never walks below the boundary.
+    /// A head older than the expiration defers as `Deferral::NothingSolidified`.
     #[tokio::test]
     async fn a_head_before_the_expiration_defers_nothing_solidified() {
         let (mut server, config, _) = expiry_stack().await;

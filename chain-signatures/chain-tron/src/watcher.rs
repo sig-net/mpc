@@ -152,10 +152,9 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
         })
     }
 
-    /// M6 attestations per flat id, each at the boundary every node
-    /// derives identically. One union walk serves every closed id, each
-    /// block once; a pass outlasting the stall budget loses only the
-    /// unsent tail.
+    /// One union walk per pass attests every closed id at the boundary
+    /// every node derives identically. Events stream as the walk ascends,
+    /// so a pass cut by the stall budget loses only the unsent tail.
     async fn expiry_scan(&self) -> futures_util::stream::BoxStream<'_, ChainEvent> {
         let Some((head, groups)) = self.closed_window_groups().await else {
             return futures_util::stream::empty().boxed();
@@ -208,8 +207,7 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             .ok()
     }
 
-    /// One id's verdict becomes its events; a deferral counts per id,
-    /// not per pass, whatever number of ids one failed block took down.
+    /// A deferral counts per id, not per pass — one failed block can defer many.
     async fn resolve(
         &self,
         group: &Group,
@@ -1486,16 +1484,14 @@ mod tests {
         }
     }
 
-    /// Registers two pending ids on the window expiring 40 s before the
-    /// solidified head — span `3..=32` under head 41.
+    /// Overlapping spans are scanned by a single union walk so shared blocks are fetched once.
     async fn overlapping_pair(state: &MockStateManager) -> (BidirectionalTxId, BidirectionalTxId) {
         let (a, _, _) = pending_expiry_entry(state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
         let (b, _, _) = pending_expiry_entry(state, 2, Chain::Midnight, SOLIDITY_TS - 40_000).await;
         (a, b)
     }
 
-    /// Stubs `number` ahead of the ladder with `expect(1)`, which holds only
-    /// when every covering id shares a single read.
+    /// One mock hit is the ceiling; extra coverage must reuse it.
     fn shared_block_once(server: &mut mockito::ServerGuard, number: u64) -> mockito::Mock {
         solid_block_mock_at(server, number, ladder_ts(number), &[])
             .expect(1)
@@ -1544,8 +1540,7 @@ mod tests {
         twenty_five.assert_async().await;
     }
 
-    /// A later boundary reads only its own tail again and resolves after
-    /// the earlier one — the walk ascends.
+    /// Contract: ids resolve as the walk passes their boundary, not when the walk ends.
     #[tokio::test]
     async fn a_partially_overlapping_window_reads_its_tail_once_and_resolves_after() {
         let (mut server, config, state) = expiry_stack().await;
@@ -1573,8 +1568,7 @@ mod tests {
         thirty_five.assert_async().await;
     }
 
-    /// One id's inclusion settles it alone: the other keeps reading the
-    /// shared blocks, once each, and alone attests.
+    /// Contract: settling one id leaves the others' reads and verdicts untouched.
     #[tokio::test]
     async fn one_ids_inclusion_does_not_cancel_the_other_ids_reads() {
         let (mut server, config, state) = expiry_stack().await;
@@ -1614,9 +1608,8 @@ mod tests {
         );
     }
 
-    /// A shared block that cannot be read defers every id whose span covers
-    /// it — counted per id — and only those: an id whose matching reference
-    /// starts its span at 32 still attests.
+    /// Contract: an unreadable shared block defers exactly the ids covering
+    /// it, each counted; ids whose span starts past it still attest.
     async fn assert_unreadable_shared_block_defers_covering_ids_only(
         fail: impl FnOnce(&mut mockito::ServerGuard) -> mockito::Mock,
     ) {
@@ -1676,14 +1669,12 @@ mod tests {
         .await;
     }
 
-    /// Results are consumed in block order: a slow failure on an early
-    /// block defers the id even though every later block answered first. A
-    /// completion-ordered walk would attest `Absent` at 32 here.
+    /// Contract: results are consumed in block order, so an id whose early
+    /// block fails is never attested `Absent` on the strength of later ones.
     #[tokio::test]
     async fn a_slow_failure_on_an_early_block_cannot_be_overtaken() {
         let (mut server, mut config, state) = expiry_stack().await;
-        // Long enough that block 10's final failure lands after block 32's
-        // success under any completion-ordered consumption.
+        // Guarantees each answer's arrival follows the earlier block's recorded failure.
         config.retry = RetryConfig {
             min_delay: Duration::from_millis(300),
             max_delay: Duration::from_millis(300),
@@ -1713,15 +1704,13 @@ mod tests {
         assert_eq!(telemetry.deferred_expiry_scans(), 1);
     }
 
-    /// Two ids, one window: pass one reads every block neither derivation
-    /// probes once for both; pass two reads nothing and attests both again.
+    /// Contract: a resumed pass reads nothing and attests again.
     #[tokio::test]
     async fn pass_two_reads_nothing_for_two_ids() {
         let (mut server, config, state) = expiry_stack().await;
         solidity_nowblock_mock(&mut server);
         overlapping_pair(&state).await;
-        // The two span derivations race on their shared probes and the
-        // candidate, so only the remaining blocks are pinned.
+        // Span derivations race on shared probes and the candidate; only the rest is pinned.
         let probes = [3, 20, 31, 32, 33, 34, 36];
         let mut pinned = Vec::new();
         for number in (4..=32).filter(|number| !probes.contains(number)) {

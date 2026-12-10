@@ -373,8 +373,7 @@ pub(crate) fn expiry_tx_assembled_at(
     (tx.id, sign_id, Arc::new(tx))
 }
 
-/// The id is recomputed from the re-encoded bytes, so the fixture stays a
-/// distinct flat id from the one it was derived of.
+/// Builds a retapped variant of `tx` with fresh ref-block fields and a recomputed id (see `BidirectionalTxId`).
 pub(crate) fn retapos(
     tx: &Arc<BidirectionalTx>,
     bytes: [u8; 2],

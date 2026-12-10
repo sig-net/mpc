@@ -1,8 +1,7 @@
-//! The M6 expiry evidence layer: windows extracted from serialized
-//! transactions, a cross-pass memoized solidified-block cache, and
-//! one absence walk per pass over the union of every closed id's span.
-//! State and geometry live here so the engine in `walk.rs` accesses
-//! them as private items rather than via sibling visibility.
+//! The M6 expiry evidence layer: windows read from serialized
+//! transactions, cross-pass memos, and one absence walk per pass over
+//! the union of every closed id's span. State and geometry sit here so
+//! `walk` sees them as private items — no `pub(super)` anywhere.
 
 mod walk;
 
@@ -22,8 +21,8 @@ use crate::types::SolidifiedBlock;
 /// The TaPoS window extracted from a serialized transaction.
 #[derive(Clone)]
 pub(crate) struct TxWindow {
-    /// A parent block's timestamp must sit strictly below this for the
-    /// transaction to land (java-tron `Manager.validateCommon`).
+    /// The tx lands only in blocks whose parent is timestamped below this
+    /// (java-tron `Manager.validateCommon`).
     expiration: i64,
     /// The reference slice derived from the block ID (bytes 8..16).
     ref_block_bytes: [u8; 2],
@@ -112,9 +111,6 @@ pub(crate) enum ExpiryVerdict {
     Absent { boundary: u64, start: u64 },
 }
 
-// State and geometry shared with `walk.rs`; keeping them here lets the
-// engine access them as private items instead of via sibling visibility.
-
 /// One block's search surface.
 #[derive(Clone, Copy)]
 struct BlockHeader {
@@ -147,8 +143,8 @@ impl SolidityCache {
 
         let scanning: HashSet<_> = scanning.iter().copied().collect();
 
-        // Only departed ids drop: an active id's map holds only the heights
-        // `walk::SolidityView::verdicts` wrote, so it cannot outgrow the window.
+        // Active ids keep their bits — an ancient span resumes across
+        // prunes — and their maps hold only walked heights, so they stay bounded.
         self.membership
             .lock()
             .await
@@ -207,8 +203,7 @@ fn tapos_candidate(floor: u64, boundary: u64, residue: u16) -> Option<u64> {
     boundary.checked_sub(back).filter(|number| *number >= floor)
 }
 
-/// The union of spans as disjoint ascending ranges; adjacent ones merge
-/// so the walk never visits a block twice.
+/// Spans merged into disjoint ascending ranges, so no block is walked twice.
 fn merged_spans(spans: impl IntoIterator<Item = RangeInclusive<u64>>) -> Vec<RangeInclusive<u64>> {
     let mut spans: Vec<_> = spans.into_iter().collect();
     spans.sort_by_key(|span| *span.start());
