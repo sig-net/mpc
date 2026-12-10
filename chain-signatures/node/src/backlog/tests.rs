@@ -2231,3 +2231,87 @@ async fn sign_command_debug_leaves_out_the_other_pending_requests() {
         "{debug}"
     );
 }
+
+/// An entry awaits its source-chain response while its leg is being signed or published.
+#[test]
+fn entries_being_signed_or_published_await_a_response() {
+    let tx = mock_tx(90);
+    let request = mock_bidi_request(tx.sign_id(), Chain::Solana);
+    let plain = mock_sign_request(SignId::from_u8(91), Chain::Solana);
+    let awaiting = [
+        BacklogEntry::new(Arc::clone(&plain)),
+        BacklogEntry::with_status(
+            plain,
+            SignStatus::Sign(SignProgress::Publishing(mock_publishing())),
+        ),
+        BacklogEntry::new(Arc::clone(&request)),
+        BacklogEntry::with_status(
+            Arc::clone(&request),
+            SignStatus::Bidirectional(BidirectionalProgress::Initial(SignProgress::Publishing(
+                mock_publishing(),
+            ))),
+        ),
+        BacklogEntry::with_status(
+            Arc::clone(&request),
+            SignStatus::Bidirectional(BidirectionalProgress::Final {
+                respond_request: mock_bidi_response(&tx),
+                progress: SignProgress::Generating,
+            }),
+        ),
+        BacklogEntry::with_status(
+            request,
+            SignStatus::Bidirectional(BidirectionalProgress::Final {
+                respond_request: mock_bidi_response(&tx),
+                progress: SignProgress::Publishing(mock_publishing()),
+            }),
+        ),
+    ];
+    for entry in awaiting {
+        assert!(entry.awaits_response(), "{:?}", entry.status);
+    }
+}
+
+/// Nothing is outstanding on the source chain while the target chain executes, after parking,
+/// or once a first-leg signature is published.
+#[test]
+fn executing_parked_and_signed_first_legs_await_no_response() {
+    let tx = mock_tx(92);
+    let request = mock_bidi_request(tx.sign_id(), Chain::Solana);
+    let mut signed_first_leg = BacklogEntry::new(Arc::clone(&request));
+    signed_first_leg.tx_ids.push(tx.id);
+    let settled = [
+        BacklogEntry::with_status(
+            Arc::clone(&request),
+            SignStatus::Bidirectional(BidirectionalProgress::Executing(Arc::new(tx.clone()))),
+        ),
+        BacklogEntry::with_status(
+            request,
+            SignStatus::Bidirectional(BidirectionalProgress::Parked(Arc::new(tx.clone()))),
+        ),
+        signed_first_leg,
+    ];
+    for entry in settled {
+        assert!(!entry.awaits_response(), "{:?}", entry.status);
+    }
+}
+
+/// A marked entry is answered Unviable at catchup rather than signed, so it awaits no response
+/// until that answer exists; the answer itself still needs signing.
+#[test]
+fn a_marked_entry_awaits_a_response_only_once_answered() {
+    let tx = mock_tx(93);
+    let request = mock_bidi_request(tx.sign_id(), Chain::Solana);
+    let mut unanswered = BacklogEntry::new(Arc::clone(&request));
+    unanswered.unviable_at = Some(5);
+    assert!(!unanswered.awaits_response());
+
+    let mut answered = BacklogEntry::with_status(
+        request,
+        SignStatus::Bidirectional(BidirectionalProgress::Final {
+            respond_request: mock_bidi_response(&tx),
+            progress: SignProgress::Generating,
+        }),
+    );
+    answered.unviable_at = Some(5);
+    assert!(answered.awaits_response());
+}

@@ -16,6 +16,7 @@ members = [
     "chain-signatures/chain-midnight",
 "chain-signatures/chain-tron",
     "chain-signatures/tron-wire",
+    "chain-signatures/zcash-wire",
     "chain-signatures/compact-hashing",
     "chain-signatures/midnight-respond-codec",
     "chain-signatures/evm-common",
@@ -24,7 +25,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.24.0"
+version = "1.25.0"
 edition = "2024"
 publish = false
 
