@@ -1,8 +1,10 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use alloy::primitives::{B256, Bytes, Log};
 use anyhow::{Context, anyhow};
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
 use url::Url;
 
 use mpc_chain_integration_core::ExtractionFailure;
@@ -13,6 +15,9 @@ use crate::config::TronConfig;
 use crate::types::{BroadcastOutcome, NowBlock, SolidifiedBlock, TronLog, TronReceipt};
 use mpc_tron_wire::{TronAddress, encoding::decode_bytes, parse_hex};
 
+/// Sole in-flight HTTP cap; the `buffered(..)` levels are ordering, not separate ceilings.
+pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;
+
 /// Tron HTTP client for interacting with the Tron blockchain.
 pub struct TronHttp {
     http: reqwest::Client,
@@ -21,10 +26,20 @@ pub struct TronHttp {
     request_timeout: Duration,
     retry: RetryConfig,
     gate: SharedBackoff,
+    semaphore: Arc<Semaphore>,
 }
 
 impl TronHttp {
     pub fn new(config: &TronConfig) -> anyhow::Result<Self> {
+        Self::with_permit_limit(config, MAX_CONCURRENT_PROVIDER_REQUESTS)
+    }
+
+    /// A smaller budget lets tests observe queueing without scaling the
+    /// fixture up to [`MAX_CONCURRENT_PROVIDER_REQUESTS`].
+    pub(crate) fn with_permit_limit(
+        config: &TronConfig,
+        permits: usize,
+    ) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(config.request_timeout)
             .build()
@@ -37,6 +52,7 @@ impl TronHttp {
             request_timeout: config.request_timeout,
             retry: config.retry,
             gate: SharedBackoff::new(),
+            semaphore: Arc::new(Semaphore::new(permits)),
         })
     }
 
@@ -184,6 +200,14 @@ impl TronHttp {
         if let Some(api_key) = &self.api_key {
             request = request.header("TRON-PRO-API-KEY", api_key.expose_secret());
         }
+
+        // Queueing waits outside `request_timeout`; only the issued request is bounded by it.
+        let _permit = self
+            .semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .context("tron provider semaphore closed")?;
 
         // The URL can carry the provider's key, and this error is logged.
         let response = request

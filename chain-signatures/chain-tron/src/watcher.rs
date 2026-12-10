@@ -18,12 +18,9 @@ use mpc_primitives::{BidirectionalTxId, Chain, ChainEvent, ExecutionOutcome};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::client::TronHttp;
+use crate::client::{TronHttp, MAX_CONCURRENT_PROVIDER_REQUESTS};
 use crate::config::TronConfig;
-use crate::expiry::{
-    ExpiryVerdict, Group, MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityCache, SolidityView,
-    closed_groups, deferral_kind, expired_event,
-};
+use crate::expiry::{ExpiryVerdict, Group, SolidityCache, SolidityView, closed_groups, deferral_kind, expired_event};
 use crate::types::{SolidifiedBlock, TronReceipt};
 
 pub struct TronWatcher<S: StateManager, T: ChainTelemetry> {

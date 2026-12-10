@@ -15,14 +15,9 @@ use super::{
     BlockHeader, ExpiryVerdict, MAX_WALK_SPAN, SolidityCache, Span, TxWindow, lower_bound,
     merged_spans, tapos_candidate,
 };
-use crate::client::TronHttp;
+use crate::client::{TronHttp, MAX_CONCURRENT_PROVIDER_REQUESTS};
 use crate::types::SolidifiedBlock;
 use mpc_chain_integration_core::ExpiryDeferralKind;
-
-/// In-flight cap per phase — spans, then blocks; never both at once.
-// TODO: one semaphore in `TronHttp` capping every call path (receipts,
-// heads, scans); this per-phase cap is not a resource-wide ceiling.
-pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;
 
 /// One scan pass's read surface over the shared cache.
 #[derive(Clone)]
@@ -388,7 +383,6 @@ struct DerivedSpan {
 //
 // TODO: `searching_covering` and `settle` scan the whole map per block;
 // a boundary→targets index built in `Walk::new` makes both O(matches).
-// Pair with the per-phase-cap TODO on `MAX_CONCURRENT_PROVIDER_REQUESTS`.
 #[derive(Clone)]
 struct Walk(Arc<StdMutex<HashMap<BidirectionalTxId, Target>>>);
 
