@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use alloy::primitives::Address;
 use anyhow::{Context as _, bail, ensure};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use mpc_chain_ethereum::{EthConfig, EthNetwork};
+use mpc_stack::cluster::spawner::SUPPORTED_PREGENERATED;
 use mpc_stack::cluster::{self, Cluster};
 use mpc_stack::state::{
     EthereumState, MidnightState, NodeState, SolanaState, StackState, default_state_file,
@@ -76,15 +77,41 @@ struct DownArgs {
     state_file_args: StateFileArgs,
 }
 
+/// A named starting configuration: always a minimal 2-node/2-threshold stack
+/// backed by pregenerated keys, optionally with one chain sandbox. Explicit
+/// `--nodes`/`--threshold` and chain flags refine it; the one conflict is
+/// `--preset ethereum` with the external-EVM flags (rejected in validation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum Preset {
+    /// Minimal MPC stack only (no chain sandbox)
+    Minimal,
+    /// Minimal stack plus a local Anvil EVM sandbox
+    Ethereum,
+    /// Minimal stack plus a local Solana test validator
+    Solana,
+    /// Minimal stack plus a local Midnight stack
+    Midnight,
+}
+
 #[derive(Args, Debug, Clone)]
 struct UpArgs {
-    /// Number of MPC nodes to start
-    #[arg(short, long, default_value_t = 3, env = "MPC_STACK_NODES")]
-    nodes: usize,
+    /// Start from a preset (2 nodes, threshold 2, plus the preset's chain;
+    /// explicit flags and MPC_STACK_* variables take precedence)
+    #[arg(long, env = "MPC_STACK_PRESET")]
+    preset: Option<Preset>,
 
-    /// Threshold required for signing
-    #[arg(short, long, default_value_t = 2, env = "MPC_STACK_THRESHOLD")]
-    threshold: usize,
+    /// Generate fresh MPC keys instead of using a pregenerated fixture (slow);
+    /// required for node/threshold combinations without a fixture
+    #[arg(long)]
+    full_keygen: bool,
+
+    /// Number of MPC nodes to start (default: 3, or 2 with a preset)
+    #[arg(short, long, env = "MPC_STACK_NODES")]
+    nodes: Option<usize>,
+
+    /// Threshold required for signing (default: 2)
+    #[arg(short, long, env = "MPC_STACK_THRESHOLD")]
+    threshold: Option<usize>,
 
     /// Run in the background and return once the stack is ready
     #[arg(short, long)]
@@ -132,8 +159,9 @@ struct UpArgs {
     solana: bool,
 
     /// Watch an already-deployed Solana program instead of deploying one
-    /// (skips deployment entirely; the program must exist on the validator)
-    #[arg(long, requires = "solana")]
+    /// (skips deployment entirely; the program must exist on the validator;
+    /// requires --solana or --preset solana)
+    #[arg(long)]
     sol_program_address: Option<SolanaPubkey>,
 
     /// Spawn a local Midnight node, indexer, proof server, and GCS emulator
@@ -158,17 +186,83 @@ fn resolve_state_file(explicit: Option<PathBuf>) -> PathBuf {
     explicit.unwrap_or_else(default_state_file)
 }
 
-/// Reject node/threshold combinations the spawner would only fail on minutes
-/// later, deep in contract initialization.
+impl UpArgs {
+    fn effective_nodes(&self) -> usize {
+        self.nodes.or(self.preset.map(|_| 2)).unwrap_or(3)
+    }
+
+    fn effective_threshold(&self) -> usize {
+        self.threshold.or(self.preset.map(|_| 2)).unwrap_or(2)
+    }
+
+    fn effective_ethereum(&self) -> bool {
+        self.ethereum || self.preset == Some(Preset::Ethereum)
+    }
+
+    fn effective_solana(&self) -> bool {
+        self.solana || self.preset == Some(Preset::Solana)
+    }
+
+    fn effective_midnight(&self) -> bool {
+        self.midnight || self.preset == Some(Preset::Midnight)
+    }
+
+    fn has_external_eth(&self) -> bool {
+        self.eth_execution_rpc_http_url.is_some()
+            || self.eth_contract_address.is_some()
+            || self.eth_account_sk.is_some()
+    }
+
+    /// Whether to run on pregenerated fixture keys (the fast path) or
+    /// generate fresh keys (`--full-keygen`).
+    fn use_pregenerated_keys(&self) -> bool {
+        !self.full_keygen
+    }
+
+    fn pregenerated_supported(&self) -> bool {
+        SUPPORTED_PREGENERATED.contains(&(self.effective_nodes(), self.effective_threshold()))
+    }
+}
+
+/// Reject, at the CLI boundary, configurations the spawner would otherwise
+/// only fail (or silently take minutes) on deep in setup.
 fn validate_up_args(args: &UpArgs) -> anyhow::Result<()> {
-    ensure!(args.nodes >= 1, "--nodes must be at least 1");
-    ensure!(args.threshold >= 1, "--threshold must be at least 1");
+    let (nodes, threshold) = (args.effective_nodes(), args.effective_threshold());
+    ensure!(nodes >= 1, "--nodes must be at least 1");
+    ensure!(threshold >= 1, "--threshold must be at least 1");
     ensure!(
-        args.threshold <= args.nodes,
-        "--threshold ({}) must not exceed --nodes ({})",
-        args.threshold,
-        args.nodes
+        threshold <= nodes,
+        "--threshold ({threshold}) must not exceed --nodes ({nodes})"
     );
+
+    // `--ethereum` conflicts with the external-EVM trio at parse time; the
+    // preset reaches the same state without that flag, so check it here.
+    ensure!(
+        !(args.effective_ethereum() && args.has_external_eth()),
+        "--preset ethereum/--ethereum (local Anvil sandbox) conflicts with --eth-execution-rpc-http-url/--eth-contract-address/--eth-account-sk, incl. their MPC_STACK_ETH_* env vars (external EVM attachment)"
+    );
+    ensure!(
+        args.sol_program_address.is_none() || args.effective_solana(),
+        "--sol-program-address requires --solana or --preset solana"
+    );
+    // Midnight setup needs the pregenerated root key before nodes start;
+    // that holds for every combination, not just unsupported ones.
+    ensure!(
+        !(args.effective_midnight() && args.full_keygen),
+        "--midnight requires pregenerated keys and cannot be combined with --full-keygen"
+    );
+
+    let supported = SUPPORTED_PREGENERATED
+        .iter()
+        .map(|(n, t)| format!("{n}/{t}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !args.pregenerated_supported() {
+        ensure!(
+            args.full_keygen,
+            "no pregenerated keys for {nodes} nodes/threshold {threshold} (supported: {supported}); pass --full-keygen to generate fresh keys (slow), or choose a supported combination"
+        );
+    }
     Ok(())
 }
 
@@ -268,23 +362,28 @@ async fn run_foreground(args: &UpArgs, state_file: &Path) -> anyhow::Result<()> 
 }
 
 fn build_spawner(args: &UpArgs) -> anyhow::Result<cluster::spawner::ClusterSpawner> {
-    let mut spawner = cluster::spawn().nodes(args.nodes).threshold(args.threshold);
+    let mut spawner = cluster::spawn()
+        .nodes(args.effective_nodes())
+        .threshold(args.effective_threshold());
 
-    if args.ethereum {
+    if args.effective_ethereum() {
         spawner = spawner.ethereum();
     } else if let Some(eth_config) = external_eth_config(args)? {
         spawner = spawner.with_config(move |cfg| {
             cfg.eth = Some(eth_config);
         });
     }
-    if args.solana {
+    if args.effective_solana() {
         spawner = spawner.solana();
         if let Some(program_address) = args.sol_program_address {
             spawner = spawner.program_address(program_address);
         }
     }
-    if args.midnight {
+    if args.effective_midnight() {
         spawner = spawner.midnight();
+    }
+    if !args.use_pregenerated_keys() {
+        spawner = spawner.disable_pregenerated_keys();
     }
     Ok(spawner)
 }
@@ -320,32 +419,37 @@ fn external_eth_config(args: &UpArgs) -> anyhow::Result<Option<EthConfig>> {
 /// trio is deliberately absent: it is forwarded through the child's
 /// environment instead, so no secret (or key-bearing RPC URL) lands in argv.
 fn detached_argv(args: &UpArgs) -> Vec<String> {
+    // Forward resolved values, not `--preset`: the child re-derives the same
+    // configuration from explicit nodes/threshold and chain flags.
     let mut argv = vec![
         "up".to_string(),
         "--nodes".to_string(),
-        args.nodes.to_string(),
+        args.effective_nodes().to_string(),
         "--threshold".to_string(),
-        args.threshold.to_string(),
+        args.effective_threshold().to_string(),
     ];
+    if args.full_keygen {
+        argv.push("--full-keygen".to_string());
+    }
     if let Some(state_file) = &args.state_file_args.state_file {
         argv.push("--state-file".to_string());
         argv.push(state_file.to_string_lossy().into_owned());
     }
-    if args.ethereum {
+    if args.effective_ethereum() {
         argv.push("--ethereum".to_string());
     }
     if let Some(network) = &args.eth_network {
         argv.push("--eth-network".to_string());
         argv.push(network.to_string());
     }
-    if args.solana {
+    if args.effective_solana() {
         argv.push("--solana".to_string());
         if let Some(program_address) = &args.sol_program_address {
             argv.push("--sol-program-address".to_string());
             argv.push(program_address.to_string());
         }
     }
-    if args.midnight {
+    if args.effective_midnight() {
         argv.push("--midnight".to_string());
     }
     argv
@@ -386,6 +490,9 @@ async fn spawn_detached(args: &UpArgs, state_file: &Path) -> anyhow::Result<()> 
     let log_err = log_file.try_clone()?;
 
     let mut cmd = std::process::Command::new(exe);
+    // The child gets resolved values via argv; an inherited MPC_STACK_PRESET
+    // would silently add the preset's chain on top of them.
+    cmd.env_remove("MPC_STACK_PRESET");
     cmd.args(detached_argv(args))
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
@@ -811,8 +918,8 @@ mod tests {
         .unwrap();
         match cli.command {
             Command::Up(args) => {
-                assert_eq!(args.nodes, 5);
-                assert_eq!(args.threshold, 4);
+                assert_eq!(args.effective_nodes(), 5);
+                assert_eq!(args.effective_threshold(), 4);
                 assert!(args.detach);
                 assert!(args.ethereum);
             }
@@ -850,8 +957,10 @@ mod tests {
     #[test]
     fn up_validation_rejects_impossible_node_counts() {
         let base = UpArgs {
-            nodes: 3,
-            threshold: 2,
+            preset: None,
+            full_keygen: false,
+            nodes: Some(3),
+            threshold: Some(2),
             detach: false,
             state_file_args: StateFileArgs { state_file: None },
             ethereum: false,
@@ -866,8 +975,8 @@ mod tests {
         assert!(validate_up_args(&base).is_ok());
         for (nodes, threshold) in [(0, 0), (3, 0), (2, 3)] {
             let args = UpArgs {
-                nodes,
-                threshold,
+                nodes: Some(nodes),
+                threshold: Some(threshold),
                 ..base.clone()
             };
             assert!(validate_up_args(&args).is_err(), "{nodes}/{threshold}");
@@ -886,8 +995,10 @@ mod tests {
     #[test]
     fn detached_argv_rebuilds_args_without_detach_or_secrets() {
         let args = UpArgs {
-            nodes: 4,
-            threshold: 3,
+            preset: None,
+            full_keygen: false,
+            nodes: Some(4),
+            threshold: Some(3),
             detach: true,
             state_file_args: StateFileArgs {
                 state_file: Some(PathBuf::from("/tmp/mpc-stack/state.json")),
@@ -922,6 +1033,132 @@ mod tests {
             "{joined}"
         );
         assert!(joined.contains("--midnight"), "{joined}");
+    }
+
+    #[test]
+    fn preset_resolves_to_minimal_pregenerated_stack() {
+        let cli = Cli::try_parse_from(["mpc-stack", "up", "--preset", "ethereum"]).unwrap();
+        match cli.command {
+            Command::Up(args) => {
+                assert_eq!(args.effective_nodes(), 2);
+                assert_eq!(args.effective_threshold(), 2);
+                assert!(args.effective_ethereum());
+                assert!(!args.effective_solana() && !args.effective_midnight());
+                assert!(validate_up_args(&args).is_ok());
+            }
+            _ => panic!("expected Up"),
+        }
+    }
+
+    #[test]
+    fn explicit_nodes_override_preset_and_unsupported_combo_needs_full_keygen() {
+        let cli = Cli::try_parse_from([
+            "mpc-stack",
+            "up",
+            "--preset",
+            "solana",
+            "--nodes",
+            "4",
+            "--threshold",
+            "3",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Up(args) => {
+                assert_eq!((args.effective_nodes(), args.effective_threshold()), (4, 3));
+                assert!(args.effective_solana());
+                let err = validate_up_args(&args).unwrap_err();
+                assert!(
+                    format!("{err:#}").contains("no pregenerated keys for 4 nodes/threshold 3"),
+                    "{err:#}"
+                );
+                let with_keygen = UpArgs {
+                    full_keygen: true,
+                    ..args.clone()
+                };
+                assert!(validate_up_args(&with_keygen).is_ok());
+            }
+            _ => panic!("expected Up"),
+        }
+    }
+
+    #[test]
+    fn midnight_with_full_keygen_is_rejected_at_the_boundary() {
+        let cli = Cli::try_parse_from([
+            "mpc-stack",
+            "up",
+            "--preset",
+            "midnight",
+            "--nodes",
+            "4",
+            "--threshold",
+            "3",
+            "--full-keygen",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Up(args) => {
+                let err = validate_up_args(&args).unwrap_err();
+                assert!(
+                    format!("{err:#}").contains("--midnight requires pregenerated keys"),
+                    "{err:#}"
+                );
+            }
+            _ => panic!("expected Up"),
+        }
+    }
+
+    #[test]
+    fn preset_ethereum_conflicts_with_external_eth_flags() {
+        let cli = Cli::try_parse_from([
+            "mpc-stack",
+            "up",
+            "--preset",
+            "ethereum",
+            "--eth-execution-rpc-http-url",
+            "http://localhost:8545",
+            "--eth-contract-address",
+            "e7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+            "--eth-account-sk",
+            "5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Up(args) => {
+                let err = validate_up_args(&args).unwrap_err();
+                assert!(format!("{err:#}").contains("conflicts with"), "{err:#}");
+            }
+            _ => panic!("expected Up"),
+        }
+    }
+
+    #[test]
+    fn detached_argv_forwards_preset_resolution_and_full_keygen() {
+        let cli = Cli::try_parse_from([
+            "mpc-stack",
+            "up",
+            "--preset",
+            "ethereum",
+            "--nodes",
+            "4",
+            "--threshold",
+            "3",
+            "--full-keygen",
+            "--detach",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Up(args) => {
+                let argv = detached_argv(&args);
+                let joined = argv.join(" ");
+                assert!(!joined.contains("--preset"), "{joined}");
+                assert!(joined.contains("--nodes 4"), "{joined}");
+                assert!(joined.contains("--threshold 3"), "{joined}");
+                assert!(joined.contains("--full-keygen"), "{joined}");
+                assert!(joined.contains("--ethereum"), "{joined}");
+            }
+            _ => panic!("expected Up"),
+        }
     }
 
     #[test]
@@ -970,17 +1207,84 @@ mod tests {
 
     #[test]
     fn sol_program_address_requires_solana() {
-        let res = Cli::try_parse_from([
+        let cli = Cli::try_parse_from([
             "mpc-stack",
             "up",
             "--sol-program-address",
             "11111111111111111111111111111111",
-        ]);
-        let err = res.unwrap_err();
-        assert!(
-            format!("{err}").contains("--solana"),
-            "error should name the required --solana flag: {err}"
-        );
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Up(args) => {
+                let err = validate_up_args(&args).unwrap_err();
+                assert!(
+                    format!("{err:#}").contains("--solana"),
+                    "error should name the required --solana flag: {err:#}"
+                );
+            }
+            _ => panic!("expected Up"),
+        }
+    }
+
+    #[test]
+    fn sol_program_address_accepts_preset_solana() {
+        let cli = Cli::try_parse_from([
+            "mpc-stack",
+            "up",
+            "--preset",
+            "solana",
+            "--sol-program-address",
+            "11111111111111111111111111111111",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Up(args) => {
+                assert!(args.effective_solana());
+                assert_eq!(args.sol_program_address, Some(SolanaPubkey::default()));
+                assert!(validate_up_args(&args).is_ok());
+            }
+            _ => panic!("expected Up"),
+        }
+    }
+
+    #[test]
+    fn midnight_with_full_keygen_is_rejected_even_for_supported_combos() {
+        // 2/2 (the midnight preset) has a fixture, but --full-keygen must
+        // still be rejected: Midnight setup needs the pregenerated root key.
+        let cli = Cli::try_parse_from(["mpc-stack", "up", "--preset", "midnight", "--full-keygen"])
+            .unwrap();
+        match cli.command {
+            Command::Up(args) => {
+                assert!(args.pregenerated_supported());
+                let err = validate_up_args(&args).unwrap_err();
+                assert!(
+                    format!("{err:#}").contains("--midnight requires pregenerated keys"),
+                    "{err:#}"
+                );
+            }
+            _ => panic!("expected Up"),
+        }
+    }
+
+    #[test]
+    fn full_keygen_selects_fresh_keys_and_forwards_in_detached_argv() {
+        let cli = Cli::try_parse_from(["mpc-stack", "up", "--preset", "minimal", "--full-keygen"])
+            .unwrap();
+        match cli.command {
+            Command::Up(args) => {
+                assert!(!args.use_pregenerated_keys());
+                assert!(validate_up_args(&args).is_ok());
+                let argv = detached_argv(&args);
+                assert!(argv.iter().any(|a| a == "--full-keygen"), "{argv:?}");
+                assert!(argv.iter().any(|a| a == "--nodes"), "{argv:?}");
+            }
+            _ => panic!("expected Up"),
+        }
+        let cli = Cli::try_parse_from(["mpc-stack", "up", "--preset", "minimal"]).unwrap();
+        match cli.command {
+            Command::Up(args) => assert!(args.use_pregenerated_keys()),
+            _ => panic!("expected Up"),
+        }
     }
 
     #[test]
