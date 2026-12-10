@@ -509,11 +509,11 @@ mod tests {
     use crate::test_utils::*;
 
     #[test]
-    fn deferral_kind_classifies_every_variant_and_the_head_gate() {
+    fn deferral_kind_maps_every_variant_and_defaults_to_provider() {
         assert_eq!(
             deferral_kind(&anyhow::Error::msg("head fetch failed")),
             ExpiryDeferralKind::Provider,
-            "the head gate wraps no Deferral"
+            "a non-Deferral error defaults to provider"
         );
         assert_eq!(
             deferral_kind(&anyhow::Error::new(Deferral::Provider {

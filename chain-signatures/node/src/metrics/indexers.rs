@@ -48,18 +48,19 @@ pub static BIDIRECTIONAL_EXTRACTION_FAILURES: LazyLock<CounterVec> = LazyLock::n
 pub static TRON_EXPIRY_SCAN_DEFERRED: LazyLock<CounterVec> = LazyLock::new(|| {
     try_create_counter_vec_with_node_account_id(
         "multichain_tron_expiry_scan_deferred",
-        "Tron expiry scans deferred by a solidity head-fetch or walk read failure, once per failing group per tick; a head failure defers the whole scan once per tick, and a walk-read failure defers once per covering id, so the count can exceed the provider-failure count by the overlap factor",
+        "Tron expiry scans deferred, once per failing group per tick, by kind: provider - a head-fetch failure defers the whole scan once per tick and a walk-read failure defers once per covering id; history - a block below the scan head is absent; lag - the provider cannot serve the announced head",
         &["kind"],
     )
     .unwrap()
 });
 
-/// Counts Tron expiry-pass ids the pass did not deliver; see
+/// Counts Tron expiry-pass ids the pass did not deliver — watchdog stall,
+/// deploy cancellation, or a closed receiver; they retry next pass. See
 /// `watcher::ExpiryPassAccounting::log` for the cut semantics.
 pub static TRON_EXPIRY_PASS_DROPPED: LazyLock<CounterVec> = LazyLock::new(|| {
     try_create_counter_vec_with_node_account_id(
         "multichain_tron_expiry_pass_dropped",
-        "Tron expiry-pass ids the forwarding boundary did not deliver; they retry next pass",
+        "Tron expiry-pass ids the pass did not deliver - watchdog stall, deploy cancellation, or a closed receiver; they retry next pass",
         &[],
     )
     .unwrap()

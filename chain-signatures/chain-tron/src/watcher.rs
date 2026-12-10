@@ -453,6 +453,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::expiry::Span;
     use crate::test_utils::*;
 
     /// Test telemetry recording extraction failures, per-kind deferrals,
@@ -1052,6 +1053,7 @@ mod tests {
             0,
             "the head gate is a provider failure, not history"
         );
+        assert_eq!(counting.all_deferrals(), 2, "no other kind fired");
         assert!(
             events
                 .iter()
@@ -2275,7 +2277,7 @@ mod tests {
     /// Verifies mid-pass cancellation defers the unsent tail to the
     /// next pass without resolving it.
     #[tokio::test]
-    async fn a_watchdog_cut_counts_the_dropped_tail() {
+    async fn a_cancelled_pass_counts_the_dropped_tail() {
         let (mut server, mut config, state) = expiry_stack().await;
         // Pins delays so the retry window spans the block-10 failure,
         // keeping the cut deterministic.
@@ -2296,6 +2298,17 @@ mod tests {
             .expect_at_least(3)
             .create();
         solid_block_ladder(&mut server, &[]);
+
+        let logs = LogWriter::default();
+        let _registration_guard = tracing::subscriber::set_default(tracing_subscriber::registry());
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+
         let telemetry = CountingTelemetry::default();
         let mut run = spawn_watcher(config, state, telemetry.clone());
         first_is_catchup_completed(&mut run).await;
@@ -2304,6 +2317,13 @@ mod tests {
 
         assert_eq!(telemetry.dropped_ids(), 1, "the cut tail retries next pass");
         assert_eq!(telemetry.all_deferrals(), 0, "the cut tail never resolved");
+        let recorded = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let cut_line = recorded
+            .lines()
+            .find(|line| line.contains("expiry pass cut"))
+            .unwrap_or_else(|| panic!("no cut line in {recorded}"));
+        assert!(cut_line.contains("WARN"), "{cut_line}");
+        assert!(cut_line.contains("dropped=1"), "{cut_line}");
     }
 
     /// The pass streams: a mid-drain cancel delivers the resolved
@@ -2486,13 +2506,23 @@ mod tests {
         assert_eq!(accounting.dropped(), 1, "the id counts dropped");
     }
 
-    // The cut arm is intentionally covered by `a_watchdog_cut_counts_the_dropped_tail`.
+    // The cut arm is intentionally covered by `a_cancelled_pass_counts_the_dropped_tail`.
     #[test]
     fn the_pass_accounting_tallies_each_arm_and_dropped_is_the_subtraction() {
         let accounting = ExpiryPassAccounting::new(4);
-        accounting.tally(TallyArm::Included);
-        accounting.tally(TallyArm::Absent);
-        accounting.tally(TallyArm::Deferred);
+        let included: anyhow::Result<ExpiryVerdict> = Ok(ExpiryVerdict::Included);
+        accounting.tally(TallyArm::of(&included));
+        let absent = Ok(ExpiryVerdict::Absent(Span {
+            start: 3,
+            boundary: 32,
+        }));
+        accounting.tally(TallyArm::of(&absent));
+        let deferred: anyhow::Result<ExpiryVerdict> =
+            Err(anyhow::anyhow!("span derivation deferred"));
+        accounting.tally(TallyArm::of(&deferred));
+        assert_eq!(accounting.included.load(Ordering::Relaxed), 1);
+        assert_eq!(accounting.absented.load(Ordering::Relaxed), 1);
+        assert_eq!(accounting.deferred.load(Ordering::Relaxed), 1);
         assert_eq!(accounting.resolved(), 3);
         assert_eq!(accounting.dropped(), 1, "the untallied headroom");
     }
