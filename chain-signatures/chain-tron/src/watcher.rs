@@ -265,7 +265,10 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             .then(move |(tx_id, result)| {
                 counts.tally(&result);
                 let groups = Arc::clone(&groups);
-                async move { self.resolve(&groups[&tx_id], result).await }
+                async move {
+                    let group = groups.get(&tx_id).expect("verdicts yields only target ids");
+                    self.resolve(group, result).await
+                }
             })
             .flat_map(iter)
             .boxed();
@@ -324,7 +327,7 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
                 })
                 .collect(),
             Err(err) => {
-                tracing::warn!(?tx.id, ?sign_id, "expiry walk failed; deferring: {err:#}");
+                tracing::debug!(?tx.id, ?sign_id, "expiry walk failed; deferring: {err:#}");
                 self.telemetry.expiry_scan_deferred();
                 Vec::new()
             }
