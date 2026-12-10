@@ -22,7 +22,7 @@ const padded = (text: string, width: number): Uint8Array => {
 };
 
 const record: Parameters<typeof pureCircuits.requestId34>[0] = {
-  keyVersion: 1n,
+  keyVersion: 2n,
   sender: { bytes: new Uint8Array(32).fill(0xab) },
   path: padded("caller-path", 32),
   algo: 0,
@@ -245,12 +245,12 @@ const outputHashes: ReadonlyMap<number, typeof pureCircuits.outputHash0> = new M
 ]);
 const inputs = [
   ...[0, 1, 30, 31, 32, 62, 63].map((width) => ({
-    keyVersion: 1n,
+    keyVersion: 2n,
     kind: 0 as const,
     blockHeight: 42n,
     data: Uint8Array.from({ length: width }, (_, index) => index + 1),
   })),
-  ...[1, 2].map((kind) => ({ keyVersion: 1n, kind, blockHeight: 42n, data: new Uint8Array() })),
+  ...[1, 2].map((kind) => ({ keyVersion: 2n, kind, blockHeight: 42n, data: new Uint8Array() })),
   {
     keyVersion: 0xfedcba98n,
     kind: 0 as const,
