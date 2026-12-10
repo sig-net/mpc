@@ -1830,6 +1830,54 @@ mod tests {
         failed.assert_async().await;
     }
 
+    /// An absent block at a search mid defers as `History` — the search
+    /// never treats it as absence evidence.
+    #[tokio::test]
+    async fn an_absent_search_probe_defers_as_history() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_head_at(&mut server, 50);
+        let mid = search_probes(50, SOLIDITY_TS as i64 - 40_000)[0];
+        let (id, _, tx) =
+            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        // Two hits: one per drive below.
+        let unserved = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": mid })))
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(2)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let client = TronHttp::new(&config).unwrap();
+        let telemetry = CountingTelemetry::default();
+        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
+
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.0.collect().await;
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::History), 1);
+        assert_eq!(telemetry.all_deferrals(), 1);
+
+        // The same scenario through the raw verdict stream: the typed
+        // read and the full-chain render name the probed mid.
+        let view = SolidityView::new(&client, 50, SolidityCache::default());
+        let results: Vec<_> = view
+            .verdicts(vec![(id, crate::expiry::tx_window(&tx).unwrap())])
+            .collect()
+            .await;
+        let [(_, result)] = results.as_slice() else {
+            panic!("one target yields one verdict: {results:?}")
+        };
+        let err = result.as_ref().unwrap_err();
+        assert_eq!(deferral_kind(err), ExpiryDeferralKind::History);
+        assert!(
+            format!("{err:#}").contains(&format!(
+                "solidified block {mid} below the scan head 50 is absent"
+            )),
+            "{err:#}"
+        );
+        unserved.assert_async().await;
+    }
+
     /// The provider announces the head but cannot serve it: the walk
     /// defers as `Lag`.
     #[tokio::test]

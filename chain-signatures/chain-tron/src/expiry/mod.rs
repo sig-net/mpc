@@ -36,7 +36,7 @@ pub(crate) struct TxWindow {
 pub(crate) type Group = Vec<(SignId, Arc<BidirectionalTx>, TxWindow)>;
 
 /// Extracts the TaPoS window from a serialized transaction, if possible.
-fn tx_window(tx: &BidirectionalTx) -> Option<TxWindow> {
+pub(crate) fn tx_window(tx: &BidirectionalTx) -> Option<TxWindow> {
     let window = RawTransaction::parse(&tx.serialized_transaction)
         .ok()
         .and_then(|raw| {
