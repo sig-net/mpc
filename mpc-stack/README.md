@@ -79,6 +79,73 @@ for Solana, the deployed program address (deterministic keypair).
 Ephemeral: the NEAR contract id, the Docker network name, and all
 ports. Treat anything else in the state file as informational.
 
+## Container image
+
+`ghcr.io/sig-net/mpc-stack` packages the whole stack — `mpc-stack`,
+a test-feature `mpc-node`, the contract WASM, the pinned NEAR sandbox,
+the Solana validator, `redis-server`, Anvil, and the Midnight devtools
+— as one multi-arch (`linux/amd64`, `linux/arm64`) image. On Apple
+Silicon, Docker Desktop runs the arm64 image natively. (There is no
+macOS-native image; Docker does not run macOS containers. macOS host
+development uses the binary directly.)
+
+Tags:
+
+| Tag | Meaning |
+|---|---|
+| `develop` | Rolling build of `develop` |
+| `develop-<commit sha>` | Immutable pin of one `develop` commit |
+| `<version>` (for example `1.25.0`) | A release tag build |
+| `latest` | The newest release build |
+
+```sh
+docker run --rm -it ghcr.io/sig-net/mpc-stack:develop up --preset ethereum
+```
+
+Foreground `up` is the entrypoint contract: signals reach the stack,
+`Ctrl-C` (or `docker stop`) cleans everything up, and the image
+healthcheck runs `mpc-stack status`, so Compose
+`depends_on: {condition: service_healthy}` waits until the stack is
+ready. The state file lives at
+`/opt/mpc-stack/target/mpc-stack/state.json` inside the container;
+mount a volume there to keep it, or read it with
+`docker exec <container> mpc-stack status --json`.
+
+The `minimal`, `ethereum`, and `solana` presets need no Docker daemon
+(Redis and Anvil run as child processes in the image). The `midnight`
+preset still spawns the Midnight node, indexer, proof server, and GCS
+emulator as sibling containers, so it additionally needs the daemon
+socket:
+
+```yaml
+services:
+  mpc-stack:
+    image: ghcr.io/sig-net/mpc-stack:develop
+    command: ["up", "--preset", "midnight"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - mpc-state:/opt/mpc-stack/target/mpc-stack
+```
+
+Treat the socket mount with the same care as host root: anything that
+can talk to the daemon owns the host.
+
+Known v1 limitations:
+
+- Endpoint ports are ephemeral and loopback-scoped to the container's
+  network namespace. Other containers and the host cannot dial the
+  node or chain URLs from the state file yet; reach them via
+  `docker exec` for now. Fixed/advertised ports are part of the
+  consumer manifest work that follows this image.
+- The bundled `mpc-node` is built with `test-feature,debug-page`
+  (the harness drives it with test-only flags, exactly like
+  `just build test-node`). Never deploy this image as a production
+  MPC node.
+- The `solana` preset is unavailable in the linux/arm64 image: Agave
+  publishes no linux-aarch64 validator build. Use the linux/amd64
+  image for `--preset solana` in a container, or the host binary
+  (macOS arm64 validators do exist).
+
 ## Tests
 
 Unit tests (`cargo test -p mpc-stack`) cover argument parsing, state

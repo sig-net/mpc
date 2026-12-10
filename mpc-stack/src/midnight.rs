@@ -22,7 +22,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
 use crate::cluster::spawner::ClusterSpawner;
-use crate::containers::{Container, start_container_with_network_retry};
+use crate::containers::{Container, in_container, start_container_with_network_retry};
 
 const NODE_IMAGE: (&str, &str) = (
     "midnightntwrk/midnight-node",
@@ -277,7 +277,7 @@ impl MidnightContext {
         spawner: &ClusterSpawner,
         root_public_key: mpc_crypto::PublicKey,
     ) -> anyhow::Result<Self> {
-        let output_storage = crate::gcs::GcsEmulator::run().await?;
+        let output_storage = crate::gcs::GcsEmulator::run(spawner).await?;
         let stack = MidnightStack::run(spawner).await?;
         let mut driver = MidnightDriver::spawn(&stack.artifact_dir).await?;
         let bootstrap = driver
@@ -775,13 +775,13 @@ impl MidnightStack {
                     )
                 }
                 None => {
-                    let (chain, node_http_url, indexer_host_port, network_id) =
+                    let (chain, node_http_url, indexer_http_base, indexer_ws_base, network_id) =
                         Self::start_local_chain(spawner, &artifact_dir).await?;
                     (
                         Some(chain),
                         node_http_url,
-                        format!("http://127.0.0.1:{indexer_host_port}/api/v3/graphql"),
-                        format!("ws://127.0.0.1:{indexer_host_port}/api/v3/graphql/ws"),
+                        format!("{indexer_http_base}/api/v3/graphql"),
+                        format!("{indexer_ws_base}/api/v3/graphql/ws"),
                         network_id,
                         None,
                     )
@@ -805,12 +805,25 @@ impl MidnightStack {
             .get_host_port_ipv4(PROOF_PORT)
             .await
             .context("resolving Midnight proof-server host port")?;
+        // Inside the mpc-stack image the caller shares no loopback
+        // namespace with the host daemon, so host-mapped ports would not
+        // answer; use the container's network IP there instead.
+        let proof_server_url = if in_container() {
+            let proof_ip = spawner
+                .docker
+                .get_network_ip_address(&proof_server, &spawner.network)
+                .await
+                .context("resolving Midnight proof-server network address")?;
+            format!("http://{proof_ip}:{PROOF_PORT}")
+        } else {
+            format!("http://127.0.0.1:{proof_host_port}")
+        };
 
         let endpoints = MidnightEndpoints {
             node_http_url,
             indexer_url,
             indexer_ws_url,
-            proof_server_url: format!("http://127.0.0.1:{proof_host_port}"),
+            proof_server_url,
         };
         wait_for_indexer(&endpoints.indexer_url).await?;
         wait_for_http("proof server", &endpoints.proof_server_url).await?;
@@ -826,11 +839,14 @@ impl MidnightStack {
     }
 
     /// Starts a local dev node and an indexer following it, returning them with the node's
-    /// HTTP URL, the indexer's host port and the node's network id.
+    /// HTTP URL, the indexer's HTTP and websocket base URLs, and the node's
+    /// network id. Endpoints use host-mapped loopback ports normally, or
+    /// container network IPs inside the mpc-stack image (see
+    /// [`crate::containers::in_container`]).
     async fn start_local_chain(
         spawner: &ClusterSpawner,
         artifact_dir: &Path,
-    ) -> anyhow::Result<((Container, Container), String, u16, String)> {
+    ) -> anyhow::Result<((Container, Container), String, String, String, String)> {
         let node_log = log_consumer(&artifact_dir.join("node.log"));
         let node = start_container_with_network_retry(
             || {
@@ -858,7 +874,11 @@ impl MidnightStack {
             .get_host_port_ipv4(NODE_PORT)
             .await
             .context("resolving Midnight node host port")?;
-        let node_http_url = format!("http://127.0.0.1:{node_host_port}");
+        let node_http_url = if in_container() {
+            format!("http://{node_ip}:{NODE_PORT}")
+        } else {
+            format!("http://127.0.0.1:{node_host_port}")
+        };
         // The indexer's SPO sub-indexer opens a client at block 1 as soon as it
         // connects and exits for good if the node has not imported that block yet,
         // so the indexer starts only once the node is producing blocks.
@@ -890,11 +910,28 @@ impl MidnightStack {
             .get_host_port_ipv4(INDEXER_PORT)
             .await
             .context("resolving Midnight indexer host port")?;
+        let (indexer_http_base, indexer_ws_base) = if in_container() {
+            let indexer_ip = spawner
+                .docker
+                .get_network_ip_address(&indexer, &spawner.network)
+                .await
+                .context("resolving Midnight indexer network address")?;
+            (
+                format!("http://{indexer_ip}:{INDEXER_PORT}"),
+                format!("ws://{indexer_ip}:{INDEXER_PORT}"),
+            )
+        } else {
+            (
+                format!("http://127.0.0.1:{indexer_host_port}"),
+                format!("ws://127.0.0.1:{indexer_host_port}"),
+            )
+        };
 
         Ok((
             (node, indexer),
             node_http_url,
-            indexer_host_port,
+            indexer_http_base,
+            indexer_ws_base,
             network_id,
         ))
     }

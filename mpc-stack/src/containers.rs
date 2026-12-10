@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use url::Url;
@@ -384,10 +385,65 @@ impl DockerNetwork {
     }
 }
 
+/// How Redis and Anvil are provided, selected by `MPC_STACK_SIDECAR_MODE`:
+/// `docker` (the default) runs sibling containers through the daemon
+/// socket; `process` spawns `redis-server`/`anvil` child processes
+/// instead. The mpc-stack OCI image runs in `process` mode, so it needs
+/// a Docker daemon only for the Midnight preset's containers.
+fn sidecar_mode(value: Option<&str>) -> anyhow::Result<bool> {
+    match value {
+        None | Some("docker") => Ok(false),
+        Some("process") => Ok(true),
+        Some(other) => anyhow::bail!(
+            "invalid MPC_STACK_SIDECAR_MODE '{other}' (expected 'docker' or 'process')"
+        ),
+    }
+}
+
+/// Whether Redis/Anvil should run as child processes (see [`sidecar_mode`]).
+// `MPC_STACK_SIDECAR_MODE` is operator configuration of this harness
+// binary, read here like the other harness env adapters in this crate.
+#[allow(clippy::disallowed_methods)]
+fn process_sidecars() -> anyhow::Result<bool> {
+    sidecar_mode(std::env::var("MPC_STACK_SIDECAR_MODE").ok().as_deref())
+}
+
+/// Whether this process runs inside the mpc-stack container image. There,
+/// sibling containers (Midnight node/indexer/proof server, GCS emulator)
+/// are reached by Docker network IP rather than host-mapped loopback
+/// ports, which would land in this container's network namespace instead
+/// of the host's.
+// `MPC_STACK_IN_CONTAINER` is set by the image itself (see
+// `docker/mpc-stack.Dockerfile`), not by node configuration.
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn in_container() -> bool {
+    matches!(
+        std::env::var("MPC_STACK_IN_CONTAINER").ok().as_deref(),
+        Some("1") | Some("true")
+    )
+}
+
 pub struct Redis {
-    pub container: Container,
+    pub inner: RedisInner,
     pub internal_address: Url,
     pub external_address: String,
+}
+
+/// How a [`Redis`] instance is hosted; dropping it stops the container or
+/// kills the child process.
+pub enum RedisInner {
+    Container(Box<Container>),
+    Process(Child),
+}
+
+impl Redis {
+    /// The backing container, when running in Docker mode.
+    pub fn container(&self) -> Option<&Container> {
+        match &self.inner {
+            RedisInner::Container(container) => Some(container.as_ref()),
+            RedisInner::Process(_) => None,
+        }
+    }
 }
 
 impl Redis {
@@ -409,6 +465,9 @@ impl Redis {
     }
 
     async fn run_with_debug(network: &DockerNetwork, enable_debug: bool) -> anyhow::Result<Self> {
+        if process_sidecars()? {
+            return Self::run_process(enable_debug).await;
+        }
         tracing::info!("Running Redis container...");
         let password = enable_debug.then(|| uuid::Uuid::new_v4().simple().to_string());
         let container = start_container_with_network_retry(
@@ -487,10 +546,76 @@ impl Redis {
         tracing::info!(network_ip, host_port, "Redis container is running");
 
         Ok(Self {
-            container,
+            inner: RedisInner::Container(Box::new(container)),
             internal_address,
             external_address,
         })
+    }
+
+    /// Spawn `redis-server` as a child process bound to loopback. Used in
+    /// `process` sidecar mode (the OCI image); nodes are child processes
+    /// of the same parent, so loopback addressing stays consistent.
+    async fn run_process(enable_debug: bool) -> anyhow::Result<Self> {
+        let password = enable_debug.then(|| uuid::Uuid::new_v4().simple().to_string());
+        let port = crate::utils::pick_unused_port().await?;
+        let mut cmd = Command::new("redis-server");
+        cmd.args([
+            "--port",
+            &port.to_string(),
+            "--bind",
+            "127.0.0.1",
+            "--save",
+            "",
+            "--appendonly",
+            "no",
+        ]);
+        if let Some(password) = &password {
+            cmd.args(["--requirepass", password, "--enable-debug-command", "yes"]);
+        }
+        cmd.stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true);
+        let process = cmd.spawn().context(
+            "failed to spawn redis-server; is it installed? (the mpc-stack image bundles it)",
+        )?;
+        let credentials = password
+            .as_ref()
+            .map(|p| format!(":{p}@"))
+            .unwrap_or_default();
+        let internal_address: Url = format!("redis://{credentials}127.0.0.1:{port}")
+            .parse()
+            .expect("a valid url");
+        Self::wait_for_ping(&internal_address)
+            .await
+            .context("redis-server process did not become ready")?;
+        let external_address = internal_address.to_string();
+        tracing::info!(port, "Redis process is running");
+        Ok(Self {
+            inner: RedisInner::Process(process),
+            internal_address,
+            external_address,
+        })
+    }
+
+    async fn wait_for_ping(internal_address: &Url) -> anyhow::Result<()> {
+        let cfg = RedisPoolConfig::from_url(internal_address.clone());
+        let pool = cfg
+            .create_pool(Some(RedisRuntime::Tokio1))
+            .expect("valid redis pool config");
+        for _ in 0..50 {
+            let ping = async {
+                let mut conn = pool.get().await.map_err(anyhow::Error::from)?;
+                redis::cmd("PING")
+                    .query_async::<()>(&mut conn)
+                    .await
+                    .map_err(anyhow::Error::from)
+            };
+            if ping.await.is_ok() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        anyhow::bail!("redis did not answer PING within 10s")
     }
 
     /// Wait for the Redis container to be reachable via the host port.
@@ -606,10 +731,17 @@ impl Redis {
 }
 
 pub struct EthereumSandbox {
-    pub container: Container,
+    pub inner: EthereumInner,
     pub external_http_endpoint: String,
     pub secret_key: String,
     pub chain_id: u64,
+}
+
+/// How an [`EthereumSandbox`] is hosted; dropping it stops the container
+/// or kills the child process.
+pub enum EthereumInner {
+    Container(Box<Container>),
+    Process(Child),
 }
 
 impl EthereumSandbox {
@@ -619,6 +751,9 @@ impl EthereumSandbox {
         "test test test test test test test test test test test junk";
 
     pub async fn run(network: &DockerNetwork) -> anyhow::Result<Self> {
+        if process_sidecars()? {
+            return Self::run_process().await;
+        }
         let chain_id_arg = Self::DEFAULT_CHAIN_ID.to_string();
         let command = format!(
             "anvil --host 0.0.0.0 --chain-id {} --mnemonic '{}' --block-time 1",
@@ -655,7 +790,43 @@ impl EthereumSandbox {
             external_http_endpoint,
             secret_key,
             chain_id: Self::DEFAULT_CHAIN_ID,
-            container,
+            inner: EthereumInner::Container(Box::new(container)),
+        })
+    }
+
+    /// Spawn `anvil` as a child process on loopback, with the same
+    /// mnemonic and chain id as the container mode, so the deployer
+    /// key and addresses are identical. Used in `process` sidecar mode
+    /// (the OCI image).
+    async fn run_process() -> anyhow::Result<Self> {
+        let port = crate::utils::pick_unused_port().await?;
+        let secret_key = derive_secret_key(Self::DEFAULT_MNEMONIC)?;
+        let mut cmd = Command::new("anvil");
+        cmd.args([
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--chain-id",
+            &Self::DEFAULT_CHAIN_ID.to_string(),
+            "--mnemonic",
+            Self::DEFAULT_MNEMONIC,
+            "--block-time",
+            "1",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true);
+        let process = cmd
+            .spawn()
+            .context("failed to spawn anvil; is it installed? (the mpc-stack image bundles it)")?;
+        let external_http_endpoint = format!("http://127.0.0.1:{port}");
+        wait_for_rpc(&external_http_endpoint).await?;
+        Ok(Self {
+            external_http_endpoint,
+            secret_key,
+            chain_id: Self::DEFAULT_CHAIN_ID,
+            inner: EthereumInner::Process(process),
         })
     }
 }
@@ -764,6 +935,15 @@ impl Solana {
             .await
         {
             Err(_) => {
+                if in_container() {
+                    // Agave publishes no linux-aarch64 build, so the arm64
+                    // image cannot bundle the validator.
+                    panic!(
+                        "solana-test-validator is not available in this image on this \
+                         architecture (Agave publishes no linux-aarch64 build); use the \
+                         linux/amd64 image for --preset solana, or run mpc-stack on the host"
+                    );
+                }
                 panic!(
                     "solana-test-validator not found in PATH: install Solana CLI tools via
                     https://docs.solana.com/cli/install-solana-cli-tools"
@@ -1546,7 +1726,19 @@ impl Drop for Solana {
 
 #[cfg(test)]
 mod tests {
-    use super::derive_secret_key;
+    use super::{derive_secret_key, sidecar_mode};
+
+    #[test]
+    fn sidecar_mode_defaults_to_docker_and_rejects_unknown_values() {
+        assert!(!sidecar_mode(None).unwrap());
+        assert!(!sidecar_mode(Some("docker")).unwrap());
+        assert!(sidecar_mode(Some("process")).unwrap());
+        let err = sidecar_mode(Some("podman")).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("MPC_STACK_SIDECAR_MODE 'podman'"),
+            "{err:#}"
+        );
+    }
 
     #[test]
     fn derive_secret_key_matches_hardhat_default_account() {
