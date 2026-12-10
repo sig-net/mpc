@@ -984,7 +984,9 @@ mod tests {
     }
 
     /// M6's premise fails — a solidified receipt exists — so the arm
-    /// re-registers rather than attests.
+    /// re-registers rather than attests. One receipt hit, then the arm
+    /// goes silent: the next pass resumes the walk's own `Included` from
+    /// the banked bit at 20 — zero reads, no attestation.
     #[tokio::test]
     async fn expired_but_executed_re_registers_for_receipt_resolution() {
         let (mut server, config, state) = expiry_stack().await;
@@ -992,13 +994,40 @@ mod tests {
         let (id, _, _) =
             pending_expiry_entry(&state, 4, Chain::Midnight, SOLIDITY_TS - 40_000).await;
         solid_block_ladder(&mut server, &[(20, id.0)]);
-        receipt_for(&mut server, &id, success_receipt(&id));
+        receipt_for_once(&mut server, &id, success_receipt(&id));
+        receipt_for(&mut server, &id, "{}".to_string());
 
-        let mut run = spawn_watcher(config, state, NoopChainTelemetry);
+        let mut run = spawn_watcher(config, state.clone(), NoopChainTelemetry);
         first_is_catchup_completed(&mut run).await;
         let (height, _, result) = until_tx_confirmed(&mut run, &id).await;
         assert_eq!(height, 71896097);
         assert!(matches!(result, ExecutionOutcome::Success { .. }));
+        // Drain the resolving tick; the pinned pass is the next one.
+        until_blocks(&mut run, 1).await;
+
+        let covered = (3..=32)
+            .map(|number| {
+                solid_block_mock_at(&mut server, number, ladder_ts(number), &[])
+                    .expect(0)
+                    .create()
+            })
+            .collect::<Vec<_>>();
+        let tick = until_blocks(&mut run, 1).await;
+        assert!(
+            !tick.iter().any(|event| matches!(
+                event,
+                ChainEvent::ExecutionConfirmed { tx_id, .. } if *tx_id == id
+            )),
+            "the resumed pass re-answers Included, attesting nothing: {tick:?}"
+        );
+        let watched = state.get_execution_watchers(Chain::Tron).await;
+        assert!(
+            watched.contains_key(&id),
+            "the resumed Included keeps the receipt watch: {watched:?}"
+        );
+        for mock in covered {
+            mock.assert_async().await;
+        }
 
         run.stop().await;
     }
@@ -1758,6 +1787,8 @@ mod tests {
 
     /// A read captured before an earlier block deferred the id never
     /// resurrects it: no `Included` verdict, no receipt-arm registration.
+    /// The stale read still banks its true bit, so pass 2 resumes the id
+    /// as `Included` — zero reads, and the receipt watch is back.
     #[tokio::test]
     async fn a_stale_serve_cannot_resurrect_a_deferred_id() {
         let (mut server, mut config, state) = expiry_stack().await;
@@ -1796,6 +1827,28 @@ mod tests {
             !watched.contains_key(&id),
             "a deferred id is never re-registered: {watched:?}"
         );
+
+        // Pass 2 must answer from the banked bits alone.
+        let covered = (3..=32)
+            .map(|number| {
+                solid_block_mock_at(&mut server, number, ladder_ts(number), &[])
+                    .expect(0)
+                    .create()
+            })
+            .collect::<Vec<_>>();
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.0.collect().await;
+        assert!(
+            events.is_empty(),
+            "the resumed pass attests nothing: {events:?}"
+        );
+        let watched = state.get_execution_watchers(Chain::Tron).await;
+        assert!(
+            watched.contains_key(&id),
+            "the resumed Included re-registers the receipt watch: {watched:?}"
+        );
+        for mock in covered {
+            mock.assert_async().await;
+        }
     }
 
     /// Contract: a resumed pass reads nothing and attests again.
