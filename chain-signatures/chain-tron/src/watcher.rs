@@ -1704,6 +1704,48 @@ mod tests {
         assert_eq!(telemetry.deferred_expiry_scans(), 1);
     }
 
+    /// A read captured before an earlier block deferred the id never
+    /// resurrects it: no `Included` verdict, no receipt-arm registration.
+    #[tokio::test]
+    async fn a_stale_serve_cannot_resurrect_a_deferred_id() {
+        let (mut server, mut config, state) = expiry_stack().await;
+        // Guarantees each answer's arrival follows the earlier block's recorded failure.
+        config.retry = RetryConfig {
+            min_delay: Duration::from_millis(300),
+            max_delay: Duration::from_millis(300),
+            max_times: 2,
+            jitter: false,
+        };
+        solidity_nowblock_mock(&mut server);
+        let (id, _, _) =
+            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 10 })))
+            .with_status(500)
+            .with_header("content-type", "application/json")
+            .with_body("upstream unavailable")
+            .expect_at_least(3)
+            .create();
+        // Resident at 15: the read is already in flight when block 10 fails.
+        solid_block_ladder(&mut server, &[(15, id.0)]);
+        let telemetry = CountingTelemetry::default();
+        let watcher = TronWatcher::new(config, state.clone(), telemetry.clone()).unwrap();
+
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+
+        assert!(
+            events.is_empty(),
+            "a deferred walk attests nothing: {events:?}"
+        );
+        assert_eq!(telemetry.deferred_expiry_scans(), 1);
+        let watched = state.get_execution_watchers(Chain::Tron).await;
+        assert!(
+            !watched.contains_key(&id),
+            "a deferred id is never re-registered: {watched:?}"
+        );
+    }
+
     /// Contract: a resumed pass reads nothing and attests again.
     #[tokio::test]
     async fn pass_two_reads_nothing_for_two_ids() {

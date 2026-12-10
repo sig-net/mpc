@@ -301,7 +301,6 @@ impl<'a> SolidityView<'a> {
                     let mut membership = self.cache.membership.lock().await;
                     served
                         .into_iter()
-                        .filter(|(i, _)| walk.searching(*i))
                         .filter(|(_, id)| {
                             let resident = residents.contains(&id.0);
                             membership.entry(*id).or_default().insert(number, resident);
@@ -310,8 +309,9 @@ impl<'a> SolidityView<'a> {
                         .collect::<Vec<_>>()
                 };
                 for (i, id) in included {
-                    walk.set_status(i, Status::Included);
-                    results.push((id, Ok(ExpiryVerdict::Included)));
+                    if walk.include(i) {
+                        results.push((id, Ok(ExpiryVerdict::Included)));
+                    }
                 }
             }
         }
@@ -462,10 +462,6 @@ impl Walk {
             .collect()
     }
 
-    fn searching(&self, i: usize) -> bool {
-        self.0.lock().unwrap()[i].status.is_searching()
-    }
-
     /// The first outcome wins: a settled target is never moved back to `Deferred`.
     fn defer(&self, i: usize) -> bool {
         let mut targets = self.0.lock().unwrap();
@@ -476,9 +472,14 @@ impl Walk {
         still_searching
     }
 
-    /// Skips the searching check: within one `apply` the caller has just made it.
-    fn set_status(&self, i: usize, status: Status) {
-        self.0.lock().unwrap()[i].status = status;
+    /// The first outcome wins: a settled target is never moved to `Included`.
+    fn include(&self, i: usize) -> bool {
+        let mut targets = self.0.lock().unwrap();
+        let still_searching = targets[i].status.is_searching();
+        if still_searching {
+            targets[i].status = Status::Included;
+        }
+        still_searching
     }
 
     /// Settles every searching id whose boundary is `number` as `Absent`.
