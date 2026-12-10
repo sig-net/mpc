@@ -48,7 +48,7 @@ jobs:
         id: changes
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.base_ref }}" != "testnet" ] && [ "${{ github.base_ref }}" != "mainnet" ]; then
-            git fetch --quiet --depth=1 origin develop
+            git fetch --quiet --depth=1 origin "${{ github.base_ref }}"
             # Two trees, no merge base: the shallow checkout has no common history.
             python3 scripts/affected-packages.py --base FETCH_HEAD >> "$GITHUB_OUTPUT"
           else

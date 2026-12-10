@@ -50,7 +50,8 @@ seeding push completes; `workflow_dispatch` on midnight/unit re-seeds instantly.
 A `changes` job in `test-unit.yml`, `test-integration.yml`,
 `test-chain-midnight.yml`, and `test-prod-compatibility.yml` runs
 `scripts/affected-packages.py` over the PR diff (two-tree diff against
-`develop`, like the old depchange step) and emits package selections and
+the PR's base branch, like the old depchange step) and emits package
+selections and
 suite gates. On `pull_request` events:
 
 - Unit lint/tests run only for the changed packages plus their dependents
