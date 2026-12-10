@@ -1187,8 +1187,6 @@ Still to change:
 * `local` keeps the latest signature and the latest attestation per request.
 * Unviable from another request's response, on Solana and Canton.
 * Refusing non-canonical request fields.
-* Signing at key version 2 (account-derivation.md), once the SDKs support
-  it: the key derivation and the MPC's choice of purpose are in place.
 * A root key of its own for each key version after 2.
 * Tron: apply target-state-independent admission (Section 4.3) on every node
   before enabling requests, with emission gated throughout rollout. No
