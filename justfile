@@ -88,8 +88,8 @@ alias c := ci
 
 # Dependency checks (mirrors CI audit job): advisories, licenses, bans, sources, unused dependencies
 audit:
-    @if ! command -v cargo-deny >/dev/null; then cargo install cargo-deny --locked; fi
-    @if ! command -v cargo-machete >/dev/null; then cargo install cargo-machete --locked; fi
+    @v=$(sed -n 's/^CARGO_DENY_VERSION="\(.*\)"/\1/p' scripts/setup-deps.sh); cargo deny --version 2>/dev/null | grep -qF "$v" || cargo install cargo-deny --version "$v" --locked
+    @v=$(sed -n 's/^CARGO_MACHETE_VERSION="\(.*\)"/\1/p' scripts/setup-deps.sh); cargo machete --version 2>/dev/null | grep -qF "$v" || cargo install cargo-machete --version "$v" --locked
     cargo deny check advisories bans licenses sources -W unmaintained -W unsound --hide-inclusion-graph
     cargo machete
 
