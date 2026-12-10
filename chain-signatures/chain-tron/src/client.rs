@@ -15,7 +15,7 @@ use crate::config::TronConfig;
 use crate::types::{BroadcastOutcome, NowBlock, SolidifiedBlock, TronLog, TronReceipt};
 use mpc_tron_wire::{TronAddress, encoding::decode_bytes, parse_hex};
 
-/// Sole in-flight HTTP cap; the `buffered(..)` levels are ordering, not separate ceilings.
+/// The maximum number of concurrent provider requests allowed.
 pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;
 
 /// Tron HTTP client for interacting with the Tron blockchain.
@@ -34,8 +34,7 @@ impl TronHttp {
         Self::with_permit_limit(config, MAX_CONCURRENT_PROVIDER_REQUESTS)
     }
 
-    /// A smaller budget lets tests observe queueing without scaling the
-    /// fixture up to [`MAX_CONCURRENT_PROVIDER_REQUESTS`].
+    /// Smaller budget for tests that observe queueing.
     pub(crate) fn with_permit_limit(config: &TronConfig, permits: usize) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(config.request_timeout)
@@ -198,7 +197,7 @@ impl TronHttp {
             request = request.header("TRON-PRO-API-KEY", api_key.expose_secret());
         }
 
-        // Queueing waits outside `request_timeout`; only the issued request is bounded by it.
+        // Waiting for a permit is outside `request_timeout`.
         let _permit = self
             .semaphore
             .clone()
@@ -526,9 +525,8 @@ mod tests {
         (server, client)
     }
 
-    /// One request per connection (`Connection: close`), each response
-    /// held 50 ms so concurrent calls overlap. Returns the endpoint and
-    /// the peak of concurrently served requests.
+    /// Holds each response 50 ms so concurrent calls overlap. Returns
+    /// the endpoint and the peak in-flight count.
     async fn budget_server() -> (Url, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -546,8 +544,7 @@ mod tests {
         (url, peak)
     }
 
-    /// Serves one request from the client connection, keeping it open for
-    /// the hold interval before responding.
+    /// Serves one request, holding before the response.
     async fn serve_one(mut socket: TcpStream, in_flight: Arc<AtomicUsize>, peak: Arc<AtomicUsize>) {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 2048];
@@ -564,9 +561,8 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         in_flight.fetch_sub(1, Ordering::SeqCst);
 
-        // One body for every path: serde ignores unknown fields, so
-        // `get_transaction_info_solidity` decodes it as an all-default
-        // `TransactionInfoResponse` (`id` absent → `Ok(None)`).
+        // One body serves every path: `get_transaction_info_solidity`
+        // reads it as all-default and yields `Ok(None)`.
         let body = r#"{ "blockID": "00000000000000000000000000000000000000000000000000000000000000ff",
                          "block_header": { "raw_data": { "number": 1, "timestamp": 1730000000000 } },
                          "transactions": [] }"#;
@@ -582,9 +578,8 @@ mod tests {
             .await;
     }
 
-    /// The budget is one and shared: with four permits, nine calls over
-    /// three paths overlap exactly four at a time — per-path ceilings
-    /// would let the mixed waves exceed four.
+    /// Nine calls over three paths with four permits: the peak must be
+    /// exactly four.
     #[tokio::test]
     async fn every_call_path_shares_one_in_flight_budget() {
         let (endpoint, peak) = budget_server().await;

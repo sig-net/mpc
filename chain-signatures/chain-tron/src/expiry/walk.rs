@@ -339,8 +339,9 @@ enum Deferral {
 pub(crate) fn deferral_kind(err: &anyhow::Error) -> ExpiryDeferralKind {
     match err.downcast_ref::<Deferral>() {
         Some(Deferral::Provider { .. }) | None => ExpiryDeferralKind::Provider,
-        Some(Deferral::Absent { .. }) => ExpiryDeferralKind::History,
-        Some(Deferral::NothingSolidified { .. }) => ExpiryDeferralKind::Lag,
+        Some(Deferral::Absent { .. } | Deferral::NothingSolidified { .. }) => {
+            ExpiryDeferralKind::History
+        }
     }
 }
 
@@ -525,7 +526,7 @@ mod tests {
         );
         assert_eq!(
             deferral_kind(&anyhow::Error::new(Deferral::NothingSolidified { ts: 1 })),
-            ExpiryDeferralKind::Lag
+            ExpiryDeferralKind::History
         );
     }
 
