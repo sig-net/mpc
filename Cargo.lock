@@ -631,7 +631,7 @@ dependencies = [
  "alloy-rlp",
  "alloy-serde",
  "alloy-sol-types",
- "itertools 0.14.0",
+ "itertools 0.13.0",
  "serde",
  "serde_json",
  "serde_with",
@@ -784,7 +784,7 @@ checksum = "e8597d36d546e1dab822345ad563243ec3920e199322cb554ce56c8ef1a1e2e7"
 dependencies = [
  "alloy-json-rpc",
  "alloy-transport",
- "itertools 0.14.0",
+ "itertools 0.13.0",
  "reqwest 0.13.5",
  "serde_json",
  "tower 0.5.3",
@@ -5023,7 +5023,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.57.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -6985,8 +6985,11 @@ version = "1.25.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "hex",
+ "http",
  "k256 0.13.4",
+ "mockito",
  "mpc-chain-integration-core",
  "mpc-contract",
  "mpc-primitives",
@@ -6995,7 +6998,9 @@ dependencies = [
  "near-crypto",
  "near-fetch",
  "near-jsonrpc-client",
+ "near-jsonrpc-primitives",
  "near-primitives",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
@@ -8152,7 +8157,7 @@ version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51e219e79014df21a225b1860a479e2dcd7cbd9130f4defd4bd0e191ea31d67d"
 dependencies = [
- "base64 0.21.7",
+ "base64 0.22.1",
  "chrono",
  "getrandom 0.2.17",
  "http",
@@ -9024,7 +9029,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote 1.0.47",
  "syn 2.0.119",

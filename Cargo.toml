@@ -34,6 +34,7 @@ alloy = { version = "1.0.38", features = ["contract", "json"] }
 anyhow = { version = "1.0.95", features = ["backtrace"] }
 async-trait = "0.1"
 backon = "0.4"
+base64 = "0.22"
 bip32 = { version = "0.5.3", default-features = false }
 borsh = { version = "1.6.1", features = ["derive"] }
 bon = "3.10.3"
@@ -98,7 +99,6 @@ solana-rpc-client-api = "~4.3.2"
 solana-rpc-client = "~4.3.2"
 solana-pubsub-client = "~4.3.2"
 rlp = "0.5"
-base64 = "0.22"
 futures-util = "0.3.31"
 
 near-account-id = "3.0.0"
@@ -108,6 +108,7 @@ near-primitives = "0.38"
 near-jsonrpc-client = { version = "0.23", default-features = false, features = [
     "rustls-tls",
 ] }
+near-jsonrpc-primitives = "0.38"
 near-sdk = { version = "5.30.2", features = ["unstable", "non-contract-usage"] }
 near-workspaces = "0.24.0"
 
