@@ -135,6 +135,27 @@ build-prod:
     fi
     cargo build -p mpc-node --profile prod --locked
 
+# Build the deployment binary exactly as the Dockerfile does, including PGO:
+# instrument the trainer example, run it, merge counters, rebuild with
+# profile-use. Needs the llvm-tools rustup component for llvm-profdata.
+# Usage: just build-pgo
+build-pgo:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    data_dir="$(mktemp -d)"
+    trap 'rm -rf "$data_dir"' EXIT
+    cpu_flags=""
+    if [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ]; then
+      cpu_flags="-C target-cpu=x86-64-v3"
+    fi
+    RUSTFLAGS="$cpu_flags -C profile-generate=$data_dir" \
+      cargo build -p mpc-node --profile prod --locked --example pgo_trainer
+    ./target/prod/examples/pgo_trainer
+    "$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-profdata merge \
+      -o "$data_dir/merged.profdata" "$data_dir"/*.profraw
+    RUSTFLAGS="$cpu_flags -C profile-use=$data_dir/merged.profdata" \
+      cargo build -p mpc-node --profile prod --locked
+
 # Anvil-backed EVM tests: real EVM + real contract bytecode (needs anvil)
 # Usage: just test-eth [filter]
 test-eth filter="":

@@ -57,9 +57,27 @@ COPY Cargo.lock .
 # runtime (a GCP node), so `native` could emit instructions the node lacks
 # and SIGILL (see doc/release-profiles.md). arm64 keeps the generic
 # baseline, which already includes NEON.
-RUN case "${TARGETARCH:-}" in \
-      amd64) export RUSTFLAGS="-C target-cpu=x86-64-v3" ;; \
-    esac \
+#
+# The node is built with profile-guided optimisation: first build the PGO
+# trainer example instrumented and run it (it exercises the node's hot
+# paths offline — see chain-signatures/node/examples/pgo_trainer.rs), merge
+# the counters with llvm-profdata, then rebuild `mpc-node` with
+# `-C profile-use`. This roughly doubles builder time versus a plain
+# `--profile prod` build; that is the accepted cost of the shipped binary.
+RUN rustup component add llvm-tools
+RUN mkdir -p /usr/src/app/pgo-data \
+    && case "${TARGETARCH:-}" in \
+         amd64) export RUSTFLAGS="-C target-cpu=x86-64-v3" ;; \
+       esac \
+    && export RUSTFLAGS="$RUSTFLAGS -C profile-generate=/usr/src/app/pgo-data" \
+    && cargo build --profile prod --locked --package mpc-node --example pgo_trainer \
+    && /usr/src/app/target/prod/examples/pgo_trainer \
+    && "$(rustc --print sysroot)"/lib/rustlib/*/bin/llvm-profdata merge \
+         -o /usr/src/app/merged.profdata /usr/src/app/pgo-data/*.profraw \
+    && export RUSTFLAGS="-C profile-use=/usr/src/app/merged.profdata" \
+    && case "${TARGETARCH:-}" in \
+         amd64) export RUSTFLAGS="-C target-cpu=x86-64-v3 $RUSTFLAGS" ;; \
+       esac \
     && cargo build --profile prod --locked --package mpc-node
 
 FROM debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
