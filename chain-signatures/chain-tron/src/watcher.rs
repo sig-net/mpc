@@ -1811,7 +1811,9 @@ mod tests {
     #[tokio::test]
     async fn a_slow_failure_on_an_early_block_cannot_be_overtaken() {
         let (mut server, mut config, state) = expiry_stack().await;
-        // Guarantees each answer's arrival follows the earlier block's recorded failure.
+        // The fixed spacing keeps block 10 retrying while the later reads
+        // complete; the assertions hold by the ordered `buffered(..).then(..)`
+        // apply order, not arrival timing.
         config.retry = RetryConfig {
             min_delay: Duration::from_millis(300),
             max_delay: Duration::from_millis(300),
@@ -1852,7 +1854,9 @@ mod tests {
     #[tokio::test]
     async fn a_stale_serve_cannot_resurrect_a_deferred_id() {
         let (mut server, mut config, state) = expiry_stack().await;
-        // Guarantees each answer's arrival follows the earlier block's recorded failure.
+        // The fixed spacing keeps block 10 retrying while the later reads
+        // complete; the assertions hold by the ordered `buffered(..).then(..)`
+        // apply order, not arrival timing.
         config.retry = RetryConfig {
             min_delay: Duration::from_millis(300),
             max_delay: Duration::from_millis(300),
