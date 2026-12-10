@@ -1,7 +1,8 @@
 //! The scan's only provider reader: derives each id's span, then walks
-//! the union of spans block by block, reading each block once for every
-//! id it covers. Results are consumed in block order — an `Absent` at a
-//! boundary is sound only after every earlier failure has deferred its ids.
+//! the union of spans block by block, reading each block once, however
+//! many ids cover it. Results are consumed in block order — an `Absent`
+//! at a boundary is sound only after every earlier failure has deferred
+//! its ids.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
