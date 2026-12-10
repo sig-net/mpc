@@ -18,11 +18,39 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # PR fast lane: fixture/cluster jobs are gate-skipped at the job level when
+  # the diff cannot affect them (scripts/affected-packages.py). Job-level
+  # skips report success for the required checks; workflow-level `paths:`
+  # filters would block PRs forever. Merge queue bypasses every gate.
+  changes:
+    name: Changes
+    runs-on: warp-ubuntu-2404-x64-4x
+    outputs:
+      fixture: ${{ steps.changes.outputs.fixture }}
+      cluster: ${{ steps.changes.outputs.cluster }}
+      deps: ${{ steps.changes.outputs.deps }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Compute affected suites
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.base_ref }}" != "testnet" ] && [ "${{ github.base_ref }}" != "mainnet" ]; then
+            git fetch --quiet --depth=1 origin develop
+            # Two trees, no merge base: the shallow checkout has no common history.
+            python3 scripts/affected-packages.py --paths-only --base FETCH_HEAD >> "$GITHUB_OUTPUT"
+          else
+            python3 scripts/affected-packages.py --all >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
+
   # Fixture tests: in-process MPC protocol tests, no Docker or external infra needed.
   # Runs the `fixture` nextest profile (see .config/nextest.toml).
   fixture-test:
     name: Fixture Tests
     runs-on: warp-ubuntu-2404-x64-4x
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.fixture == 'true'
 
     steps:
       - name: Comment on PR if this is a re-run
@@ -61,25 +89,14 @@ jobs:
       - name: Set OpenSSL to system
         run: echo "OPENSSL_NO_VENDOR=1" >> $GITHUB_ENV
 
-      - name: Detect dependency changes vs develop
-        id: depchange
-        if: github.event_name == 'pull_request'
-        run: |
-          git fetch --quiet --depth=1 origin develop
-          # Two trees, no merge base: the shallow checkout has no common history.
-          files=$(git diff --name-only FETCH_HEAD HEAD)
-          if grep -qE '(^|/)(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?)$|^\.cargo/|^\.github/workflows/' <<< "$files"; then
-            echo changed=true >> "$GITHUB_OUTPUT"
-          fi
-
-      # Cache policy: doc/ci-caching.md
+      # Cache policy: doc/ci-caching.md (deps flag from the changes job)
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           shared-key: workspace-full
           cache-targets: true
           cache-on-failure: false
           # Only save the cache if there are dependency changes or it's not a merge group
-          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || steps.depchange.outputs.changed == 'true') }}
+          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.changes.outputs.deps == 'true') }}
 
       # After the cache restore, which also restores ~/.cargo/bin over earlier installs.
       - name: Install just and cargo-nextest
@@ -101,6 +118,8 @@ jobs:
   cluster-test:
     name: Cluster Integration Tests
     runs-on: warp-ubuntu-2404-x64-4x
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.cluster == 'true'
 
     steps:
       - name: Comment on PR if this is a re-run
@@ -147,25 +166,14 @@ jobs:
           solana-cli-version: '4.2.2'
           anchor-version: '0.31.1'
 
-      - name: Detect dependency changes vs develop
-        id: depchange
-        if: github.event_name == 'pull_request'
-        run: |
-          git fetch --quiet --depth=1 origin develop
-          # Two trees, no merge base: the shallow checkout has no common history.
-          files=$(git diff --name-only FETCH_HEAD HEAD)
-          if grep -qE '(^|/)(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?)$|^\.cargo/|^\.github/workflows/' <<< "$files"; then
-            echo changed=true >> "$GITHUB_OUTPUT"
-          fi
-
-      # Cache policy: doc/ci-caching.md
+      # Cache policy: doc/ci-caching.md (deps flag from the changes job)
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           shared-key: workspace-full
           cache-targets: true
           cache-on-failure: false
           # Only save the cache if there are dependency changes or it's not a merge group
-          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || steps.depchange.outputs.changed == 'true') }}
+          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.changes.outputs.deps == 'true') }}
 
       # After the cache restore, which also restores ~/.cargo/bin over earlier installs.
       - name: Install just and cargo-nextest

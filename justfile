@@ -63,6 +63,12 @@ alias tk := test-keep
 lint:
     cargo clippy --workspace --all-targets --all-features -- -Dclippy::all
 
+# Clippy for an explicit package selection (CI fast lane, see
+# scripts/affected-packages.py). Pass e.g. "-p mpc-node -p mpc-chain-tron".
+# The full `just lint` above remains the merge gate.
+lint-affected args="--workspace":
+    cargo clippy {{args}} --all-targets --all-features -- -Dclippy::all
+
 # Check formatting without modifying files (mirrors CI)
 fmt-check:
     cargo fmt -- --check
@@ -77,10 +83,25 @@ fmt:
 # parallel but skips doctests, so those run separately.
 # Usage: just test-unit [filter]
 test-unit filter="":
-    cargo nextest run --workspace --exclude integration-tests --no-tests=warn {{filter}}
-    cargo nextest run -p mpc-node --lib --features test-feature --no-tests=warn {{filter}}
-    cargo test --workspace --exclude integration-tests --doc {{filter}}
+    just test-unit-main "--workspace --exclude integration-tests --no-tests=warn" "{{filter}}"
+    just test-unit-node "{{filter}}"
+    just test-doc "{{filter}}"
 alias tu := test-unit
+
+# Unit tests for an explicit package selection (CI fast lane, see
+# scripts/affected-packages.py). Pass e.g. "-p mpc-node -p mpc-chain-tron".
+# The full `just test-unit` above remains the merge gate.
+# Usage: just test-unit-main [pkgs] [filter]
+test-unit-main args="--workspace --exclude integration-tests --no-tests=warn" filter="":
+    cargo nextest run {{args}} {{filter}}
+
+# Node lib tests with test-feature (second unit pass; see test-unit above).
+test-unit-node filter="":
+    cargo nextest run -p mpc-node --lib --features test-feature --no-tests=warn {{filter}}
+
+# Doctests (nextest skips them; see test-unit above).
+test-doc filter="":
+    cargo test --workspace --exclude integration-tests --doc {{filter}}
 
 # Full CI gate locally: format check + clippy + unit tests
 ci: fmt-check lint test-unit
