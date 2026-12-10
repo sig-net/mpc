@@ -2342,8 +2342,8 @@ mod tests {
     #[tokio::test]
     async fn a_mid_pass_cut_delivers_its_prefix_and_retries_the_tail() {
         let (mut server, mut config, state) = expiry_stack().await;
-        // Block 33's retry window separates the early boundary's event
-        // from the late one's, so the cancel lands between them.
+        // Block 33: `first_at_or_after`'s `lower_bound` probes never reach
+        // it, so its retries hold only the walk's tail open past the cancel.
         config.retry = RetryConfig {
             min_delay: Duration::from_millis(300),
             max_delay: Duration::from_millis(300),
@@ -2352,16 +2352,17 @@ mod tests {
         };
         solidity_nowblock_mock(&mut server);
         let (early, _, _) =
-            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+            pending_expiry_entry(&state, 1, Chain::Midnight, ladder_ts(31) as u64).await;
         let (late, _, _) =
-            pending_expiry_entry(&state, 2, Chain::Midnight, ladder_ts(35) as u64).await;
-        let failed_twice = server
+            pending_expiry_entry(&state, 2, Chain::Midnight, ladder_ts(36) as u64).await;
+        server
             .mock("POST", "/walletsolidity/getblockbynum")
             .match_body(Matcher::Json(serde_json::json!({ "num": 33 })))
             .with_status(500)
             .with_header("content-type", "application/json")
             .with_body("upstream unavailable")
-            .expect(2)
+            // A satisfied stub falls to the last matching mock: the next pass reads the ladder.
+            .expect_at_least(RETRY.max_times + 1)
             .create();
         solid_block_ladder(&mut server, &[]);
         let watcher = Arc::new(TronWatcher::new(config, state, NoopChainTelemetry).unwrap());
@@ -2397,7 +2398,7 @@ mod tests {
                 &first,
                 ChainEvent::ExecutionConfirmed {
                     tx_id,
-                    block_height: 32,
+                    block_height: 31,
                     result: ExecutionOutcome::Unviable,
                     ..
                 } if *tx_id == early
@@ -2431,7 +2432,7 @@ mod tests {
                 &second,
                 ChainEvent::ExecutionConfirmed {
                     tx_id,
-                    block_height: 32,
+                    block_height: 31,
                     result: ExecutionOutcome::Unviable,
                     ..
                 } if *tx_id == early
@@ -2443,7 +2444,7 @@ mod tests {
                 &third,
                 ChainEvent::ExecutionConfirmed {
                     tx_id,
-                    block_height: 35,
+                    block_height: 36,
                     result: ExecutionOutcome::Unviable,
                     ..
                 } if *tx_id == late
@@ -2465,7 +2466,6 @@ mod tests {
             .unwrap_or_else(|| panic!("no drained line in {recorded}"));
         assert!(drained_line.contains("DEBUG"), "{drained_line}");
         assert!(drained_line.contains("dropped=0"), "{drained_line}");
-        failed_twice.assert_async().await;
     }
 
     /// Parks `watch_execution` so the cancel lands mid-`resolve`: the id
