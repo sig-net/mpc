@@ -114,14 +114,20 @@ COPY integration-tests/ ./integration-tests
 COPY mpc-stack/ ./mpc-stack
 COPY signet-primitives/ ./signet-primitives
 COPY signet-crypto/ ./signet-crypto
-COPY Cargo.toml Cargo.lock build-contract.sh ./
-RUN rustup target add wasm32-unknown-unknown \
-    && cargo install cargo-near --locked
+COPY Cargo.toml Cargo.lock ./
+RUN rustup target add wasm32-unknown-unknown
+# The contract build is build-contract.sh's cargo-near invocation
+# (`non-reproducible-wasm --no-abi` with these RUSTFLAGS) spelled out:
+# cargo-near itself needs native libraries (libudev) and minutes to
+# install, for the same plain cargo build underneath.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked --package mpc-node --features test-feature,debug-page \
     && cargo build --release --locked --package mpc-stack \
-    && ./build-contract.sh \
+    && RUSTFLAGS="--cfg near -C link-arg=--allow-undefined" \
+       cargo build --release --locked \
+         --manifest-path chain-signatures/contract/Cargo.toml \
+         --target wasm32-unknown-unknown \
     && mkdir -p /out \
     && cp target/release/mpc-node target/release/mpc-stack /out/ \
     && cp target/wasm32-unknown-unknown/release/mpc_contract.wasm /out/

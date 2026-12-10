@@ -108,7 +108,6 @@ jobs:
       - name: Build image
         env:
           IS_PR: ${{ github.event_name == 'pull_request' }}
-          PR_IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
         run: |
           args=(
             --platform "${{ matrix.platform }}"
@@ -122,12 +121,9 @@ jobs:
             .
           )
           if [ "$IS_PR" = "true" ]; then
+            # No cache-to from PRs (see doc/ci-caching.md: cache saves
+            # stay off PRs to avoid churn); publish builds save it.
             args+=(--output type=docker)
-            # Cache back from same-repo PRs so reruns stay fast; forks
-            # cannot write the cache.
-            if [ "$PR_IS_FORK" != "true" ]; then
-              args+=(--cache-to "type=gha,mode=max,scope=mpc-stack-${{ matrix.arch }}")
-            fi
           else
             args+=(
               --cache-to "type=gha,mode=max,scope=mpc-stack-${{ matrix.arch }}"
