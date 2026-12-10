@@ -90,8 +90,18 @@ jobs:
       - name: Build Chain-Signatures Integration Tests
         run: just build tests
 
-      - name: Test
-        run: just test-fixture
+      - name: Test (fixture)
+        run: just test-fixture-except-contention
+        env:
+          RUST_LOG: info,workspaces=warn
+          RUST_BACKTRACE: 1
+
+      # The channel-contention tests run alone, after the fixture suite:
+      # alongside it they oversubscribe the runner and starve neighbouring
+      # tests (and themselves) of CPU. See justfile and .config/nextest.toml.
+      - name: Test (channel contention)
+        if: always()
+        run: just test-contention
         env:
           RUST_LOG: info,workspaces=warn
           RUST_BACKTRACE: 1

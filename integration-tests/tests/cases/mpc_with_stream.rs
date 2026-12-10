@@ -304,8 +304,9 @@ async fn test_channel_contention_show_limit() {
 // they starved each other (and the 1M case additionally spent ~3.8GB RSS
 // preparing 3M cloned requests and collapsed posit rounds under overload).
 // Fix: run both in a serial nextest group with budgets sized for contention
-// (see .config/nextest.toml), and right-size 1M to 100k requests, which
-// keeps the prepare phase proportionate (~300k cloned requests).
+// (see .config/nextest.toml), in their own CI step after the fixture suite
+// (test-integration.yml), and right-size 1M to 100k requests, which keeps
+// the prepare phase proportionate (~300k cloned requests).
 #[test(tokio::test(flavor = "multi_thread"))]
 async fn test_channel_contention_10k_requests() {
     // sending 100 x 100 requests at once
