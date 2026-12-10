@@ -10,6 +10,7 @@ Outputs key=value lines (append directly to $GITHUB_OUTPUT):
   packages     ALL | NONE | comma-separated closure (direct + dependents)
   unit_args    cargo-nextest package args for the unit lane
   clippy_args  cargo-clippy package args for the lint lane
+  doc_args     cargo-test package args for the doctest lane
   node         true if mpc-node is in the closure (test-feature lane)
   deps         true if dependency-defining files changed (cache save policy)
   midnight     true if the Midnight real-stack suite is relevant
@@ -105,10 +106,12 @@ def emit(packages, deps, flags, node=False):
     if packages == "ALL":
         unit_args = "--workspace --exclude integration-tests --no-tests=warn"
         clippy_args = "--workspace"
+        doc_args = "--workspace --exclude integration-tests"
         node = True
     elif packages == "NONE":
         unit_args = ""
         clippy_args = ""
+        doc_args = ""
     else:
         pkgs = packages.split(",") if packages else []
         unit_pkgs = [p for p in pkgs if p != "integration-tests"]
@@ -117,10 +120,12 @@ def emit(packages, deps, flags, node=False):
             if unit_pkgs else ""
         )
         clippy_args = " ".join(f"-p {p}" for p in pkgs)
+        doc_args = " ".join(f"-p {p}" for p in unit_pkgs)
     out = {
         "packages": packages,
         "unit_args": unit_args,
         "clippy_args": clippy_args,
+        "doc_args": doc_args,
         "node": "true" if node else "false",
         "deps": "true" if deps else "false",
     }

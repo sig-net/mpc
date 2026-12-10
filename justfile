@@ -85,7 +85,7 @@ fmt:
 test-unit filter="":
     just test-unit-main "--workspace --exclude integration-tests --no-tests=warn" "{{filter}}"
     just test-unit-node "{{filter}}"
-    just test-doc "{{filter}}"
+    just test-doc "--workspace --exclude integration-tests" "{{filter}}"
 alias tu := test-unit
 
 # Unit tests for an explicit package selection (CI fast lane, see
@@ -99,9 +99,10 @@ test-unit-main args="--workspace --exclude integration-tests --no-tests=warn" fi
 test-unit-node filter="":
     cargo nextest run -p mpc-node --lib --features test-feature --no-tests=warn {{filter}}
 
-# Doctests (nextest skips them; see test-unit above).
-test-doc filter="":
-    cargo test --workspace --exclude integration-tests --doc {{filter}}
+# Doctests (nextest skips them; see test-unit above). CI fast lane passes
+# an explicit package selection; the default is the full workspace.
+test-doc args="--workspace --exclude integration-tests" filter="":
+    cargo test {{args}} --doc {{filter}}
 
 # Full CI gate locally: format check + clippy + unit tests
 ci: fmt-check lint test-unit

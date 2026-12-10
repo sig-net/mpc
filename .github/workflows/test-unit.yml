@@ -32,6 +32,7 @@ jobs:
       packages: ${{ steps.changes.outputs.packages }}
       unit_args: ${{ steps.changes.outputs.unit_args }}
       clippy_args: ${{ steps.changes.outputs.clippy_args }}
+      doc_args: ${{ steps.changes.outputs.doc_args }}
       node: ${{ steps.changes.outputs.node }}
       deps: ${{ steps.changes.outputs.deps }}
       midnight: ${{ steps.changes.outputs.midnight }}
@@ -257,7 +258,9 @@ jobs:
         run: just build contract
 
       - name: Doctests
-        run: just test-doc
+        env:
+          DOC_ARGS: ${{ needs.changes.outputs.doc_args }}
+        run: just test-doc "$DOC_ARGS"
 
   contract-migrations:
     name: Contract migration tests
