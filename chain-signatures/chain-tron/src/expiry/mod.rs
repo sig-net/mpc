@@ -402,9 +402,11 @@ mod tests {
             .map(|span| span.end() - span.start() + 1)
             .sum();
         assert_eq!(blocks, 33 + 2 + 1, "each block appears once");
+        let merged = merged_spans([u64::MAX - 1..=u64::MAX, u64::MAX..=u64::MAX]);
+        assert_eq!(merged.len(), 1, "the overlapping tails merge");
         assert_eq!(
-            merged_spans([u64::MAX - 1..=u64::MAX, u64::MAX..=u64::MAX]),
-            [u64::MAX - 1..=u64::MAX],
+            merged[0],
+            u64::MAX - 1..=u64::MAX,
             "adjacency at u64::MAX does not overflow the merge"
         );
     }
