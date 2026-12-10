@@ -1339,3 +1339,47 @@ async fn test_everybody_participate_presignature_protocol() {
         .await;
     assert_full_participation(&network, "presignature", |node| &node.presignature_storage).await;
 }
+
+/// Presignatures are still produced when one of five nodes is offline.
+#[test(tokio::test(flavor = "multi_thread"))]
+async fn test_presignature_with_offline_node() {
+    let offline: MessageFilter = Box::new(|_| false);
+    let target = 4;
+    let network = MpcFixtureBuilder::new(5, 4)
+        .only_generate_presignatures()
+        .with_outgoing_message_filter(0, offline)
+        .with_min_mine_presignatures(target)
+        .build()
+        .await;
+
+    tokio::time::timeout(Duration::from_secs(100), async {
+        for node in 1..5 {
+            network[node].wait_for_presignatures(target as usize).await;
+            tracing::info!(node, "enough presignatures");
+        }
+    })
+    .await
+    .expect("online nodes should reach their presignature target");
+}
+
+/// Triples are still produced when one of five nodes is offline.
+#[test(tokio::test(flavor = "multi_thread"))]
+async fn test_triple_with_offline_node() {
+    let offline: MessageFilter = Box::new(|_| false);
+    let target = 1;
+    let network = MpcFixtureBuilder::new(5, 4)
+        .only_generate_triples()
+        .with_outgoing_message_filter(0, offline)
+        .with_min_mine_triple_pairs(target)
+        .build()
+        .await;
+
+    tokio::time::timeout(Duration::from_secs(300), async {
+        for node in 1..5 {
+            network[node].wait_for_triples(target as usize).await;
+            tracing::info!(node, "enough triples");
+        }
+    })
+    .await
+    .expect("online nodes should reach their triple target");
+}
