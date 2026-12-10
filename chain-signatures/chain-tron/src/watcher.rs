@@ -34,6 +34,24 @@ pub struct TronWatcher<S: StateManager, T: ChainTelemetry> {
     telemetry: T,
 }
 
+/// One verdict's tally outcome, classified before `resolve` consumes it.
+#[derive(Clone, Copy)]
+enum TallyArm {
+    Included,
+    Absent,
+    Deferred,
+}
+
+impl TallyArm {
+    fn of(result: &anyhow::Result<ExpiryVerdict>) -> Self {
+        match result {
+            Ok(ExpiryVerdict::Included) => Self::Included,
+            Ok(ExpiryVerdict::Absent(_)) => Self::Absent,
+            Err(_) => Self::Deferred,
+        }
+    }
+}
+
 /// Per-pass expiry accounting: ids offered vs verdicts resolved. A
 /// watchdog drop bypasses the deferred-resolution path; the pass logs
 /// it and [`ChainTelemetry::expiry_pass_dropped`] counts it.
@@ -54,15 +72,15 @@ impl ExpiryPassAccounting {
         }
     }
 
-    fn tally(&self, result: &anyhow::Result<ExpiryVerdict>) {
-        match result {
-            Ok(ExpiryVerdict::Included) => {
+    fn tally(&self, arm: TallyArm) {
+        match arm {
+            TallyArm::Included => {
                 self.included.fetch_add(1, Ordering::Relaxed);
             }
-            Ok(ExpiryVerdict::Absent(_)) => {
+            TallyArm::Absent => {
                 self.absented.fetch_add(1, Ordering::Relaxed);
             }
-            Err(_) => {
+            TallyArm::Deferred => {
                 self.deferred.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -266,11 +284,17 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
         let stream = view
             .verdicts(targets)
             .then(move |(tx_id, result)| {
-                counts.tally(&result);
                 let groups = Arc::clone(&groups);
+                let counts = Arc::clone(&counts);
+                // Classified before `resolve` consumes the verdict and
+                // tallied after it completes: a cut mid-resolve (watchdog,
+                // deploy, channel close) counts as dropped, not resolved.
+                let arm = TallyArm::of(&result);
                 async move {
                     let group = groups.get(&tx_id).expect("verdicts yields only target ids");
-                    self.resolve(group, result).await
+                    let events = self.resolve(group, result).await;
+                    counts.tally(arm);
+                    events
                 }
             })
             .flat_map(iter)
@@ -408,7 +432,6 @@ mod tests {
     };
 
     use super::*;
-    use crate::expiry::Span;
     use crate::test_utils::*;
 
     /// Test telemetry recording extraction failures, per-kind deferrals,
@@ -449,6 +472,7 @@ mod tests {
             self.dropped.load(Ordering::Relaxed)
         }
     }
+
     impl ChainTelemetry for CountingTelemetry {
         fn block_indexed(&self, _: u64) {}
         fn block_finalized(&self, _: u64) {}
@@ -473,7 +497,6 @@ mod tests {
     /// In-memory log sink for later substring assertions.
     #[derive(Clone, Default)]
     struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
-
     impl std::io::Write for LogWriter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(bytes);
@@ -482,6 +505,41 @@ mod tests {
 
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
+        }
+    }
+
+    /// Parks `watch_execution` forever after signaling, so a cancel can
+    /// land while `resolve` is suspended.
+    #[derive(Clone)]
+    struct GatedWatchManager {
+        inner: MockStateManager,
+        entered: tokio::sync::watch::Sender<bool>,
+    }
+
+    #[async_trait::async_trait]
+    impl StateManager for GatedWatchManager {
+        async fn get_processed_block(&self, chain: Chain) -> Option<u64> {
+            self.inner.get_processed_block(chain).await
+        }
+
+        async fn get_execution_watchers(
+            &self,
+            chain: Chain,
+        ) -> HashMap<BidirectionalTxId, Vec<WatchedExecution>> {
+            self.inner.get_execution_watchers(chain).await
+        }
+
+        async fn get_pending_executions(&self, chain: Chain) -> Vec<WatchedExecution> {
+            self.inner.get_pending_executions(chain).await
+        }
+
+        async fn watch_execution(&self, _tx: Arc<BidirectionalTx>) {
+            self.entered.send_replace(true);
+            futures_util::future::pending::<()>().await
+        }
+
+        async fn set_processed_block(&self, chain: Chain, height: u64) {
+            self.inner.set_processed_block(chain, height).await
         }
     }
 
@@ -2213,16 +2271,59 @@ mod tests {
         failed_twice.assert_async().await;
     }
 
+    /// Parks `watch_execution` so the cancel lands mid-`resolve`: the id
+    /// counts as dropped — untallied, re-offered next pass.
+    #[tokio::test]
+    async fn a_cut_mid_resolve_counts_the_id_dropped() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        let (id, _, _) =
+            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        solid_block_ladder(&mut server, &[(20, id.0)]);
+        let (entered_tx, mut entered_rx) = tokio::sync::watch::channel(false);
+        let watcher = Arc::new(
+            TronWatcher::new(
+                config,
+                GatedWatchManager {
+                    inner: state,
+                    entered: entered_tx,
+                },
+                NoopChainTelemetry,
+            )
+            .unwrap(),
+        );
+
+        let cancel = CancellationToken::new();
+        let (tx, _rx) = mpsc::channel(64);
+        let driver = Arc::clone(&watcher);
+        let cut_token = cancel.clone();
+        let pass = tokio::spawn(async move {
+            let (scans, accounting) = driver.expiry_scan().await;
+            let cut = driver.forward_pass(scans, &tx, &cut_token).await;
+            (cut, accounting)
+        });
+        // The Included resolve is parked inside `watch_execution`.
+        while !*entered_rx.borrow_and_update() {
+            entered_rx.changed().await.expect("resolve started");
+        }
+        cancel.cancel();
+        let (cut, accounting) = pass.await.unwrap();
+        assert!(cut, "the cancel ends the pass");
+        assert_eq!(
+            accounting.resolved(),
+            0,
+            "the mid-resolve cut never tallied"
+        );
+        assert_eq!(accounting.dropped(), 1, "the id counts dropped");
+    }
+
     // The cut arm is intentionally covered by `a_watchdog_cut_counts_the_dropped_tail`.
     #[test]
     fn the_pass_accounting_tallies_each_arm_and_dropped_is_the_subtraction() {
         let accounting = ExpiryPassAccounting::new(4);
-        accounting.tally(&Ok(ExpiryVerdict::Included));
-        accounting.tally(&Ok(ExpiryVerdict::Absent(Span {
-            start: 3,
-            boundary: 32,
-        })));
-        accounting.tally(&Err(anyhow::anyhow!("span derivation deferred")));
+        accounting.tally(TallyArm::Included);
+        accounting.tally(TallyArm::Absent);
+        accounting.tally(TallyArm::Deferred);
         assert_eq!(accounting.resolved(), 3);
         assert_eq!(accounting.dropped(), 1, "the untallied headroom");
     }
