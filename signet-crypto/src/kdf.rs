@@ -433,6 +433,46 @@ mod tests {
         );
     }
 
+    /// Golden: `@sig-net/midnight` is what integrators derive their expected
+    /// keys with, so agreeing with it is the property that matters. Every
+    /// expected value comes from that package (see the fixture's provenance);
+    /// nothing here is computed by the code under test.
+    #[test]
+    fn midnight_epsilon_matches_the_reference_implementation() {
+        let golden: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/midnight-epsilon.json")).unwrap();
+
+        let constants = &golden["constants"];
+        assert_eq!(constants["derivation_prefix"], DERIVATION_PREFIX);
+        assert_eq!(constants["key_version"], MPC_KEY_VERSION_2);
+        assert_eq!(
+            constants["midnight_chain_id"],
+            Chain::Midnight.caip2_chain_id()
+        );
+
+        for vector in golden["vectors"].as_array().unwrap() {
+            let sender = vector["requester"].as_str().unwrap();
+            let purpose = match vector["purpose"].as_str().unwrap() {
+                "bidirectional" => KeyPurpose::Bidirectional {
+                    sender,
+                    path: vector["path"].as_str().unwrap(),
+                },
+                "attestation" => KeyPurpose::Attestation { sender },
+                other => panic!("unknown purpose {other}"),
+            };
+            let mut expected = [0u8; 32];
+            hex::decode_to_slice(vector["epsilon"].as_str().unwrap(), &mut expected).unwrap();
+            assert_eq!(
+                derive_epsilon(MPC_KEY_VERSION_2, Chain::Midnight, purpose)
+                    .unwrap()
+                    .to_bytes()
+                    .as_slice(),
+                expected,
+                "{purpose:?}"
+            );
+        }
+    }
+
     /// The latest key version has a key for every purpose.
     #[test]
     fn the_latest_key_version_has_a_format() {
