@@ -3,8 +3,8 @@ name: MPC Stack Image
 # Publishes ghcr.io/sig-net/mpc-stack (linux/amd64 + linux/arm64):
 #   push to develop -> `develop` (rolling) and `develop-<commit sha>` (immutable pin)
 #   release tag (e.g. 1.25.0) -> `<version>` and `latest`
-# Pull requests build both architectures without pushing, so image
-# breakage is caught before merge. A weekly job prunes old per-commit
+# Pull requests build amd64 only, without pushing, so image breakage
+# is caught before merge. A weekly job prunes old per-commit
 # `develop-<sha>` versions (tagged GHCR versions are never deleted
 # automatically; public storage is free today, but accumulation is
 # unbounded without this).
@@ -53,29 +53,46 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # PRs build amd64 only (build validation); publishable multi-arch
+  # builds run on develop merges, tags, and manual dispatch.
+  prepare:
+    name: Select build matrix
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - id: select
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo 'matrix={"include":[{"arch":"amd64","platform":"linux/amd64","runner":"ubuntu-24.04"}]}' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix={"include":[{"arch":"amd64","platform":"linux/amd64","runner":"ubuntu-24.04"},{"arch":"arm64","platform":"linux/arm64","runner":"ubuntu-24.04-arm"}]}' >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build image (${{ matrix.arch }})
+    if: github.event_name != 'schedule'
+    needs: prepare
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Pinned NEAR sandbox version
-        id: sandbox
+      - name: Pinned tool versions
+        id: versions
         run: |
-          version="$(awk -F'"' '/pub const SANDBOX_VERSION/{print $2}' chain-signatures/primitives/src/lib.rs)"
-          test -n "$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          sandbox="$(awk -F'"' '/pub const SANDBOX_VERSION/{print $2}' chain-signatures/primitives/src/lib.rs)"
+          solana="$(awk -F'"' '/^SOLANA_VERSION=/{print $2; exit}' scripts/setup-deps.sh)"
+          compactc="$(awk -F'"' '/^COMPACTC_VERSION=/{print $2; exit}' scripts/setup-deps.sh)"
+          test -n "$sandbox" && test -n "$solana" && test -n "$compactc"
+          echo "sandbox=$sandbox" >> "$GITHUB_OUTPUT"
+          echo "solana=$solana" >> "$GITHUB_OUTPUT"
+          echo "compactc=$compactc" >> "$GITHUB_OUTPUT"
 
       - name: Set up buildx
         run: |
@@ -89,18 +106,28 @@ jobs:
         run: printf %s "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Build image
+        env:
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+          PR_IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
         run: |
           args=(
             --platform "${{ matrix.platform }}"
             --file docker/mpc-stack.Dockerfile
             --build-arg "GIT_COMMIT_HASH=$GITHUB_SHA"
-            --build-arg "NEAR_SANDBOX_VERSION=${{ steps.sandbox.outputs.version }}"
+            --build-arg "NEAR_SANDBOX_VERSION=${{ steps.versions.outputs.sandbox }}"
+            --build-arg "SOLANA_VERSION=${{ steps.versions.outputs.solana }}"
+            --build-arg "COMPACTC_VERSION=${{ steps.versions.outputs.compactc }}"
             --cache-from "type=gha,scope=mpc-stack-${{ matrix.arch }}"
             --metadata-file meta.json
             .
           )
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "$IS_PR" = "true" ]; then
             args+=(--output type=docker)
+            # Cache back from same-repo PRs so reruns stay fast; forks
+            # cannot write the cache.
+            if [ "$PR_IS_FORK" != "true" ]; then
+              args+=(--cache-to "type=gha,mode=max,scope=mpc-stack-${{ matrix.arch }}")
+            fi
           else
             args+=(
               --cache-to "type=gha,mode=max,scope=mpc-stack-${{ matrix.arch }}"
