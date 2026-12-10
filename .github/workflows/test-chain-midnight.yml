@@ -21,6 +21,12 @@ on:
 env:
   RUSTFLAGS: -D warnings
 
+# Least-privilege token for every job (CodeQL workflow-permissions rule).
+# `packages: read` covers the GHCR docker login/pull steps.
+permissions:
+  contents: read
+  packages: read
+
 # Cancel superseded runs of the same PR. Merge-queue and develop runs keep going.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}

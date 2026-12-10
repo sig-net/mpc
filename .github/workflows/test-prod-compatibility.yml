@@ -18,6 +18,12 @@ concurrency:
 env:
   RUSTFLAGS: -D warnings
 
+# Least-privilege token for every job (CodeQL workflow-permissions rule).
+# `packages: read` covers the GHCR docker login/pull steps.
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   # PR fast lane: gate-skipped at the job level when the diff touches no
   # compat inputs (scripts/affected-packages.py). Merge queue, promotions,
