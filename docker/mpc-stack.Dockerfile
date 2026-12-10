@@ -73,7 +73,7 @@ RUN apt-get update \
 # use.
 FROM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS midnight-builder
 RUN apt-get update \
-    && apt-get install --assume-yes --no-install-recommends python3 make g++ unzip \
+    && apt-get install --assume-yes --no-install-recommends ca-certificates curl python3 make g++ unzip \
     && rm -rf /var/lib/apt/lists/*
 # Compact compiler (launcher + compactc), pinned and checksum-verified
 # exactly as in .github/workflows/test-chain-midnight.yml; keep the
