@@ -18,7 +18,7 @@ from, and the rules a parameter follows in each.
 3. **No guessing.** A wrong value, or a missing required one, stops the node
    at startup, and nothing that names a deployment is detected, probed or
    defaulted.
-4. **A release build has no test behaviour.**
+4. **A release build has no test behavior.**
 5. **Secrets stay out of output.** Any value may hold one, so an error never
    echoes a value, and logs and `--help` show only values known to be public.
 
@@ -59,8 +59,8 @@ runs `mpc-node start` with no arguments. Flags serve tests and local runs.
   `requires`: none set, the chain is off; some set, the node does not start.
   An optional parameter `requires` the one it depends on, so it is never
   silently ignored.
-- **E5. No environment switch.** No parameter picks behaviour by deployment
-  name: each behaviour has its own parameter. `--env` only labels logs and
+- **E5. No environment switch.** No parameter picks behavior by deployment
+  name: each behavior has its own parameter. `--env` only labels logs and
   telemetry.
 - **E6. Set but empty is an error**, not an absent value. Unset what is
   unused.
