@@ -602,7 +602,7 @@ mod tests {
             "exactly the budget was concurrently in flight"
         );
         assert!(blocks.into_iter().all(|b| matches!(b, Ok(Some(_)))));
-        assert!(matches!(head, Ok(_)));
+        assert!(head.is_ok());
         assert!(receipts.into_iter().all(|r| matches!(r, Ok(None))));
     }
 
