@@ -468,6 +468,21 @@ mod tests {
         }
     }
 
+    /// In-memory log sink for later substring assertions.
+    #[derive(Clone, Default)]
+    struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     struct WatcherRun {
         cancel: CancellationToken,
         events: mpsc::Receiver<ChainEvent>,
@@ -2060,6 +2075,136 @@ mod tests {
 
         assert_eq!(telemetry.dropped_ids(), 1, "the cut tail retries next pass");
         assert_eq!(telemetry.all_deferrals(), 0, "the cut tail never resolved");
+    }
+
+    /// The pass streams: a mid-drain cancel delivers the resolved
+    /// prefix and drops exactly the unsent tail; the next pass
+    /// re-attests the whole span, and both log arms fire.
+    #[tokio::test]
+    async fn a_mid_pass_cut_delivers_its_prefix_and_retries_the_tail() {
+        let (mut server, mut config, state) = expiry_stack().await;
+        // Block 33's retry window separates the early boundary's event
+        // from the late one's, so the cancel lands between them.
+        config.retry = RetryConfig {
+            min_delay: Duration::from_millis(300),
+            max_delay: Duration::from_millis(300),
+            max_times: 2,
+            jitter: false,
+        };
+        solidity_nowblock_mock(&mut server);
+        let (early, _, _) =
+            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let (late, _, _) =
+            pending_expiry_entry(&state, 2, Chain::Midnight, ladder_ts(35) as u64).await;
+        let failed_twice = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 33 })))
+            .with_status(500)
+            .with_header("content-type", "application/json")
+            .with_body("upstream unavailable")
+            .expect(2)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let watcher = Arc::new(TronWatcher::new(config, state, NoopChainTelemetry).unwrap());
+
+        let logs = LogWriter::default();
+        // Two-step registration as in chain-midnight/src/funding/tests.rs:
+        // parallel tests reach callsites against a live dispatch.
+        let _registration_guard = tracing::subscriber::set_default(tracing_subscriber::registry());
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            // The fmt default tops out at INFO; the drained arm logs DEBUG.
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+
+        let cancel = CancellationToken::new();
+        let (tx, mut rx) = mpsc::channel(64);
+        let driver = Arc::clone(&watcher);
+        let cut_token = cancel.clone();
+        let pass = tokio::spawn(async move {
+            let (scans, accounting) = driver.expiry_scan().await;
+            let cut = driver.forward_pass(scans, &tx, &cut_token).await;
+            (cut, accounting)
+        });
+        let first = rx.recv().await.expect("the prefix is delivered");
+        assert!(
+            matches!(
+                &first,
+                ChainEvent::ExecutionConfirmed {
+                    tx_id,
+                    block_height: 32,
+                    result: ExecutionOutcome::Unviable,
+                    ..
+                } if *tx_id == early
+            ),
+            "the early boundary attests first: {first:?}"
+        );
+        cancel.cancel();
+        let (cut, accounting) = pass.await.unwrap();
+        assert!(cut, "the cancel ends the pass");
+        assert_eq!(accounting.resolved(), 1, "the delivered prefix");
+        assert_eq!(accounting.dropped(), 1, "the unsent tail");
+        assert!(rx.try_recv().is_err(), "the tail was never sent");
+        accounting.log(cut);
+
+        let (tx2, mut rx2) = mpsc::channel(64);
+        let (scans2, accounting2) = watcher.expiry_scan().await;
+        let cut2 = watcher
+            .forward_pass(scans2, &tx2, &CancellationToken::new())
+            .await;
+        assert!(!cut2, "the pass drained");
+        let second = rx2
+            .recv()
+            .await
+            .expect("pass 2 re-attests the early boundary");
+        let third = rx2
+            .recv()
+            .await
+            .expect("pass 2 re-attests the late boundary");
+        assert!(
+            matches!(
+                &second,
+                ChainEvent::ExecutionConfirmed {
+                    tx_id,
+                    block_height: 32,
+                    result: ExecutionOutcome::Unviable,
+                    ..
+                } if *tx_id == early
+            ),
+            "{second:?}"
+        );
+        assert!(
+            matches!(
+                &third,
+                ChainEvent::ExecutionConfirmed {
+                    tx_id,
+                    block_height: 35,
+                    result: ExecutionOutcome::Unviable,
+                    ..
+                } if *tx_id == late
+            ),
+            "{third:?}"
+        );
+        accounting2.log(cut2);
+
+        let recorded = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let cut_line = recorded
+            .lines()
+            .find(|line| line.contains("expiry pass cut"))
+            .unwrap_or_else(|| panic!("no cut line in {recorded}"));
+        assert!(cut_line.contains("WARN"), "{cut_line}");
+        assert!(cut_line.contains("dropped=1"), "{cut_line}");
+        let drained_line = recorded
+            .lines()
+            .find(|line| line.contains("resolved every offered id"))
+            .unwrap_or_else(|| panic!("no drained line in {recorded}"));
+        assert!(drained_line.contains("DEBUG"), "{drained_line}");
+        assert!(drained_line.contains("dropped=0"), "{drained_line}");
+        failed_twice.assert_async().await;
     }
 
     #[test]
