@@ -21,8 +21,9 @@ use crate::types::SolidifiedBlock;
 /// The TaPoS window extracted from a serialized transaction.
 #[derive(Clone)]
 pub(crate) struct TxWindow {
-    /// The tx lands only in blocks whose parent is timestamped below this
-    /// (java-tron `Manager.validateCommon`).
+    /// The window's deadline: closes it once the head passes it, and
+    /// anchors the boundary search at the first solidified block at or
+    /// after it. Inclusion is membership-checked, never assumed.
     expiration: i64,
     /// The reference slice derived from the block ID (bytes 8..16).
     ref_block_bytes: [u8; 2],
