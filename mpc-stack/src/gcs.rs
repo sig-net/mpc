@@ -16,20 +16,35 @@ pub struct GcsEmulator {
 }
 
 impl GcsEmulator {
-    pub async fn run() -> anyhow::Result<Self> {
-        let container = GenericImage::new(
+    pub async fn run(spawner: &crate::cluster::spawner::ClusterSpawner) -> anyhow::Result<Self> {
+        let image = GenericImage::new(
             "fsouza/fake-gcs-server",
             "1.56.1@sha256:797ce226d62f947c009dc40246b30cfb456b8473d8241407f9d6f2c04e4d69ef",
         )
         .with_exposed_port(PORT.tcp())
         .with_wait_for(WaitFor::message_on_stderr("server started at"))
-        .with_cmd(["-scheme", "http", "-backend", "memory", "-port", "4443"])
-        .start()
-        .await
-        .context("starting the GCS emulator")?;
-        let host = container.get_host().await?;
-        let host_port = container.get_host_port_ipv4(PORT).await?;
-        let endpoint = format!("http://{host}:{host_port}");
+        .with_cmd(["-scheme", "http", "-backend", "memory", "-port", "4443"]);
+        // Inside the mpc-stack image, join the cluster network and use
+        // the container IP: a host-mapped loopback port would land in
+        // the host's namespace, not this container's.
+        let image = if crate::containers::in_container() {
+            image.with_network(&spawner.network)
+        } else {
+            image
+        };
+        let container = image.start().await.context("starting the GCS emulator")?;
+        let endpoint = if crate::containers::in_container() {
+            let ip = spawner
+                .docker
+                .get_network_ip_address(&container, &spawner.network)
+                .await
+                .context("resolving GCS emulator network address")?;
+            format!("http://{ip}:{PORT}")
+        } else {
+            let host = container.get_host().await?;
+            let host_port = container.get_host_port_ipv4(PORT).await?;
+            format!("http://{host}:{host_port}")
+        };
         let emulator = Self {
             endpoint,
             bucket: format!("mpc-test-{}", uuid::Uuid::new_v4()),
