@@ -1912,6 +1912,59 @@ mod tests {
         }
     }
 
+    // Walk::new filters resumed ids (walk.rs): the seeded id reads nothing and
+    // cannot attest, leaving the accounting one Included plus one Absent.
+    #[tokio::test]
+    async fn a_resumed_id_shares_the_pass_with_a_walking_id() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        let (resumed, _, _) =
+            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let (walking, _, _) =
+            pending_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let watcher = TronWatcher::new(config, state.clone(), NoopChainTelemetry).unwrap();
+        seed_cut_pass(&watcher.cache, resumed).await;
+        // Extra hits come from SolidityView::span: derivation probes plus the TaPoS candidate.
+        let mut budgeted = Vec::new();
+        for number in 3..=32u64 {
+            let mut fetches = 1;
+            fetches += u64::from(matches!(number, 3 | 20 | 31 | 32));
+            budgeted.push(
+                solid_block_mock_at(&mut server, number, ladder_ts(number), &[])
+                    .expect(fetches as usize)
+                    .create(),
+            );
+        }
+        for number in [33, 34, 36] {
+            budgeted.push(
+                solid_block_mock_at(&mut server, number, ladder_ts(number), &[])
+                    .expect(1)
+                    .create(),
+            );
+        }
+
+        let (scans, accounting) = watcher.expiry_scan().await;
+        assert_eq!(accounting.offered, 2);
+
+        let events: Vec<ChainEvent> = scans.collect().await;
+        assert_eq!(
+            attested(&events),
+            [(walking, 32)],
+            "only the walking id attests: {events:?}"
+        );
+        assert_eq!(accounting.included.load(Ordering::Relaxed), 1);
+        assert_eq!(accounting.absented.load(Ordering::Relaxed), 1);
+        assert_eq!(accounting.dropped(), 0);
+        let watched = state.get_execution_watchers(Chain::Tron).await;
+        assert!(
+            watched.contains_key(&resumed) && !watched.contains_key(&walking),
+            "the resumed id re-registers, the attested one is gone: {watched:?}"
+        );
+        for mock in budgeted {
+            mock.assert_async().await;
+        }
+    }
+
     /// Offered matches the closed ids; a drained pass resolves all of them.
     #[tokio::test]
     async fn the_expiry_pass_accounts_offered_vs_resolved() {
