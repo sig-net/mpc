@@ -86,7 +86,8 @@ fn versioned_derivation_path(
     if bidirectional && key_version < MIN_BIDI_KEY_VERSION {
         return Err(DeriveError::NoBidirectionalKeys(key_version));
     }
-    if key_version >= MPC_KEY_VERSION_2 {
+    // Each new key version picks its derivation path here explicitly.
+    if key_version == MPC_KEY_VERSION_2 {
         return Ok(derivation_path(key_version, chain, purpose));
     }
     // Legacy paths name no purpose, so they hold only plain and system keys.
