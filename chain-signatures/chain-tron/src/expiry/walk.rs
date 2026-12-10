@@ -96,8 +96,8 @@ impl<'a> SolidityView<'a> {
                 lo = mid + 1;
             }
         }
-        // The converged probe may be the head itself; absent there only
-        // means nothing that new is solidified yet.
+        // `closed_groups` gates on head.timestamp >= ts, so absent here
+        // means the provider cannot serve a block it announced.
         self.header(lo)
             .await?
             .filter(|header| header.timestamp >= ts)

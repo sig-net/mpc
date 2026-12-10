@@ -69,7 +69,7 @@ pub enum ExpiryDeferralKind {
     /// A solidified block below the scan head is absent: pruned history
     /// or a lagging instance — the attestation-integrity class.
     History,
-    /// Nothing solidified at or past the window's expiration.
+    /// Serving gap behind `expiry::closed_groups`' head gate: nothing solid past expiry.
     Lag,
 }
 

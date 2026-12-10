@@ -43,8 +43,8 @@ pub static BIDIRECTIONAL_EXTRACTION_FAILURES: LazyLock<CounterVec> = LazyLock::n
 ///       wait for the provider to recover
 ///     - "history" - a solidified block below the scan head is absent:
 ///       pruned history or a lagging instance; resync
-///     - "lag" - nothing solidified at or past the window's expiration;
-///       benign head lag, the next tick rescans
+///     - "lag" - nothing solid past expiry; the provider announced a block
+///       it cannot serve, so persistent climbs point at the provider
 pub static TRON_EXPIRY_SCAN_DEFERRED: LazyLock<CounterVec> = LazyLock::new(|| {
     try_create_counter_vec_with_node_account_id(
         "multichain_tron_expiry_scan_deferred",

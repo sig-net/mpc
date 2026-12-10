@@ -1830,6 +1830,41 @@ mod tests {
         failed.assert_async().await;
     }
 
+    /// The provider announces the head but cannot serve it: the walk
+    /// defers as `Lag`.
+    #[tokio::test]
+    async fn an_unservable_announced_head_defers_as_lag() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        pending_expiry_entry(&state, 1, Chain::Midnight, ladder_ts(41) as u64).await;
+        // Before the ladder: block 41 is fetched once, at the converged probe.
+        let unserved = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 41 })))
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let telemetry = CountingTelemetry::default();
+        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
+
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.0.collect().await;
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(
+            telemetry.deferred_scans(ExpiryDeferralKind::Lag),
+            1,
+            "the announced-but-unserved head defers as lag"
+        );
+        assert_eq!(
+            telemetry.deferred_scans(ExpiryDeferralKind::History),
+            0,
+            "the absent head is not a pruned-history deferral"
+        );
+        assert_eq!(telemetry.all_deferrals(), 1);
+        unserved.assert_async().await;
+    }
+
     #[tokio::test]
     async fn an_absent_shared_block_defers_every_covering_id_only() {
         assert_unreadable_shared_block_defers_covering_ids_only(
