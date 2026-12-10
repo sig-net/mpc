@@ -1,3 +1,4 @@
+// CI timing measurement placeholder (throwaway PR, do not merge).
 use std::time::Duration;
 
 use alloy::primitives::{B256, Bytes, Log};
