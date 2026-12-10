@@ -60,8 +60,8 @@ impl ExtractionFailureKind {
 
 /// Operator-facing class of a deferred Tron expiry scan. Each class
 /// calls for a different operator response — wait out a provider blip,
-/// resync pruned or lagging history, ignore a head that has not caught
-/// up yet. Used as the metric label.
+/// resync pruned or lagging history, and check the provider on a
+/// serving gap. Used as the metric label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpiryDeferralKind {
     /// A solidity head or walk block fetch failed upstream.
