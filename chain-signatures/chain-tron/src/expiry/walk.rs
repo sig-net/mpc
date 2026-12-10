@@ -356,7 +356,7 @@ pub(crate) fn deferral_kind(err: &anyhow::Error) -> ExpiryDeferralKind {
     }
 }
 
-/// One block's read outcome for the `(index, id)` pairs it was issued for.
+/// Summarizes one block's read outcome for the ids it was issued for.
 enum Served {
     /// Every covering searching id already held a bit; nothing was read.
     Known { number: u64 },
