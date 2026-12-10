@@ -37,13 +37,30 @@ ARG GIT_COMMIT_HASH
 ENV GIT_COMMIT_HASH=$GIT_COMMIT_HASH
 ARG BUILD_TIMESTAMP
 ENV BUILD_TIMESTAMP=$BUILD_TIMESTAMP
+# Automatic platform arg: BuildKit (the default builder since Docker 23)
+# populates TARGETARCH for every build, so even a plain `docker build` on
+# an amd64 host produces the v3 binary below. Only the legacy builder
+# (DOCKER_BUILDKIT=0) leaves it empty and falls back to the generic baseline.
+ARG TARGETARCH
 COPY chain-signatures/ ./chain-signatures
 COPY integration-tests/ ./integration-tests
 COPY signet-primitives/ ./signet-primitives
 COPY signet-crypto/ ./signet-crypto
 COPY Cargo.toml .
 COPY Cargo.lock .
-RUN cargo build --release --locked --package mpc-node
+# `--profile prod` is the deployment profile (fat LTO, codegen-units=1,
+# stripped; see the root Cargo.toml). The `target-cpu` is set
+# here rather than in .cargo/config.toml so only the deployed image gets it.
+#
+# x86-64-v3 (AVX2, BMI1/2, FMA — every x86 server CPU since Haswell/Zen)
+# rather than `native`: the builder (a GitHub Actions runner) is not the
+# runtime (a GCP node), so `native` could emit instructions the node lacks
+# and SIGILL (see doc/release-profiles.md). arm64 keeps the generic
+# baseline, which already includes NEON.
+RUN case "${TARGETARCH:-}" in \
+      amd64) export RUSTFLAGS="-C target-cpu=x86-64-v3" ;; \
+    esac \
+    && cargo build --profile prod --locked --package mpc-node
 
 FROM debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 RUN apt-get update && apt-get install --assume-yes libssl-dev ca-certificates curl
@@ -51,7 +68,7 @@ RUN apt-get update && apt-get install --assume-yes libssl-dev ca-certificates cu
 RUN update-ca-certificates
 
 COPY --from=redis-bin /usr/local/bin/redis-server /usr/local/bin/redis-server
-COPY --from=node-builder /usr/src/app/target/release/mpc-node /usr/local/bin/mpc-node
+COPY --from=node-builder /usr/src/app/target/prod/mpc-node /usr/local/bin/mpc-node
 COPY chain-signatures/node/redis.conf /etc/redis/redis.conf
 # The paths PublisherConfig defaults to.
 COPY --from=midnight-artifacts /out/signet-responder /usr/local/share/midnight/signet-responder
