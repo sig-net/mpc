@@ -1,7 +1,8 @@
 use super::*;
 use crate::backlog::mock::{
-    BacklogTestExt, mock_bidi_request, mock_bidi_response_request, mock_participants,
-    mock_sign_request, mock_signature_output, mock_tx,
+    BacklogTestExt, mock_bidi_request, mock_bidi_request_at_key_version,
+    mock_bidi_response_request, mock_participants, mock_sign_request, mock_signature_output,
+    mock_tx,
 };
 use crate::backlog::{
     Backlog, BacklogEntry, Bidirectional, Executing, ExecutionWatch, Final, Generating,
@@ -1511,6 +1512,25 @@ async fn process_sign_request_rejects_respond_bidirectional_kind() {
         .await
         .expect_err("RespondBidirectional should be rejected from the sign queue path");
     assert!(err.to_string().contains("Unexpected sign request kind"));
+}
+
+#[tokio::test]
+async fn process_sign_request_rejects_a_legacy_bidirectional_key_version() {
+    let backlog = Backlog::new();
+    let sign_id = SignId::new([13u8; 32]);
+    let request = mock_bidi_request_at_key_version(
+        sign_id,
+        Chain::Solana,
+        mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+    );
+
+    let (sign_tx, _sign_rx) = mpsc::channel(4);
+    let ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, true);
+    let err = process_sign_request(request, &ctx, test_root_pk())
+        .await
+        .expect_err("a key version 1 bidirectional request must be rejected");
+    assert!(format!("{err:#}").contains("has no bidirectional keys"));
+    assert!(backlog.get(Chain::Solana, &sign_id).await.is_none());
 }
 
 /// Admission cannot be the only gate: checkpoint recovery restores backlog entries
