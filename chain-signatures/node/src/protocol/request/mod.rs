@@ -12,6 +12,7 @@ use crate::protocol::presignature::PresignatureId;
 use crate::protocol::signature::{GenerateCtx, SignError, SignGenerator};
 use crate::protocol::sync::{SyncKind, SyncReportSender};
 use crate::rpc::{ContractStateWatcher, GovernanceInfo, RpcChannel};
+use crate::sign_bidirectional::SignBidirectionalEventExt as _;
 use crate::storage::presignature_storage::{PresignatureReservation, PresignatureTaken};
 use crate::storage::{Initializing, PresignatureStorage};
 use crate::types::SignCommand;
@@ -24,7 +25,7 @@ use mpc_utils::{
 use cait_sith::protocol::Participant;
 use enum_map::EnumMap;
 use lru::LruCache;
-use mpc_primitives::{ChainConfig as _, IndexedSignRequest, RequestKind, SignId};
+use mpc_primitives::{ChainConfig as _, IndexedSignRequest, RequestKind, SignId, SignKind};
 use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -556,6 +557,21 @@ impl SignatureSpawner {
                     self.retire_task(sign_id, tracked_kind, "superseded by the next leg");
                 }
 
+                // Admission's check again, for first legs that skipped it (checkpoint recovery).
+                // After the duplicate guard, so a refusal can't retire a tracked request.
+                if let SignKind::SignBidirectional(event) = &entry.request().kind
+                    && let Err(error) = event.validate()
+                {
+                    tracing::error!(
+                        ?sign_id,
+                        chain = %entry.chain(),
+                        ?error,
+                        "refusing to sign an inadmissible bidirectional request"
+                    );
+                    self.retire_all(sign_id, "inadmissible bidirectional request");
+                    return;
+                }
+
                 if let Some(indexed) = entry.request().unix_timestamp_indexed {
                     record_request_latency_since(
                         entry.chain(),
@@ -954,6 +970,22 @@ mod tests {
         spawner.request(entry);
         assert!(spawner.test_requests_contains(&sign_id));
         assert!(spawner.test_tasks_contains(sign_id, RequestKind::Sign));
+    }
+
+    /// A checkpoint-recovered first leg below the bidirectional floor never passed
+    /// admission, so the spawner refuses it.
+    #[tokio::test]
+    async fn test_refuses_a_recovered_legacy_bidirectional_first_leg() {
+        let mut spawner = setup();
+        let sign_id = SignId::new([13u8; 32]);
+        let req = crate::backlog::mock::mock_bidi_request_at_key_version(
+            sign_id,
+            Chain::Solana,
+            mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+        );
+        spawner.request(backlog::SignEntry::generating(req, &spawner.backlog));
+        assert!(!spawner.test_requests_contains(&sign_id));
+        assert!(!spawner.test_tasks_contains(sign_id, RequestKind::SignBidirectional));
     }
 
     /// The duplicate guard admits a next leg over the leg it supersedes, while
