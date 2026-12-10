@@ -2211,8 +2211,9 @@ mod tests {
         failed_twice.assert_async().await;
     }
 
+    // The cut arm is intentionally covered by `a_watchdog_cut_counts_the_dropped_tail`.
     #[test]
-    fn the_pass_accounting_counts_each_verdict_and_the_cut_tail() {
+    fn the_pass_accounting_tallies_each_arm_and_dropped_is_the_subtraction() {
         let accounting = ExpiryPassAccounting::new(4);
         accounting.tally(&Ok(ExpiryVerdict::Included));
         accounting.tally(&Ok(ExpiryVerdict::Absent(Span {
@@ -2221,6 +2222,6 @@ mod tests {
         })));
         accounting.tally(&Err(anyhow::anyhow!("span derivation deferred")));
         assert_eq!(accounting.resolved(), 3);
-        assert_eq!(accounting.dropped(), 1, "the cut tail");
+        assert_eq!(accounting.dropped(), 1, "the untallied headroom");
     }
 }
