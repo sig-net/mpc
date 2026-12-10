@@ -46,6 +46,10 @@ jobs:
         with:
           push: true
           file: ./Dockerfile
+          # Persist the Dockerfile dependency-cook layer across ephemeral
+          # runners (mode=max exports intermediate layers; see Dockerfile).
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
           build-args: |
             GIT_COMMIT_HASH=${{ github.sha }}
             BUILD_TIMESTAMP=${{ steps.timestamp.outputs.timestamp }}

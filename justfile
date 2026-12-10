@@ -22,6 +22,26 @@ setup mode="" scope="":
     fi
 alias s := setup
 
+# Ensure the integration-test artifacts (contract wasm + release test node)
+# exist, reusing a source-hash-keyed local cache when possible
+# (scripts/test-artifacts.sh). A cache hit skips setup-deps and both builds
+# entirely, so `just to <one-test>` starts in seconds; a miss runs the full
+# `just setup` and stores the artifacts. Set MPC_FORCE_SETUP=1 to bypass
+# the cache (e.g. after installing/removing system deps by hand).
+ensure-test-artifacts:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    key="$(scripts/test-artifacts.sh key)"
+    dir="$(scripts/test-artifacts.sh cache-dir)/$key"
+    if [ -z "${MPC_FORCE_SETUP:-}" ] && [ -f "$dir/mpc-node" ] && [ -f "$dir/mpc_contract.wasm" ]; then
+        scripts/test-artifacts.sh restore "$key"
+        echo "test artifacts: cache hit ${key:0:12} (symlinked from $dir)"
+    else
+        echo "test artifacts: cache miss ${key:0:12}, running just setup and storing artifacts"
+        just setup
+        scripts/test-artifacts.sh store "$key"
+    fi
+
 # Run GitHub workflows locally via act (needs Docker; pulls runner images on first run)
 # Usage: just run-ci [args] (e.g. just run-ci "-l" to list, just run-ci "-j lint-and-test")
 run-ci args="": (setup "act")
@@ -29,7 +49,7 @@ run-ci args="": (setup "act")
 
 # Run all integration tests
 # Usage: just t [filter]
-test filter="": (setup "")
+test filter="": (ensure-test-artifacts)
     cargo nextest run -p integration-tests {{ if filter != "" { "-E 'test(" + filter + ")'" } else { "" } }}
 alias t := test
 
@@ -42,19 +62,19 @@ alias tf := test-fixture
 
 # Run only full cluster tests
 # Usage: just tc [filter]
-test-cluster filter="": (setup "")
+test-cluster filter="": (ensure-test-artifacts)
     cargo nextest run -p integration-tests --profile cluster {{ if filter != "" { "-E 'test(" + filter + ")'" } else { "" } }}
 alias tc := test-cluster
 
 # Run a single test by name, keeping containers alive for inspection
 # Usage: just to <name>
-test-one name: (setup "")
+test-one name: (ensure-test-artifacts)
     TESTCONTAINERS=keep cargo nextest run -p integration-tests -E 'test({{name}})'
 alias to := test-one
 
 # Run all tests keeping containers alive
 # Usage: just tk [filter]
-test-keep filter="": (setup "")
+test-keep filter="": (ensure-test-artifacts)
     TESTCONTAINERS=keep cargo nextest run -p integration-tests {{ if filter != "" { "-E 'test(" + filter + ")'" } else { "" } }}
 alias tk := test-keep
 
@@ -95,7 +115,7 @@ audit:
 
 # Run all tests sequentially (single-threaded)
 # Usage: just ts [filter]
-test-seq filter="": (setup "")
+test-seq filter="": (ensure-test-artifacts)
     cargo test -p integration-tests --jobs 1 -- --test-threads 1 {{ if filter != "" { filter } else { "" } }}
 alias ts := test-seq
 
@@ -163,15 +183,15 @@ test-tron-tre:
 # Midnight real-stack tests (ignored by default; each starts a Midnight node/indexer/proof-server,
 # Anvil and an MPC cluster). Runs one named test from cases::midnight_stream, or all of them.
 # Usage: just test-midnight [test]
-test-midnight test="": (setup "")
+test-midnight test="": (ensure-test-artifacts)
     cargo nextest run -p integration-tests --test lib --run-ignored only --no-capture -E '{{ if test == "" { "test(/^cases::midnight_stream::/)" } else { "test(=cases::midnight_stream::" + test + ")" } }}'
 
 # Canton tests (default: stream; e2e via `just test-canton cases::canton`)
-test-canton filter="canton_stream": (setup "")
+test-canton filter="canton_stream": (ensure-test-artifacts)
     cargo test -p integration-tests --test lib -- {{filter}} --ignored --nocapture --test-threads 1
 
 # Release compatibility test (needs `just build compat` output)
-test-compat: (setup "")
+test-compat: (ensure-test-artifacts)
     ./scripts/test-prod-compat.sh
 
 # Usage: just bench-redis [args] (e.g. just bench-redis, or just bench-redis "--rounds 2 --items 50" for quick CI)

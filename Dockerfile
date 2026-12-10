@@ -30,6 +30,23 @@ RUN curl -fsSL --retry 4 -o responder.tgz \
       "d211cacb22391b9db60f945787d98c16d344cbb4790246132117084c080399c1  dust/10/spend.bzkir" \
       | sha256sum -c
 
+# Manifests-only skeleton for the dependency layer. The tar is
+# deterministic (sorted, zeroed owner/mtime), so its digest depends only
+# on manifest contents: source-only changes leave the cook layer in
+# node-builder cached and rebuild just the workspace crates, instead of
+# recompiling every external dependency on every build.
+FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS manifests
+WORKDIR /src
+COPY chain-signatures/ ./chain-signatures/
+COPY integration-tests/ ./integration-tests/
+COPY signet-crypto/ ./signet-crypto/
+COPY signet-primitives/ ./signet-primitives/
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY .cargo/ ./.cargo/
+RUN { find . -name Cargo.toml; find . -name build.rs; find ./.cargo -type f; printf '%s\n' Cargo.toml Cargo.lock rust-toolchain.toml; } \
+      | sort -u > /tmp/files.txt \
+    && tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -cf /manifests.tar -T /tmp/files.txt
+
 FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS node-builder
 RUN rustc --version --verbose
 WORKDIR /usr/src/app
@@ -37,8 +54,18 @@ ARG GIT_COMMIT_HASH
 ENV GIT_COMMIT_HASH=$GIT_COMMIT_HASH
 ARG BUILD_TIMESTAMP
 ENV BUILD_TIMESTAMP=$BUILD_TIMESTAMP
+# Cook: compile all external dependencies against an empty-logic skeleton
+# workspace (real manifests/build scripts, dummy lib/main per crate).
+COPY --from=manifests /manifests.tar /tmp/manifests.tar
+RUN tar -xf /tmp/manifests.tar \
+    && for toml in $(find . -name Cargo.toml | sort); do \
+         dir=$(dirname "$toml"); mkdir -p "$dir/src"; \
+         [ -f "$dir/src/lib.rs" ] || : > "$dir/src/lib.rs"; \
+         [ -f "$dir/src/main.rs" ] || printf 'fn main() {}\n' > "$dir/src/main.rs"; \
+       done \
+    && cargo build --release --locked --package mpc-node
 COPY chain-signatures/ ./chain-signatures
-COPY integration-tests/ ./integration-tests
+COPY integration-tests/ ./integration-tests/
 COPY signet-primitives/ ./signet-primitives
 COPY signet-crypto/ ./signet-crypto
 COPY Cargo.toml .
