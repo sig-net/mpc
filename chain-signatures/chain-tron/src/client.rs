@@ -479,10 +479,15 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use alloy::primitives::{Address, address};
+    use futures_util::future::join_all;
     use mockito::Matcher;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
 
     use super::*;
 
@@ -522,6 +527,95 @@ mod tests {
         })
         .unwrap();
         (server, client)
+    }
+
+    /// One request per connection (`Connection: close`), each response
+    /// held 50 ms so concurrent calls overlap. Returns the endpoint and
+    /// the peak of concurrently served requests.
+    async fn budget_server() -> (Url, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        tokio::spawn({
+            let (in_flight, peak) = (Arc::clone(&in_flight), Arc::clone(&peak));
+            async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    let (in_flight, peak) = (Arc::clone(&in_flight), Arc::clone(&peak));
+                    tokio::spawn(serve_one(socket, in_flight, peak));
+                }
+            }
+        });
+        (url, peak)
+    }
+
+    /// Serves one request from the client connection, keeping it open for
+    /// the hold interval before responding.
+    async fn serve_one(
+        mut socket: TcpStream,
+        in_flight: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+    ) {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 2048];
+        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut chunk).await.unwrap_or(0);
+            if n == 0 {
+                return;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+
+        let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        peak.fetch_max(current, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        in_flight.fetch_sub(1, Ordering::SeqCst);
+
+        // One body for every path: serde ignores unknown fields, so
+        // `get_transaction_info_solidity` decodes it as an all-default
+        // `TransactionInfoResponse` (`id` absent → `Ok(None)`).
+        let body = r#"{ "blockID": "00000000000000000000000000000000000000000000000000000000000000ff",
+                         "block_header": { "raw_data": { "number": 1, "timestamp": 1730000000000 } },
+                         "transactions": [] }"#;
+        let _ = socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .as_bytes(),
+            )
+            .await;
+    }
+
+    /// The budget is one and shared: with four permits, nine calls over
+    /// three paths overlap exactly four at a time — per-path ceilings
+    /// would let the mixed waves exceed four.
+    #[tokio::test]
+    async fn every_call_path_shares_one_in_flight_budget() {
+        let (endpoint, peak) = budget_server().await;
+        let config = TronConfig {
+            endpoint,
+            retry: fast_retry(),
+            ..TronConfig::default()
+        };
+        let client = TronHttp::with_permit_limit(&config, 4).unwrap();
+
+        let tx_id = B256::ZERO;
+        let blocks = join_all((0..3).map(|_| client.get_block_solidity(10)));
+        let receipts = join_all((0..5).map(|_| client.get_transaction_info_solidity(&tx_id)));
+        let (blocks, receipts, head) =
+            tokio::join!(blocks, receipts, client.get_now_block_solidity());
+
+        assert_eq!(
+            peak.load(Ordering::SeqCst),
+            4,
+            "exactly the budget was concurrently in flight"
+        );
+        assert!(blocks.into_iter().all(|b| matches!(b, Ok(Some(_)))));
+        assert!(matches!(head, Ok(_)));
+        assert!(receipts.into_iter().all(|r| matches!(r, Ok(None))));
     }
 
     #[tokio::test]
