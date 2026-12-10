@@ -23,7 +23,10 @@ impl Default for ProtocolConfig {
 }
 
 impl Serialize for ProtocolConfig {
-    #[allow(deprecated)] // (de)serialization of the deprecated pre-1.23 config shape, kept for migration.
+    #[expect(
+        deprecated,
+        reason = "(de)serialization of the deprecated pre-1.23 config shape, kept for migration."
+    )]
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
@@ -43,7 +46,10 @@ impl Serialize for ProtocolConfig {
 }
 
 impl<'de> Deserialize<'de> for ProtocolConfig {
-    #[allow(deprecated)] // (de)serialization of the deprecated pre-1.23 config shape, kept for migration.
+    #[expect(
+        deprecated,
+        reason = "(de)serialization of the deprecated pre-1.23 config shape, kept for migration."
+    )]
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,

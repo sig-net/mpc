@@ -96,7 +96,6 @@ impl CantonClient {
 
     /// Creates a new Canton client with an explicit retry strategy for the JSON
     /// Ledger API RPC calls.
-    #[allow(clippy::too_many_arguments)] // the constructor takes the config and retry strategy explicitly.
     pub fn new_with_strategy(
         config: &CantonConfig,
         telemetry: Arc<dyn PublisherTelemetry>,

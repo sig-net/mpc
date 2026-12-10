@@ -101,7 +101,13 @@ impl MidnightArgs {
             return Ok(None);
         };
         // Only test builds override the image's artifact directories.
-        #[cfg_attr(not(feature = "test-feature"), allow(unused_mut))]
+        #[cfg_attr(
+            not(feature = "test-feature"),
+            expect(
+                unused_mut,
+                reason = "only mutated by the test-feature overrides below"
+            )
+        )]
         let mut publisher = PublisherConfig {
             funding_seed,
             indexer_ws_url,

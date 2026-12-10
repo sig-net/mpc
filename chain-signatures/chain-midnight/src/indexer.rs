@@ -340,7 +340,10 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
     /// `at_hash`, gate through `resolve_verified_record`, convert. `rolled_back_parent`
     /// is the parent block's hash when the notification's phase may have rolled back.
     ///
-    #[allow(clippy::too_many_arguments)] // notification processing needs each entry field explicitly.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "notification processing needs each entry field explicitly."
+    )]
     async fn process_entry<C: ChainSource>(
         &self,
         source: &C,

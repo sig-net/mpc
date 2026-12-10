@@ -423,7 +423,10 @@ mod tests {
 
     /// One `graphql-transport-ws` server connection running `script`, at the URL
     /// returned.
-    #[allow(clippy::result_large_err)] // tungstenite fixes the handshake callback's error type.
+    #[allow(
+        clippy::result_large_err,
+        reason = "tungstenite fixes the handshake callback's error type."
+    )]
     async fn indexer<F, Fut>(script: F) -> (Url, tokio::task::JoinHandle<()>)
     where
         F: FnOnce(ServerSocket) -> Fut + Send + 'static,

@@ -21,7 +21,10 @@ use tokio::task::JoinHandle;
 
 pub type MessageFilter = Box<dyn FnMut(&SendMessage) -> bool + Send>;
 
-#[allow(clippy::too_many_arguments)] // fixture wiring takes each channel explicitly.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "fixture wiring takes each channel explicitly."
+)]
 pub(super) fn test_mock_network(
     checkpoint_tx: watch::Sender<Option<CheckpointDigest>>,
     routing_table: HashMap<Participant, Sender<Ciphered>>,

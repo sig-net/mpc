@@ -1,3 +1,6 @@
-#![allow(clippy::disallowed_methods)] // test crate may read the environment (see clippy.toml).
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test crate may read the environment (see clippy.toml)."
+)]
 
 mod cases;
