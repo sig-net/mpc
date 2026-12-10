@@ -15,7 +15,7 @@ use super::{
     BlockHeader, ExpiryVerdict, MAX_WALK_SPAN, SolidityCache, Span, TxWindow, lower_bound,
     merged_spans, tapos_candidate,
 };
-use crate::client::{TronHttp, MAX_CONCURRENT_PROVIDER_REQUESTS};
+use crate::client::{MAX_CONCURRENT_PROVIDER_REQUESTS, TronHttp};
 use crate::types::SolidifiedBlock;
 use mpc_chain_integration_core::ExpiryDeferralKind;
 

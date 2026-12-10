@@ -36,10 +36,7 @@ impl TronHttp {
 
     /// A smaller budget lets tests observe queueing without scaling the
     /// fixture up to [`MAX_CONCURRENT_PROVIDER_REQUESTS`].
-    pub(crate) fn with_permit_limit(
-        config: &TronConfig,
-        permits: usize,
-    ) -> anyhow::Result<Self> {
+    pub(crate) fn with_permit_limit(config: &TronConfig, permits: usize) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(config.request_timeout)
             .build()
@@ -551,11 +548,7 @@ mod tests {
 
     /// Serves one request from the client connection, keeping it open for
     /// the hold interval before responding.
-    async fn serve_one(
-        mut socket: TcpStream,
-        in_flight: Arc<AtomicUsize>,
-        peak: Arc<AtomicUsize>,
-    ) {
+    async fn serve_one(mut socket: TcpStream, in_flight: Arc<AtomicUsize>, peak: Arc<AtomicUsize>) {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 2048];
         while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
