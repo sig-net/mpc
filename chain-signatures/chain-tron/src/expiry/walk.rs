@@ -390,9 +390,12 @@ struct DerivedSpan {
 }
 
 /// One walk's per-id progress, keyed by id; the bits live in
-/// [`SolidityCache`], the status here. Deliberately a flat map scanned
-/// per query: provider reads dominate every pass, and a stateless scan
-/// carries no ordering invariants for the buffered window to honor.
+/// [`SolidityCache`], the status here. The flat map carries no
+/// ordering invariant for the buffered window to honor.
+//
+// TODO: `searching_covering` and `settle` scan the whole map per block;
+// a boundary→targets index built in `Walk::new` makes both O(matches).
+// Pair with the per-phase-cap TODO on `MAX_CONCURRENT_PROVIDER_REQUESTS`.
 #[derive(Clone)]
 struct Walk(Arc<StdMutex<HashMap<BidirectionalTxId, Target>>>);
 
