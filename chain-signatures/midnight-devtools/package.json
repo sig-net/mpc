@@ -25,9 +25,9 @@
   },
   "dependencies": {
     "@midnight-ntwrk/compact-runtime": "0.21.0",
-    "@sig-net/midnight-contract": "0.26.0-rc.7",
-    "@sig-net/midnight-contract-deploy": "0.26.0-rc.7",
-    "@sig-net/midnight-responder": "0.26.0-rc.7"
+    "@sig-net/midnight-contract-deploy": "0.26.0",
+    "@sig-net/midnight-responder": "0.26.0",
+    "@sig-net/midnight-signer": "0.26.0"
   },
   "devDependencies": {
     "@effect/platform-node": "0.108.4",
@@ -38,7 +38,7 @@
     "@midnight-ntwrk/midnight-js-level-private-state-provider": "5.0.0",
     "@midnight-ntwrk/midnight-js-node-zk-config-provider": "5.0.0",
     "@midnightntwrk/wallet-sdk-facade": "5.0.0",
-    "@sig-net/midnight": "0.26.0-rc.7",
+    "@sig-net/midnight": "0.26.0",
     "@sig-net/midnight-respond-oracle": "npm:@sig-net/midnight@0.24.0-rc.10",
     "@types/node": "^22.20.1",
     "eslint": "^10.8.0",
@@ -53,9 +53,6 @@
     "@midnightntwrk/ledger-v9": "1.0.1",
     "@midnightntwrk/onchain-runtime-v4": "4.0.1",
     "@midnight-ntwrk/midnight-js-protocol": "5.0.0",
-    "@midnight-ntwrk/midnight-js-types": "5.0.0",
-    "@sig-net/midnight@0.26.0-rc.7": {
-      "@sig-net/midnight-serde": "0.26.0-rc.7"
-    }
+    "@midnight-ntwrk/midnight-js-types": "5.0.0"
   }
 }
