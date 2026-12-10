@@ -11,7 +11,7 @@ use futures_util::stream::{Stream, StreamExt, iter, once};
 use mpc_primitives::BidirectionalTxId;
 
 use super::{
-    BlockHeader, ExpiryVerdict, MAX_WALK_SPAN, SolidityCache, TxWindow, merged_spans,
+    BlockHeader, ExpiryVerdict, MAX_WALK_SPAN, SolidityCache, Span, TxWindow, merged_spans,
     tapos_candidate,
 };
 use crate::client::TronHttp;
@@ -124,35 +124,27 @@ impl<'a> SolidityView<'a> {
         )
     }
 
-    /// The id's `(boundary, start)`, memoized across passes. A failed
-    /// read caches nothing: a provisional span would attest over the wrong blocks.
-    async fn span(
-        &self,
-        tx_id: BidirectionalTxId,
-        window: &TxWindow,
-    ) -> Result<(u64, u64), Deferral> {
+    /// The id's span, memoized across passes. A failed read caches
+    /// nothing: a provisional span would attest over the wrong blocks.
+    async fn span(&self, tx_id: BidirectionalTxId, window: &TxWindow) -> Result<Span, Deferral> {
         if let Some(span) = self.cache.spans.lock().await.get(&tx_id).copied() {
             return Ok(span);
         }
         let boundary = self.first_at_or_after(window.expiration).await?;
         let start = self.walk_start(window, boundary).await?;
-        self.cache
-            .spans
-            .lock()
-            .await
-            .insert(tx_id, (boundary, start));
-        Ok((boundary, start))
+        let span = Span { start, boundary };
+        self.cache.spans.lock().await.insert(tx_id, span);
+        Ok(span)
     }
 
     /// Marks spans with a cached true bit, which proves inclusion: bits
     /// are only written by [`Self::apply`] from fully read blocks.
     async fn mark_resumed(&self, spans: &mut [DerivedSpan]) {
         let membership = self.cache.membership.lock().await;
-        for span in spans {
-            let range = span.start..=span.boundary;
-            span.resumed = membership.get(&span.id).is_some_and(|bits| {
+        for DerivedSpan { id, span, resumed } in spans {
+            *resumed = membership.get(id).is_some_and(|bits| {
                 bits.iter()
-                    .any(|(&number, &resident)| resident && range.contains(&number))
+                    .any(|(&number, &resident)| resident && span.covers(number))
             });
         }
     }
@@ -183,10 +175,9 @@ impl<'a> SolidityView<'a> {
             );
             while let Some((tx_id, span)) = spans.next().await {
                 match span {
-                    Ok((boundary, start)) => derived.push(DerivedSpan {
+                    Ok(span) => derived.push(DerivedSpan {
                         id: tx_id,
-                        boundary,
-                        start,
+                        span,
                         resumed: false,
                     }),
                     Err(deferral) => deferred.push((tx_id, Err(anyhow::Error::new(deferral)))),
@@ -318,7 +309,7 @@ impl<'a> SolidityView<'a> {
         results.extend(
             walk.settle(number)
                 .into_iter()
-                .map(|(id, boundary, start)| (id, Ok(ExpiryVerdict::Absent { boundary, start }))),
+                .map(|(id, span)| (id, Ok(ExpiryVerdict::Absent(span)))),
         );
         results
     }
@@ -380,8 +371,7 @@ impl Served {
 /// One derived span participating in a single walk pass.
 struct DerivedSpan {
     id: BidirectionalTxId,
-    boundary: u64,
-    start: u64,
+    span: Span,
     resumed: bool,
 }
 
@@ -391,15 +381,8 @@ struct Walk(Arc<StdMutex<Vec<Target>>>);
 
 struct Target {
     id: BidirectionalTxId,
-    boundary: u64,
-    start: u64,
+    span: Span,
     status: Status,
-}
-
-impl Target {
-    fn covers(&self, number: u64) -> bool {
-        self.start <= number && number <= self.boundary
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -425,11 +408,10 @@ impl Walk {
         Self(Arc::new(StdMutex::new(
             spans
                 .into_iter()
-                .map(|span| Target {
-                    id: span.id,
-                    boundary: span.boundary,
-                    start: span.start,
-                    status: if span.resumed {
+                .map(|derived| Target {
+                    id: derived.id,
+                    span: derived.span,
+                    status: if derived.resumed {
                         Status::Resumed
                     } else {
                         Status::Searching
@@ -446,7 +428,7 @@ impl Walk {
             .unwrap()
             .iter()
             .filter(|target| target.status.is_searching())
-            .map(|target| target.start..=target.boundary)
+            .map(|target| target.span.start..=target.span.boundary)
             .collect()
     }
 
@@ -457,7 +439,7 @@ impl Walk {
             .unwrap()
             .iter()
             .enumerate()
-            .filter(|(_, target)| target.status.is_searching() && target.covers(number))
+            .filter(|(_, target)| target.status.is_searching() && target.span.covers(number))
             .map(|(i, target)| (i, target.id))
             .collect()
     }
@@ -482,15 +464,15 @@ impl Walk {
         still_searching
     }
 
-    /// Settles every searching id whose boundary is `number` as `Absent`.
-    fn settle(&self, number: u64) -> Vec<(BidirectionalTxId, u64, u64)> {
+    /// Settles every searching id whose span boundary is `number` as `Absent`.
+    fn settle(&self, number: u64) -> Vec<(BidirectionalTxId, Span)> {
         let mut targets = self.0.lock().unwrap();
         targets
             .iter_mut()
-            .filter(|target| target.status.is_searching() && target.boundary == number)
+            .filter(|target| target.status.is_searching() && target.span.boundary == number)
             .map(|target| {
                 target.status = Status::Absent;
-                (target.id, target.boundary, target.start)
+                (target.id, target.span)
             })
             .collect()
     }
@@ -571,12 +553,12 @@ mod tests {
     }
 
     /// Failure output names the walked span, the assertion most tests hinge on.
-    fn assert_absent(verdict: anyhow::Result<ExpiryVerdict>, span: RangeInclusive<u64>) {
+    fn assert_absent(verdict: anyhow::Result<ExpiryVerdict>, walked: RangeInclusive<u64>) {
         match verdict.unwrap() {
-            ExpiryVerdict::Absent { boundary, start } => {
-                assert_eq!(start..=boundary, span, "the walked span");
+            ExpiryVerdict::Absent(span) => {
+                assert_eq!(span.start..=span.boundary, walked, "the walked span");
             }
-            other => panic!("absence over {span:?} expected, got {other:?}"),
+            other => panic!("absence over {walked:?} expected, got {other:?}"),
         }
     }
 
@@ -637,10 +619,7 @@ mod tests {
 
         for tx in [&memoized, &fresh] {
             match &results[&tx.id] {
-                Ok(ExpiryVerdict::Absent {
-                    boundary: 32,
-                    start: 3,
-                }) => {}
+                Ok(ExpiryVerdict::Absent(span)) if span.boundary == 32 && span.start == 3 => {}
                 other => panic!("{:?}: {other:?}", tx.id),
             }
         }

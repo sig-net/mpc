@@ -104,11 +104,28 @@ pub(crate) fn closed_groups(pending: Vec<WatchedExecution>, head: &SolidifiedBlo
     groups.into_values().collect()
 }
 
+/// The blocks an id's absence must be proven over: the walk ascends
+/// `start..=boundary`. Built once at span derivation (expiry/walk.rs
+/// `SolidityView::span`) and threaded as this type — a positional swap
+/// would attest `Absent` over an unread span.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Span {
+    pub(crate) start: u64,
+    pub(crate) boundary: u64,
+}
+
+impl Span {
+    /// Whether `number` lies in the walked range.
+    pub(crate) fn covers(&self, number: u64) -> bool {
+        self.start <= number && number <= self.boundary
+    }
+}
+
 /// One walk's answer for a flat id's bytes.
 #[derive(Debug)]
 pub(crate) enum ExpiryVerdict {
     Included,
-    Absent { boundary: u64, start: u64 },
+    Absent(Span),
 }
 
 /// One block's search surface.
@@ -126,9 +143,8 @@ pub(crate) struct SolidityCache {
     headers: Arc<Mutex<HashMap<u64, BlockHeader>>>,
     /// Memoized membership for each transaction ID, keyed by block number.
     membership: Arc<Mutex<HashMap<BidirectionalTxId, HashMap<u64, bool>>>>,
-    /// The cached span for each transaction ID, keyed by the ID.
-    /// The tuple holds `(boundary, start)`.
-    spans: Arc<Mutex<HashMap<BidirectionalTxId, (u64, u64)>>>,
+    /// Memoized so every pass attests over the same, identically derived span.
+    spans: Arc<Mutex<HashMap<BidirectionalTxId, Span>>>,
 }
 
 impl SolidityCache {
@@ -163,7 +179,7 @@ impl SolidityCache {
     }
 
     #[cfg(test)]
-    pub(crate) async fn seed_spans(&self, id: BidirectionalTxId, span: (u64, u64)) {
+    pub(crate) async fn seed_spans(&self, id: BidirectionalTxId, span: Span) {
         self.spans.lock().await.insert(id, span);
     }
 

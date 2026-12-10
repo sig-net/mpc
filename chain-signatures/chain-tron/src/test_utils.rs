@@ -17,7 +17,7 @@ use mpc_tron_wire::{TronAddress, to_unsigned_tron_tx};
 use url::Url;
 
 use crate::config::TronConfig;
-use crate::expiry::SolidityCache;
+use crate::expiry::{SolidityCache, Span};
 
 pub(crate) const RETRY: RetryConfig = RetryConfig {
     min_delay: Duration::from_millis(1),
@@ -414,11 +414,19 @@ pub(crate) async fn watched_expiry_entry(
     entry
 }
 
-/// The cache a pass cut at 20 leaves: span (32, 3), bits 3..=20, block
-/// 10 resident. A lone true bit cannot occur — the walk writes a bit
-/// per block read (expiry/walk.rs `SolidityView::apply`).
+/// The cache a pass cut at 20 leaves behind — the walk writes a bit per
+/// block read (expiry/walk.rs `SolidityView::apply`), so the resident
+/// bit carries the false bits of every earlier block with it.
 pub(crate) async fn seed_cut_pass(cache: &SolidityCache, id: BidirectionalTxId) {
-    cache.seed_spans(id, (32, 3)).await;
+    cache
+        .seed_spans(
+            id,
+            Span {
+                start: 3,
+                boundary: 32,
+            },
+        )
+        .await;
     cache
         .seed_membership(id, (3..=20).map(|n| (n, n == 10)).collect())
         .await;
