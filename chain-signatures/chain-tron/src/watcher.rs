@@ -54,7 +54,7 @@ impl TallyArm {
 
 /// An event to deliver, or the marker that a verdict's events were accepted.
 enum Forwarded {
-    Event(ChainEvent),
+    Event(Box<ChainEvent>),
     Tally(TallyArm),
 }
 
@@ -169,7 +169,7 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             };
             match item {
                 Forwarded::Event(event) => {
-                    if events_tx.send(event).await.is_err() {
+                    if events_tx.send(*event).await.is_err() {
                         return true;
                     }
                 }
@@ -312,7 +312,12 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
                 }
             })
             .flat_map(|(events, arm)| {
-                iter(events.into_iter().map(Forwarded::Event)).chain(iter([Forwarded::Tally(arm)]))
+                iter(
+                    events
+                        .into_iter()
+                        .map(|event| Forwarded::Event(Box::new(event))),
+                )
+                .chain(iter([Forwarded::Tally(arm)]))
             })
             .boxed();
         (stream, Arc::clone(&accounting))
@@ -408,7 +413,12 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
             // receipt found by either arm wins over the closed window.
             let polls = self.poll_watchers().await;
             if self
-                .forward_pass(polls.map(Forwarded::Event), &events_tx, &cancel, None)
+                .forward_pass(
+                    polls.map(|event| Forwarded::Event(Box::new(event))),
+                    &events_tx,
+                    &cancel,
+                    None,
+                )
                 .await
             {
                 return Ok(());
@@ -572,7 +582,7 @@ mod tests {
         stream
             .filter_map(|item| async move {
                 match item {
-                    Forwarded::Event(event) => Some(event),
+                    Forwarded::Event(event) => Some(*event),
                     Forwarded::Tally(_) => None,
                 }
             })
