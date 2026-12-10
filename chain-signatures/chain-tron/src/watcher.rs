@@ -1625,7 +1625,7 @@ mod tests {
         let (mut server, config, state) = expiry_stack().await;
         solidity_head_at(&mut server, ANCIENT_HEAD);
         let expiration = (SOLIDITY_TS - 40_000) as i64;
-        let probes = search_probes(ANCIENT_HEAD, expiration);
+        let probes = search_probes(ANCIENT_HEAD, expiration).await;
         let (id, _, _) =
             pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
         let mut budgeted = Vec::new();
@@ -1836,7 +1836,7 @@ mod tests {
     async fn an_absent_search_probe_defers_as_history() {
         let (mut server, config, state) = expiry_stack().await;
         solidity_head_at(&mut server, 50);
-        let mid = search_probes(50, SOLIDITY_TS as i64 - 40_000)[0];
+        let mid = search_probes(50, SOLIDITY_TS as i64 - 40_000).await[0];
         let (id, _, tx) =
             pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
         // Two hits: one per drive below.

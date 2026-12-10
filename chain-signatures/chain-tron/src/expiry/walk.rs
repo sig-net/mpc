@@ -12,8 +12,8 @@ use futures_util::stream::{Stream, StreamExt, iter, once};
 use mpc_primitives::BidirectionalTxId;
 
 use super::{
-    BlockHeader, ExpiryVerdict, MAX_WALK_SPAN, SolidityCache, Span, TxWindow, merged_spans,
-    tapos_candidate,
+    BlockHeader, ExpiryVerdict, MAX_WALK_SPAN, SolidityCache, Span, TxWindow, lower_bound,
+    merged_spans, tapos_candidate,
 };
 use crate::client::TronHttp;
 use crate::types::SolidifiedBlock;
@@ -87,15 +87,10 @@ impl<'a> SolidityView<'a> {
     // requests - with the floor fallback, a wrong-network provider can
     // attest Absent for a transaction executed on the intended network.
     async fn first_at_or_after(&self, ts: i64) -> Result<u64, Deferral> {
-        let (mut lo, mut hi) = (0, self.head);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if self.require_header(mid).await?.timestamp >= ts {
-                hi = mid;
-            } else {
-                lo = mid + 1;
-            }
-        }
+        let (lo, _) = lower_bound(self.head, |number| async move {
+            Ok(self.require_header(number).await?.timestamp >= ts)
+        })
+        .await?;
         // `closed_groups` gates on head.timestamp >= ts, so absent here
         // means the provider cannot serve a block it announced.
         self.header(lo)
@@ -325,9 +320,7 @@ fn header_of(block: &SolidifiedBlock) -> BlockHeader {
     }
 }
 
-/// Why a pass ended without a verdict for an id. `Clone` because one
-/// failed block defers every id it covers; `verdicts` wraps each copy in
-/// its own `anyhow::Error`, so both the chain and the arm survive.
+/// Why a pass ended without a verdict for an id.
 #[derive(Debug, Clone, thiserror::Error)]
 enum Deferral {
     #[error(
@@ -890,7 +883,7 @@ mod tests {
         const BOUNDARY: u64 = 30_000;
         let (mut server, config, _) = expiry_stack().await;
         let expiration = ladder_ts(BOUNDARY) as u64;
-        for number in search_probes(BOUNDARY, expiration as i64) {
+        for number in search_probes(BOUNDARY, expiration as i64).await {
             solid_block_mock_at(&mut server, number, ladder_ts(number), &[]).create();
         }
         solid_block_mock_at(&mut server, BOUNDARY, ladder_ts(BOUNDARY), &[])

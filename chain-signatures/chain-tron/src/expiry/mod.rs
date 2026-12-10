@@ -1,13 +1,13 @@
 //! The M6 expiry evidence layer: windows read from serialized
 //! transactions, cross-pass memos, and one absence walk per pass over
-//! the union of every closed id's span. State and geometry sit here so
-//! `walk` sees them as private items — no `pub(super)` anywhere.
+//! the union of every closed id's span.
 
 mod walk;
 
 pub(crate) use walk::{MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityView, deferral_kind};
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -17,6 +17,30 @@ use mpc_tron_wire::{MAX_EXPIRATION_SPAN_MS, pb::RawTransaction};
 use tokio::sync::Mutex;
 
 use crate::types::SolidifiedBlock;
+
+/// The lower-bound binary search over a monotone predicate — heights
+/// must probe `true` from some point on. Returns every probed height so
+/// tests can budget fetches without a drifting mirror of this loop.
+pub(crate) async fn lower_bound<E, F>(
+    hi: u64,
+    mut probe: impl FnMut(u64) -> F,
+) -> Result<(u64, Vec<u64>), E>
+where
+    F: Future<Output = Result<bool, E>>,
+{
+    let (mut lo, mut hi) = (0, hi);
+    let mut probed = Vec::new();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        probed.push(mid);
+        if probe(mid).await? {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Ok((lo, probed))
+}
 
 /// The TaPoS window extracted from a serialized transaction.
 #[derive(Clone)]
