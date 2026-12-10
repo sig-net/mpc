@@ -1731,4 +1731,44 @@ mod tests {
             mock.assert_async().await;
         }
     }
+
+    /// The receipt arm missed, so the scan reruns for a pending id whose
+    /// cached bits already prove inclusion: `Included` with no reads,
+    /// nothing attests, and the id stays on the receipt arm.
+    #[tokio::test]
+    async fn a_cached_true_bit_resumes_as_included() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        let (id, _, _) =
+            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let watcher = TronWatcher::new(config, state.clone(), NoopChainTelemetry).unwrap();
+        watcher.cache.seed_spans(id, (32, 3)).await;
+        // A lone true bit can't happen: expiry/walk.rs `SolidityView::apply`
+        // writes a bit per block it reads, so the cut pass left 3..=20.
+        watcher
+            .cache
+            .seed_membership(id, (3..=20).map(|n| (n, n == 10)).collect())
+            .await;
+        let covered = (3..=32)
+            .map(|number| {
+                solid_block_mock_at(&mut server, number, ladder_ts(number), &[])
+                    .expect(0)
+                    .create()
+            })
+            .collect::<Vec<_>>();
+
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+        assert!(
+            events.is_empty(),
+            "a resumed id re-registers only, attesting nothing: {events:?}"
+        );
+        let watched = state.get_execution_watchers(Chain::Tron).await;
+        assert!(
+            watched.contains_key(&id),
+            "Included re-registers the receipt watch: {watched:?}"
+        );
+        for mock in covered {
+            mock.assert_async().await;
+        }
+    }
 }

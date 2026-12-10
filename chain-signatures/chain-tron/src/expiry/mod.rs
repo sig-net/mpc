@@ -163,6 +163,11 @@ impl SolidityCache {
     }
 
     #[cfg(test)]
+    pub(crate) async fn seed_spans(&self, id: BidirectionalTxId, span: (u64, u64)) {
+        self.spans.lock().await.insert(id, span);
+    }
+
+    #[cfg(test)]
     pub(crate) async fn min_membership_block(&self, id: BidirectionalTxId) -> Option<u64> {
         self.membership
             .lock()
