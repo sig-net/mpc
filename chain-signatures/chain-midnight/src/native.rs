@@ -409,7 +409,10 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
         let end = watch_landing(self.chain.as_ref(), tx_hash, after, ttl, deadline).await;
         let landed = match &end {
             WatchEnd::Landed(landing) => Some(landing),
-            WatchEnd::Expired | WatchEnd::Budget | WatchEnd::TerminalRead(_) => None,
+            WatchEnd::Expired
+            | WatchEnd::Budget
+            | WatchEnd::TerminalRead(_)
+            | WatchEnd::ThrottledScan(_) => None,
         };
         tracing::info!(
             tx_hash = %tx_hash,
@@ -439,6 +442,10 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
                  still land, and a later publisher retry may post the response again"
             ))),
             WatchEnd::TerminalRead(error) => Err(SubmitError::ReadRefused { source: error }),
+            // TODO: the escape lands before the first resend rung, so an
+            // unanswered submit is never resent, the retry should scan for
+            // the unobserved submit before paying again.
+            WatchEnd::ThrottledScan(error) => Err(SubmitError::Node { source: error }),
         }
     }
 }
@@ -473,6 +480,9 @@ fn report_submit<W: FeePayer>(wallet: &W, submitted: &Result<Submitted, SubmitEr
         // `post` reported the strike itself; a conflict before paying strikes nothing.
         Err(SubmitError::WalletUnsynced(_) | SubmitError::StateConflict(_)) => {}
         Err(error) if error.stuck_restored_state() => wallet.stuck(),
+        // TODO: a throttled exit implicates neither wallet nor chain; give it
+        // a no-report arm instead of `failed`, which restarts the replay for
+        // nothing.
         Err(_) => wallet.failed(),
     }
 }
@@ -612,7 +622,7 @@ mod tests {
         ContractAction, ContractCall, INITIAL_PARAMETERS, Intent, ProofPreimageMarker, Signature,
     };
     use midnight_transient_crypto::commitment::PedersenRandomness;
-    use mpc_chain_integration_core::utils::retry::{RpcFailure, is_retryable};
+    use mpc_chain_integration_core::utils::retry::{RpcFailure, SharedBackoff, is_retryable};
 
     use super::*;
     use crate::chain_mock::scan_read_rejected;
@@ -734,6 +744,8 @@ mod tests {
         landing_reads: Mutex<VecDeque<u64>>,
         /// When set, the landing read at that height fails once with this error.
         failing_read: Mutex<Option<(u64, anyhow::Error)>>,
+        /// When set, every landing read fails with this HTTP status.
+        throttling: Mutex<Option<u16>>,
         /// A block whose first time read fails.
         failing_time: Mutex<Option<u64>>,
     }
@@ -752,6 +764,7 @@ mod tests {
                 landing,
                 landing_reads: Mutex::new(VecDeque::new()),
                 failing_read: Mutex::new(None),
+                throttling: Mutex::new(None),
                 failing_time: Mutex::new(None),
             }
         }
@@ -770,6 +783,11 @@ mod tests {
 
         fn failing_read_with(self, number: u64, error: anyhow::Error) -> Self {
             *self.failing_read.lock().unwrap() = Some((number, error));
+            self
+        }
+
+        fn throttling_every_read(self, status: u16) -> Self {
+            *self.throttling.lock().unwrap() = Some(status);
             self
         }
 
@@ -860,6 +878,9 @@ mod tests {
             assert_eq!(tx_hash, LedgerTxHash::from_bytes(TX_HASH));
             let number = block_number_of(at);
             self.landing_reads.lock().unwrap().push_back(number);
+            if let Some(status) = *self.throttling.lock().unwrap() {
+                return Err(scan_read_rejected(status));
+            }
             let mut failing = self.failing_read.lock().unwrap();
             if let Some((_, error)) = failing.take_if(|(at, _)| *at == number) {
                 return Err(error);
@@ -1906,12 +1927,30 @@ mod tests {
             "{error:#}"
         );
 
+        // The throttled-scan escape settles the same way, naming its class.
+        let client = client_over(
+            managed_dir(|_, bytes| bytes),
+            ScriptedChain::new(10, 20, None).throttling_every_read(429),
+        );
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &spent(),
+                10,
+                Timestamp::from_secs(5000),
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
+
         let settles: Vec<RecordedFields> = recorder
             .snapshot()
             .into_iter()
             .filter(|fields| fields.contains_key("settled"))
             .collect();
-        assert_eq!(settles.len(), 5, "{settles:?}");
+        assert_eq!(settles.len(), 6, "{settles:?}");
         for (fields, landed, outcome) in [
             (&settles[0], "Some(Applied)", "Landed(Applied)"),
             (
@@ -1945,6 +1984,19 @@ mod tests {
             ),
             "{:?}",
             settles[4]
+        );
+        assert_eq!(
+            settles[5].get("landed").map(String::as_str),
+            Some("None"),
+            "{:?}",
+            settles[5]
+        );
+        assert!(
+            settles[5].get("outcome").is_some_and(
+                |outcome| outcome.starts_with("ThrottledScan") && outcome.contains("429")
+            ),
+            "{:?}",
+            settles[5]
         );
     }
 
@@ -1999,12 +2051,10 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_early_exit_stops_the_resends_of_an_unanswered_submit() {
+    async fn a_standing_read_throttle_reposts_per_attempt() {
         let client = client_over(
             managed_dir(|_, bytes| bytes),
-            ScriptedChain::new(10, 20, None)
-                .refusing(SubmitRefusal::Unanswered(anyhow::anyhow!("no answer")))
-                .failing_read_with(13, scan_read_rejected(403)),
+            ScriptedChain::new(10, 30, None).throttling_every_read(429),
         );
         let error = client
             .post(
@@ -2017,16 +2067,105 @@ mod tests {
             )
             .await
             .unwrap_err();
+        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
         assert!(
-            matches!(error, SubmitError::ReadRefused { .. }),
-            "{error:#}"
+            client.wallet.released.lock().unwrap().is_empty(),
+            "the reservation is held"
         );
-        tokio::time::sleep(Duration::from_secs(20)).await;
+        let submitted = Err(error);
+        report_submit(&client.wallet, &submitted);
         assert_eq!(
-            client.chain.submits().len(),
-            1,
-            "the resend task died with the watch, not with the budget"
+            *client.wallet.reports.lock().unwrap(),
+            [Report::Failed],
+            "post strikes nothing; submit reports failed"
         );
+        let error = match submitted {
+            Err(error) => error,
+            Ok(_) => unreachable!("the post failed"),
+        };
+        let published = SubmitError::into_publish_error(error);
+        assert!(is_retryable(&published), "{published:#}");
+        assert!(
+            SharedBackoff::new()
+                .engage_if_throttled(&published)
+                .is_some(),
+            "the exit engages the publisher's gate: {published:#}"
+        );
+        assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
+
+        // The first attempt's reservation must stay held to its original
+        // lifetime — the retry neither releases nor extends it.
+        let fresh = vec![DustNullifier(midnight_transient_crypto::curve::Fr::from(
+            8u64,
+        ))];
+        *client.chain.throttling.lock().unwrap() = Some(402);
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &fresh,
+                13,
+                Timestamp::from_secs(5000),
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        let published = SubmitError::into_publish_error(error);
+        assert!(
+            SharedBackoff::new()
+                .engage_if_throttled(&published)
+                .is_some(),
+            "a second post throttled with 402 ends alike: {published:#}"
+        );
+        assert_eq!(client.chain.submits().len(), 2, "one submit per post");
+        assert_eq!(
+            *client.wallet.reserved_until.lock().unwrap(),
+            vec![
+                Timestamp::from_secs(5000 + FINALITY_SLACK.as_secs()),
+                Timestamp::from_secs(5000 + FINALITY_SLACK.as_secs()),
+            ],
+            "both reservations are held to their original lifetimes"
+        );
+        assert!(client.wallet.released.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_early_exit_stops_the_resends_of_an_unanswered_submit() {
+        // Both exits come before the first resend rung (`RESEND_DELAY`, 6 s).
+        for (chain, class) in [
+            (
+                ScriptedChain::new(10, 20, None)
+                    .refusing(SubmitRefusal::Unanswered(anyhow::anyhow!("no answer")))
+                    .failing_read_with(13, scan_read_rejected(403)),
+                "read_refused",
+            ),
+            (
+                ScriptedChain::new(10, 20, None)
+                    .refusing(SubmitRefusal::Unanswered(anyhow::anyhow!("no answer")))
+                    .throttling_every_read(429),
+                "internal",
+            ),
+        ] {
+            let client = client_over(managed_dir(|_, bytes| bytes), chain);
+            let error = client
+                .post(
+                    b"tx",
+                    LedgerTxHash::from_bytes(TX_HASH),
+                    &spent(),
+                    10,
+                    Timestamp::from_secs(5000),
+                    deadline(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), class, "{error:#}");
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            assert_eq!(
+                client.chain.submits().len(),
+                1,
+                "the resend task died with the watch, not with the budget"
+            );
+        }
     }
 
     #[test]

@@ -1,0 +1,23 @@
+[package]
+name = "mpc-zcash-wire"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+description = "Zcash transparent transaction wire format for MPC"
+
+[dependencies]
+anyhow.workspace = true
+blake2b_simd = "1.0.5"
+bs58.workspace = true
+hex.workspace = true
+k256.workspace = true
+# 0.2 pairs with sha2 0.11 (digest 0.11); ripemd 0.1 would not compose in hash160.
+ripemd = "0.2.0"
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

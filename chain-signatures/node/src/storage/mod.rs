@@ -1,3 +1,4 @@
+pub(crate) mod cbor;
 pub mod checkpoint_storage;
 pub mod keystore;
 pub mod midnight_dust_storage;
@@ -17,6 +18,7 @@ use url::Url;
 
 // Can be used to "clear" redis storage in case of a breaking change
 pub const STORAGE_VERSION: &str = "v12";
+pub const ARTIFACT_STORAGE_VERSION: &str = "v13";
 
 // Compile-time guard (secret-management rules 2 and 5): this carries the
 // Redis URL with its embedded password.

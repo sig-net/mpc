@@ -282,7 +282,10 @@ struct NowBlockHeader {
 /// Response structure for the raw data of the `now` block header.
 #[derive(Deserialize)]
 struct NowBlockRawData {
+    // Genesis (block 0) omits both — proto3 drops zero values.
+    #[serde(default)]
     number: u64,
+    #[serde(default)]
     timestamp: u64,
 }
 
@@ -588,6 +591,29 @@ mod tests {
             .await;
 
         assert!(client.get_block_solidity(99).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn genesis_block_defaults_omitted_zero_fields() {
+        let (mut server, client) = test_client(fast_retry()).await;
+        server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 0 })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{ "blockID": "0000000000000000aaaaaaaaaaaaaaaa00000000000000000000000000000000",
+                     "block_header": { "raw_data": {} },
+                     "transactions": [] }"#,
+            )
+            .create_async()
+            .await;
+
+        let block = client.get_block_solidity(0).await.unwrap().unwrap();
+        assert_eq!(block.number, 0);
+        assert_eq!(block.timestamp, 0);
+        assert_eq!(block.ref_slice, [0xaa; 8]);
+        assert!(block.txids.is_empty());
     }
 
     #[test]
