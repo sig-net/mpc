@@ -5,7 +5,7 @@
 
 mod walk;
 
-pub(crate) use walk::{MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityView};
+pub(crate) use walk::{MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityView, deferral_kind};
 
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;

@@ -28,8 +28,12 @@ pub trait ChainTelemetry: Send + Sync + Clone + 'static {
     /// per polled id, classification failures once per watched request.
     fn bidirectional_extraction_failed(&self, kind: ExtractionFailureKind);
 
-    /// Counts a deferred Tron expiry scan.
-    fn expiry_scan_deferred(&self) {}
+    /// Counts a deferred Tron expiry scan, by the deferral's class.
+    fn expiry_scan_deferred(&self, _kind: ExpiryDeferralKind) {}
+
+    /// Counts the ids whose verdicts a watchdog cut lost from a Tron
+    /// expiry pass; they retry on the next pass.
+    fn expiry_pass_dropped(&self, _dropped: usize) {}
 }
 
 /// Consensus-safety classification of a bidirectional output extraction
@@ -50,6 +54,31 @@ impl ExtractionFailureKind {
         match self {
             Self::Retryable => "retryable",
             Self::Terminal => "terminal",
+        }
+    }
+}
+
+/// Operator-facing class of a deferred Tron expiry scan, used as a
+/// metric label: the fix differs by class — wait a provider blip out,
+/// resync a node whose history is pruned or lagging, do nothing for a
+/// head that has simply not caught up yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpiryDeferralKind {
+    /// A solidity head or walk block fetch failed upstream.
+    Provider,
+    /// A solidified block below the scan head is absent: pruned history
+    /// or a lagging instance — the attestation-integrity class.
+    History,
+    /// Nothing solidified at or past the window's expiration.
+    Lag,
+}
+
+impl ExpiryDeferralKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::History => "history",
+            Self::Lag => "lag",
         }
     }
 }

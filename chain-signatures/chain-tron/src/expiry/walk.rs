@@ -17,6 +17,7 @@ use super::{
 };
 use crate::client::TronHttp;
 use crate::types::SolidifiedBlock;
+use mpc_chain_integration_core::ExpiryDeferralKind;
 
 /// In-flight cap per phase — spans, then blocks; never both at once.
 // TODO: one semaphore in `TronHttp` capping every call path (receipts,
@@ -344,6 +345,17 @@ enum Deferral {
     },
 }
 
+/// The deferral's metric class, read off the typed error — never off
+/// the rendered message. Every `Err` the walk streams wraps a
+/// `Deferral`, so `None` here is defensive and rides the provider class.
+pub(crate) fn deferral_kind(err: &anyhow::Error) -> ExpiryDeferralKind {
+    match err.downcast_ref::<Deferral>() {
+        Some(Deferral::Provider { .. }) | None => ExpiryDeferralKind::Provider,
+        Some(Deferral::Absent { .. }) => ExpiryDeferralKind::History,
+        Some(Deferral::NothingSolidified { .. }) => ExpiryDeferralKind::Lag,
+    }
+}
+
 /// One block's read outcome for the `(index, id)` pairs it was issued for.
 enum Served {
     /// Every covering searching id already held a bit; nothing was read.
@@ -499,6 +511,33 @@ mod tests {
     use crate::config::TronConfig;
     use crate::expiry::tx_window;
     use crate::test_utils::*;
+
+    #[test]
+    fn deferral_kind_classifies_every_variant_and_the_head_gate() {
+        assert_eq!(
+            deferral_kind(&anyhow::Error::msg("head fetch failed")),
+            ExpiryDeferralKind::Provider,
+            "the head gate wraps no Deferral"
+        );
+        assert_eq!(
+            deferral_kind(&anyhow::Error::new(Deferral::Provider {
+                number: 10,
+                cause: Arc::new(anyhow::Error::msg("500")),
+            })),
+            ExpiryDeferralKind::Provider
+        );
+        assert_eq!(
+            deferral_kind(&anyhow::Error::new(Deferral::Absent {
+                number: 3,
+                head: LADDER_TOP,
+            })),
+            ExpiryDeferralKind::History
+        );
+        assert_eq!(
+            deferral_kind(&anyhow::Error::new(Deferral::NothingSolidified { ts: 1 })),
+            ExpiryDeferralKind::Lag
+        );
+    }
 
     #[tokio::test]
     async fn memoized_headers_skip_the_provider() {
