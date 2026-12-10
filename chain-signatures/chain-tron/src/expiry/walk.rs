@@ -3,7 +3,7 @@
 //! id it covers. Results are consumed in block order — an `Absent` at a
 //! boundary is sound only after every earlier failure has deferred its ids.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -201,7 +201,7 @@ impl<'a> SolidityView<'a> {
             .map(|span| span.id)
             .collect::<Vec<_>>();
         let walk = Walk::new(spans);
-        let blocks: Vec<u64> = merged_spans(walk.ranges()).into_iter().flatten().collect();
+        let ranges = merged_spans(walk.ranges());
         let (serving_view, serving, applying) = (self.clone(), walk.clone(), walk);
         iter(
             resumed
@@ -209,7 +209,8 @@ impl<'a> SolidityView<'a> {
                 .map(|id| (id, Ok(ExpiryVerdict::Included))),
         )
         .chain(
-            iter(blocks)
+            iter(ranges)
+                .flat_map(iter)
                 .map(move |number| {
                     let (view, walk) = (serving_view.clone(), serving.clone());
                     async move { view.serve(number, &walk).await }
@@ -230,7 +231,7 @@ impl<'a> SolidityView<'a> {
         let membership = self.cache.membership.lock().await;
         let served: Vec<_> = covering
             .into_iter()
-            .filter(|(_, id)| {
+            .filter(|id| {
                 !membership
                     .get(id)
                     .is_some_and(|blocks| blocks.contains_key(&number))
@@ -279,8 +280,8 @@ impl<'a> SolidityView<'a> {
             } => results.extend(
                 served
                     .into_iter()
-                    .filter(|(i, _)| walk.defer(*i))
-                    .map(|(_, id)| (id, Err(anyhow::Error::new(deferral.clone())))),
+                    .filter(|id| walk.defer(id))
+                    .map(|id| (id, Err(anyhow::Error::new(deferral.clone())))),
             ),
             Served::Read {
                 number,
@@ -292,15 +293,15 @@ impl<'a> SolidityView<'a> {
                     let mut membership = self.cache.membership.lock().await;
                     served
                         .into_iter()
-                        .filter(|(_, id)| {
+                        .filter(|id| {
                             let resident = residents.contains(&id.0);
                             membership.entry(*id).or_default().insert(number, resident);
                             resident
                         })
                         .collect::<Vec<_>>()
                 };
-                for (i, id) in included {
-                    if walk.include(i) {
+                for id in included {
+                    if walk.include(&id) {
                         results.push((id, Ok(ExpiryVerdict::Included)));
                     }
                 }
@@ -348,12 +349,12 @@ enum Served {
     Known { number: u64 },
     Read {
         number: u64,
-        served: Vec<(usize, BidirectionalTxId)>,
+        served: Vec<BidirectionalTxId>,
         block: SolidifiedBlock,
     },
     Failed {
         number: u64,
-        served: Vec<(usize, BidirectionalTxId)>,
+        served: Vec<BidirectionalTxId>,
         deferral: Deferral,
     },
 }
@@ -375,12 +376,14 @@ struct DerivedSpan {
     resumed: bool,
 }
 
-/// One walk's per-id progress; the bits live in the cache, the status here.
+/// One walk's per-id progress, keyed by id; the bits live in
+/// [`SolidityCache`], the status here. Deliberately a flat map scanned
+/// per query: provider reads dominate every pass, and a stateless scan
+/// carries no ordering invariants for the buffered window to honor.
 #[derive(Clone)]
-struct Walk(Arc<StdMutex<Vec<Target>>>);
+struct Walk(Arc<StdMutex<HashMap<BidirectionalTxId, Target>>>);
 
 struct Target {
-    id: BidirectionalTxId,
     span: Span,
     status: Status,
 }
@@ -388,9 +391,6 @@ struct Target {
 #[derive(Clone, Copy, PartialEq)]
 enum Status {
     Searching,
-    /// A cached true bit in the span: returns `Included` before the
-    /// walk, with no read this pass.
-    Resumed,
     Included,
     Absent,
     Deferred,
@@ -404,75 +404,83 @@ impl Status {
 }
 
 impl Walk {
+    /// Resumed ids never scan — their `Included` verdict comes from the
+    /// span-join scan ([`SolidityView::mark_resumed`]).
     fn new(spans: Vec<DerivedSpan>) -> Self {
         Self(Arc::new(StdMutex::new(
             spans
                 .into_iter()
-                .map(|derived| Target {
-                    id: derived.id,
-                    span: derived.span,
-                    status: if derived.resumed {
-                        Status::Resumed
-                    } else {
-                        Status::Searching
-                    },
+                .filter(|derived| !derived.resumed)
+                .map(|derived| {
+                    let DerivedSpan { id, span, .. } = derived;
+                    (
+                        id,
+                        Target {
+                            span,
+                            status: Status::Searching,
+                        },
+                    )
                 })
                 .collect(),
         )))
     }
 
-    /// Spans of ids still searching; resumed spans add no blocks.
+    /// Every served id's span, for the merged union the pipeline walks.
     fn ranges(&self) -> Vec<RangeInclusive<u64>> {
         self.0
             .lock()
             .unwrap()
-            .iter()
-            .filter(|target| target.status.is_searching())
+            .values()
             .map(|target| target.span.start..=target.span.boundary)
             .collect()
     }
 
     /// Ids ride along: by the time a read lands, statuses may have moved on.
-    fn searching_covering(&self, number: u64) -> Vec<(usize, BidirectionalTxId)> {
+    fn searching_covering(&self, number: u64) -> Vec<BidirectionalTxId> {
         self.0
             .lock()
             .unwrap()
             .iter()
-            .enumerate()
             .filter(|(_, target)| target.status.is_searching() && target.span.covers(number))
-            .map(|(i, target)| (i, target.id))
+            .map(|(id, _)| *id)
             .collect()
     }
 
     /// The first outcome wins: a settled target is never moved back to `Deferred`.
-    fn defer(&self, i: usize) -> bool {
+    fn defer(&self, id: &BidirectionalTxId) -> bool {
         let mut targets = self.0.lock().unwrap();
-        let still_searching = targets[i].status.is_searching();
-        if still_searching {
-            targets[i].status = Status::Deferred;
+        match targets.get_mut(id) {
+            Some(target) if target.status.is_searching() => {
+                target.status = Status::Deferred;
+                true
+            }
+            _ => false,
         }
-        still_searching
     }
 
     /// The first outcome wins: a settled target is never moved to `Included`.
-    fn include(&self, i: usize) -> bool {
+    fn include(&self, id: &BidirectionalTxId) -> bool {
         let mut targets = self.0.lock().unwrap();
-        let still_searching = targets[i].status.is_searching();
-        if still_searching {
-            targets[i].status = Status::Included;
+        match targets.get_mut(id) {
+            Some(target) if target.status.is_searching() => {
+                target.status = Status::Included;
+                true
+            }
+            _ => false,
         }
-        still_searching
     }
 
-    /// Settles every searching id whose span boundary is `number` as `Absent`.
+    /// Attestation lands at the boundary — the one height every node
+    /// derives identically — so settle keys on boundary equality, not
+    /// coverage.
     fn settle(&self, number: u64) -> Vec<(BidirectionalTxId, Span)> {
         let mut targets = self.0.lock().unwrap();
         targets
             .iter_mut()
-            .filter(|target| target.status.is_searching() && target.span.boundary == number)
-            .map(|target| {
+            .filter(|(_, target)| target.status.is_searching() && target.span.boundary == number)
+            .map(|(id, target)| {
                 target.status = Status::Absent;
-                (target.id, target.span)
+                (*id, target.span)
             })
             .collect()
     }
