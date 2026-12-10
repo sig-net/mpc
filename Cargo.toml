@@ -109,7 +109,7 @@ near-jsonrpc-client = { version = "0.23", default-features = false, features = [
     "rustls-tls",
 ] }
 near-sdk = { version = "5.30.2", features = ["unstable", "non-contract-usage"] }
-near-workspaces = "0.24.0"
+near-workspaces = "0.24.2"
 
 memchr = "2"
 midnight-base-crypto = "1.1.1"

@@ -135,13 +135,10 @@ jobs:
           toolchain: 1.100.0
           targets: wasm32-unknown-unknown
 
-      - name: Install system OpenSSL
+      - name: Install pkg-config
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config
-
-      - name: Use system OpenSSL
-        run: echo "OPENSSL_NO_VENDOR=1" >> "$GITHUB_ENV"
+          sudo apt-get install -y pkg-config
 
       - name: Detect dependency changes vs develop
         id: depchange
