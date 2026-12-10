@@ -78,7 +78,9 @@ impl ExpiryPassAccounting {
         self.offered - self.resolved()
     }
 
-    /// `cut` — the unsent tail retries next pass; an empty pass logs nothing.
+    /// `cut` — the unsent tail retries next pass; an empty pass logs
+    /// nothing. `cut` is any non-drain exit — cancel (stall or deploy)
+    /// and channel-close warn alike.
     fn log(&self, cut: bool) {
         if self.offered == 0 {
             return;
