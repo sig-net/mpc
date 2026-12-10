@@ -55,7 +55,7 @@ async fn wait_for_sign_request(
     .context("timeout waiting for SignRequest")?
 }
 
-#[ignore] // requires dpm
+#[ignore = "requires the dpm Canton CLI on PATH (plus JDK); run via the test-chain-canton workflow"]
 #[serial]
 #[test(tokio::test)]
 async fn test_canton_stream_parse_sign_event() -> Result<()> {
@@ -104,7 +104,7 @@ async fn test_canton_stream_parse_sign_event() -> Result<()> {
     Ok(())
 }
 
-#[ignore]
+#[ignore = "requires the dpm Canton CLI on PATH (plus JDK); run via the test-chain-canton workflow"]
 #[serial]
 #[test(tokio::test)]
 async fn test_canton_stream_emits_blocks() -> Result<()> {
@@ -135,7 +135,7 @@ async fn test_canton_stream_emits_blocks() -> Result<()> {
     Ok(())
 }
 
-#[ignore]
+#[ignore = "requires the dpm Canton CLI on PATH (plus JDK); run via the test-chain-canton workflow"]
 #[serial]
 #[test(tokio::test)]
 async fn test_canton_stream_concurrent_events() -> Result<()> {
@@ -171,7 +171,7 @@ async fn test_canton_stream_concurrent_events() -> Result<()> {
     Ok(())
 }
 
-#[ignore]
+#[ignore = "requires the dpm Canton CLI on PATH (plus JDK); run via the test-chain-canton workflow"]
 #[serial]
 #[test(tokio::test)]
 async fn test_canton_stream_catchup_linear() -> Result<()> {
@@ -230,7 +230,7 @@ async fn test_canton_stream_catchup_linear() -> Result<()> {
     Ok(())
 }
 
-#[ignore]
+#[ignore = "requires the dpm Canton CLI on PATH (plus JDK); run via the test-chain-canton workflow"]
 #[serial]
 #[test(tokio::test)]
 async fn test_canton_stream_checkpoint_persistence() -> Result<()> {
@@ -359,7 +359,7 @@ async fn test_canton_stream_checkpoint_persistence() -> Result<()> {
     Ok(())
 }
 
-#[ignore]
+#[ignore = "requires the dpm Canton CLI on PATH (plus JDK); run via the test-chain-canton workflow"]
 #[serial]
 #[test(tokio::test)]
 async fn test_canton_stream_sign_and_respond_flow() -> Result<()> {
@@ -438,7 +438,7 @@ async fn test_canton_stream_sign_and_respond_flow() -> Result<()> {
 /// Verify bidirectional inner fields are fully parsed from the Canton ledger event.
 /// Mirrors Solana's test_solana_stream_parse_sign_bidirectional — Canton always
 /// submits SignBidirectional, but we assert the structured inner fields here.
-#[ignore] // requires dpm
+#[ignore = "requires the dpm Canton CLI on PATH (plus JDK); run via the test-chain-canton workflow"]
 #[serial]
 #[test(tokio::test)]
 async fn test_canton_stream_parse_sign_bidirectional_fields() -> Result<()> {
