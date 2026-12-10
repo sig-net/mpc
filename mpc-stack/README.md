@@ -141,6 +141,10 @@ Known v1 limitations:
   (the harness drives it with test-only flags, exactly like
   `just build test-node`). Never deploy this image as a production
   MPC node.
+- The `solana` preset is unavailable in the linux/arm64 image: Agave
+  publishes no linux-aarch64 validator build. Use the linux/amd64
+  image for `--preset solana` in a container, or the host binary
+  (macOS arm64 validators do exist).
 
 ## Tests
 

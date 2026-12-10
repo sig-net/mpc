@@ -935,6 +935,15 @@ impl Solana {
             .await
         {
             Err(_) => {
+                if in_container() {
+                    // Agave publishes no linux-aarch64 build, so the arm64
+                    // image cannot bundle the validator.
+                    panic!(
+                        "solana-test-validator is not available in this image on this \
+                         architecture (Agave publishes no linux-aarch64 build); use the \
+                         linux/amd64 image for --preset solana, or run mpc-stack on the host"
+                    );
+                }
                 panic!(
                     "solana-test-validator not found in PATH: install Solana CLI tools via
                     https://docs.solana.com/cli/install-solana-cli-tools"
