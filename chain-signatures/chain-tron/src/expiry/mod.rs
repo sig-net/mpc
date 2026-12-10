@@ -232,7 +232,12 @@ fn merged_spans(spans: impl IntoIterator<Item = RangeInclusive<u64>>) -> Vec<Ran
     let mut merged: Vec<RangeInclusive<u64>> = Vec::with_capacity(spans.len());
     for span in spans {
         match merged.last_mut() {
-            Some(last) if *span.start() <= *last.end() + 1 => {
+            Some(last)
+                if last
+                    .end()
+                    .checked_add(1)
+                    .is_none_or(|next| *span.start() <= next) =>
+            {
                 *last = *last.start()..=(*last.end()).max(*span.end());
             }
             _ => merged.push(span),
@@ -397,5 +402,10 @@ mod tests {
             .map(|span| span.end() - span.start() + 1)
             .sum();
         assert_eq!(blocks, 33 + 2 + 1, "each block appears once");
+        assert_eq!(
+            merged_spans([u64::MAX - 1..=u64::MAX, u64::MAX..=u64::MAX]),
+            [u64::MAX - 1..=u64::MAX],
+            "adjacency at u64::MAX does not overflow the merge"
+        );
     }
 }
