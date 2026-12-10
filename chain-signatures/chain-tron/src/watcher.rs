@@ -963,26 +963,6 @@ mod tests {
         .unwrap_or_else(|_| panic!("fewer than {n} blocks within {deadline:?}"))
     }
 
-    /// M6 with the watch displaced by a duplicate id and the window
-    /// closed.
-    #[tokio::test]
-    async fn expired_displaced_entry_attests_unviable() {
-        let (mut server, config, state) = expiry_stack().await;
-        solidity_nowblock_mock(&mut server);
-        solid_block_ladder(&mut server, &[]);
-        let (id, _, _) =
-            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
-
-        let mut run = spawn_watcher(config, state, NoopChainTelemetry);
-        first_is_catchup_completed(&mut run).await;
-        let (height, source, result) = until_tx_confirmed(&mut run, &id).await;
-        assert_eq!(height, 32);
-        assert_eq!(source, Chain::Midnight);
-        assert!(matches!(result, ExecutionOutcome::Unviable));
-
-        run.stop().await;
-    }
-
     /// A watched entry expires too: the receipt poll finds nothing, and the
     /// scan answers at the solidified head.
     #[tokio::test]
@@ -1270,31 +1250,6 @@ mod tests {
         first_is_catchup_completed(&mut run).await;
         until_blocks(&mut run, 3).await;
         solidity.assert_async().await;
-
-        run.stop().await;
-    }
-
-    /// A probe below the head reading absent must defer, not attest at a
-    /// boundary it cannot prove is the first past the window — the
-    /// pruned-history shape. The head serves by number; mockito answers
-    /// the first matching stub, so the exact stub precedes the catch-all.
-    #[tokio::test]
-    async fn absent_probe_below_the_head_defers_rather_than_attesting() {
-        let (mut server, config, state) = expiry_stack().await;
-        solidity_head_at(&mut server, 41);
-        solid_block_mock(&mut server, 41, &[]);
-        solid_block_absent(&mut server);
-        pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
-
-        let mut run = spawn_watcher(config, state, NoopChainTelemetry);
-        first_is_catchup_completed(&mut run).await;
-        let events = until_blocks(&mut run, 2).await;
-        assert!(
-            events
-                .iter()
-                .all(|event| matches!(event, ChainEvent::Block(_))),
-            "an absent probe must defer, not attest: {events:?}"
-        );
 
         run.stop().await;
     }

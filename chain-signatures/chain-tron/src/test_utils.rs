@@ -283,15 +283,6 @@ pub(crate) fn solid_block_ladder(server: &mut mockito::ServerGuard, resident: &[
     }
 }
 
-/// Every `getblockbynum` reads absent.
-pub(crate) fn solid_block_absent(server: &mut mockito::ServerGuard) {
-    server
-        .mock("POST", "/walletsolidity/getblockbynum")
-        .with_header("content-type", "application/json")
-        .with_body("{}")
-        .create();
-}
-
 pub(crate) fn solidity_head_at(server: &mut mockito::ServerGuard, number: u64) {
     server
         .mock("POST", "/walletsolidity/getnowblock")
