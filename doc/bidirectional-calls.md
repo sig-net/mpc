@@ -276,7 +276,8 @@ before the contract upgraded to this library.
   than its parent. On UTXO-style targets, execution consumes input
   outpoints. A format whose transaction spends exactly one outpoint uses
   it as its replay-protection key, and generic backlog handling compares
-  these keys opaquely, without parsing target formats. A format spending
+  these keys opaquely, without parsing target formats, and only within
+  one target chain. A format spending
   several would need a rule for overlapping outpoint sets.
 * Progress. All source and target chains keep producing final blocks.
   An outage delays delivery and changes nothing else. A correct node
@@ -822,8 +823,8 @@ Shared vocabulary (`RequestId`, `OutputKind`, `Signature`, the enums, the
 transaction parameter structures) carries none, nor do the signet
 contract's entry points.
 
-`OutputKind` and `HashDomain` are hashed by position. Their variant indices
-are permanent, and variants may only be appended.
+`OutputKind`, `HashDomain` and `TxParamType` are hashed by position. Their
+variant indices are permanent, and variants may only be appended.
 
 Types: `u8` to `u128` unsigned integers, `bool`, `bytes(N)`, `address` (a
 source-chain contract), `enum`, `T[n]` a vector of capacity n, `hash` the
@@ -1276,8 +1277,11 @@ emits a strict-DER low-S signature of at most 72 bytes, followed by
 Admission accepts only branch ids from the deployment's accepted set,
 without an RPC lookup: the epoch live when Zcash is activated (NU7
 `0x77190ad9` on Mainnet today) and each later one from its activation.
-The known ids are NU5 `0xc2d6d0b4`, NU6 `0xc8e71055`, NU6.1 `0x4dec4df0`,
-NU6.2 `0x5437f330`, NU6.3 `0x37a5165b` and NU7. A request whose id goes
+The known ids, each from its deployment ZIP, are NU5 `0xc2d6d0b4`
+(ZIP-252), NU6 `0xc8e71055` (ZIP-253), NU6.1 `0x4dec4df0` (ZIP-255),
+NU6.2 `0x5437f330` (ZIP-257), NU6.3 `0x37a5165b` (ZIP-258) and NU7
+`0x77190ad9` (ZIP-259). A later id joins the accepted set only from a
+Final deployment ZIP under which version 5 remains valid. A request whose id goes
 stale at an upgrade before it is included can never execute. It is
 answered only when another request from the same key spends its outpoint
 (Section 7.6.2), which a resubmission under the new id that keeps the
@@ -1299,7 +1303,8 @@ underpaying request may stay pending where no node relays it.
 
 At NU7 a transparent transaction is final at k = 72 confirmations
 (Section 3.3), chosen to match the 30-minute budget other targets assume,
-at about 30 min at 25-second spacing (ZIP-218). The MPC reads it with
+at about 30 min at 25-second spacing (ZIP-218, applied by ZIP-259). The
+MPC reads it with
 Zebra's `getrawtransaction <txid> 1`: `in_active_chain` true, an
 inclusion height and block hash, a tip at least `height + k - 1` that
 has not moved during the check, the block hash at that height matching,
@@ -1309,10 +1314,10 @@ transactions, future heights, and inconsistent observations stay pending.
 
 #### 7.6.2 Replay protection
 
-The spent outpoint is the typed replay key (Section 3.3). An unanswered
-request conflicts only with a request on the same source and target
-CAIP-2 whose sender, path, key version (hence derived P2PKH) and outpoint
-match but whose carrier differs. Same-source requests with an identical
+The spent outpoint is the replay-protection key (Section 3.3). An
+unanswered request conflicts only with a request on the same source and
+target CAIP-2, with the same derived key and outpoint, whose carrier
+differs. Same-source requests with an identical
 carrier are refused at admission. A same-source request with the same
 transaction ID but a different carrier is admitted and conflicts as above,
 so a corrected retry settles the earlier request as the loser.
@@ -1360,7 +1365,7 @@ Still to change:
 * Solana and Canton: structures of Section 7, and Unviable.
 * Transparent Zcash: implement Section 7.6, activating admission at a
   coordinated source height after the MPC network upgrade, with enough
-  watcher-equipped correct nodes to meet the response threshold.
+correct nodes watching it to meet the response threshold.
 * Transparent Zcash: zero expiry gives M6 no settlement point when a
   network upgrade makes an unanswered request's branch id stale, so G5
   does not settle it automatically; it is settled only by a same-outpoint
