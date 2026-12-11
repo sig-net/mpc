@@ -1216,13 +1216,15 @@ P2PKH spend; a shielded format would need its own structure.
 | `input` | `{ prevoutTxid: bytes(32), prevoutN: u32, amount: u64 }` | one spent UTXO; zatoshi; txid in serialized byte order, reversed for display |
 | `outputs` | `{ address: bytes(20), value: u64 }[2]`, with `noOutputs: u16` | P2PKH hash160 payloads and zatoshi values; `noOutputs` slots used |
 
-The digest `D_zcash(txParams)`:
+The digest `D_zcashUnshielded(txParams)`:
 
 ```
 require 1 <= noOutputs <= 2,
         input.amount <= MAX_MONEY,
         0 < output.value <= MAX_MONEY for every used output,
         and the checked sum of used output values <= input.amount
+require input is not the null outpoint (zero prevoutTxid, prevoutN 0xffffffff),
+        which marks a coinbase input and spends nothing
 
 acc = H(E[
     HashDomain.zcashUnshieldedTxHeader: u8,
@@ -1254,12 +1256,14 @@ Orchard bundles. Admission requires canonical encoding, one input
 spending a P2PKH prevout, and one or two P2PKH outputs. Zero expiry
 means no validity window, so M6 does not apply.
 
-The carrier (`req.tx`) is
-`unsigned_v5_tx ‖ amount: u64 LE ‖ prevout_script: bytes(25)`. Its
-33-byte trailer supplies the ZIP-244 signing context absent from the
-unsigned transaction. Its script is the derived key's canonical P2PKH,
-`76 a9 14 ‖ HASH160(key) ‖ 88 ac`; the trailer is outside `D_zcash` and
-the request id.
+The node assembles the carrier (`req.tx`) canonically from `txParams` and
+the request's derived key: `unsigned_v5_tx ‖ amount: u64 LE ‖
+prevout_script: bytes(25)`, where `amount` is `input.amount` and
+`prevout_script` is the derived key's canonical P2PKH,
+`76 a9 14 ‖ HASH160(key) ‖ 88 ac`. The 33-byte trailer supplies the
+ZIP-244 signing context absent from the unsigned transaction. It is
+derived data: outside `D_zcashUnshielded` and the request id, and admission
+refuses a request whose trailer is not this canonical one.
 
 ZIP-244 uses personalized BLAKE2b-256. Its txid excludes `scriptSig` and
 authorization data, while the signature digest commits to the trailer's
@@ -1294,12 +1298,11 @@ future heights, and inconsistent observations stay pending.
 The spent outpoint is the typed replay key (Section 3.3). An unanswered
 request conflicts only with a request on the same source and target
 CAIP-2 whose sender, path, key version (hence derived P2PKH) and outpoint
-match but whose full carrier bytes differ. Same-source requests with an
-identical carrier are refused at admission. A same-source request with
-the same transaction ID but a different carrier is admitted and conflicts
-as above, so a corrected retry settles the earlier request as the loser.
-Cross-source txid aliases and unknown
-or unwatched spenders stay pending.
+match but whose carrier differs. Same-source requests with an identical
+carrier are refused at admission. A same-source request with the same
+transaction ID but a different carrier is admitted and conflicts as above,
+so a corrected retry settles the earlier request as the loser.
+Cross-source txid aliases and unknown or unwatched spenders stay pending.
 
 #### 7.6.3 Authorizing an execution (M3)
 
