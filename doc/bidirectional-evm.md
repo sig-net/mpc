@@ -1,7 +1,7 @@
 # Bidirectional calls: EVM
 
-What an EVM target chain adds to [bidirectional-calls.md](bidirectional-calls.md),
-which defines the terms and labels used here.
+What an EVM target chain adds to the bidirectional calls design. Start at
+[bidirectional-calls.md](bidirectional-calls.md), which defines the terms.
 
 ## 1. History
 
@@ -85,7 +85,7 @@ length. Slots past a count are skipped, and an absent calldata contributes
 only its absence.
 
 The request id of an EVM type 2 request is
-[Section 7.2](bidirectional-calls.md#72-request-id-requestidpreimagev1) with
+[bidirectional-wire.md §2](bidirectional-wire.md#2-request-id-requestidpreimagev1) with
 `txParamsDigest = D_evmType2(txParams)`. `txParamType` names the type of
 `txParams`, so a request whose `txParams` is an `EvmType2TxParams` must have
 `txParamType = evmType2`, and is refused otherwise.
@@ -105,3 +105,12 @@ RPC method, using `callTracer`'s top call frame. A client retrieves that
 data, decodes it with the request's `outputDeserializationSchema` and
 re-serializes it in the source chain's encoding, which that schema
 determines, reproducing the MPC's conversions.
+
+## 5. Finding an execution without its signature
+
+A way around G4's exception (iii) that this design does not use
+([bidirectional-design.md §3](bidirectional-design.md#3-notes)): a binary
+search on the account's nonce over block heights finds the block where
+req.tx's nonce was used up, and with it the transaction that used it. The
+archive state that History requires on EVM (Section 1) serves the account
+state at old blocks this needs.

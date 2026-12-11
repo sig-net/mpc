@@ -4,7 +4,7 @@
 //! record container and binds its own `H`/`E` when hashing the digest; each
 //! target chain assembles its wire transaction from them.
 
-/// `txParamType` (§7.1): the discriminant a record's `txParams` is filed under.
+/// `txParamType` (bidirectional-wire §1): the discriminant a record's `txParams` is filed under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum TxParamType {
@@ -60,7 +60,7 @@ impl TryFrom<u8> for TxParamType {
     }
 }
 
-/// `txParamType` with `txParams` (§7.1)
+/// `txParamType` with `txParams` (bidirectional-wire §1)
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TxParams {
     EvmType2(EvmType2TxParams),

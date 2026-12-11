@@ -62,7 +62,7 @@ Key versions 0, 1 and 2 derive from the same MPC root key, so keys of two of the
 
 These formats do not encode the key's purpose. A [system account](glossary.md#system-account) derives with the sender `%admin#`.
 
-Bidirectional requests need key version 2 or later ([bidirectional-calls.md §7.1](bidirectional-calls.md#71-request-signbidirectionaleventv1)), so key versions 0 and 1 have no bidirectional or attestation key.
+Bidirectional requests need key version 2 or later ([bidirectional-wire.md §1](bidirectional-wire.md#1-request-signbidirectionaleventv1)), so key versions 0 and 1 have no bidirectional or attestation key.
 
 ### From Path to Key
 
