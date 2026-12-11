@@ -302,6 +302,23 @@ before the contract upgraded to this library.
   under each id: two rids and two entries for one execution, with
   last_seen split between the ids.
 
+### 3.4 What a target chain provides
+
+Every target chain provides:
+
+* a transaction ID (Section 2);
+* replay protection (Section 3.3);
+* a `txParams` structure and its digest `D`
+  ([bidirectional-wire.md §2](bidirectional-wire.md#2-request-id-requestidpreimagev1));
+* where transactions expire, `expiry_block` and a check that no block up to
+  it includes the transaction
+  (M6, [bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network));
+* output recovery: how the MPC reads a call's return data
+  ([bidirectional-wire.md §3.2.2](bidirectional-wire.md#322-output-recovery)).
+
+[bidirectional-evm.md](bidirectional-evm.md) and
+[bidirectional-tron.md](bidirectional-tron.md) give them for EVM and Tron.
+
 ## 4. Implementation status
 
 Target chains are Ethereum and Tron (`Chain::supports_bidirectional_signing`).
