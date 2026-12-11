@@ -82,19 +82,19 @@ mod tests {
         for (outcome, fixture) in [
             (
                 AttestationOutcomeKind::Executed,
-                "a36b6b65795f76657273696f6e016c626c6f636b5f686569676874182a6c6f7574636f6d655f6b696e64684578656375746564",
+                "a36b6b65795f76657273696f6e026c626c6f636b5f686569676874182a6c6f7574636f6d655f6b696e64684578656375746564",
             ),
             (
                 AttestationOutcomeKind::Failed,
-                "a36b6b65795f76657273696f6e016c626c6f636b5f686569676874182a6c6f7574636f6d655f6b696e64664661696c6564",
+                "a36b6b65795f76657273696f6e026c626c6f636b5f686569676874182a6c6f7574636f6d655f6b696e64664661696c6564",
             ),
             (
                 AttestationOutcomeKind::Unviable,
-                "a36b6b65795f76657273696f6e016c626c6f636b5f686569676874182a6c6f7574636f6d655f6b696e6468556e766961626c65",
+                "a36b6b65795f76657273696f6e026c626c6f636b5f686569676874182a6c6f7574636f6d655f6b696e6468556e766961626c65",
             ),
         ] {
             let metadata = AttestationMetadata {
-                key_version: crate::LEGACY_MPC_KEY_VERSION_1,
+                key_version: crate::MPC_KEY_VERSION_2,
                 block_height: 42,
                 outcome_kind: outcome,
             };
