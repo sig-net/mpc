@@ -260,7 +260,7 @@ pub(crate) fn solid_block_mock_at(
         .collect();
     server
         .mock("POST", "/walletsolidity/getblockbynum")
-        .match_body(Matcher::PartialJson(serde_json::json!({ "num": number })))
+        .match_body(Matcher::Json(serde_json::json!({ "num": number })))
         .with_header("content-type", "application/json")
         .with_body(format!(
             r#"{{ "blockID": "{}",

@@ -532,6 +532,62 @@ mod tests {
         block.assert_async().await;
     }
 
+    /// Fan-out preserves a cached inclusion and reuses it without more reads.
+    #[tokio::test]
+    async fn a_fanout_read_cannot_overwrite_a_covered_ids_cached_true_bit() {
+        let (mut server, config, _) = expiry_stack().await;
+        let (_, _, tx_a) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 126_000);
+        let (_, _, tx_b) = expiry_tx(2, Chain::Midnight, SOLIDITY_TS - 40_000);
+        let cache = SolidityCache::default();
+        cache
+            .seed_membership(tx_b.id, (3..=32).map(|n| (n, n == 3)).collect())
+            .await;
+        cache.spans.lock().await.insert(
+            tx_b.id,
+            Span {
+                start: 3,
+                boundary: 32,
+            },
+        );
+
+        let block_three = solid_block_mock_at(&mut server, 3, ladder_ts(3), &[tx_a.id.0])
+            .expect(2)
+            .create();
+        for number in [2u64, 4, 5, 10, 20] {
+            solid_block_mock_at(&mut server, number, ladder_ts(number), &[])
+                .expect(1)
+                .create();
+        }
+
+        let client = TronHttp::new(&config).unwrap();
+        let view = SolidityView::new(&client, 41, cache.clone());
+        let targets = vec![
+            (tx_a.id, tx_window(&tx_a).unwrap()),
+            (tx_b.id, tx_window(&tx_b).unwrap()),
+        ];
+        let verdicts: Vec<(BidirectionalTxId, anyhow::Result<ExpiryVerdict>)> =
+            view.verdicts(targets).collect().await;
+        let [(id_a, verdict_a), (id_b, verdict_b)] = verdicts.as_slice() else {
+            panic!("one verdict per target: {verdicts:?}")
+        };
+        assert_eq!(
+            [*id_a, *id_b],
+            [tx_a.id, tx_b.id],
+            "earliest boundary first"
+        );
+        assert!(
+            matches!(verdict_a, Ok(ExpiryVerdict::Included)),
+            "A resolves Included from its live read: {verdict_a:?}"
+        );
+        assert!(
+            matches!(verdict_b, Ok(ExpiryVerdict::Included)),
+            "B resumes Included from cache: {verdict_b:?}"
+        );
+        block_three.assert_async().await;
+        let bits = &cache.membership.lock().await[&tx_b.id];
+        assert!(bits[&3], "A's fresh read must preserve B's cached true bit");
+    }
+
     #[test]
     fn tx_window_rejects_malformed_tapos_fields() {
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, 1_728_000_060_000);
