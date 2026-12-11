@@ -187,18 +187,8 @@ The EVM and Tron methods are in
 [bidirectional-evm.md](bidirectional-evm.md#4-output-recovery) and
 [bidirectional-tron.md](bidirectional-tron.md#5-output-recovery).
 
-As a convenience, MPC nodes may serve the serialized output they attest in
-a public cache. This helps dApp developers who lack access to a node that
-supports the required recovery method. For example, EVM RPC providers often
-make `debug_traceTransaction` available only on paid tiers.
-
-A node configured to provide this cache writes the serialized output to
-`v1/<networkId>/<signetContractAddress>/<requestId>.bin` before posting
-the attestation to the source chain. Here `networkId` identifies the source
-network and `signetContractAddress` its signet contract (on Midnight, the
-singleton, not the responder). Clients can fetch
-the bytes by request ID from the endpoint advertised for their deployment
-and retry while they are not yet available. Providing a cache is optional.
+On Midnight, a node may also serve the serialized output from a public
+cache ([midnight-publisher.md](midnight-publisher.md#output-cache)).
 
 For `failed` and `unviable`, the serialized output is empty. So is a
 Midnight output for an `executed` call without a return value or for a plain
