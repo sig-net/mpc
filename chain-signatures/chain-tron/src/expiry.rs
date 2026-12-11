@@ -142,6 +142,7 @@ fn tapos_candidate(floor: u64, boundary: u64, residue: u16) -> Option<u64> {
 
 /// Bounds in-flight requests per buffered level: span derivation and
 /// each sequential per-id block walk each cap at this width.
+/// Disjoint spans still need separate sequential walks, increasing pass latency.
 // TODO: one shared semaphore in `TronHttp` capping all provider
 // calls across call paths.
 pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;

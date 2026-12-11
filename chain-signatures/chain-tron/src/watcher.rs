@@ -173,10 +173,16 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             .collect();
         view.verdicts(targets)
             .then(move |(tx_id, verdict)| {
-                let group = by_id
-                    .remove(&tx_id)
-                    .expect("each streamed id is a scanned group");
-                self.resolve_group(group, verdict)
+                let group = by_id.remove(&tx_id);
+                async move {
+                    match group {
+                        Some(group) => self.resolve_group(group, verdict).await,
+                        None => {
+                            tracing::warn!(?tx_id, "verdict for unknown or duplicate id; skipped");
+                            Vec::new()
+                        }
+                    }
+                }
             })
             .map(futures_util::stream::iter)
             .flatten()
