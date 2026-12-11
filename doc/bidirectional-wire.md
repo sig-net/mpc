@@ -61,9 +61,8 @@ follows.
 
 ## 1. Request: SignBidirectionalEventV1
 
-The request a contract makes. The first seven fields name the execution
-and enter the request id, in this order. The rest are protocol fields and
-stay out.
+The request a contract makes. The fields marked "in rid" name the
+execution and enter the request id (Section 2).
 
 | field | type | in rid | meaning |
 |---|---|---|---|
@@ -93,7 +92,8 @@ values. EVM's form is in
 
 The preimage is Section 1's first seven fields, in that order, with
 `txParams` replaced by `txParamsDigest: bytes(32)`, the transaction type's
-digest `D` of `txParams`.
+digest `D` of `txParams`. `txParamType` names the type of `txParams`. A
+request whose `txParams` is not of that type is refused.
 
 ```
 rid = bytes32(H(E[
@@ -103,11 +103,11 @@ rid = bytes32(H(E[
 ```
 
 `D` is defined with each transaction type
-([bidirectional-evm.md](bidirectional-evm.md#2-evm-type-2-transaction-evmtype2txparams)
-for `evmType2`). It covers
-the entries up to their declared counts and nothing else, so one transaction
-has one rid whatever capacities the requester compiled its structure with
-and whatever bytes sit in unused slots.
+([EVM](bidirectional-evm.md#2-evm-type-2-transaction-evmtype2txparams),
+[Tron](bidirectional-tron.md#3-tron-transaction)). It covers the entries up
+to their declared counts and nothing else, so one transaction has one rid
+whatever capacities the requester compiled its structure with and whatever
+bytes sit in unused slots.
 
 ## 3. Responses
 
@@ -177,24 +177,23 @@ covers `serializedOutputLength`, which tells them apart.
 
 #### 3.2.2 Output Recovery
 
-The output itself travels off chain. Clients are responsible for recovering
-it from the target chain so they can deliver the exact serialized
-output the MPC attested to the application contract. Each target chain
-integration must document how the MPC obtains the output so clients can
-follow the same procedure. The recovery method is chain-specific.
-
-The EVM and Tron methods are in
-[bidirectional-evm.md](bidirectional-evm.md#4-output-recovery) and
-[bidirectional-tron.md](bidirectional-tron.md#5-output-recovery).
-
-On Midnight, a node may also serve the serialized output from a public
-cache ([midnight-publisher.md](midnight-publisher.md#output-cache)).
+The output itself travels off chain. A client recovers it from the target
+chain and delivers to the application contract the exact serialized output
+the MPC attested. The client reads the call's return data the way the MPC
+does, decodes it with the request's `outputDeserializationSchema`, and
+re-serializes it in the source chain's encoding, which that schema
+determines. Events are not read: a contract that reports a result only
+through an event has no output. Each target chain says how the MPC reads the
+return data ([EVM](bidirectional-evm.md#4-output-recovery),
+[Tron](bidirectional-tron.md#5-output-recovery)). On Midnight, a node may
+also serve the output from a public cache
+([midnight-publisher.md](midnight-publisher.md#output-cache)).
 
 For `failed` and `unviable`, the serialized output is empty. So is a
 Midnight output for an `executed` call without a return value or for a plain
 transfer; both require an empty output schema there. ABI and Borsh sources
-instead encode a default per respond-schema field in both cases — `true` for
-a `bool` and `"non_function_call_success"` for a `string` — and refuse any
+instead encode a default per respond-schema field in both cases (`true` for
+a `bool` and `"non_function_call_success"` for a `string`) and refuse any
 other field type. Whichever route supplies the bytes, they remain untrusted
 until the application contract's library recomputes the attestation digest
 and verifies the signature against the attestation key

@@ -41,11 +41,9 @@ Documents:
   runs inside the application contract's own transactions and storage. A
   contract that bypasses the library is on its own.
 * *Signet contract*: our contract on the source chain, through which
-  requests, signatures and responses are published. It holds no per-
-  application state. On Midnight it is two contracts: requests are notified
-  to the Signet singleton, and signatures and attestations are published to
-  the signet responder ([bidirectional-design.md
-  §1.2](bidirectional-design.md#12-signet-contract-per-source-chain)).
+  requests, signatures and responses are published. It holds no
+  per-application state. On Midnight it is two contracts
+  ([bidirectional-design.md §1.2](bidirectional-design.md#12-signet-contract-per-source-chain)).
 * *MPC network*: the nodes that sign and attest.
 * *Broadcaster*: whoever submits the signed transaction to the target
   chain. Untrusted; the design does not depend on who it is.
@@ -82,15 +80,14 @@ Happy path:
   response from it, in the source chain's types. Written `req`, with fields
   `req.sender`, `req.tx`, `req.target`, `req.key` and `req.schema`
   ([bidirectional-wire.md](bidirectional-wire.md) maps them to the fields on
-  the wire, `req.target` is `executionDest`). A request is *made* when the
-  contract passes it to `sign_bidirectional` (Section 3.1), the library sets
-  `req.sender` to the contract and accepts it; a refused attempt makes
-  nothing. The same tuple can be made again, and then it is the same
-  request.
-* *Request ID*: rid(req.sender, req.tx, req.target, req.key), a collision-
-  resistant hash in a length-committing encoding, so within one source chain
-  two requests have the same rid exactly when they agree on all four. One
-  execution has one rid ([bidirectional-design.md
+  the wire). A request is *made* when the contract passes it to
+  `sign_bidirectional` (Section 3.1), the library sets `req.sender` to the
+  contract and accepts it; a refused attempt makes nothing. The same tuple
+  can be made again, and then it is the same request.
+* *Request ID*: rid(req.sender, req.tx, req.target, req.key), a
+  collision-resistant hash in a length-committing encoding, so within one
+  source chain two requests have the same rid exactly when they agree on all
+  four. One execution has one rid ([bidirectional-design.md
   §2](bidirectional-design.md#2-why-the-guarantees-hold-sketch)).
 * *Admitted*: the MPC has found a request authentic and processable
   ([bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network))
@@ -124,9 +121,8 @@ Happy path:
   the first final target chain block at or past its expiry.
 * *Attestation*: a statement (rid, height, outcome) signed with the
   attestation key of rid's contract at the request's key version. The MPC
-  nodes sign `attestationDigest(rid, att)` as defined in
-  [bidirectional-wire.md
-  §3.2.1](bidirectional-wire.md#321-attestation-digest), where
+  nodes sign `attestationDigest(rid, att)` ([bidirectional-wire.md
+  §3.2.1](bidirectional-wire.md#321-attestation-digest)), where
   `att = (height, outcome.kind, outcome.data)`. The digest commits to its
   domain tag and the output length, so no signed statement can be read as
   two different outcomes. `height` is the height, in the target chain's own
@@ -248,15 +244,8 @@ G1 to G3 are safety, G4 and G5 are liveness. G2 and G4 together give
 
 G4's exceptions (i) and (ii) are in the application's hands: a schema that
 does not match what the target contract returns, and a handler that
-fails. Exception (iii) is not. It concerns e.g., EVM target chains, where a
-transaction can only be looked up once its signature is known. The
-signature stays unknown if every correct node of the signing round loses
-it before publishing it, or if a faulty node of the round withholds its
-share, so that only it learns the signature, and keeps it to itself. A
-faulty node can do that in any round of exactly t nodes it takes part
-in. The fix is simple:
-the executed transaction carries its signature, and anyone can publish it
-([bidirectional-design.md §3](bidirectional-design.md#3-notes)).
+fails. Exception (iii) is not, and anyone can repair it (Lost signatures,
+[bidirectional-design.md §3](bidirectional-design.md#3-notes)).
 
 Beyond G5, nothing is promised for a transaction that never executes, for
 a request the MPC does not admit, or for a request made again after its
