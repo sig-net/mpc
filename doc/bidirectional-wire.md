@@ -129,7 +129,8 @@ The MPC publishes these responses to a `SignBidirectionalEventV1` request.
 attest execution of the request's transaction, under any of its signatures.
 An `unviable` outcome attests that a different transaction used up the
 requested transaction's replay protection, or that the transaction expired
-without being included (M6).
+without being included
+(M6, [bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network)).
 
 The event carries:
 

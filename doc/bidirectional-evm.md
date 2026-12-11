@@ -7,7 +7,8 @@ What an EVM target chain adds to the bidirectional calls design. Start at
 
 On EVM the output is recovered by re-executing the transaction on its parent
 block's state, which full nodes prune, so the providers must keep archive
-state (History, [Section 3.3](bidirectional-calls.md#33-assumptions)).
+state (History,
+[bidirectional-calls.md §3.3](bidirectional-calls.md#33-assumptions)).
 
 ## 2. EVM type 2 transaction: EvmType2TxParams
 

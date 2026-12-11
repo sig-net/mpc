@@ -15,7 +15,8 @@ on the chain. Each block takes a later 3-second slot than its parent.
 
 ## 2. History
 
-Beyond History ([Section 3.3](bidirectional-calls.md#33-assumptions)),
+Beyond History
+([bidirectional-calls.md §3.3](bidirectional-calls.md#33-assumptions)),
 Tron's expiry check (Section 4) also needs final blocks by height, with their
 IDs and complete transaction lists.
 
@@ -29,7 +30,8 @@ Nodes assemble the protobuf `raw` message from them, fixing the contract
 type to `TriggerSmartContract` and setting `owner_address` from the
 request's derived key. They neither fill nor refresh any field and read
 nothing from Tron. The signed digest is sha256 of those bytes, which is
-also the transaction ID ([Section 2](bidirectional-calls.md#2-vocabulary)).
+also the transaction ID
+([bidirectional-calls.md §2](bidirectional-calls.md#2-vocabulary)).
 
 The transaction for `txParamType = tronTriggerSmartContract`, a
 `TriggerSmartContract` call.
@@ -122,10 +124,10 @@ contract that reports a result only through an event has no output, same as on E
 * Tron has no cancel transaction that uses up a request's replay protection
   ([bidirectional-design.md §3](bidirectional-design.md#3-notes)): a Tron
   entry lasts until `expiry_block(req.tx)`, however far its expiry. For a
-  request made with `expiry_block(req.tx) <= last_seen[target]`, C3c drops
-  the M6 response, so the MPC entry ends but the application entry stays
-  outstanding. Applications must not submit such requests.
-
+  request made with `expiry_block(req.tx) <= last_seen[target]`, C3c
+  ([bidirectional-design.md §1.1](bidirectional-design.md#11-library-inside-the-application-contract))
+  drops the M6 response, so the MPC entry ends but the application entry
+  stays outstanding. Applications must not submit such requests.
 
 * A Tron transaction carries no chain id, so it commits to no network.
   Its reference block is a validity condition, like the EVM nonce, and

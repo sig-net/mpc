@@ -74,8 +74,8 @@ pub(crate) fn closed_groups(pending: Vec<WatchedExecution>, head: &SolidifiedBlo
         })
         .collect();
 
-    // Gate-less admission allows any expiration. Windows more than a
-    // full span out stay on the receipt arm for a long time (doc §6).
+    // Gate-less admission allows any expiration. Windows more than a full span out
+    // stay on the receipt arm for a long time (bidirectional-tron §6).
     let far_future = windows
         .iter()
         .filter(|(.., window)| {

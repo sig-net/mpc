@@ -14,7 +14,7 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 - [System model](system-model.md): what the protocol docs assume about nodes, faults, the network and the chains.
 - [Protocol properties](protocol-properties.md): safety, liveness and efficiency properties of the coordination layer, and how the code enforces them.
 - [Posit state machine](posit-state-machine.md): the per-request signing state machine, rounds and timeouts, as implemented.
-- [Bidirectional calls](bidirectional-calls.md): entities, API and properties of a call signed for a target chain whose outcome is reported back to the source chain.
+- [Bidirectional calls](bidirectional-calls.md): entities, API and guarantees of a call signed for a target chain whose outcome is reported back to the source chain.
 - [Bidirectional calls: design](bidirectional-design.md): the library, signet contract and MPC network, why they deliver the guarantees, and the design's limits.
 - [Bidirectional calls: wire structures](bidirectional-wire.md): the canonical request, request id and response structures.
 - [Bidirectional calls: EVM](bidirectional-evm.md) and [Tron](bidirectional-tron.md): what each target chain adds, from its transaction format to output recovery.

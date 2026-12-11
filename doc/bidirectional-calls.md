@@ -280,7 +280,9 @@ before the contract upgraded to this library.
   replay protection and inclusion rules are in
   [bidirectional-tron.md](bidirectional-tron.md#1-inclusion-rules). UTXO
   target chains are out of scope: their replay protection is a set of
-  outputs, and M4 would need a rule for requests whose sets only overlap.
+  outputs, and M4
+  ([bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network))
+  would need a rule for requests whose sets only overlap.
 * Progress. All source and target chains keep producing final blocks.
   An outage delays delivery and changes nothing else. A correct node
   processes final blocks faster than the chains produce them, so it

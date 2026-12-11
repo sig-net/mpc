@@ -243,7 +243,7 @@ A node that rebases forward skips those Responses, so a caught-up node also dele
 A node that is behind does not, since it may hold a record for a request above its processed height.
 A node applies its records only on catching up after a restart or a rebase, so a late delete is harmless.
 The code deletes a record when its request leaves the backlog, and on catching up deletes the records of requests that are not in it.
-If the node takes a stale head for the real head, it deletes the record of a request it has not reached yet, and later signs or sends for that request a second time, which [bidirectional-calls.md](bidirectional-calls.md) makes harmless (C3a, replay protection).
+If the node takes a stale head for the real head, it deletes the record of a request it has not reached yet, and later signs or sends for that request a second time, which [bidirectional-design.md](bidirectional-design.md) makes harmless (C3a, replay protection).
 
 ### Rebase and re-index
 
@@ -295,7 +295,7 @@ What it rests on is the blocks being the same, and a node whose provider gave it
 It also needs every node to reach the same verdict on an event from the event alone, which a `Response` does not yet allow (Section 6).
 
 Effects sit outside that argument.
-Acting ahead of agreement can publish a signature or send a transaction twice, and [bidirectional-calls.md](bidirectional-calls.md) makes both harmless (C3a, replay protection).
+Acting ahead of agreement can publish a signature or send a transaction twice, and [bidirectional-design.md](bidirectional-design.md) makes both harmless (C3a, replay protection).
 
 ### *S2, a settled digest is created by a correct node, chained from genesis.*
 A settled digest has votes from t nodes.
@@ -421,7 +421,7 @@ The interval is `checkpoint_interval`, a per-chain constant with no per-node ove
 
 ### Node: backlog and digest
 
-3. Entries (§1 Backlog, which [bidirectional-calls.md](bidirectional-calls.md) also needs).
+3. Entries (§1 Backlog, which [bidirectional-design.md](bidirectional-design.md) also needs).
    Now: nodes exchange entries with only the fields the digest covers, except for a checkpoint in the earlier format, whose digest needs each entry's status: a node still serves and adopts its whole body.
    A node tries to store its signatures and attestations in `local` before publishing them, and applies them on catching up after a restart or a rebase.
    Design: nodes exchange only the fields the digest covers, for every checkpoint.
