@@ -3,6 +3,7 @@
 //! Target-only, so [`ChainIndexer`](mpc_chain_integration_core::ChainIndexer)
 //! is the supervision vehicle alone: no block scanning, no catchup — restart
 //! rebuilds the map from the backlog.
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use alloy::primitives::B256;
@@ -18,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::client::TronHttp;
 use crate::config::TronConfig;
 use crate::expiry::{
-    ExpiryVerdict, Group, MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityCache, SolidityView,
+    ExpiryVerdict, Group, MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityCache, SolidityView, TxWindow,
     closed_groups, expired_event,
 };
 use crate::types::{SolidifiedBlock, TronReceipt};
@@ -152,18 +153,31 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
     }
 
     /// M6 attestations per flat id, each at the boundary every node
-    /// derives identically. A pass outlasting the stall budget loses
-    /// only the unsent tail.
+    /// derives identically. One multi-target pass drives the scan —
+    /// each group rejoins its id's streamed verdict — and a pass
+    /// outlasting the stall budget loses only the unsent tail.
     async fn expiry_scan(&self) -> futures_util::stream::BoxStream<'_, ChainEvent> {
         let Some((head, groups)) = self.closed_window_groups().await else {
             return futures_util::stream::empty().boxed();
         };
-        let ids: Vec<_> = groups.iter().map(|group| group[0].1.id).collect();
+        let targets: Vec<(BidirectionalTxId, TxWindow)> = groups
+            .iter()
+            .map(|group| (group[0].1.id, group[0].2))
+            .collect();
+        let ids: Vec<_> = targets.iter().map(|(tx_id, _)| *tx_id).collect();
         self.cache.prune(head.number, &ids).await;
         let view = SolidityView::new(&self.client, head.number, self.cache.clone());
-        iter(groups)
-            .map(move |group| self.resolve_group(group, view.clone()))
-            .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)
+        let mut by_id: HashMap<_, _> = groups
+            .into_iter()
+            .map(|group| (group[0].1.id, group))
+            .collect();
+        view.verdicts(targets)
+            .then(move |(tx_id, verdict)| {
+                let group = by_id
+                    .remove(&tx_id)
+                    .expect("each streamed id is a scanned group");
+                self.resolve_group(group, verdict)
+            })
             .map(futures_util::stream::iter)
             .flatten()
             .boxed()
@@ -195,9 +209,17 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             .ok()
     }
 
-    async fn resolve_group(&self, group: Group, view: SolidityView<'_>) -> Vec<ChainEvent> {
-        let (sign_id, tx, window) = &group[0];
-        match view.verdict(tx.id, window).await {
+    /// Settles one flat id's group against its already-derived
+    /// verdict: `Included` re-registers every member for the receipt
+    /// arm, `Absent` attests unexecutable at the boundary, an error
+    /// defers the whole group to the next tick.
+    async fn resolve_group(
+        &self,
+        group: Group,
+        verdict: anyhow::Result<ExpiryVerdict>,
+    ) -> Vec<ChainEvent> {
+        let (sign_id, tx, _) = &group[0];
+        match verdict {
             Ok(ExpiryVerdict::Included) => {
                 for (sign_id, tx, _) in &group {
                     tracing::info!(?sign_id, ?tx.id,
@@ -1411,6 +1433,68 @@ mod tests {
             Some(3),
             "a provisional floor-span would have written keys below the candidate"
         );
+    }
+
+    /// Overlapping spans share block reads and attest at their own boundaries.
+    #[tokio::test]
+    async fn overlapping_absent_walks_fetch_shared_blocks_once() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        const SHARED: [u64; 3] = [4, 10, 17];
+        let shared_once: Vec<mockito::Mock> = SHARED
+            .iter()
+            .map(|&number| {
+                server
+                    .mock("POST", "/walletsolidity/getblockbynum")
+                    .match_body(Matcher::Json(serde_json::json!({ "num": number })))
+                    .with_header("content-type", "application/json")
+                    .with_body(format!(
+                        r#"{{ "blockID": "{}",
+                             "block_header": {{ "raw_data": {{ "number": {number}, "timestamp": {} }} }},
+                             "transactions": [{{ "txID": "{}" }}] }}"#,
+                        hex::encode([number as u8; 32]),
+                        ladder_ts(number),
+                        hex::encode([0xeeu8; 32])
+                    ))
+                    .expect(1)
+                    .create()
+            })
+            .collect();
+        for number in 0..=LADDER_TOP {
+            if SHARED.contains(&number) {
+                continue;
+            }
+            solid_block_mock(&mut server, number, &[]);
+        }
+        // One slot of expiration apart: id1's span is 3..=32, id2's
+        // 3..=31, so id1 alone still reads the boundary at 32.
+        let (id1, _, _) =
+            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let (id2, _, _) =
+            pending_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 43_000).await;
+
+        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+        let [event2, event1] = events.as_slice() else {
+            panic!("one pass, two attestations: {events:?}")
+        };
+        // Walks stream earliest boundary first: id2 at 31, then id1 at 32.
+        for (event, (id, height)) in [(event2, (&id2, 31)), (event1, (&id1, 32))] {
+            let ChainEvent::ExecutionConfirmed {
+                tx_id,
+                block_height,
+                result: ExecutionOutcome::Unviable,
+                ..
+            } = event
+            else {
+                panic!("expected an Unviable: {event:?}")
+            };
+            assert_eq!(tx_id, id, "{event:?}");
+            assert_eq!(*block_height, height, "{event:?}");
+        }
+        for block in shared_once {
+            block.assert_async().await;
+        }
     }
 
     #[tokio::test]
