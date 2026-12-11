@@ -617,10 +617,38 @@ mod tests {
             .await;
     }
 
-    /// Nine calls over three paths with four permits: the peak must be
-    /// exactly four.
+    /// One budget: with a single permit, calls over three paths never
+    /// overlap — per-path budgets would let them.
     #[tokio::test]
     async fn every_call_path_shares_one_in_flight_budget() {
+        let (endpoint, peak, _) = budget_server(Duration::from_millis(50)).await;
+        let config = TronConfig {
+            endpoint,
+            retry: fast_retry(),
+            ..TronConfig::default()
+        };
+        let client = TronHttp::with_permit_limit(&config, 1).unwrap();
+
+        let tx_id = B256::ZERO;
+        let blocks = join_all((0..3).map(|_| client.get_block_solidity(10)));
+        let receipts = join_all((0..5).map(|_| client.get_transaction_info_solidity(&tx_id)));
+        let (blocks, receipts, head) =
+            tokio::join!(blocks, receipts, client.get_now_block_solidity());
+
+        assert_eq!(
+            peak.load(Ordering::SeqCst),
+            1,
+            "the single permit serialized every path"
+        );
+        assert!(blocks.into_iter().all(|b| matches!(b, Ok(Some(_)))));
+        assert!(head.is_ok());
+        assert!(receipts.into_iter().all(|r| matches!(r, Ok(None))));
+    }
+
+    /// Four permits admit overlap: the peak rises past one call but
+    /// never past the ceiling.
+    #[tokio::test]
+    async fn the_budget_admits_concurrent_calls() {
         let (endpoint, peak, _) = budget_server(Duration::from_millis(50)).await;
         let config = TronConfig {
             endpoint,
@@ -635,11 +663,9 @@ mod tests {
         let (blocks, receipts, head) =
             tokio::join!(blocks, receipts, client.get_now_block_solidity());
 
-        assert_eq!(
-            peak.load(Ordering::SeqCst),
-            4,
-            "exactly the budget was concurrently in flight"
-        );
+        let seen = peak.load(Ordering::SeqCst);
+        assert!(seen >= 2, "four permits admitted overlap: {seen}");
+        assert!(seen <= 4, "the ceiling held: {seen}");
         assert!(blocks.into_iter().all(|b| matches!(b, Ok(Some(_)))));
         assert!(head.is_ok());
         assert!(receipts.into_iter().all(|r| matches!(r, Ok(None))));
