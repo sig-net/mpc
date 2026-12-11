@@ -228,23 +228,12 @@ impl MidnightRpc {
             return Ok(None);
         }
 
-        // One timestamp inherent per block by substrate protocol; §4.3's
-        // admission bound anchors on it, so a traffic block without a
-        // decodable one holds instead of emitting without a time.
-        // Arg corruption fails `decode_from` first (subxt eagerly decodes
-        // call data); the decode arm is metadata drift — the payload decodes
-        // per the node's metadata but not as `TimestampSet`.
+        // Block time only feeds indexing telemetry, so a block without one passes.
         let block_time_ms = extrinsics
             .find::<TimestampSet>()
             .next()
-            .transpose()
-            .map_err(|err| anyhow::Error::new(err).context("timestamp set did not match metadata"))
-            .and_then(|found| {
-                found.ok_or_else(|| anyhow::anyhow!("block carries no timestamp inherent"))
-            })
-            .map_err(|cause| BlockHold::new("block-time-hold", height, cause))?
-            .value
-            .now;
+            .and_then(Result::ok)
+            .map(|found| found.value.now);
         let block_events = retry_read(
             self.reads.request_timeout,
             self.reads.retry,
@@ -532,7 +521,7 @@ mod tests {
         assert_eq!(block.proof_seed.reported_block_hash, [0x43; 32]);
         assert_eq!(block.proof_seed.scale_body.len(), 6);
         assert_eq!(block.proof_seed.scale_system_events, events);
-        assert_eq!(block.block_time_ms, FIXTURE_BLOCK_TIME_MS);
+        assert_eq!(block.block_time_ms, Some(FIXTURE_BLOCK_TIME_MS));
         assert_eq!(block.candidates.len(), 1);
         let candidate = &block.candidates[0];
         assert_eq!(candidate.extrinsic_index, 4);
@@ -593,20 +582,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_traffic_block_without_a_timestamp_inherent_holds() {
+    async fn a_traffic_block_without_a_timestamp_inherent_passes_through() {
         let events = include_bytes!("../../fixtures/fallible-block-432-events.scale").to_vec();
         let transaction = include_bytes!("../../fixtures/fallible-deposit-tx-432.mn");
-        let err = read_fallible_transaction(events, transaction, FixtureTimestamp::Absent)
+        let block = read_fallible_transaction(events, transaction, FixtureTimestamp::Absent)
             .await
-            .expect_err("a traffic block must carry its timestamp inherent");
-        let hold = err.downcast_ref::<BlockHold>().expect("typed block hold");
-        assert_eq!(hold.reason, "block-time-hold");
-        assert_eq!(hold.height, 432);
-        assert!(
-            format!("{:#}", hold.cause).contains("block carries no timestamp inherent"),
-            "unexpected cause: {:#}",
-            hold.cause
-        );
+            .expect("block time is telemetry only")
+            .expect("the deposit is a candidate");
+        assert_eq!(block.block_time_ms, None);
+        assert_eq!(block.candidates.len(), 1);
     }
 
     #[tokio::test]

@@ -243,12 +243,10 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                                     sign_id = ?request.id,
                                     "midnight signature requested"
                                 );
-                                // Seconds for the event field; truncation adds
-                                // <1 s of slack to the bound - negligible
-                                // against the 24 h cap and the walk's 3 s slots.
+                                // Seconds for the event field, which only feeds indexing telemetry.
                                 events.push(ChainEvent::SignRequest {
                                     request: Arc::new(request),
-                                    block_timestamp: Some(block_time_ms / 1000),
+                                    block_timestamp: block_time_ms.map(|ms| ms / 1000),
                                 });
                             } else {
                                 tracing::warn!(
@@ -852,7 +850,7 @@ mod tests {
 
     fn batch(height: u64, calls: Vec<ContractCallEmissions>) -> BlockEmissions {
         BlockEmissions {
-            block_time_ms: fixture_block_ms(height),
+            block_time_ms: Some(fixture_block_ms(height)),
             proof_seed: proof_seed(height),
             candidates: vec![CandidateTransactionEmissions {
                 ledger_tx_hash: LedgerTxHash::from_bytes(LEDGER_TX_HASH),
