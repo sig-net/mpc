@@ -743,7 +743,7 @@ a path from B48 through A15; the first at A12 has none.
   computed from the unsigned bytes alone (Tron, transparent Zcash), a node
   needs no signature and G4's exception (iii) does not arise by design.
   Today's watch starts only after a published signature, so the
-  lost-signature gap remains until the Section 8 follow-up; an existing
+  lost-signature gap remains in the current implementation; an existing
   watch still finds a transaction mined before its registration. On EVM
   and Solana exception (iii) applies. EVM offers a way around it that this
   design does not use: a binary search on the account's nonce over block
@@ -1321,7 +1321,7 @@ stays pending.
 
 ## 8. Implementation status
 
-Target chains are Ethereum, Tron and Zcash (`Chain::supports_bidirectional_signing`).
+Target chains are Ethereum, Tron and Zcash (pending) (`Chain::supports_bidirectional_signing`).
 Source chains are Midnight, Solana and Canton.
 
 Refusing key version 0 at admission applies at once, not from a source
