@@ -35,7 +35,7 @@ if (restored) {
 const signerLink = resolve(managedDir, "SignetSigner");
 rmSync(signerLink, { recursive: true, force: true });
 symlinkSync(
-  resolve(packageDir, "node_modules/@sig-net/midnight-contract/dist/managed"),
+  resolve(packageDir, "node_modules/@sig-net/midnight-signer/dist/managed"),
   signerLink,
   "dir",
 );
