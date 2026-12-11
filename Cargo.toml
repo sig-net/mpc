@@ -16,6 +16,7 @@ members = [
     "chain-signatures/chain-midnight",
 "chain-signatures/chain-tron",
     "chain-signatures/tron-wire",
+    "chain-signatures/zcash-wire",
     "chain-signatures/compact-hashing",
     "chain-signatures/midnight-respond-codec",
     "chain-signatures/evm-common",

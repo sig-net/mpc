@@ -28,8 +28,7 @@ pub trait ChainTelemetry: Send + Sync + Clone + 'static {
     /// per polled id, classification failures once per watched request.
     fn bidirectional_extraction_failed(&self, kind: ExtractionFailureKind);
 
-    /// Records an expiry scan deferred by a solidity head-fetch
-    /// failure (Tron), at most once per poll tick.
+    /// Counts a deferred Tron expiry scan.
     fn expiry_scan_deferred(&self) {}
 }
 

@@ -20,8 +20,7 @@ pub use progress::{BidirectionalProgress, SignProgress, SignStatus};
 pub use signing::sign_and_hash_transaction;
 use signing::validate_unsigned_transaction;
 pub(crate) use signing::{
-    ExpiryWindow, destination_expiry, owned_by_requester, pending_destination_id,
-    transaction_chain_id, transaction_nonce,
+    owned_by_requester, pending_destination_id, transaction_chain_id, transaction_nonce,
 };
 
 /// The requester's chain-local identity string: Midnight and Canton senders
@@ -144,8 +143,6 @@ impl SignBidirectionalEventExt for SignBidirectionalEvent {
             );
         }
         self.epsilon().context("cannot derive epsilon")?;
-        // §4.3's expiry bound lives at ingestion (`expiry_bound` in stream
-        // ops): wall-clock anchors would split verdicts, block time does not.
         let calldata = validate_unsigned_transaction(target, &self.serialized_transaction)
             .context("undecodable serialized_transaction")?;
         mpc_evm_common::validate_schemas(
