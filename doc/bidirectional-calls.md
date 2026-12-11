@@ -274,9 +274,10 @@ before the contract upgraded to this library.
   (java-tron's `MAXIMUM_TIME_UNTIL_EXPIRATION`), and the transaction's
   reference block is on the chain. Each block takes a later 3-second slot
   than its parent. On UTXO-style targets, execution consumes input
-  outpoints; each target's transaction format defines its
-  replay-protection key and conflict rule, and generic backlog handling
-  compares typed replay keys opaquely, without parsing target formats.
+  outpoints. A format whose transaction spends exactly one outpoint uses
+  it as its replay-protection key, and generic backlog handling compares
+  these keys opaquely, without parsing target formats. A format spending
+  several would need a rule for overlapping outpoint sets.
 * Progress. All source and target chains keep producing final blocks.
   An outage delays delivery and changes nothing else. A correct node
   processes final blocks faster than the chains produce them, so it
@@ -446,8 +447,8 @@ processable(req): bool
       req.key's path is not the attestation key's
     req.tx is non-empty, parses as an unsigned transaction in target's
       format, commits to the network this MPC watches for target (EVM:
-      carries that network's chain id; not required on Tron, which has
-      none), has replay protection (Section 3.3), and attaching any
+      carries that network's chain id; not required on Tron or Zcash, which
+      have none), has replay protection (Section 3.3), and attaching any
       signature yields a well-formed signed transaction
     req.schema is well formed: it is empty, or it parses and names only
       types the MPC can decode from target and encode for the source chain
@@ -741,11 +742,8 @@ a path from B48 through A15; the first at A12 has none.
   which every node finds the execution.
 * Finding an execution without its signature. Where the transaction ID is
   computed from the unsigned bytes alone (Tron, transparent Zcash), a node
-  needs no signature and G4's exception (iii) does not arise by design.
-  Today's watch starts only after a published signature, so the
-  lost-signature gap remains in the current implementation; an existing
-  watch still finds a transaction mined before its registration. On EVM
-  and Solana exception (iii) applies. EVM offers a way around it that this
+  needs no signature and G4's exception (iii) does not arise. On EVM and
+  Solana it does. EVM offers a way around it that this
   design does not use: a binary search on the account's nonce over block
   heights finds the block where req.tx's nonce was used up, and with it
   the transaction that used it. The archive state that History requires
@@ -791,14 +789,17 @@ a path from B48 through A15; the first at A12 has none.
   `expiry_block(req.tx) <= last_seen[target]`, C3c drops the M6 response, so
   the MPC entry ends but the application entry stays outstanding.
   Applications must not submit such requests.
-* A Tron transaction carries no chain id, so it commits to no network.
-  Its reference block is a validity condition, like the EVM nonce, and
-  the MPC signs without reading either. A transaction whose reference
-  block is not on the watched network never executes there and is answered
-  Unviable at `expiry_block(req.tx)`, but it can execute on a network that
-  holds that block. This is harmless: every MPC
-  deployment has its own root key, so the derived address holds nothing
-  elsewhere.
+* A Tron transaction carries no chain id, so it commits to no network, and
+  neither does a Zcash one: its branch id is the same on Mainnet, Testnet
+  and regtest. A Tron reference block is a validity condition, like the
+  EVM nonce, and the MPC signs without reading it. A transaction whose
+  reference block is not on the watched network never executes there and
+  is answered Unviable at `expiry_block(req.tx)`, but it can execute on a
+  network that holds that block. This is harmless: every MPC deployment
+  has its own root key, so the derived address holds nothing elsewhere.
+  A Zcash transaction is never answered there: with no expiry, nothing
+  settles it (Section 7.6). The network is fixed by each deployment's
+  configuration, not by the request.
 * Future enhancement: indexed Tron expiry. An authoritative negative
   result from a full-history transaction-ID index synchronized through a
   final head past expiry could replace the packable walk while still
@@ -1288,18 +1289,23 @@ Before activation, nodes SHOULD NOT accept a transaction of the new epoch
 into their mempool (ZIP-200), so a request made under a future id is
 normally included only after activation.
 
-The 2000-zatoshi conventional fee for this shape is ZIP-317 relay
-policy, not a consensus or admission rule; a lower fee may stay pending.
+Consensus requires only `sum(outputs) <= input.amount`. Relay policy
+(ZIP-317) sets a conventional fee: at least 2000 zatoshi for this shape
+from `FEE_REDUCTION_HEIGHT` (3,590,000 on Mainnet) under Revision 2
+(Proposed, ZIP-2009), and 10,000 before it. Admission checks neither; an
+underpaying request may stay pending where no node relays it.
 
 #### 7.6.1 Finality
 
-At NU7 a transparent transaction is final at k = 72 confirmations,
-about 30 min at 25-second spacing (Section 3.3). A final observation
-requires `in_active_chain` for the txid, an inclusion height and block
-hash, a stable head >= height + k - 1, the block hash at that height
-matching, and raw bytes that recompute to that txid; confirmations are
-recomputed from the tip. Malformed replies, inactive transactions,
-future heights, and inconsistent observations stay pending.
+At NU7 a transparent transaction is final at k = 72 confirmations
+(Section 3.3), chosen to match the 30-minute budget other targets assume,
+at about 30 min at 25-second spacing (ZIP-218). The MPC reads it with
+Zebra's `getrawtransaction <txid> 1`: `in_active_chain` true, an
+inclusion height and block hash, a tip at least `height + k - 1` that
+has not moved during the check, the block hash at that height matching,
+and raw bytes that recompute to the txid; confirmations are recomputed
+from the tip, not taken from the reply. Malformed replies, inactive
+transactions, future heights, and inconsistent observations stay pending.
 
 #### 7.6.2 Replay protection
 
