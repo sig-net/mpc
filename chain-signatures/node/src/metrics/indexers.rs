@@ -42,11 +42,14 @@ pub static BIDIRECTIONAL_EXTRACTION_FAILURES: LazyLock<CounterVec> = LazyLock::n
 ///     - "provider" - a solidity head or walk block fetch failed upstream;
 ///       wait for the provider to recover
 ///     - "history" - the provider lacks a block it should have: absent
-///       below the head, or an announced head it cannot serve; resync
+///       below the head, or an announced head it cannot serve; persistent
+///       climbs point at the provider
+// TODO: if a self-operated serving instance ever becomes a supported
+// deployment, the history kind also asks for a resync of that instance.
 pub static TRON_EXPIRY_SCAN_DEFERRED: LazyLock<CounterVec> = LazyLock::new(|| {
     try_create_counter_vec_with_node_account_id(
         "multichain_tron_expiry_scan_deferred",
-        "Tron expiry scans deferred, once per failing group per tick, by kind: provider - a head-fetch failure defers the whole scan once per tick and a walk-read failure defers once per covering id; history - the provider lacks a block it should have; resync",
+        "Tron expiry scans deferred, once per failing group per tick, by kind: provider - a head-fetch failure defers the whole scan once per tick and a walk-read failure defers once per covering id; wait for the provider to recover; history - the provider lacks a block it should have: absent below the head, or an announced head it cannot serve; persistent climbs point at the provider",
         &["kind"],
     )
     .unwrap()
