@@ -570,16 +570,20 @@ Properties:
   watched, so nothing is lost.
 * M3 The MPC attests Executed or Failed only from the receipt of a
   transaction in a final block that was sent by the request's own account
-  and whose unsigned bytes are req.tx. Only the network can send from
-  that account. If the transaction succeeded but its return data does not
-  decode, the MPC attests nothing, and the entry stays in the backlog,
-  parked and unwatched.
+  and whose unsigned transaction matches the one in req.tx. A
+  signature-independent transaction ID only locates a candidate; the
+  target's authorization rule must bind it to the request
+  ([transparent Zcash](#763-authorizing-an-execution-m3)). Only the
+  network can send from that account. If the transaction succeeded but its
+  return data does not decode, the MPC attests nothing, and the entry
+  stays in the backlog, parked and unwatched.
 * M4 The MPC attests Unviable for a replay-protection conflict only when
   another request's transaction, from the same account, on the same
   target chain, with the same replay protection and other unsigned bytes,
   was included in a final block: a node finds that execution itself, or
   reads a `Response` saying Executed or Failed. It attests at that block's
-  height.
+  height. Transparent Zcash's [conflict rule](#762-replay-protection)
+  uses the spent outpoint.
 * M5 An attestation binds rid, height, kind and data, with data's length
   in the hash, and describes only target chain state final at that height.
 * M6 Where the transaction ID does not depend on the signature, the MPC
@@ -1196,10 +1200,9 @@ format would need its own structure.
 
 #### 7.6.1 Finality
 
-Zcash has probabilistic finality: a transparent transaction is canonical
-at NU7's k = 72 confirmations, about 30 min at 25-second spacing
-(Section 3.3). A final observation requires the node to answer
-`in_active_chain` for the txid and report an inclusion height and block
+At NU7 a transparent transaction is final at k = 72 confirmations,
+about 30 min at 25-second spacing (Section 3.3). A final observation
+requires `in_active_chain` for the txid, an inclusion height and block
 hash, a stable head >= height + k - 1, the block hash at that height
 matching, and the txid recomputed from the raw served bytes;
 confirmations are recomputed from the tip. Malformed replies, inactive
@@ -1219,6 +1222,25 @@ Cross-source txid aliases and unknown or unwatched spenders stay
 pending. A direct authorized observation or a verified Response settles
 the conflict; the losing request attests Unviable on Midnight, Failed on
 sources without Unviable, at the winner's inclusion height.
+
+#### 7.6.3 Authorizing an execution (M3)
+
+For each final txid candidate, the node fetches the signed raw
+transaction once per ID. For each request watching that ID, it:
+
+1. Decodes the single canonical P2PKH `scriptSig` into a strict-DER
+   signature, its trailing `SIGHASH_ALL` byte, and a compressed pubkey.
+2. Recomputes the txid and rejects a mismatch, and compares the
+   transaction with `scriptSig` removed to the exact unsigned bytes in
+   the request carrier.
+3. Requires the carrier's prevout script to be the P2PKH of the
+   request's derived address, and the pushed pubkey to hash to it.
+4. Recomputes the request-specific ZIP-244 sighash from the carrier's
+   amount and script, and verifies the signature. Consensus-valid high-S
+   signatures are accepted even though the MPC emits low-S.
+
+An unauthorized alias yields neither success nor conflict: the request
+stays pending.
 
 ## 8. Implementation status
 
