@@ -1244,7 +1244,7 @@ for each output at index < noOutputs, in order:
 D = bytes32(acc)
 ```
 
-`MAX_MONEY` is 2.1 × 10^14 zatoshi. Unused slots are not hashed. The
+`MAX_MONEY` is 2.1 × 10^15 zatoshi. Unused slots are not hashed. The
 request id follows Section 7.2 with `txParamsDigest = D`.
 
 The assembler fixes version 5 with the overwintered bit,
