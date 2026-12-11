@@ -152,6 +152,13 @@ struct BlockHeader {
     ref_slice: [u8; 8],
 }
 
+/// The inclusive range whose complete reads prove an id's absence.
+#[derive(Clone, Copy)]
+struct Span {
+    start: u64,
+    boundary: u64,
+}
+
 /// Solidified reads memoized across passes, never the full blocks.
 /// In-memory by design: a process restart re-walks the pending windows.
 #[derive(Clone, Default)]
@@ -161,8 +168,7 @@ pub(crate) struct SolidityCache {
     /// Memoized membership for each transaction ID, keyed by block number.
     membership: Arc<Mutex<HashMap<BidirectionalTxId, HashMap<u64, bool>>>>,
     /// The cached span for each transaction ID, keyed by the ID.
-    /// The tuple holds `(boundary, start)`.
-    spans: Arc<Mutex<HashMap<BidirectionalTxId, (u64, u64)>>>,
+    spans: Arc<Mutex<HashMap<BidirectionalTxId, Span>>>,
 }
 
 impl SolidityCache {
@@ -308,6 +314,29 @@ impl<'a> SolidityView<'a> {
         )
     }
 
+    /// The id's span, memoized across passes. A failed read caches
+    /// nothing: a provisional span would attest over the wrong blocks.
+    async fn span(&self, tx_id: BidirectionalTxId, window: &TxWindow) -> anyhow::Result<Span> {
+        if let Some(span) = self.cache.spans.lock().await.get(&tx_id).copied() {
+            return Ok(span);
+        }
+        let boundary = self.first_at_or_after(window.expiration).await?;
+        let start = self.walk_start(window, boundary).await?;
+        let span = Span { start, boundary };
+        self.cache.spans.lock().await.insert(tx_id, span);
+        Ok(span)
+    }
+
+    /// Whether the id is resident anywhere in the span. Complete false
+    /// results over every block are the evidence required for `Absent`.
+    async fn walk(&self, tx_id: BidirectionalTxId, span: Span) -> anyhow::Result<bool> {
+        iter(span.start..=span.boundary)
+            .map(|number| self.contains(tx_id, number))
+            .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)
+            .try_any(std::future::ready)
+            .await
+    }
+
     /// The M6 proof over the packable span (doc §7.4): `Absent` only
     /// after every block in the span supplied its complete
     /// transaction list.
@@ -316,29 +345,14 @@ impl<'a> SolidityView<'a> {
         tx_id: BidirectionalTxId,
         window: &TxWindow,
     ) -> anyhow::Result<ExpiryVerdict> {
-        let cached = self.cache.spans.lock().await.get(&tx_id).copied();
-        let (boundary, start) = match cached {
-            Some(span) => span,
-            None => {
-                let boundary = self.first_at_or_after(window.expiration).await?;
-                let start = self.walk_start(window, boundary).await?;
-                self.cache
-                    .spans
-                    .lock()
-                    .await
-                    .insert(tx_id, (boundary, start));
-                (boundary, start)
-            }
-        };
-        let included = iter(start..=boundary)
-            .map(|number| self.contains(tx_id, number))
-            .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)
-            .try_any(std::future::ready)
-            .await?;
-        if included {
+        let span = self.span(tx_id, window).await?;
+        if self.walk(tx_id, span).await? {
             return Ok(ExpiryVerdict::Included);
         }
-        Ok(ExpiryVerdict::Absent { boundary, start })
+        Ok(ExpiryVerdict::Absent {
+            boundary: span.boundary,
+            start: span.start,
+        })
     }
 
     /// Whether `txid` is resident in block `number`; an absent block
