@@ -1441,7 +1441,8 @@ mod tests {
         );
     }
 
-    /// Overlapping spans share block reads and attest at their own boundaries.
+    /// Overlapping spans share block reads within and across passes,
+    /// attesting at their own boundaries.
     #[tokio::test]
     async fn overlapping_absent_walks_fetch_shared_blocks_once() {
         let (mut server, config, state) = expiry_stack().await;
@@ -1471,23 +1472,25 @@ mod tests {
             pending_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 43_000).await;
 
         let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
-        let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
-        let [event2, event1] = events.as_slice() else {
-            panic!("one pass, two attestations: {events:?}")
-        };
-        // Walks stream earliest boundary first: id2 at 31, then id1 at 32.
-        for (event, (id, height)) in [(event2, (&id2, 31)), (event1, (&id1, 32))] {
-            let ChainEvent::ExecutionConfirmed {
-                tx_id,
-                block_height,
-                result: ExecutionOutcome::Unviable,
-                ..
-            } = event
-            else {
-                panic!("expected an Unviable: {event:?}")
+        for pass in 0..2 {
+            let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+            let [event2, event1] = events.as_slice() else {
+                panic!("pass {pass}, two attestations: {events:?}")
             };
-            assert_eq!(tx_id, id, "{event:?}");
-            assert_eq!(*block_height, height, "{event:?}");
+            // Walks stream earliest boundary first: id2 at 31, then id1 at 32.
+            for (event, (id, height)) in [(event2, (&id2, 31)), (event1, (&id1, 32))] {
+                let ChainEvent::ExecutionConfirmed {
+                    tx_id,
+                    block_height,
+                    result: ExecutionOutcome::Unviable,
+                    ..
+                } = event
+                else {
+                    panic!("pass {pass}, expected an Unviable: {event:?}")
+                };
+                assert_eq!(tx_id, id, "pass {pass}: {event:?}");
+                assert_eq!(*block_height, height, "pass {pass}: {event:?}");
+            }
         }
         for block in shared_once {
             block.assert_async().await;
@@ -1591,6 +1594,11 @@ mod tests {
             "one deferral per covering walk"
         );
         failed_block.assert_async().await;
+        assert_eq!(
+            watcher.cache.membership_blocks(id3).await,
+            (3..=9).collect::<Vec<_>>(),
+            "id3's walk stops at 9, so covering reads above it write nothing"
+        );
     }
 
     /// An early verdict streams while a later walk is stalled.

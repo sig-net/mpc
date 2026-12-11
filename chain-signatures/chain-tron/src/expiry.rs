@@ -218,6 +218,19 @@ impl SolidityCache {
             .get(&id)
             .and_then(|blocks| blocks.keys().min().copied())
     }
+
+    #[cfg(test)]
+    pub(crate) async fn membership_blocks(&self, id: BidirectionalTxId) -> Vec<u64> {
+        let mut numbers: Vec<u64> = self
+            .membership
+            .lock()
+            .await
+            .get(&id)
+            .map(|blocks| blocks.keys().copied().collect())
+            .unwrap_or_default();
+        numbers.sort_unstable();
+        numbers
+    }
 }
 
 /// One scan pass's read surface over the shared cache.
