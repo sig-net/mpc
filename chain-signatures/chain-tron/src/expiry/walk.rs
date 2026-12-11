@@ -505,6 +505,9 @@ mod tests {
 
     #[test]
     fn deferral_kind_maps_every_variant_and_defaults_to_provider() {
+        // The metric labels ride `as_str`; a typo forks a stale Prometheus series.
+        assert_eq!(ExpiryDeferralKind::Provider.as_str(), "provider");
+        assert_eq!(ExpiryDeferralKind::History.as_str(), "history");
         assert_eq!(
             deferral_kind(&anyhow::Error::msg("head fetch failed")),
             ExpiryDeferralKind::Provider,
