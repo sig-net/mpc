@@ -256,7 +256,11 @@ before the contract upgraded to this library.
 
 * Finality. A block the MPC treats as final (on Tron, solidified) stays
   in the chain. The MPC reads requests and attests outcomes only from
-  such blocks.
+  such blocks. On targets with probabilistic finality, finality is an
+  application-level assumption of k confirmations, not a chain event. k
+  is configured identically across a deployment, and is changed — or
+  re-derived when a target's block spacing changes — only through a
+  coordinated release.
 * Replay protection. Executing a transaction uses up its replay protection:
   the account nonce on EVM, the durable nonce on Solana. Each can be used
   up only once, and a transaction whose replay protection is used up can
@@ -269,9 +273,10 @@ before the contract upgraded to this library.
   `expiration` is after the parent block's timestamp, by at most 24 h
   (java-tron's `MAXIMUM_TIME_UNTIL_EXPIRATION`), and the transaction's
   reference block is on the chain. Each block takes a later 3-second slot
-  than its parent. UTXO target chains are out
-  of scope: their replay protection is a set of outputs, and M4 would need
-  a rule for requests whose sets only overlap.
+  than its parent. On UTXO-style targets, execution consumes input
+  outpoints; each target's transaction format defines its
+  replay-protection key and conflict rule, and generic backlog handling
+  compares typed replay keys opaquely, without parsing target formats.
 * Progress. All source and target chains keep producing final blocks.
   An outage delays delivery and changes nothing else. A correct node
   processes final blocks faster than the chains produce them, so it
@@ -1183,6 +1188,37 @@ Whichever route supplies the bytes, they remain untrusted until the
 application contract's library recomputes the attestation digest and
 verifies the signature against the attestation key (Section 4.1). Incorrect
 or forged bytes fail verification.
+
+### 7.6 Transparent Zcash
+
+This section covers unshielded (transparent) Zcash only; a shielded
+format would need its own structure.
+
+#### 7.6.1 Finality
+
+Zcash has probabilistic finality: a transparent transaction is canonical
+at NU7's k = 72 confirmations, about 30 min at 25-second spacing
+(Section 3.3). A final observation requires the node to answer
+`in_active_chain` for the txid and report an inclusion height and block
+hash, a stable head >= height + k - 1, the block hash at that height
+matching, and the txid recomputed from the raw served bytes;
+confirmations are recomputed from the tip. Malformed replies, inactive
+transactions, future heights, and inconsistent observations stay
+pending.
+
+#### 7.6.2 Replay protection
+
+The transparent transaction defined here spends one outpoint; that
+outpoint is its typed replay key (Section 3.3). A backlog conflict
+candidate must be unanswered and share the target CAIP-2 id, source
+chain, sender, derivation path and key version (the address derives as
+P2PKH), and the outpoint, carrying different full carrier bytes.
+Same-source requests whose unsigned transactions are identical,
+including amount/script trailer aliases, are refused at admission.
+Cross-source txid aliases and unknown or unwatched spenders stay
+pending. A direct authorized observation or a verified Response settles
+the conflict; the losing request attests Unviable on Midnight, Failed on
+sources without Unviable, at the winner's inclusion height.
 
 ## 8. Implementation status
 
