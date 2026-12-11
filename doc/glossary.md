@@ -130,8 +130,8 @@ A short hash that stands for a larger structure. The docs use two:
   [checkpoints.md §2](checkpoints.md#2-digest-and-interfaces).
 - The attestation digest, which nodes sign. It stands for an
   [attestation](#attestation), the statement of a [bidirectional
-  request](#bidirectional-request)'s outcome. See [bidirectional-calls.md
-  §7.3.2.1](bidirectional-calls.md#7321-attestation-digest).
+  request](#bidirectional-request)'s outcome. See [bidirectional-wire.md
+  §3.2.1](bidirectional-wire.md#321-attestation-digest).
 
 ## Entropy
 
@@ -368,16 +368,16 @@ The contract on a [source chain](#source-chain) that takes
 [`chain_signatures` program](https://github.com/sig-net/solana-signet-program)
 on Solana. On Midnight it is two contracts: requests are notified to the
 Signet singleton, and the signet responder receives published signatures
-and attestations. See [bidirectional-calls.md
-§4.2](bidirectional-calls.md#42-signet-contract-per-source-chain).
+and attestations. See [bidirectional-design.md
+§1.2](bidirectional-design.md#12-signet-contract-per-source-chain).
 
 ## Signing scheme
 
 The signature algorithm and curve a key signs with: ECDSA over secp256k1
 today, with EdDSA planned. A request names its signing scheme among its key
 parameters, in a field the contracts call `algo`. See
-[bidirectional-calls.md
-§7.1](bidirectional-calls.md#71-request-signbidirectionaleventv1).
+[bidirectional-wire.md
+§1](bidirectional-wire.md#1-request-signbidirectionaleventv1).
 
 ## Source chain
 

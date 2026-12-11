@@ -77,7 +77,7 @@ pub struct SignBidirectionalRecord {
     pub sender: MidnightAddress,
     pub path: [u8; 32],
     pub algo: MpcSignatureAlgorithm,
-    /// `txParamType` with `txParams` (§7.1): the discriminant names the payload's
+    /// `txParamType` with `txParams` (bidirectional-wire §1): the discriminant names the payload's
     /// structure, so they are one field here, never two that can disagree.
     pub tx_params: TxParams,
     /// ASCII `Bytes<64>`, trailing-zero-trimmed on the wire and re-padded to 64 bytes

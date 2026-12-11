@@ -276,8 +276,8 @@ fn response_key(tx: &BidirectionalTx) -> anyhow::Result<Scalar> {
 }
 
 /// The payload a response with `output` is signed with, on source chains other than Midnight.
-/// This won't be necessary once those chains sign the Section 7 digest of
-/// bidirectional-calls.md and no request signed the old way is left.
+/// This won't be necessary once those chains sign the digest of
+/// bidirectional-wire.md and no request signed the old way is left.
 pub(crate) fn published_output_payload(
     chain: Chain,
     request_id: &[u8; 32],

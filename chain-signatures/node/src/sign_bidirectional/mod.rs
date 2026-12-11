@@ -33,11 +33,11 @@ fn source_chain_sender_string(sender: [u8; 32], chain: Chain) -> anyhow::Result<
     }
 }
 
-/// The only `algo`, `dest` and `params` a request may carry (Section 7.1 of
-/// doc/bidirectional-calls.md). The node signs ECDSA whatever they say, but they
+/// The only `algo`, `dest` and `params` a request may carry (Section 1 of
+/// doc/bidirectional-wire.md). The node signs ECDSA whatever they say, but they
 /// enter the request id, so any other value would give one execution a second
 /// request id (G2). `dest` is deprecated: it has no meaning and stays blank until
-/// it leaves the request id with the Section 7 format.
+/// it leaves the request id with the bidirectional-wire.md format.
 pub(crate) const SDK_ALGO: &str = "ECDSA";
 pub(crate) const SDK_DEST: &str = "";
 pub(crate) const SDK_PARAMS: &str = "";
