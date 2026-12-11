@@ -1212,7 +1212,7 @@ P2PKH spend; a shielded format would need its own structure.
 
 | field | type | meaning |
 |---|---|---|
-| `consensusBranchId` | `u32` | expected network-upgrade epoch, from the branch table below |
+| `consensusBranchId` | `u32` | network-upgrade epoch the request expects inclusion in; admission accepts only the deployment's accepted set (below) |
 | `input` | `{ prevoutTxid: bytes(32), prevoutN: u32, amount: u64 }` | one spent UTXO; zatoshi; txid in serialized byte order, reversed for display |
 | `outputs` | `{ address: bytes(20), value: u64 }[2]`, with `noOutputs: u16` | P2PKH hash160 payloads and zatoshi values; `noOutputs` slots used |
 
@@ -1272,13 +1272,21 @@ amount and script. Signed bytes, internal txid, reversed display hex and
 emits a strict-DER low-S signature of at most 72 bytes, followed by
 `0x01` (`SIGHASH_ALL`); `scriptSig` pushes it and the compressed pubkey.
 
-Admission accepts only NU5 `0xc2d6d0b4`, NU6 `0xc8e71055`, NU6.1
-`0x4dec4df0`, NU6.2 `0x5437f330`, NU6.3 `0x37a5165b` and NU7
-`0x77190ad9`, without an RPC lookup. A request with a known future id
-can execute after activation; one with an already-stale id, or with an
-outgoing id not included before activation, stays unanswered. Operators
-drain outgoing-id requests before activation; requesters resubmit under
-the new id.
+Admission accepts only branch ids from the deployment's accepted set,
+without an RPC lookup: the epoch live when Zcash is activated (NU7
+`0x77190ad9` on Mainnet today) and each later one from its activation.
+The known ids are NU5 `0xc2d6d0b4`, NU6 `0xc8e71055`, NU6.1 `0x4dec4df0`,
+NU6.2 `0x5437f330`, NU6.3 `0x37a5165b` and NU7. A request whose id goes
+stale at an upgrade before it is included can never execute. It is
+answered only when another request from the same key spends its outpoint
+(Section 7.6.2), which a resubmission under the new id that keeps the
+outpoint does; otherwise it stays pending.
+
+An upgrade follows one order: stop admitting the outgoing id at a
+coordinated source height, drain the requests carrying it, then activate.
+Before activation, nodes SHOULD NOT accept a transaction of the new epoch
+into their mempool (ZIP-200), so a request made under a future id is
+normally included only after activation.
 
 The 2000-zatoshi conventional fee for this shape is ZIP-317 relay
 policy, not a consensus or admission rule; a lower fee may stay pending.
@@ -1344,12 +1352,10 @@ Still to change:
   before enabling requests, with emission gated throughout rollout. No
   activation height is needed without existing requests.
 * Solana and Canton: structures of Section 7, and Unviable.
-* Transparent Zcash: implement Section 7.6. Activate admission and later
-  branch-table changes at coordinated source heights after the MPC
-  network upgrade, with enough watcher-equipped correct nodes to meet the
-  response threshold.
+* Transparent Zcash: implement Section 7.6, activating admission at a
+  coordinated source height after the MPC network upgrade, with enough
+  watcher-equipped correct nodes to meet the response threshold.
 * Transparent Zcash: zero expiry gives M6 no settlement point when a
   network upgrade makes an unanswered request's branch id stale, so G5
-  does not settle it automatically. Section 7.6 provides the interim
-  drain/resubmission runbook; deterministic settlement needs an expiry
-  mechanism.
+  does not settle it automatically; it is settled only by a same-outpoint
+  spend (Section 7.6). Deterministic settlement needs an expiry mechanism.
