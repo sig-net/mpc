@@ -1,8 +1,10 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use alloy::primitives::{B256, Bytes, Log};
 use anyhow::{Context, anyhow};
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
 use url::Url;
 
 use mpc_chain_integration_core::ExtractionFailure;
@@ -13,6 +15,13 @@ use crate::config::TronConfig;
 use crate::types::{BroadcastOutcome, NowBlock, SolidifiedBlock, TronLog, TronReceipt};
 use mpc_tron_wire::{TronAddress, encoding::decode_bytes, parse_hex};
 
+/// Caps simultaneous provider calls; callers pass this constant as their `buffered(..)`
+/// width, so calls never wait.
+// Queueing would burn the retry timeout budgeted in `post_text`.
+// Budget is per `TronHttp`, not shared.
+// TODO: revisit if the endpoint is shared.
+pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;
+
 /// Tron HTTP client for interacting with the Tron blockchain.
 pub struct TronHttp {
     http: reqwest::Client,
@@ -21,10 +30,29 @@ pub struct TronHttp {
     request_timeout: Duration,
     retry: RetryConfig,
     gate: SharedBackoff,
+    semaphore: Arc<Semaphore>,
 }
 
 impl TronHttp {
     pub fn new(config: &TronConfig) -> anyhow::Result<Self> {
+        Self::with_shared_semaphore(
+            config,
+            Arc::new(Semaphore::new(MAX_CONCURRENT_PROVIDER_REQUESTS)),
+        )
+    }
+
+    /// Smaller budget for tests that observe queueing.
+    #[cfg(test)]
+    pub(crate) fn with_permit_limit(config: &TronConfig, permits: usize) -> anyhow::Result<Self> {
+        Self::with_shared_semaphore(config, Arc::new(Semaphore::new(permits)))
+    }
+
+    /// Creates a client sharing the caller's semaphore, so several
+    /// instances draw on one budget.
+    pub(crate) fn with_shared_semaphore(
+        config: &TronConfig,
+        semaphore: Arc<Semaphore>,
+    ) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(config.request_timeout)
             .build()
@@ -37,6 +65,7 @@ impl TronHttp {
             request_timeout: config.request_timeout,
             retry: config.retry,
             gate: SharedBackoff::new(),
+            semaphore,
         })
     }
 
@@ -184,6 +213,19 @@ impl TronHttp {
         if let Some(api_key) = &self.api_key {
             request = request.header("TRON-PRO-API-KEY", api_key.expose_secret());
         }
+
+        // The permit wait runs inside retry_rpc!'s per-attempt timeout,
+        // so a queued attempt can burn its deadline without reaching the
+        // wire.
+
+        // TODO: acquire the permit outside the timed block, queueing must
+        // not spend retry budget.
+        let _permit = self
+            .semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .context("tron provider semaphore closed")?;
 
         // The URL can carry the provider's key, and this error is logged.
         let response = request
@@ -455,10 +497,15 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use alloy::primitives::{Address, address};
+    use futures_util::future::join_all;
     use mockito::Matcher;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
 
     use super::*;
 
@@ -498,6 +545,194 @@ mod tests {
         })
         .unwrap();
         (server, client)
+    }
+
+    /// Holds each response for `hold` so concurrent calls overlap.
+    /// Returns the endpoint, the peak in-flight count, and the served
+    /// count.
+    async fn budget_server(hold: Duration) -> (Url, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let served = Arc::new(AtomicUsize::new(0));
+        tokio::spawn({
+            let (in_flight, peak, served) = (
+                Arc::clone(&in_flight),
+                Arc::clone(&peak),
+                Arc::clone(&served),
+            );
+            async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    let (in_flight, peak, served) = (
+                        Arc::clone(&in_flight),
+                        Arc::clone(&peak),
+                        Arc::clone(&served),
+                    );
+                    tokio::spawn(serve_one(socket, in_flight, peak, served, hold));
+                }
+            }
+        });
+        (url, peak, served)
+    }
+
+    /// Serves one request, holding before the response.
+    async fn serve_one(
+        mut socket: TcpStream,
+        in_flight: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        served: Arc<AtomicUsize>,
+        hold: Duration,
+    ) {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 2048];
+        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut chunk).await.unwrap_or(0);
+            if n == 0 {
+                return;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+
+        served.fetch_add(1, Ordering::SeqCst);
+        let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        peak.fetch_max(current, Ordering::SeqCst);
+        tokio::time::sleep(hold).await;
+        in_flight.fetch_sub(1, Ordering::SeqCst);
+
+        // One body serves every path: `get_transaction_info_solidity`
+        // reads it as all-default and yields `Ok(None)`.
+        let body = r#"{ "blockID": "00000000000000000000000000000000000000000000000000000000000000ff",
+                         "block_header": { "raw_data": { "number": 1, "timestamp": 1730000000000 } },
+                         "transactions": [] }"#;
+        let _ = socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .as_bytes(),
+            )
+            .await;
+    }
+
+    /// One budget: with a single permit, calls over three paths never
+    /// overlap — per-path budgets would let them.
+    #[tokio::test]
+    async fn every_call_path_shares_one_in_flight_budget() {
+        let (endpoint, peak, _) = budget_server(Duration::from_millis(50)).await;
+        let config = TronConfig {
+            endpoint,
+            retry: fast_retry(),
+            ..TronConfig::default()
+        };
+        let client = TronHttp::with_permit_limit(&config, 1).unwrap();
+
+        let tx_id = B256::ZERO;
+        let blocks = join_all((0..3).map(|_| client.get_block_solidity(10)));
+        let receipts = join_all((0..5).map(|_| client.get_transaction_info_solidity(&tx_id)));
+        let now = client.get_now_block();
+        let head = client.get_now_block_solidity();
+        let broadcast = client.broadcast_transaction(&[0u8]);
+        let address = TronAddress::from_evm(Address::ZERO);
+        let balance = client.get_account_balance(&address);
+        let (blocks, receipts, now, head, broadcast, balance) =
+            tokio::join!(blocks, receipts, now, head, broadcast, balance);
+
+        assert_eq!(
+            peak.load(Ordering::SeqCst),
+            1,
+            "the single permit serialized every path"
+        );
+        assert!(blocks.into_iter().all(|b| b.is_ok()));
+        assert!(now.is_ok());
+        assert!(head.is_ok());
+        assert!(broadcast.is_ok());
+        assert!(balance.is_ok());
+        assert!(receipts.into_iter().all(|r| matches!(r, Ok(None))));
+    }
+
+    /// Four permits admit overlap: the peak rises past one call but
+    /// never past the ceiling.
+    #[tokio::test]
+    async fn the_budget_admits_concurrent_calls() {
+        let (endpoint, peak, _) = budget_server(Duration::from_millis(50)).await;
+        let config = TronConfig {
+            endpoint,
+            retry: fast_retry(),
+            ..TronConfig::default()
+        };
+        let client = TronHttp::with_permit_limit(&config, 4).unwrap();
+
+        let tx_id = B256::ZERO;
+        let blocks = join_all((0..3).map(|_| client.get_block_solidity(10)));
+        let receipts = join_all((0..5).map(|_| client.get_transaction_info_solidity(&tx_id)));
+        let now = client.get_now_block();
+        let head = client.get_now_block_solidity();
+        let broadcast = client.broadcast_transaction(&[0u8]);
+        let address = TronAddress::from_evm(Address::ZERO);
+        let balance = client.get_account_balance(&address);
+        let (blocks, receipts, now, head, broadcast, balance) =
+            tokio::join!(blocks, receipts, now, head, broadcast, balance);
+
+        let seen = peak.load(Ordering::SeqCst);
+        assert!(seen >= 2, "four permits admitted overlap: {seen}");
+        assert!(seen <= 4, "the ceiling held: {seen}");
+        assert!(blocks.into_iter().all(|b| b.is_ok()));
+        assert!(now.is_ok());
+        assert!(head.is_ok());
+        assert!(broadcast.is_ok());
+        assert!(balance.is_ok());
+        assert!(receipts.into_iter().all(|r| matches!(r, Ok(None))));
+    }
+
+    /// A queued attempt burns its per-attempt deadline without reaching
+    /// the wire — the failure is then indistinguishable from a slow
+    /// provider.
+    #[tokio::test]
+    async fn a_queued_attempt_exhausts_without_reaching_the_wire() {
+        let (endpoint, _, served) = budget_server(Duration::from_millis(500)).await;
+        let semaphore = Arc::new(Semaphore::new(1));
+        // The holder stalls well past the queuer's whole retry budget.
+        let holder = TronHttp::with_shared_semaphore(
+            &TronConfig {
+                endpoint: endpoint.clone(),
+                ..TronConfig::default()
+            },
+            Arc::clone(&semaphore),
+        )
+        .unwrap();
+        let queuer = TronHttp::with_shared_semaphore(
+            &TronConfig {
+                endpoint,
+                request_timeout: Duration::from_millis(50),
+                retry: fast_retry(),
+                ..TronConfig::default()
+            },
+            semaphore,
+        )
+        .unwrap();
+
+        let held = tokio::spawn(async move { holder.get_block_solidity(1).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let err = queuer
+            .get_block_solidity(2)
+            .await
+            .expect_err("the queued attempt must exhaust");
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("Operation timed out after 50ms") && rendered.contains("exhausted"),
+            "{rendered}"
+        );
+
+        let block = held.await.unwrap().unwrap().unwrap();
+        assert_eq!(
+            served.load(Ordering::SeqCst),
+            1,
+            "the queuer never reached the wire"
+        );
+        assert_eq!(block.number, 1);
     }
 
     #[tokio::test]

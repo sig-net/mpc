@@ -18,11 +18,10 @@ use mpc_primitives::{BidirectionalTxId, Chain, ChainEvent, ExecutionOutcome};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::client::TronHttp;
+use crate::client::{MAX_CONCURRENT_PROVIDER_REQUESTS, TronHttp};
 use crate::config::TronConfig;
 use crate::expiry::{
-    ExpiryVerdict, Group, MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityCache, SolidityView,
-    closed_groups, deferral_kind, expired_event,
+    ExpiryVerdict, Group, SolidityCache, SolidityView, closed_groups, deferral_kind, expired_event,
 };
 use crate::types::{SolidifiedBlock, TronReceipt};
 
@@ -474,7 +473,6 @@ mod tests {
         terminal: Arc<AtomicUsize>,
         provider_deferrals: Arc<AtomicUsize>,
         history_deferrals: Arc<AtomicUsize>,
-        lag_deferrals: Arc<AtomicUsize>,
         dropped: Arc<AtomicUsize>,
     }
 
@@ -489,7 +487,6 @@ mod tests {
             match kind {
                 ExpiryDeferralKind::Provider => &self.provider_deferrals,
                 ExpiryDeferralKind::History => &self.history_deferrals,
-                ExpiryDeferralKind::Lag => &self.lag_deferrals,
             }
         }
         fn deferred_scans(&self, kind: ExpiryDeferralKind) -> usize {
@@ -498,7 +495,6 @@ mod tests {
         fn all_deferrals(&self) -> usize {
             self.deferred_scans(ExpiryDeferralKind::Provider)
                 + self.deferred_scans(ExpiryDeferralKind::History)
-                + self.deferred_scans(ExpiryDeferralKind::Lag)
         }
         fn dropped_ids(&self) -> usize {
             self.dropped.load(Ordering::Relaxed)
@@ -1950,10 +1946,8 @@ mod tests {
         assert_eq!(accounting.resolved(), 0);
     }
 
-    /// The provider announces the head but cannot serve it: the walk
-    /// defers as `Lag`.
     #[tokio::test]
-    async fn an_unservable_announced_head_defers_as_lag() {
+    async fn an_unservable_announced_head_defers_as_history() {
         let (mut server, config, state) = expiry_stack().await;
         solidity_nowblock_mock(&mut server);
         pending_expiry_entry(&state, 1, Chain::Midnight, ladder_ts(41) as u64).await;
@@ -1972,14 +1966,9 @@ mod tests {
         let events: Vec<ChainEvent> = scan_events(watcher.expiry_scan().await.0).await;
         assert!(events.is_empty(), "{events:?}");
         assert_eq!(
-            telemetry.deferred_scans(ExpiryDeferralKind::Lag),
-            1,
-            "the announced-but-unserved head defers as lag"
-        );
-        assert_eq!(
             telemetry.deferred_scans(ExpiryDeferralKind::History),
-            0,
-            "the absent head is not a pruned-history deferral"
+            1,
+            "the announced-but-unserved head defers as history"
         );
         assert_eq!(telemetry.all_deferrals(), 1);
         unserved.assert_async().await;

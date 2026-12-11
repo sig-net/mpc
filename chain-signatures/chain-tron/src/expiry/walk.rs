@@ -15,14 +15,9 @@ use super::{
     BlockHeader, ExpiryVerdict, MAX_WALK_SPAN, SolidityCache, Span, TxWindow, lower_bound,
     merged_spans, tapos_candidate,
 };
-use crate::client::TronHttp;
+use crate::client::{MAX_CONCURRENT_PROVIDER_REQUESTS, TronHttp};
 use crate::types::SolidifiedBlock;
 use mpc_chain_integration_core::ExpiryDeferralKind;
-
-/// In-flight cap per phase — spans, then blocks; never both at once.
-// TODO: one semaphore in `TronHttp` capping every call path (receipts,
-// heads, scans); this per-phase cap is not a resource-wide ceiling.
-pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;
 
 /// One scan pass's read surface over the shared cache.
 #[derive(Clone)]
@@ -344,8 +339,9 @@ enum Deferral {
 pub(crate) fn deferral_kind(err: &anyhow::Error) -> ExpiryDeferralKind {
     match err.downcast_ref::<Deferral>() {
         Some(Deferral::Provider { .. }) | None => ExpiryDeferralKind::Provider,
-        Some(Deferral::Absent { .. }) => ExpiryDeferralKind::History,
-        Some(Deferral::NothingSolidified { .. }) => ExpiryDeferralKind::Lag,
+        Some(Deferral::Absent { .. } | Deferral::NothingSolidified { .. }) => {
+            ExpiryDeferralKind::History
+        }
     }
 }
 
@@ -388,7 +384,6 @@ struct DerivedSpan {
 //
 // TODO: `searching_covering` and `settle` scan the whole map per block;
 // a boundary→targets index built in `Walk::new` makes both O(matches).
-// Pair with the per-phase-cap TODO on `MAX_CONCURRENT_PROVIDER_REQUESTS`.
 #[derive(Clone)]
 struct Walk(Arc<StdMutex<HashMap<BidirectionalTxId, Target>>>);
 
@@ -510,6 +505,9 @@ mod tests {
 
     #[test]
     fn deferral_kind_maps_every_variant_and_defaults_to_provider() {
+        // The metric labels ride `as_str`; a typo forks a stale Prometheus series.
+        assert_eq!(ExpiryDeferralKind::Provider.as_str(), "provider");
+        assert_eq!(ExpiryDeferralKind::History.as_str(), "history");
         assert_eq!(
             deferral_kind(&anyhow::Error::msg("head fetch failed")),
             ExpiryDeferralKind::Provider,
@@ -531,7 +529,7 @@ mod tests {
         );
         assert_eq!(
             deferral_kind(&anyhow::Error::new(Deferral::NothingSolidified { ts: 1 })),
-            ExpiryDeferralKind::Lag
+            ExpiryDeferralKind::History
         );
     }
 

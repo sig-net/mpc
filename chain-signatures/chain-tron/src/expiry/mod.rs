@@ -4,7 +4,7 @@
 
 mod walk;
 
-pub(crate) use walk::{MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityView, deferral_kind};
+pub(crate) use walk::{SolidityView, deferral_kind};
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;

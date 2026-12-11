@@ -58,19 +58,15 @@ impl ExtractionFailureKind {
     }
 }
 
-/// Operator-facing class of a deferred Tron expiry scan. Each class
-/// calls for a different operator response — wait out a provider blip,
-/// resync pruned or lagging history, and check the provider on a
-/// serving gap. Used as the metric label.
+/// What a deferred Tron expiry scan asks of the operator: wait out the
+/// provider, or resync history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpiryDeferralKind {
     /// A solidity head or walk block fetch failed upstream.
     Provider,
-    /// A solidified block below the scan head is absent: pruned history
-    /// or a lagging instance.
+    /// The provider lacks a block it should have: absent below the
+    /// head, or an announced head it cannot serve.
     History,
-    /// Serving gap behind `expiry::closed_groups`' head gate: nothing solid past expiry.
-    Lag,
 }
 
 impl ExpiryDeferralKind {
@@ -78,7 +74,6 @@ impl ExpiryDeferralKind {
         match self {
             Self::Provider => "provider",
             Self::History => "history",
-            Self::Lag => "lag",
         }
     }
 }
