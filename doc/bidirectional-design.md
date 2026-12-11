@@ -77,6 +77,7 @@ Properties:
   outstanding, and its height is strictly above that entry's recorded
   height. Acceptance raises last_seen to at least that height.
 * C4 Entries are removed by acceptance only. No timers.
+
 ### 1.2 Signet contract (per source chain)
 
 It holds no per-application state, verifies nothing, and anyone may call
@@ -105,6 +106,7 @@ requesting contract's state (Sections 1.3 and 3). A second contract, the
 signet responder, emits `Signature` and `Response`.
 [midnight-publisher.md](midnight-publisher.md) says how the node publishes
 to the responder and which events the MPC reads from each contract.
+
 ### 1.3 MPC network
 
 Written as if the network were one process; the real one is a threshold
@@ -291,6 +293,7 @@ Properties:
   attests Unviable for an expired request only if no block up to
   `expiry_block(req.tx)` includes req.tx, and attests at that height. Tron
   checks this with the [expiry scan](bidirectional-tron.md#4-tron-expiry-m6).
+
 ## 2. Why the guarantees hold (sketch)
 
 The sketches treat the MPC as one process, as Section 1.3 writes it. Three
@@ -420,6 +423,7 @@ a path from B48 through A15; the first at A12 has none.
   Unviable at `expiry_block(req.tx)`. That block became final after req was
   made, so the response is above e.known and the library accepts it (C3).
   Admission establishes no cross-chain clock relation.
+
 ## 3. Notes
 
 * The Midnight caller state limit. A node reads the caller state, the
