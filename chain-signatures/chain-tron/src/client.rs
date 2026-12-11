@@ -15,7 +15,11 @@ use crate::config::TronConfig;
 use crate::types::{BroadcastOutcome, NowBlock, SolidifiedBlock, TronLog, TronReceipt};
 use mpc_tron_wire::{TronAddress, encoding::decode_bytes, parse_hex};
 
-/// The maximum number of concurrent provider requests allowed.
+/// Caps simultaneous provider calls; callers pass this constant as their `buffered(..)`
+/// width, so calls never wait.
+// Queueing would burn the retry timeout budgeted in `post_text`.
+// Budget is per `TronHttp`, not shared.
+// TODO: revisit if the endpoint is shared.
 pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;
 
 /// Tron HTTP client for interacting with the Tron blockchain.
