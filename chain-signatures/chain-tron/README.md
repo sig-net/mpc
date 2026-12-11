@@ -31,7 +31,7 @@ Core pieces:
   sits at the deterministic boundary — the first solidified block at
   or past the window's end — so every node signs the same message;
   the walk's bounds, deferrals, and cross-pass memoization are
-  documented in `src/expiry.rs`.
+  documented in `src/expiry/`.
   Implements `ChainIndexer` purely as the supervision vehicle (no
   block scanning, no catchup).
 

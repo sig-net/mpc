@@ -12,11 +12,12 @@ use mpc_primitives::{
     BidirectionalTx, BidirectionalTxId, Calldata, Chain, CompactMaybe, SignId,
     TronTriggerSmartContractTxParams,
 };
-use mpc_tron_wire::pb::RawTransaction;
+use mpc_tron_wire::pb::{Message as _, RawTransaction};
 use mpc_tron_wire::{TronAddress, to_unsigned_tron_tx};
 use url::Url;
 
 use crate::config::TronConfig;
+use crate::expiry::{SolidityCache, Span};
 
 pub(crate) const RETRY: RetryConfig = RetryConfig {
     min_delay: Duration::from_millis(1),
@@ -228,18 +229,13 @@ pub(crate) fn ladder_ts(number: u64) -> i64 {
 }
 
 /// The heights the boundary descent probes for `expiration` under `head`.
-pub(crate) fn search_probes(head: u64, expiration: i64) -> Vec<u64> {
-    std::iter::successors(Some((0, head)), |&(lo, hi)| {
-        let mid = lo + (hi - lo) / 2;
-        Some(if ladder_ts(mid) >= expiration {
-            (lo, mid)
-        } else {
-            (mid + 1, hi)
-        })
+pub(crate) async fn search_probes(head: u64, expiration: i64) -> Vec<u64> {
+    let (_, probes) = crate::expiry::lower_bound(head, |number| async move {
+        Ok::<_, std::convert::Infallible>(ladder_ts(number) >= expiration)
     })
-    .take_while(|&(lo, hi)| lo < hi)
-    .map(|(lo, hi)| lo + (hi - lo) / 2)
-    .collect()
+    .await
+    .expect("the fixture ladder never fails a probe");
+    probes
 }
 
 pub(crate) fn solid_block_mock(server: &mut mockito::ServerGuard, number: u64, txids: &[[u8; 32]]) {
@@ -260,7 +256,7 @@ pub(crate) fn solid_block_mock_at(
         .collect();
     server
         .mock("POST", "/walletsolidity/getblockbynum")
-        .match_body(Matcher::PartialJson(serde_json::json!({ "num": number })))
+        .match_body(Matcher::Json(serde_json::json!({ "num": number })))
         .with_header("content-type", "application/json")
         .with_body(format!(
             r#"{{ "blockID": "{}",
@@ -280,15 +276,6 @@ pub(crate) fn solid_block_ladder(server: &mut mockito::ServerGuard, resident: &[
             .collect();
         solid_block_mock(server, number, &txids);
     }
-}
-
-/// Every `getblockbynum` reads absent.
-pub(crate) fn solid_block_absent(server: &mut mockito::ServerGuard) {
-    server
-        .mock("POST", "/walletsolidity/getblockbynum")
-        .with_header("content-type", "application/json")
-        .with_body("{}")
-        .create();
 }
 
 pub(crate) fn solidity_head_at(server: &mut mockito::ServerGuard, number: u64) {
@@ -373,6 +360,22 @@ pub(crate) fn expiry_tx_assembled_at(
     (tx.id, sign_id, Arc::new(tx))
 }
 
+/// Builds a retapped variant of `tx` with fresh ref-block fields and a recomputed id (see `BidirectionalTxId`).
+pub(crate) fn retapos(
+    tx: &Arc<BidirectionalTx>,
+    bytes: [u8; 2],
+    hash: [u8; 8],
+) -> Arc<BidirectionalTx> {
+    let mut raw = RawTransaction::parse(&tx.serialized_transaction).unwrap();
+    raw.ref_block_bytes = bytes.to_vec();
+    raw.ref_block_hash = hash.to_vec();
+    let raw = raw.encode_to_vec();
+    let mut tx = (**tx).clone();
+    tx.id = BidirectionalTxId(RawTransaction::parse(&raw).unwrap().txid());
+    tx.serialized_transaction = raw;
+    Arc::new(tx)
+}
+
 /// Registers an `expiry_tx` as an `Executing` backlog entry.
 pub(crate) async fn pending_expiry_entry(
     state: &MockStateManager,
@@ -395,4 +398,22 @@ pub(crate) async fn watched_expiry_entry(
     let entry = pending_expiry_entry(state, seed, source, expiration).await;
     state.watch_execution(Arc::clone(&entry.2)).await;
     entry
+}
+
+/// The cache a pass cut at 20 leaves behind — the walk writes a bit per
+/// block read (expiry/walk.rs `SolidityView::apply`), so the resident
+/// bit carries the false bits of every earlier block with it.
+pub(crate) async fn seed_cut_pass(cache: &SolidityCache, id: BidirectionalTxId) {
+    cache
+        .seed_spans(
+            id,
+            Span {
+                start: 3,
+                boundary: 32,
+            },
+        )
+        .await;
+    cache
+        .seed_membership(id, (3..=20).map(|n| (n, n == 10)).collect())
+        .await;
 }

@@ -1,11 +1,14 @@
 use mpc_chain_integration_core::{
-    ChainTelemetry, ExtractionFailureKind, PublishAction, PublisherTelemetry,
+    ChainTelemetry, ExpiryDeferralKind, ExtractionFailureKind, PublishAction, PublisherTelemetry,
 };
 use mpc_primitives::{Chain, ChainConfig as _, RequestKind};
 use mpc_utils::time::unix_elapsed;
 
 use super::{
-    indexers::{BIDIRECTIONAL_EXTRACTION_FAILURES, LATEST_BLOCK_NUMBER, TRON_EXPIRY_SCAN_DEFERRED},
+    indexers::{
+        BIDIRECTIONAL_EXTRACTION_FAILURES, LATEST_BLOCK_NUMBER, TRON_EXPIRY_PASS_DROPPED,
+        TRON_EXPIRY_SCAN_DEFERRED,
+    },
     publishers::{FUNDING_WALLET_BALANCE, FUNDING_WALLET_REPLAY_RESTARTS, PUBLISH_REFUSALS},
     requests::{SignRequestStep, record_indexing_step_reached, record_request_latency_since},
 };
@@ -98,10 +101,16 @@ impl ChainTelemetry for NodeTelemetry {
             .inc();
     }
 
-    fn expiry_scan_deferred(&self) {
+    fn expiry_scan_deferred(&self, kind: ExpiryDeferralKind) {
         TRON_EXPIRY_SCAN_DEFERRED
-            .with_label_values(&[] as &[&str])
+            .with_label_values(&[kind.as_str()])
             .inc();
+    }
+
+    fn expiry_pass_dropped(&self, dropped: usize) {
+        TRON_EXPIRY_PASS_DROPPED
+            .with_label_values(&[] as &[&str])
+            .inc_by(dropped as f64);
     }
 }
 
