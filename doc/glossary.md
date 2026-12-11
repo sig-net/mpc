@@ -207,8 +207,9 @@ id](#request-id), the same 32 bytes.
 
 Which MPC root key and derivation format a key uses. See
 [account-derivation.md](account-derivation.md#derivation-path-structure).
-Every request names its key version. The network signs only up to the latest
-key version (`LATEST_MPC_KEY_VERSION`, `signet-primitives/src/lib.rs`).
+Every request names its key version. The network signs only from the lowest
+key version, 2, up to the latest (`MIN_MPC_KEY_VERSION` and
+`LATEST_MPC_KEY_VERSION`, `signet-primitives/src/lib.rs`).
 
 ## Mesh
 
@@ -312,8 +313,7 @@ What a key signs: [plain sign requests](#plain-sign-request),
 [bidirectional requests](#bidirectional-request),
 [attestations](#attestation) or a [system account](#system-account)'s
 transactions. The signing API a request comes on sets it, never the
-request's fields. From [key version](#key-version) 2 the derivation path
-names the purpose, so keys of different purposes differ. See
+request's fields. The derivation path names the purpose, so keys of different purposes differ. See
 [account-derivation.md](account-derivation.md#derivation-path-structure).
 
 ## Request

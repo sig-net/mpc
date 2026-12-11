@@ -127,7 +127,7 @@ Happy path:
   protection for Unviable, or `expiry_block(req.tx)` for an expired req.tx.
 * *Attestation key*: the key the MPC derives for a contract at a key
   version, used for nothing but attestations to that contract: under the
-  attestation [purpose](glossary.md#purpose-of-the-key), from key version 2
+  attestation [purpose](glossary.md#purpose-of-the-key)
   (account-derivation.md).
 * *Response*: an attestation delivered to the contract that made rid's
   request.
@@ -436,8 +436,7 @@ authentic(rid, req): bool
 processable(req): bool
     req.target parses to a chain this MPC can watch
     key derivation is valid: parameters canonical, key derivable for the
-      source chain, a key version the MPC supports and at least 2, the
-      first whose derivation paths name the purpose (M1)
+      source chain, a key version the MPC supports (M1)
     req.tx is non-empty, parses as an unsigned transaction in target's
       format, commits to the network this MPC watches for target (EVM:
       carries that network's chain id; not required on Tron, which has
@@ -553,8 +552,7 @@ Properties:
   could have a transaction signed that uses up a bidirectional request's
   replay protection unnoticed (Section 6). The MPC picks a key's purpose
   from the signing API a request comes on, never from its fields (Distinct
-  keys, Section 5). Bidirectional requests need key version 2, the first
-  whose derivation paths name the purpose.
+  keys, Section 5).
 * M2 The MPC drops a request that is not authentic, that it cannot
   process, or whose rid is already in the backlog, and keeps nothing for
   it. A rid already in the backlog is the same transaction, already being
@@ -605,10 +603,9 @@ correct, with a signing threshold t, under the bounds of [system-model.md](syste
   deployment watches one network per family (Section 3.3), so within it
   the key still names one contract. So an executed transaction's account
   tells the MPC which contract and key parameters asked for it. Assumed
-  here: two signing schemes never share a key. Key versions 0, 1 and 2
-  share a root key and differ by their derivation paths; every later key
-  version has a root key of its own, and `processable` refuses a key
-  version without its root key.
+  here: two signing schemes never share a key. Every key version after 2
+  has a root key of its own, and `processable` refuses a key version
+  without its root key.
 
 * G1, in short: an execution this contract has already accepted is at or below
   last_seen, so a request made later records it as known and C3c drops any
@@ -739,8 +736,7 @@ a path from B48 through A15; the first at A12 has none.
   request for instance, names only a payload hash, so the MPC could not
   find a transaction it signed. With the same key as a bidirectional
   request, it could use up that request's replay protection and leave it
-  unanswered. Separate purposes (M1) keep the keys apart, since
-  bidirectional requests need key version 2.
+  unanswered. Separate purposes (M1) keep the keys apart.
 * Agreement has no enforcement point. A change to `authentic`,
   `processable` or the attestation function must apply only to requests
   made at or after a source height the upgrade names; applied to requests
@@ -753,8 +749,7 @@ a path from B48 through A15; the first at A12 has none.
 * A key version can be retired only once no entry that recorded it is
   outstanding, and an unanswered request is outstanding forever. Until
   then a compromised key can forge responses to the requests made under
-  it (C3b). Key versions 0, 1 and 2 share a root key, so retiring one of
-  them does not take a compromised root key out of the others. A forged response with a
+  it (C3b). A forged response with a
   large height also raises `last_seen` for its target, so the library
   then drops genuine responses on that target for requests of every key
   version (C3c, C3d).

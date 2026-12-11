@@ -11,13 +11,13 @@ At Sig.Network we use the [CAIP-2](https://chainagnostic.org/CAIPs/caip-2) stand
 
 ### Supported Source Chains
 
-| Chain | CAIP-2 chain ID | Chain ID at key version 0 |
-|---|---|---|
-| Ethereum | `eip155:1` | `0x1` |
-| Solana | `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` | `0x800001f5` |
-| Canton | `canton:global` | same |
-| Midnight | `midnight:mainnet` | same |
-| Tron | `tron:728126428` | `tron:mainnet` |
+| Chain | CAIP-2 chain ID |
+|---|---|
+| Ethereum | `eip155:1` |
+| Solana | `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` |
+| Canton | `canton:global` |
+| Midnight | `midnight:mainnet` |
+| Tron | `tron:728126428` |
 
 The chain ID in a derivation path is the request's source chain, where the sender is; the chain a signature is used on plays no part. `canton` and `midnight` are not registered CAIP-2 namespaces; their IDs are this project's own.
 
@@ -30,7 +30,7 @@ We are using an extended version of the [CAIP-10](https://chainagnostic.org/CAIP
 
 ### Derivation Path Structure
 
-At [key version](glossary.md#key-version) 2, a key's derivation path names the key version and the key's [purpose](glossary.md#purpose-of-the-key), which is what the key signs. This section gives key version 2; [Earlier Key Versions](#earlier-key-versions) gives versions 0 and 1.
+A key's derivation path names the [key version](glossary.md#key-version) and the key's [purpose](glossary.md#purpose-of-the-key), which is what the key signs.
 
 | `PURPOSE` | Signs | Derivation path |
 |---|---|---|
@@ -47,26 +47,15 @@ Where:
 - **SENDER** - Account ID, often a public key, of the account that sent the signature request
 - **DERIVATION_PATH** - A string provided by the SENDER, or by the MPC network for a system account, that is included at the end of the derivation path
 
-Two purposes never derive the same key, whatever the sender and path: neither the prefix, the key version nor a purpose contains `:`, so every derivation path names its purpose in the same field. A key version 2 path never equals one of an earlier version, whose prefix differs.
+Two purposes never derive the same key, whatever the sender and path: neither the prefix, the key version nor a purpose contains `:`, so every derivation path names its purpose in the same field.
 
 The attestation key has no `DERIVATION_PATH`: a contract has one per key version, used for all its attestations.
 
-Key versions 0, 1 and 2 derive from the same MPC root key, so keys of two of them differ by their derivation paths. Every key version after 2 has a root key of its own. A plain key at key version 2 is a different key from the same sender and path at key version 1, so an application keeps the key version its users' accounts are under.
-
-### Earlier Key Versions
-
-| Key version | Derivation path |
-|---|---|
-| 1 | `sig.network v2.0.0 epsilon derivation:{CAIP2_CHAIN_ID}:{SENDER}:{DERIVATION_PATH}` |
-| 0 | `sig.network v1.0.0 epsilon derivation,{CHAIN_ID},{SENDER},{DERIVATION_PATH}`, with `CHAIN_ID` from [Supported Source Chains](#supported-source-chains) |
-
-These formats do not encode the key's purpose. A [system account](glossary.md#system-account) derives with the sender `%admin#`.
-
-Bidirectional requests need key version 2 or later ([bidirectional-calls.md §7.1](bidirectional-calls.md#71-request-signbidirectionaleventv1)), so key versions 0 and 1 have no bidirectional or attestation key.
+Every key version after 2 has a root key of its own, so the same sender and path derive a different key at each key version; an application keeps the key version its users' accounts are under.
 
 ### From Path to Key
 
-At every key version, `derive_epsilon` hashes the derivation path with Keccak-256 to a scalar, `epsilon`. The key is `epsilon * G + root public key` (`derive_key`).
+`derive_epsilon` hashes the derivation path with Keccak-256 to a scalar, `epsilon`. The key is `epsilon * G + root public key` (`derive_key`).
 
 ### Contract-Based Derivation
 
