@@ -74,8 +74,8 @@ pub(crate) fn closed_groups(pending: Vec<WatchedExecution>, head: &SolidifiedBlo
         })
         .collect();
 
-    // Gate-less admission allows any expiration. Windows more than a
-    // full span out stay on the receipt arm for a long time (doc §6).
+    // Gate-less admission allows any expiration. Windows more than a full span out
+    // stay on the receipt arm for a long time (bidirectional-tron §6).
     let far_future = windows
         .iter()
         .filter(|(.., window)| {
@@ -112,7 +112,7 @@ pub(crate) enum ExpiryVerdict {
 /// (GreatVoyage-v4.8.2.4): one block per slot (`DposService.validBlock`).
 const SLOT_MS: u64 = 3_000;
 
-/// The fixed window's width (doc §7.4), derived from
+/// The fixed window's width (bidirectional-tron §4), derived from
 /// [`MAX_EXPIRATION_SPAN_MS`]: the includable parents' timestamps span
 /// 24 h — 28,800 slots — and one block per slot ([`SLOT_MS`]) bounds
 /// the walk whatever the timestamp spacing.
@@ -290,7 +290,7 @@ impl<'a> SolidityView<'a> {
     /// The walk's start: the in-window candidate whose ID bytes 8..16
     /// equal `ref_block_hash`, else the fixed window's floor; a read
     /// failure defers.
-    // TODO(spec doc/bidirectional-calls.md §7.4): after amendment,
+    // TODO(spec doc/bidirectional-tron.md §4): after amendment,
     // check the previous-cycle reference too; two mismatches prove
     // absence and a match shortens the walk through the candidate.
     async fn walk_start(&self, window: &TxWindow, boundary: u64) -> anyhow::Result<u64> {
@@ -308,7 +308,7 @@ impl<'a> SolidityView<'a> {
         )
     }
 
-    /// The M6 proof over the packable span (doc §7.4): `Absent` only
+    /// The M6 proof over the packable span (bidirectional-tron §4): `Absent` only
     /// after every block in the span supplied its complete
     /// transaction list.
     pub(crate) async fn verdict(

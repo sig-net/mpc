@@ -21,7 +21,7 @@ use crate::types::MidnightAddress;
 
 /// Converts a verified record into the [`IndexedSignRequest`] the signing pipeline
 /// consumes (kind `SignBidirectional`). `root_pk` is the network's public
-/// root key: a tron record's `owner_address` is derived from it (§7.4),
+/// root key: a tron record's `owner_address` is derived from it (bidirectional-tron §3),
 /// never carried by the record.
 pub fn generate_sign_request(
     record: &SignBidirectionalRecord,
