@@ -60,8 +60,7 @@ impl OutPoint {
 /// trailer (doc/bidirectional-calls.md §7.6), built only by
 /// [`ZcashCarrier::parse`]. `parse` checks only that the trailer script is
 /// P2PKH: matching it to the requester's derived key needs the request's
-/// key, so it belongs to node admission
-/// (`node::sign_bidirectional::signing::owned_by_requester`).
+/// key, so it is node admission's check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZcashCarrier {
     consensus_branch_id: ConsensusBranchId,
@@ -150,8 +149,8 @@ impl ZcashCarrier {
             "outputs sum to {output_sum}, above the input amount {input_amount}"
         );
 
-        // TODO: the relay-policy minimum belongs in a later admission rule
-        // with its own activation.
+        // No fee floor here: the ZIP-317 minimum is relay policy, not
+        // consensus, and admission checks neither (§7.6).
 
         Ok(ZcashCarrier {
             consensus_branch_id: tx.consensus_branch_id,
