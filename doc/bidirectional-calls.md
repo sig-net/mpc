@@ -1297,9 +1297,7 @@ CAIP-2 whose sender, path, key version (hence derived P2PKH) and outpoint
 match but whose full carrier bytes differ. Same-source requests with
 identical unsigned transactions, including amount/script trailer
 aliases, are refused at admission. Cross-source txid aliases and unknown
-or unwatched spenders stay pending. An authorized observation or verified
-Response settles the loser at the winner's inclusion height: Unviable on
-Midnight, Failed on sources without Unviable.
+or unwatched spenders stay pending.
 
 #### 7.6.3 Authorizing an execution (M3)
 
