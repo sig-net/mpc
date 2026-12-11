@@ -253,8 +253,9 @@ impl<'a> SolidityView<'a> {
     /// A block's header; `None` when not solidified on the serving
     /// instance.
     async fn header(&self, number: u64) -> anyhow::Result<Option<BlockHeader>> {
-        if let Some(hit) = self.cache.headers.lock().await.get(&number) {
-            return Ok(Some(*hit));
+        let hit = self.cache.headers.lock().await.get(&number).copied();
+        if let Some(hit) = hit {
+            return Ok(Some(hit));
         }
         Ok(self.fetched_block(number).await?.as_ref().map(header_of))
     }
@@ -338,8 +339,9 @@ impl<'a> SolidityView<'a> {
     /// The id's span, memoized across passes. A failed read caches
     /// nothing: a provisional span would attest over the wrong blocks.
     async fn span(&self, tx_id: BidirectionalTxId, window: &TxWindow) -> anyhow::Result<Span> {
-        if let Some(span) = self.cache.spans.lock().await.get(&tx_id).copied() {
-            return Ok(span);
+        let hit = self.cache.spans.lock().await.get(&tx_id).copied();
+        if let Some(hit) = hit {
+            return Ok(hit);
         }
         let boundary = self.first_at_or_after(window.expiration).await?;
         let start = self.walk_start(window, boundary).await?;
@@ -366,6 +368,7 @@ impl<'a> SolidityView<'a> {
                 .iter()
                 .filter_map(|(tx_id, span)| span.as_ref().ok().map(|span| (*tx_id, *span)))
                 .collect();
+            // Errors first, then ascending boundaries.
             results.sort_by_key(|(.., span)| match span {
                 Err(_) => (0, 0),
                 Ok(span) => (1, span.boundary),
@@ -394,9 +397,10 @@ impl<'a> SolidityView<'a> {
         .flatten()
     }
 
-    /// Whether the id is resident anywhere in the span; complete false
-    /// results over every block are the evidence for `Absent`. `covering`
-    /// is every derived id's frozen span, the walker's own included.
+    /// The M6 proof over the packable span (doc/bidirectional-calls.md
+    /// §7.4): complete false results over every block are the evidence
+    /// for `Absent`. `covering` is every derived id's frozen span, the
+    /// walker's own included.
     async fn walk(
         &self,
         tx_id: BidirectionalTxId,
@@ -412,22 +416,25 @@ impl<'a> SolidityView<'a> {
 
     /// Whether `txid` is resident in block `number`; absent/failed reads
     /// cache nothing, so later covering walks may retry. Successful
-    /// writes preserve existing bits.
+    /// writes preserve existing bits. Every covering id relies on the
+    /// provider's complete transaction list (doc/bidirectional-calls.md
+    /// §3.3) for the widened fan-out.
     async fn contains(
         &self,
         txid: BidirectionalTxId,
         number: u64,
         covering: &[(BidirectionalTxId, Span)],
     ) -> anyhow::Result<bool> {
-        if let Some(hit) = self
+        let hit = self
             .cache
             .membership
             .lock()
             .await
             .get(&txid)
             .and_then(|blocks| blocks.get(&number))
-        {
-            return Ok(*hit);
+            .copied();
+        if let Some(hit) = hit {
+            return Ok(hit);
         }
         let block = self
             .fetched_block(number)
