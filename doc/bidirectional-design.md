@@ -102,8 +102,8 @@ call. It emits three events:
 
 On Midnight the singleton emits `SignRequest` as a notification that names
 the requesting contract, and the MPC reads the request itself from the
-requesting contract's state (Sections 1.3 and 3). A second contract, the
-signet responder, emits `Signature` and `Response`.
+requesting contract's state (Section 1.3). A second contract, the signet
+responder, emits `Signature` and `Response`.
 [midnight-publisher.md](midnight-publisher.md) says how the node publishes
 to the responder and which events the MPC reads from each contract.
 
@@ -164,7 +164,7 @@ processable(req): bool
       holds the request, is at most `MAX_CALLER_STATE_BYTES` once
       hex-decoded, and so is its state at the parent block when the
       notification comes from a partially successful transaction
-      (Section 3)
+      (midnight-publisher.md)
 
 on Signature { rid, signature } finalized on the source chain:
     e = backlog[rid] if rid in backlog
@@ -426,14 +426,6 @@ a path from B48 through A15; the first at A12 has none.
 
 ## 3. Notes
 
-* The Midnight caller state limit. A node reads the caller state, the
-  requesting contract's ledger state, to find the request. `processable`
-  bounds its decoded size by `MAX_CALLER_STATE_BYTES`, so admission does
-  not follow each node's RPC response cap. A read the RPC node refuses for
-  size is a drop only if the refusing cap fits every state within the
-  limit; a smaller cap is that node's misconfiguration and holds the block.
-  The limit binds admission only; the publisher's read of the signet
-  responder is exempt.
 * Solana with a recent blockhash has no replay protection in the sense of
   [bidirectional-calls.md §3.3](bidirectional-calls.md#33-assumptions). It
   can be made to work if the MPC remembers completed rids for as long as a
