@@ -16,12 +16,9 @@ use crate::tx::{AuthDigest, SigDigest, Tx, TxId, TxIn, TxOut};
 /// (zcash/src/amount.h:32, 17).
 pub const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
 
-/// The output cap of the admitted request shape: a single-input request
-/// carries at most two destinations. Widening it is a versioned protocol
-/// change (the request record and every consumer move together), not a
-/// parser tweak.
-// TODO: pin this bound in `doc/bidirectional-calls.md` when it covers
-// Zcash.
+/// At most two destinations per request
+/// (doc/bidirectional-calls.md §7.6); widening it is a versioned
+/// protocol change, not a parser tweak.
 pub const MAX_OUTPUTS: usize = 2;
 
 /// The trailer: `amount (u64 LE) ‖ script ([u8; 25])`.
@@ -60,10 +57,11 @@ impl OutPoint {
 }
 
 /// An unsigned single-input transparent v5 transaction plus its signing
-/// trailer, constructed only by [`ZcashCarrier::parse`]: the fields are
-/// the checked admission shape, including a non-coinbase [`OutPoint`].
-// TODO: `doc/bidirectional-calls.md` does not cover Zcash yet, the
-// trailer shape is pinned only here until a spec section lands.
+/// trailer (doc/bidirectional-calls.md §7.6), built only by
+/// [`ZcashCarrier::parse`]. `parse` checks only that the trailer script is
+/// P2PKH: matching it to the requester's derived key needs the request's
+/// key, so it belongs to node admission
+/// (`node::sign_bidirectional::signing::owned_by_requester`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZcashCarrier {
     consensus_branch_id: ConsensusBranchId,
