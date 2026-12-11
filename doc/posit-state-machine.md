@@ -238,7 +238,7 @@ stateDiagram-v2
 `Recording` has no exit to a new round. `SignEntry::advance` reconstructs the
 signature and marks the backlog in one step. If that fails, nothing is
 submitted and the task ends in `Complete(Err(Aborted))`; the
-entry stays `PendingGeneration` until a restart or catchup requeues it.
+entry stays pending generation until a restart or catchup requeues it.
 
 Only the proposer submits, though every node reconstructs the signature and
 marks the backlog. Any participant may later republish a marked entry through
