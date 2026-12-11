@@ -6,18 +6,19 @@ import { ContractState } from "@midnight-ntwrk/compact-runtime";
 import { indexerPublicDataProvider } from "@midnight-ntwrk/midnight-js-indexer-public-data-provider";
 import {
   buildDeployTransaction,
-  deploySignetContract,
   deploySignetResponder,
+  deploySignetSigner,
   deriveAccountKeys,
   GENESIS_MINT_WALLET_SEED,
-  initialiseWalletFacade,
   isLocalStandaloneNetwork,
+  openSyncedWallet,
   registerNightForDustGeneration,
   submitUnprovenTransaction,
   waitForSpendableDust,
   withSyncedWalletFacade,
   type FacadeState,
   type MidnightNodeConfig,
+  type OpenedWallet,
   type WalletFacade,
 } from "@sig-net/midnight-contract-deploy";
 import {
@@ -58,6 +59,7 @@ import {
   type CallerProviders,
 } from "./providers.js";
 import { runVault, runVaultPartialSend } from "./vault.js";
+import { walletCacheEnv } from "./wallet-cache.js";
 import { createCallerPrivateState } from "./witnesses.js";
 
 interface RoleSeeds {
@@ -212,6 +214,7 @@ interface Session {
   config: MidnightNodeConfig;
   roleSeeds: RoleSeeds;
   artifactDir: string;
+  invoker: OpenedWallet;
   facade: WalletFacade;
   providers: CallerProviders;
   caller: CallerHandle;
@@ -298,8 +301,13 @@ async function callerHasRequest(active: Session, requestId: RequestIdHex): Promi
   );
 }
 
-function deployEnv(config: MidnightNodeConfig, seed: string): Record<string, string> {
+function deployEnv(
+  config: MidnightNodeConfig,
+  artifactDir: string,
+  seed: string,
+): Record<string, string> {
   return {
+    ...walletCacheEnv(artifactDir, "deployer", seed),
     NETWORK_ID: config.networkId,
     MIDNIGHT_NODE_URL: config.nodeUrl,
     MIDNIGHT_NODE_INDEXER_URL: config.indexerUrl,
@@ -369,22 +377,29 @@ async function transferNightToEach(
 // Mirrors the package's per-child flow but amortizes the expensive parts: a root
 // facade re-syncs from genesis once (that re-sync dominates wall time) and funds every
 // role wallet in one transfer, and the independent child verifications run concurrently.
-async function fundRoles(config: MidnightNodeConfig, roles: RoleWallet[]): Promise<void> {
+async function fundRoles(
+  config: MidnightNodeConfig,
+  artifactDir: string,
+  roles: RoleWallet[],
+): Promise<void> {
   const networkId = config.networkId;
   const rootKeys = deriveAccountKeys(GENESIS_MINT_WALLET_SEED, networkId);
   const receivers = await step("syncing the role wallets' addresses", () =>
     Promise.all(
-      roles.map(([, seed]) =>
+      roles.map(([name, seed]) =>
         withSyncedWalletFacade(
           deriveAccountKeys(seed, networkId),
           config,
+          name,
+          walletCacheEnv(artifactDir, name, seed),
           async (_facade, state) => state.unshielded.address,
         ),
       ),
     ),
   );
 
-  await withSyncedWalletFacade(rootKeys, config, async (rootFacade, initialState) => {
+  const env = walletCacheEnv(artifactDir, "root", GENESIS_MINT_WALLET_SEED);
+  await withSyncedWalletFacade(rootKeys, config, "root", env, async (rootFacade, initialState) => {
     // Local standalone genesis funds root by construction, but the indexer can
     // lag before the UTXO is visible; poll like assertRootFunded does.
     let state = initialState;
@@ -424,17 +439,22 @@ async function fundRoles(config: MidnightNodeConfig, roles: RoleWallet[]): Promi
     diagnostics(`funded ${roles.length} role wallets in ${Date.now() - startedAt}ms`);
   });
 
-  await verifyRoles(config, roles);
+  await verifyRoles(config, artifactDir, roles);
 }
 
 // Waits until each role wallet holds NIGHT, registered for DUST, and some spendable DUST.
 // A public network's endpoints refuse a burst of concurrent wallet syncs (HTTP 503), so
 // there the wallets go one at a time.
-async function verifyRoles(config: MidnightNodeConfig, roles: RoleWallet[]): Promise<void> {
+async function verifyRoles(
+  config: MidnightNodeConfig,
+  artifactDir: string,
+  roles: RoleWallet[],
+): Promise<void> {
   const verify = async ([name, seed]: RoleWallet) => {
     const startedAt = Date.now();
     const keys = deriveAccountKeys(seed, config.networkId);
-    await withSyncedWalletFacade(keys, config, async (facade, initialState) => {
+    const env = walletCacheEnv(artifactDir, name, seed);
+    await withSyncedWalletFacade(keys, config, name, env, async (facade, initialState) => {
       let state = initialState;
       const deadline = Date.now() + 120_000;
       while (totalNight(state) === 0n && Date.now() < deadline) {
@@ -475,10 +495,10 @@ async function bootstrap(request: BootstrapRequest) {
   }
   if (request.roleSeeds) {
     diagnostics("checking the funded role wallets");
-    await verifyRoles(request.config, roleWallets(roleSeeds));
+    await verifyRoles(request.config, request.artifactDir, roleWallets(roleSeeds));
   } else {
     diagnostics("funding real-stack role wallets");
-    await fundRoles(request.config, roleWallets(roleSeeds));
+    await fundRoles(request.config, request.artifactDir, roleWallets(roleSeeds));
   }
   // Each deploy pays from a freshly synced deployer facade, and a facade syncs from the
   // indexer, which indexes a block a moment after the node reports it final. A facade
@@ -526,8 +546,9 @@ async function bootstrap(request: BootstrapRequest) {
   // leaves no trace in the contract.
   const deployCaller = async (name: string, centralAddress: string, payerSeed: string) => {
     const payerKeys = deriveAccountKeys(payerSeed, request.config.networkId);
+    const env = walletCacheEnv(request.artifactDir, "deployer", payerSeed);
     const deployment = await step(`deploying the ${name}`, () =>
-      withSyncedWalletFacade(payerKeys, request.config, async (facade) => {
+      withSyncedWalletFacade(payerKeys, request.config, "deployer", env, async (facade) => {
         const built = await buildDeployTransaction(
           callerCompiledContract,
           request.config.networkId,
@@ -546,7 +567,7 @@ async function bootstrap(request: BootstrapRequest) {
   const deployCentralAndCallers = async () => {
     diagnostics("deploying central Signet contract");
     const central = await step("deploying the central Signet contract", () =>
-      deploySignetContract(deployEnv(request.config, roleSeeds.deployer)),
+      deploySignetSigner(deployEnv(request.config, request.artifactDir, roleSeeds.deployer)),
     );
     await indexed(central.contractAddress);
     diagnostics("deploying Compact caller and impersonating Compact caller");
@@ -566,7 +587,9 @@ async function bootstrap(request: BootstrapRequest) {
   const deployResponder = async () => {
     diagnostics("deploying Signet responder");
     const responder = await step("deploying the Signet responder", () =>
-      deploySignetResponder(deployEnv(request.config, roleSeeds.responderDeployer)),
+      deploySignetResponder(
+        deployEnv(request.config, request.artifactDir, roleSeeds.responderDeployer),
+      ),
     );
     await indexed(responder.contractAddress);
     return responder;
@@ -579,12 +602,15 @@ async function bootstrap(request: BootstrapRequest) {
       deployResponder,
     );
   const invokerKeys = deriveAccountKeys(roleSeeds.invoker, request.config.networkId);
-  const facade = await step("syncing the invoker wallet", async () => {
-    const started = await initialiseWalletFacade(invokerKeys, request.config);
-    await started.start(invokerKeys.seeds);
-    await started.waitForSyncedState();
-    return started;
-  });
+  const invoker = await step("syncing the invoker wallet", () =>
+    openSyncedWallet({
+      keys: invokerKeys,
+      config: request.config,
+      label: "invoker",
+      env: walletCacheEnv(request.artifactDir, "invoker", roleSeeds.invoker),
+    }),
+  );
+  const facade = invoker.facade;
   const providers = buildCallerProviders(
     facade,
     invokerKeys,
@@ -607,6 +633,7 @@ async function bootstrap(request: BootstrapRequest) {
     config: request.config,
     roleSeeds,
     artifactDir: request.artifactDir,
+    invoker,
     facade,
     providers,
     caller,
@@ -652,7 +679,7 @@ function placementContext(active: Session): PlacementContext {
 async function dispatch(request: Request): Promise<unknown> {
   if (request.op === "bootstrap") return bootstrap(request);
   if (request.op === "shutdown") {
-    await session?.facade.stop();
+    await session?.invoker.stop();
     session = undefined;
     return {};
   }
@@ -804,6 +831,7 @@ async function dispatch(request: Request): Promise<unknown> {
         { ...circuitInput, serializedOutputLength: circuitInput.serializedOutputLength ^ 1n },
       ],
       ["outputHash", { ...circuitInput, outputHash: flipFirst(circuitInput.outputHash) }],
+      ["digest", { ...circuitInput, digest: flipFirst(circuitInput.digest) }],
     ] as const) {
       if (check(value, serializedOutput, responseKey))
         throw new Error(`accepted tampered ${field}`);
@@ -818,16 +846,6 @@ async function dispatch(request: Request): Promise<unknown> {
       wrongWidth.length === 20 ? pureCircuits.checkResponse20 : pureCircuits.checkResponse32;
     if (checkWrongWidth(circuitInput, wrongWidth, responseKey))
       throw new Error("accepted serialized output at a different width");
-    // The upstream checker recomputes the digest from the other event fields; the
-    // carried digest is reader metadata and deliberately excluded from verification.
-    if (
-      !check(
-        { ...circuitInput, digest: flipFirst(circuitInput.digest) },
-        serializedOutput,
-        responseKey,
-      )
-    )
-      throw new Error("reader metadata changed upstream circuit verification");
     if (request.rejectPaddedReplay === true) {
       const padded = new Uint8Array(8);
       padded.set(serializedOutput);
@@ -898,4 +916,4 @@ for await (const line of lines) {
     process.stdout.write(`${JSON.stringify({ ok: false, error: reply })}\n`);
   }
 }
-await session?.facade.stop().catch(() => undefined);
+await session?.invoker.stop();

@@ -7,7 +7,7 @@ import { httpClientProofProvider } from "@midnight-ntwrk/midnight-js-http-client
 import type { WalletFacade } from "@midnightntwrk/wallet-sdk-facade";
 import {
   makeCompiledContract,
-  signetContractManagedPath,
+  signetSignerManagedPath,
   type AccountKeys,
   type MidnightNodeConfig,
 } from "@sig-net/midnight-contract-deploy";
@@ -55,7 +55,7 @@ export function buildVaultProviders(
   onPlacement: (placement: CallPlacement[]) => void,
 ): VaultProviders {
   const vaultZk = new NodeZkConfigProvider<VaultCircuitId>(vaultManagedPath);
-  const signetZk = new NodeZkConfigProvider<string>(signetContractManagedPath);
+  const signetZk = new NodeZkConfigProvider<string>(signetSignerManagedPath);
   const wallet = walletProviders(facade, keys);
   return {
     privateStateProvider: levelPrivateStateProvider({

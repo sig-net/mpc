@@ -16,7 +16,7 @@ const seed = env["DEPLOYER_SEED"] ?? GENESIS_MINT_WALLET_SEED;
 const config = getMidnightNodeConfig(env);
 const keys = deriveAccountKeys(seed, config.networkId);
 
-await withSyncedWalletFacade(keys, config, async (facade, state) => {
+await withSyncedWalletFacade(keys, config, "deployer", env, async (facade, state) => {
   const registered = await registerNightForDustGeneration(facade, keys, state);
   console.log(`dust: ${registered} NIGHT utxo(s) newly registered`);
   const dust = await waitForSpendableDust(facade, 1n, 180_000);
