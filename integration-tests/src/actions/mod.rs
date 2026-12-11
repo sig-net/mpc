@@ -191,8 +191,7 @@ mod tests {
     use k256::elliptic_curve::ops::{Invert, Reduce};
     use k256::elliptic_curve::point::AffineCoordinates;
     use k256::{AffinePoint, EncodedPoint, Scalar};
-    use mpc_crypto::{KeyPurpose, ScalarExt as _, derive_epsilon, derive_key};
-    use mpc_primitives::LEGACY_MPC_KEY_VERSION_0;
+    use mpc_crypto::{ScalarExt as _, derive_key};
 
     use super::{public_key_to_address, recover_eth_address};
     use mpc_crypto::x_coordinate;
@@ -204,7 +203,6 @@ mod tests {
         let big_r = "029b1b94bf4511b1a25986ba858cfa0fbdd5e4077c02e1d1102a194389b1f72df7";
         let s = "25f3494bb7e7b3349a4b4d939d3e5ae1787a0863e4f698fb8ed2d3e11c195035";
         let mpc_key = "045b4fa179e005361fd858f8a6f896d7afc23a53d3f95d6566a88cde954e7b2f1cb77c554705c35d4ffced67aeafbcda46d9d89d6f200c3a3d109f92872863b3dc";
-        let account_id = "dev-20250212213501-93636560094065.test.near";
         let payload_hash: [u8; 32] =
             hex::decode("835b9f469b36126284df2e06ecab9482cf495413ab9275faaafb2d40d79cf7bb")
                 .unwrap()
@@ -218,13 +216,12 @@ mod tests {
         let mpc_pk = EncodedPoint::from_bytes(mpc_pk).unwrap();
         let mpc_pk = AffinePoint::from_encoded_point(&mpc_pk).unwrap();
 
-        let derivation_epsilon: k256::Scalar = derive_epsilon(
-            LEGACY_MPC_KEY_VERSION_0,
-            mpc_primitives::Chain::NEAR,
-            KeyPurpose::Plain {
-                sender: account_id,
-                path: "test",
-            },
+        // Epsilon of the key the golden was recorded for.
+        let derivation_epsilon = k256::Scalar::from_bytes(
+            hex::decode("00c3438926c4fa84496e3299b1768bdb37338e666f206b4c422d89ba5127e5fa")
+                .unwrap()
+                .try_into()
+                .unwrap(),
         )
         .unwrap();
         let user_pk: AffinePoint = derive_key(mpc_pk, derivation_epsilon);
