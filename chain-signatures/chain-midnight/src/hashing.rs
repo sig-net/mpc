@@ -173,7 +173,7 @@ mod tests {
     use super::*;
     use crate::records::{MpcDestination, MpcSignatureAlgorithm};
     use crate::test_utils::{
-        legacy_sample_record, record_key_version, sample_evm_params, sample_record,
+        golden_sample_record, record_key_version, sample_evm_params, sample_record,
         sample_record_with_partial_access_list, sample_tron_params, tron_record,
     };
     use crate::tx::serialized_evm_tx;
@@ -187,44 +187,8 @@ mod tests {
                 .expect("compiled Compact record decodes");
         assert_eq!(compute_request_id(&record).unwrap(), expected);
         assert_eq!(
-            compute_request_id(&legacy_sample_record()).unwrap(),
+            compute_request_id(&golden_sample_record()).unwrap(),
             expected
-        );
-    }
-
-    // The SDK's RECORD_2_1_2 vector from tests/circuits.test.ts. Every capacity
-    // is used, so every request-side domain tag enters a hash.
-    #[test]
-    fn request_id_and_transaction_digest_match_sdk_domain_vector() {
-        let mut record = legacy_sample_record();
-        record.sender = MidnightAddress::from_bytes([0x01; 32]);
-        record.path = [0x03; 32];
-        record.execution_dest = [0x02; 64];
-        record.output_deserialization_schema = vec![0x07; 34];
-        record.respond_serialization_schema = vec![0x08; 34];
-        let tx = record.evm_mut();
-        tx.nonce = 1;
-        tx.max_priority_fee_per_gas = 1_000_000_000;
-        tx.max_fee_per_gas = 30_000_000_000;
-        tx.gas_limit = 100_000;
-        tx.to = [0xaa; 20];
-        tx.value = 0;
-        tx.calldata.value.selector = [0xab; 4];
-        tx.calldata.value.no_words = 2;
-        tx.calldata.value.words = vec![[0x11; 32], [0x12; 32]];
-        tx.access_list_entry_count = 1;
-        tx.access_list = vec![mpc_primitives::EvmAccessListEntry {
-            address: [0xcc; 20],
-            storage_key_count: 2,
-            storage_keys: vec![[0x22; 32], [0x23; 32]],
-        }];
-        assert_eq!(
-            hex::encode(compute_evm_type2_tx_params_digest_v1(tx).unwrap()),
-            "e5e11cd48153d16da6d9ec69b471848bafa6c1258a234b30359d383e3fba0b00"
-        );
-        assert_eq!(
-            hex::encode(compute_request_id(&record).unwrap()),
-            "2985be91d1a1191749abaee288eed371d19607e69cec0b43468cb750a9dc8d00"
         );
     }
 

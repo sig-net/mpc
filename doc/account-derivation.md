@@ -9,12 +9,17 @@ Chain identification is not a well-defined subject. In the Ethereum world, [EIP1
 
 At Sig.Network we use the [CAIP-2](https://chainagnostic.org/CAIPs/caip-2) standard. It allows us to distinguish chains across different ecosystems and architectures.
 
-### Supported Chain Examples
+### Supported Source Chains
 
-The following examples show how different blockchain networks are identified using CAIP-2:
-- Solana Mainnet: `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`
-- Ethereum Mainnet: `eip155:1`
-- Bitcoin Mainnet: `bip122:000000000019d6689c085ae165831e93`
+| Chain | CAIP-2 chain ID | Chain ID at key version 0 |
+|---|---|---|
+| Ethereum | `eip155:1` | `0x1` |
+| Solana | `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` | `0x800001f5` |
+| Canton | `canton:global` | same |
+| Midnight | `midnight:mainnet` | same |
+| Tron | `tron:728126428` | `tron:mainnet` |
+
+The chain ID in a derivation path is the request's source chain, where the sender is; the chain a signature is used on plays no part. `canton` and `midnight` are not registered CAIP-2 namespaces; their IDs are this project's own.
 
 For simplicity, we reuse Mainnet derivation paths for all dev and testnet networks. For example, Ethereum Sepolia will have the same derivation path as Ethereum Mainnet.
 
@@ -53,11 +58,15 @@ Key versions 0, 1 and 2 derive from the same MPC root key, so keys of two of the
 | Key version | Derivation path |
 |---|---|
 | 1 | `sig.network v2.0.0 epsilon derivation:{CAIP2_CHAIN_ID}:{SENDER}:{DERIVATION_PATH}` |
-| 0 | `sig.network v1.0.0 epsilon derivation,{CHAIN_ID},{SENDER},{DERIVATION_PATH}`, with `CHAIN_ID` in a legacy format (`0x1` for Ethereum) |
+| 0 | `sig.network v1.0.0 epsilon derivation,{CHAIN_ID},{SENDER},{DERIVATION_PATH}`, with `CHAIN_ID` from [Supported Source Chains](#supported-source-chains) |
 
 These formats do not encode the key's purpose. A [system account](glossary.md#system-account) derives with the sender `%admin#`.
 
 Bidirectional requests need key version 2 or later ([bidirectional-calls.md §7.1](bidirectional-calls.md#71-request-signbidirectionaleventv1)), so key versions 0 and 1 have no bidirectional or attestation key.
+
+### From Path to Key
+
+At every key version, `derive_epsilon` hashes the derivation path with Keccak-256 to a scalar, `epsilon`. The key is `epsilon * G + root public key` (`derive_key`).
 
 ### Contract-Based Derivation
 
