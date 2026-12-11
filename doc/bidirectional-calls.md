@@ -1338,8 +1338,9 @@ transaction once per ID. For each request watching that ID, it:
    amount and script, and verifies the signature. Consensus-valid high-S
    signatures are accepted even though the MPC emits low-S.
 
-An unauthorized alias yields neither success nor conflict: the request
-stays pending.
+An unauthorized alias yields neither success nor conflict on its own; it
+stays pending unless another request is authorized on that ID, in which
+case Section 7.6.2 applies.
 
 ## 8. Implementation status
 
