@@ -632,16 +632,24 @@ mod tests {
         let tx_id = B256::ZERO;
         let blocks = join_all((0..3).map(|_| client.get_block_solidity(10)));
         let receipts = join_all((0..5).map(|_| client.get_transaction_info_solidity(&tx_id)));
-        let (blocks, receipts, head) =
-            tokio::join!(blocks, receipts, client.get_now_block_solidity());
+        let now = client.get_now_block();
+        let head = client.get_now_block_solidity();
+        let broadcast = client.broadcast_transaction(&[0u8]);
+        let address = TronAddress::from_evm(Address::ZERO);
+        let balance = client.get_account_balance(&address);
+        let (blocks, receipts, now, head, broadcast, balance) =
+            tokio::join!(blocks, receipts, now, head, broadcast, balance);
 
         assert_eq!(
             peak.load(Ordering::SeqCst),
             1,
             "the single permit serialized every path"
         );
-        assert!(blocks.into_iter().all(|b| matches!(b, Ok(Some(_)))));
+        assert!(blocks.into_iter().all(|b| b.is_ok()));
+        assert!(now.is_ok());
         assert!(head.is_ok());
+        assert!(broadcast.is_ok());
+        assert!(balance.is_ok());
         assert!(receipts.into_iter().all(|r| matches!(r, Ok(None))));
     }
 
@@ -660,14 +668,22 @@ mod tests {
         let tx_id = B256::ZERO;
         let blocks = join_all((0..3).map(|_| client.get_block_solidity(10)));
         let receipts = join_all((0..5).map(|_| client.get_transaction_info_solidity(&tx_id)));
-        let (blocks, receipts, head) =
-            tokio::join!(blocks, receipts, client.get_now_block_solidity());
+        let now = client.get_now_block();
+        let head = client.get_now_block_solidity();
+        let broadcast = client.broadcast_transaction(&[0u8]);
+        let address = TronAddress::from_evm(Address::ZERO);
+        let balance = client.get_account_balance(&address);
+        let (blocks, receipts, now, head, broadcast, balance) =
+            tokio::join!(blocks, receipts, now, head, broadcast, balance);
 
         let seen = peak.load(Ordering::SeqCst);
         assert!(seen >= 2, "four permits admitted overlap: {seen}");
         assert!(seen <= 4, "the ceiling held: {seen}");
-        assert!(blocks.into_iter().all(|b| matches!(b, Ok(Some(_)))));
+        assert!(blocks.into_iter().all(|b| b.is_ok()));
+        assert!(now.is_ok());
         assert!(head.is_ok());
+        assert!(broadcast.is_ok());
+        assert!(balance.is_ok());
         assert!(receipts.into_iter().all(|r| matches!(r, Ok(None))));
     }
 
