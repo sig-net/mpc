@@ -1294,9 +1294,11 @@ future heights, and inconsistent observations stay pending.
 The spent outpoint is the typed replay key (Section 3.3). An unanswered
 request conflicts only with a request on the same source and target
 CAIP-2 whose sender, path, key version (hence derived P2PKH) and outpoint
-match but whose full carrier bytes differ. Same-source requests with
-identical unsigned transactions, including amount/script trailer
-aliases, are refused at admission. Cross-source txid aliases and unknown
+match but whose full carrier bytes differ. Same-source requests with an
+identical carrier are refused at admission. A same-source request with
+the same transaction ID but a different carrier is admitted and conflicts
+as above, so a corrected retry settles the earlier request as the loser.
+Cross-source txid aliases and unknown
 or unwatched spenders stay pending.
 
 #### 7.6.3 Authorizing an execution (M3)
