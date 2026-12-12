@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use futures_util::TryStreamExt;
-use futures_util::stream::{StreamExt, iter};
+use futures_util::stream::{Stream, StreamExt, iter};
 use mpc_chain_integration_core::{WatchedExecution, unexecutable_outcome};
 use mpc_primitives::{BidirectionalTx, BidirectionalTxId, ChainEvent, SignId};
 use mpc_tron_wire::{MAX_EXPIRATION_SPAN_MS, pb::RawTransaction};
@@ -18,6 +18,7 @@ use crate::client::TronHttp;
 use crate::types::SolidifiedBlock;
 
 /// The TaPoS window extracted from a serialized transaction.
+#[derive(Clone, Copy)]
 pub(crate) struct TxWindow {
     /// The expiration timestamp of the transaction.
     expiration: i64,
@@ -139,10 +140,11 @@ fn tapos_candidate(floor: u64, boundary: u64, residue: u16) -> Option<u64> {
     boundary.checked_sub(back).filter(|number| *number >= floor)
 }
 
-/// Bounds in-flight requests per buffered level; the scan nests two
-/// levels (groups × blocks), so its real ceiling is the square.
+/// Bounds in-flight requests per buffered level: span derivation and
+/// each sequential per-id block walk each cap at this width.
+/// Disjoint spans still need separate sequential walks, increasing pass latency.
 // TODO: one shared semaphore in `TronHttp` capping all provider
-// calls, so nesting depth stops multiplying the ceiling.
+// calls across call paths.
 pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;
 
 /// One block's search surface.
@@ -150,6 +152,19 @@ pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;
 struct BlockHeader {
     timestamp: i64,
     ref_slice: [u8; 8],
+}
+
+/// The inclusive range whose complete reads prove an id's absence.
+#[derive(Clone, Copy)]
+struct Span {
+    start: u64,
+    boundary: u64,
+}
+
+impl Span {
+    fn covers(&self, number: u64) -> bool {
+        (self.start..=self.boundary).contains(&number)
+    }
 }
 
 /// Solidified reads memoized across passes, never the full blocks.
@@ -161,8 +176,7 @@ pub(crate) struct SolidityCache {
     /// Memoized membership for each transaction ID, keyed by block number.
     membership: Arc<Mutex<HashMap<BidirectionalTxId, HashMap<u64, bool>>>>,
     /// The cached span for each transaction ID, keyed by the ID.
-    /// The tuple holds `(boundary, start)`.
-    spans: Arc<Mutex<HashMap<BidirectionalTxId, (u64, u64)>>>,
+    spans: Arc<Mutex<HashMap<BidirectionalTxId, Span>>>,
 }
 
 impl SolidityCache {
@@ -177,8 +191,8 @@ impl SolidityCache {
 
         let scanning: HashSet<_> = scanning.iter().copied().collect();
 
-        // Only departed ids drop: an active id's map holds only the
-        // heights `verdict` walked, so it cannot outgrow the window.
+        // Only departed ids drop: writes stay within each active id's
+        // own span, so its map cannot outgrow the window.
         self.membership
             .lock()
             .await
@@ -204,6 +218,19 @@ impl SolidityCache {
             .get(&id)
             .and_then(|blocks| blocks.keys().min().copied())
     }
+
+    #[cfg(test)]
+    pub(crate) async fn membership_blocks(&self, id: BidirectionalTxId) -> Vec<u64> {
+        let mut numbers: Vec<u64> = self
+            .membership
+            .lock()
+            .await
+            .get(&id)
+            .map(|blocks| blocks.keys().copied().collect())
+            .unwrap_or_default();
+        numbers.sort_unstable();
+        numbers
+    }
 }
 
 /// One scan pass's read surface over the shared cache.
@@ -226,8 +253,9 @@ impl<'a> SolidityView<'a> {
     /// A block's header; `None` when not solidified on the serving
     /// instance.
     async fn header(&self, number: u64) -> anyhow::Result<Option<BlockHeader>> {
-        if let Some(hit) = self.cache.headers.lock().await.get(&number) {
-            return Ok(Some(*hit));
+        let hit = self.cache.headers.lock().await.get(&number).copied();
+        if let Some(hit) = hit {
+            return Ok(Some(hit));
         }
         Ok(self.fetched_block(number).await?.as_ref().map(header_of))
     }
@@ -308,69 +336,121 @@ impl<'a> SolidityView<'a> {
         )
     }
 
-    /// The M6 proof over the packable span (doc §7.4): `Absent` only
-    /// after every block in the span supplied its complete
-    /// transaction list.
-    pub(crate) async fn verdict(
-        &self,
-        tx_id: BidirectionalTxId,
-        window: &TxWindow,
-    ) -> anyhow::Result<ExpiryVerdict> {
-        let cached = self.cache.spans.lock().await.get(&tx_id).copied();
-        let (boundary, start) = match cached {
-            Some(span) => span,
-            None => {
-                let boundary = self.first_at_or_after(window.expiration).await?;
-                let start = self.walk_start(window, boundary).await?;
-                self.cache
-                    .spans
-                    .lock()
-                    .await
-                    .insert(tx_id, (boundary, start));
-                (boundary, start)
-            }
-        };
-        let included = iter(start..=boundary)
-            .map(|number| self.contains(tx_id, number))
-            .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)
-            .try_any(std::future::ready)
-            .await?;
-        if included {
-            return Ok(ExpiryVerdict::Included);
+    /// The id's span, memoized across passes. A failed read caches
+    /// nothing: a provisional span would attest over the wrong blocks.
+    async fn span(&self, tx_id: BidirectionalTxId, window: &TxWindow) -> anyhow::Result<Span> {
+        let hit = self.cache.spans.lock().await.get(&tx_id).copied();
+        if let Some(hit) = hit {
+            return Ok(hit);
         }
-        Ok(ExpiryVerdict::Absent { boundary, start })
+        let boundary = self.first_at_or_after(window.expiration).await?;
+        let start = self.walk_start(window, boundary).await?;
+        let span = Span { start, boundary };
+        self.cache.spans.lock().await.insert(tx_id, span);
+        Ok(span)
     }
 
-    /// Whether `txid` is resident in block `number`; an absent block
-    /// defers — reading it as empty would attest over a block the
-    /// walk never saw.
-    // TODO: a union-of-spans walk would fetch each shared block once
-    // for every covered id instead of once per id. Non-overlapping
-    // windows (possible under gate-less admission) still cost N walks.
-    async fn contains(&self, txid: BidirectionalTxId, number: u64) -> anyhow::Result<bool> {
-        if let Some(hit) = self
+    /// One result per target: spans freeze before any walk starts and
+    /// walks run sequentially, so one complete block read records
+    /// membership for every covering id; an item's `Err` is its own.
+    pub(crate) fn verdicts(
+        self,
+        targets: Vec<(BidirectionalTxId, TxWindow)>,
+    ) -> impl Stream<Item = (BidirectionalTxId, anyhow::Result<ExpiryVerdict>)> + 'a {
+        futures_util::stream::once(async move {
+            let view = &self;
+            let mut results = iter(targets)
+                .map(|(tx_id, window)| async move { (tx_id, view.span(tx_id, &window).await) })
+                .buffered(MAX_CONCURRENT_PROVIDER_REQUESTS)
+                .collect::<Vec<_>>()
+                .await;
+            let covering: Arc<[(BidirectionalTxId, Span)]> = results
+                .iter()
+                .filter_map(|(tx_id, span)| span.as_ref().ok().map(|span| (*tx_id, *span)))
+                .collect();
+            // Errors first, then ascending boundaries.
+            results.sort_by_key(|(.., span)| match span {
+                Err(_) => (0, 0),
+                Ok(span) => (1, span.boundary),
+            });
+            iter(results).then(move |(tx_id, span)| {
+                let covering = Arc::clone(&covering);
+                let view = self.clone();
+                async move {
+                    let verdict = match span {
+                        Ok(span) => view.walk(tx_id, span, &covering).await.map(|included| {
+                            if included {
+                                ExpiryVerdict::Included
+                            } else {
+                                ExpiryVerdict::Absent {
+                                    boundary: span.boundary,
+                                    start: span.start,
+                                }
+                            }
+                        }),
+                        Err(err) => Err(err),
+                    };
+                    (tx_id, verdict)
+                }
+            })
+        })
+        .flatten()
+    }
+
+    /// The M6 proof over the packable span (doc/bidirectional-calls.md
+    /// §7.4): complete false results over every block are the evidence
+    /// for `Absent`. `covering` is every derived id's frozen span, the
+    /// walker's own included.
+    async fn walk(
+        &self,
+        tx_id: BidirectionalTxId,
+        span: Span,
+        covering: &[(BidirectionalTxId, Span)],
+    ) -> anyhow::Result<bool> {
+        iter(span.start..=span.boundary)
+            .map(|number| self.contains(tx_id, number, covering))
+            .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)
+            .try_any(std::future::ready)
+            .await
+    }
+
+    /// Whether `txid` is resident in block `number`; absent/failed reads
+    /// cache nothing, so later covering walks may retry. Successful
+    /// writes preserve existing bits. Every covering id relies on the
+    /// provider's complete transaction list (doc/bidirectional-calls.md
+    /// §3.3) for the widened fan-out.
+    async fn contains(
+        &self,
+        txid: BidirectionalTxId,
+        number: u64,
+        covering: &[(BidirectionalTxId, Span)],
+    ) -> anyhow::Result<bool> {
+        let hit = self
             .cache
             .membership
             .lock()
             .await
             .get(&txid)
             .and_then(|blocks| blocks.get(&number))
-        {
-            return Ok(*hit);
+            .copied();
+        if let Some(hit) = hit {
+            return Ok(hit);
         }
         let block = self
             .fetched_block(number)
             .await?
             .with_context(|| self.absent_below_head(number))?;
-        let resident = block.txids.contains(&txid.0);
-        self.cache
-            .membership
-            .lock()
-            .await
-            .entry(txid)
-            .or_default()
-            .insert(number, resident);
-        Ok(resident)
+        let residents: HashSet<_> = block.txids.iter().collect();
+        let mut membership = self.cache.membership.lock().await;
+        for (covered, _) in covering.iter().filter(|(.., span)| span.covers(number)) {
+            let resident = residents.contains(&covered.0);
+            membership
+                .entry(*covered)
+                .or_default()
+                .entry(number)
+                .or_insert(resident);
+        }
+        Ok(residents.contains(&txid.0))
     }
 }
 
@@ -456,9 +536,77 @@ mod tests {
                 view.header(1).await.unwrap().unwrap().timestamp,
                 1_730_000_000_000
             );
-            assert!(!view.contains(BidirectionalTxId([9; 32]), 1).await.unwrap());
+            let covering = [(
+                BidirectionalTxId([9; 32]),
+                Span {
+                    start: 1,
+                    boundary: 1,
+                },
+            )];
+            assert!(
+                !view
+                    .contains(BidirectionalTxId([9; 32]), 1, &covering)
+                    .await
+                    .unwrap()
+            );
         }
         block.assert_async().await;
+    }
+
+    /// Fan-out preserves a cached inclusion and reuses it without more reads.
+    #[tokio::test]
+    async fn a_fanout_read_cannot_overwrite_a_covered_ids_cached_true_bit() {
+        let (mut server, config, _) = expiry_stack().await;
+        let (_, _, tx_a) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 126_000);
+        let (_, _, tx_b) = expiry_tx(2, Chain::Midnight, SOLIDITY_TS - 40_000);
+        let cache = SolidityCache::default();
+        cache
+            .seed_membership(tx_b.id, (3..=32).map(|n| (n, n == 3)).collect())
+            .await;
+        cache.spans.lock().await.insert(
+            tx_b.id,
+            Span {
+                start: 3,
+                boundary: 32,
+            },
+        );
+
+        let block_three = solid_block_mock_at(&mut server, 3, ladder_ts(3), &[tx_a.id.0])
+            .expect(2)
+            .create();
+        for number in [2u64, 4, 5, 10, 20] {
+            solid_block_mock_at(&mut server, number, ladder_ts(number), &[])
+                .expect(1)
+                .create();
+        }
+
+        let client = TronHttp::new(&config).unwrap();
+        let view = SolidityView::new(&client, 41, cache.clone());
+        let targets = vec![
+            (tx_a.id, tx_window(&tx_a).unwrap()),
+            (tx_b.id, tx_window(&tx_b).unwrap()),
+        ];
+        let verdicts: Vec<(BidirectionalTxId, anyhow::Result<ExpiryVerdict>)> =
+            view.verdicts(targets).collect().await;
+        let [(id_a, verdict_a), (id_b, verdict_b)] = verdicts.as_slice() else {
+            panic!("one verdict per target: {verdicts:?}")
+        };
+        assert_eq!(
+            [*id_a, *id_b],
+            [tx_a.id, tx_b.id],
+            "earliest boundary first"
+        );
+        assert!(
+            matches!(verdict_a, Ok(ExpiryVerdict::Included)),
+            "A resolves Included from its live read: {verdict_a:?}"
+        );
+        assert!(
+            matches!(verdict_b, Ok(ExpiryVerdict::Included)),
+            "B resumes Included from cache: {verdict_b:?}"
+        );
+        block_three.assert_async().await;
+        let bits = &cache.membership.lock().await[&tx_b.id];
+        assert!(bits[&3], "A's fresh read must preserve B's cached true bit");
     }
 
     #[test]
@@ -528,7 +676,22 @@ mod tests {
     ) -> anyhow::Result<ExpiryVerdict> {
         let client = TronHttp::new(config).unwrap();
         let view = SolidityView::new(&client, head, SolidityCache::default());
-        view.verdict(tx.id, &tx_window(tx).unwrap()).await
+        single_verdict(view, tx).await
+    }
+
+    /// Delegates to the multi-target pass (`verdicts`) with exactly one target.
+    async fn single_verdict(
+        view: SolidityView<'_>,
+        tx: &BidirectionalTx,
+    ) -> anyhow::Result<ExpiryVerdict> {
+        let window = tx_window(tx).unwrap();
+        let stream = view.verdicts(vec![(tx.id, window)]);
+        tokio::pin!(stream);
+        stream
+            .next()
+            .await
+            .map(|(.., verdict)| verdict)
+            .expect("one verdict per target")
     }
 
     /// Returns the expiry verdict for a given transaction using the provided Tron configuration.
@@ -558,11 +721,10 @@ mod tests {
         let client = TronHttp::new(&config).unwrap();
         let cache = SolidityCache::default();
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
-        let window = tx_window(&tx).unwrap();
 
         for head in [32, LADDER_TOP] {
             let view = SolidityView::new(&client, head, cache.clone());
-            assert_absent(view.verdict(tx.id, &window).await, 3..=32);
+            assert_absent(single_verdict(view, &tx).await, 3..=32);
         }
 
         let membership = cache.membership.lock().await;
@@ -728,7 +890,7 @@ mod tests {
         let client = TronHttp::new(&config).unwrap();
         let cache = SolidityCache::default();
         let view = SolidityView::new(&client, BOUNDARY, cache.clone());
-        let verdict = view.verdict(tx.id, &tx_window(&tx).unwrap()).await.unwrap();
+        let verdict = single_verdict(view, &tx).await.unwrap();
         assert!(matches!(verdict, ExpiryVerdict::Included), "{verdict:?}");
         assert_eq!(
             cache.min_membership_block(tx.id).await,
