@@ -419,16 +419,9 @@ The interval is `checkpoint_interval`, a per-chain constant with no per-node ove
    Now: the contract account can call `reset_checkpoints`, which settles an empty checkpoint without votes.
    Design: on mainnet there must not be a reset option.
 
-### Node: backlog and digest
-
-3. Entries (§1 Backlog, which [bidirectional-calls.md](bidirectional-calls.md) also needs).
-   Now: nodes exchange entries with only the fields the digest covers, except for a checkpoint in the earlier format, whose digest needs each entry's status: a node still serves and adopts its whole body.
-   A node tries to store its signatures and attestations in `local` before publishing them, and applies them on catching up after a restart or a rebase.
-   Design: nodes exchange only the fields the digest covers, for every checkpoint.
-
 ### Node: signatures
 
 8. Issued signatures (§1 Backlog).
-   Now: what a node signed and attested is in memory only until its next checkpoint stores it.
-   A node that adopts a settled checkpoint from a peer loses its signatures and attestations: that checkpoint replaces the stored one and does not hold them.
+   Now: a node stores its signatures and attestations in `local` before publishing them, keeps them across restarts and rebases, and applies them on catching up.
+   A store that fails still publishes, and that signature or attestation is not kept.
    Design: a node stores signatures and attestations before publishing, and keeps them across restarts and when it adopts a settled checkpoint from a peer.

@@ -760,23 +760,15 @@ impl Backlog {
         Ok(Some(checkpoint))
     }
 
-    /// Replace the local backlog with a consensus checkpoint after divergence:
-    /// resets durable storage to consensus, zeroes pending counts, and restores in-memory state.
-    /// A peer's body is only vouched for by the digest, which leaves out each entry's progress,
-    /// so that is rebuilt here. A body from an earlier version hashes each entry's phase, so one
-    /// whose rebuild changes a phase is stored as sent.
+    /// Replaces the backlog, in storage and in memory, with a consensus checkpoint. The digest
+    /// leaves out each entry's progress, so that is rebuilt here.
     pub async fn regress(
         &self,
         checkpoint: &Checkpoint,
         root_pk: PublicKey,
     ) -> Result<(), CheckpointError> {
         let adopted = checkpoint.without_progress(root_pk);
-        let durable = if adopted.digest() == checkpoint.digest() {
-            &adopted
-        } else {
-            checkpoint
-        };
-        self.checkpoints.regress(durable).await?;
+        self.checkpoints.regress(&adopted).await?;
         self.recover_by_checkpoint(&adopted).await;
         Ok(())
     }

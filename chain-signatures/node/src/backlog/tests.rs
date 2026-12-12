@@ -479,54 +479,8 @@ async fn an_old_format_body_keeps_its_digest() {
     assert_eq!(reread.digest(), digest_hex(OLD_FORMAT_DIGEST));
 }
 
-/// What a node stores on adoption is what it holds in memory, as long as the digest allows.
-#[tokio::test]
-async fn adopting_an_old_format_body_stores_it_rebuilt() {
-    let body = old_format_body().await;
-    let backlog = Backlog::new();
-    backlog.regress(&body, mock_root_pk()).await.unwrap();
-
-    let stored = backlog
-        .checkpoints()
-        .latest(Chain::Solana)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.digest(), digest_hex(OLD_FORMAT_DIGEST));
-    assert!(stored.pending_requests.iter().all(|entry| matches!(
-        entry.status,
-        SignStatus::Bidirectional(BidirectionalProgress::Executing(_))
-    )));
-}
-
-/// A rebuild that changes an entry's phase would change an old-format digest, so that body is
-/// stored as sent and still confirms the digest it was adopted under.
-#[tokio::test]
-async fn an_old_format_body_that_cannot_be_rebuilt_is_stored_as_sent() {
-    let mut body = old_format_body().await;
-    let entry = &mut body.pending_requests[0];
-    let mut request = (*entry.request).clone();
-    if let SignKind::SignBidirectional(event) = &mut request.kind {
-        event.caip2_id = "unknown:1".to_string();
-    }
-    entry.request = Arc::new(request);
-
-    let backlog = Backlog::new();
-    backlog.regress(&body, mock_root_pk()).await.unwrap();
-
-    let stored = backlog
-        .checkpoints()
-        .latest(Chain::Solana)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.digest(), digest_hex(OLD_FORMAT_DIGEST));
-    assert_eq!(stored, body);
-}
-
-/// An old-format body is rebuilt on loading too, as it may be one stored as sent. Nothing it
-/// says of a response survives a restart, and a first leg with a published signature is not
-/// signed again.
+/// An old-format body in storage is rebuilt on loading. Nothing it says of a response survives
+/// a restart, and a first leg with a published signature is not signed again.
 #[tokio::test]
 async fn loading_an_old_format_body_rebuilds_its_progress() {
     let mut body = old_format_body().await;
@@ -548,17 +502,7 @@ async fn loading_an_old_format_body_rebuilds_its_progress() {
     answered.request = Arc::new(request);
 
     let backlog = Backlog::new();
-    backlog.regress(&body, mock_root_pk()).await.unwrap();
-    assert_eq!(
-        backlog
-            .checkpoints()
-            .latest(Chain::Solana)
-            .await
-            .unwrap()
-            .unwrap(),
-        body,
-        "stored as sent, since a rebuild would change its digest"
-    );
+    backlog.checkpoints().regress(&body).await.unwrap();
 
     let restarted = backlog.clone();
     restarted
@@ -1876,7 +1820,7 @@ async fn an_operator_gets_the_whole_body() {
 }
 
 #[tokio::test]
-async fn a_whole_body_is_adopted_only_in_the_old_format() {
+async fn a_whole_body_is_neither_served_by_digest_nor_adopted() {
     let chain = Chain::Solana;
     let backlog = Backlog::new();
     backlog
@@ -1886,10 +1830,25 @@ async fn a_whole_body_is_adopted_only_in_the_old_format() {
     let whole = peer_response(chain, false, backlog.checkpoint(chain).await.unwrap());
     assert_eq!(whole.adoptable(chain), None);
 
-    let old = old_format_body().await;
-    let digest = old.digest();
-    let adopted = peer_response(chain, true, old).adoptable(chain).unwrap();
-    assert_eq!(adopted.digest(), digest);
+    let mut old = crate::web::CheckpointResponse::default();
+    old.checkpoints.insert(chain, old_format_body().await);
+    assert_eq!(old.adoptable(chain), None);
+
+    let served = peer_response(chain, true, old_format_body().await);
+    assert!(served.checkpoints.is_empty());
+}
+
+/// An empty old-format checkpoint hashes to the reset digest, so a node rebuilds it without peers.
+#[test]
+fn an_empty_old_format_body_hashes_to_the_reset_digest() {
+    let old = Checkpoint {
+        legacy_digest: Some([7; 32]),
+        ..Checkpoint::reset(Chain::Canton, 100)
+    };
+    assert_eq!(
+        old.digest(),
+        mpc_primitives::reset_checkpoint_digest(Chain::Canton, 100)
+    );
 }
 
 #[tokio::test]
@@ -1897,7 +1856,8 @@ async fn restarting_on_an_old_format_body_keeps_its_indexing_times() {
     let storage = crate::storage::checkpoint_storage::CheckpointStorage::in_memory();
     let body = old_format_body().await;
     Backlog::persisted(storage.clone())
-        .regress(&body, mock_root_pk())
+        .checkpoints()
+        .regress(&body)
         .await
         .unwrap();
 
