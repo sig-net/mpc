@@ -9,6 +9,7 @@ pub mod gcs;
 pub mod local;
 pub mod midnight;
 mod node_args;
+pub mod state;
 pub mod utils;
 
 use std::collections::HashMap;
@@ -33,7 +34,6 @@ use mpc_node::web::CheckpointResponse;
 use mpc_node::{logs, storage};
 use mpc_primitives::Chain;
 use near_workspaces::network::Sandbox;
-use near_workspaces::types::{KeyType, SecretKey};
 use near_workspaces::{Account, AccountId, Contract, Worker};
 use serde_json::json;
 
@@ -323,59 +323,6 @@ pub async fn setup(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
     })
 }
 
-pub async fn dry_host(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
-    let ctx = setup(spawner).await?;
-    let cfg = &spawner.cfg;
-
-    let mut node_cfgs = Vec::new();
-    for account in spawner.accounts.iter() {
-        node_cfgs.push(local::Node::dry_run(&ctx, account, cfg).await?);
-    }
-
-    let candidates: HashMap<AccountId, CandidateInfo> = spawner
-        .accounts
-        .iter()
-        .zip(&node_cfgs)
-        .map(|(account, node_cfg)| {
-            (
-                account.id().clone(),
-                CandidateInfo {
-                    account_id: account.id().as_str().parse().unwrap(),
-                    url: node_cfg.address(),
-                    cipher_pk: node_cfg.cipher_sk.public_key().to_bytes(),
-                    sign_pk: node_cfg.sign_sk.public_key().to_string().parse().unwrap(),
-                },
-            )
-        })
-        .collect();
-
-    println!("\nPlease call below to update localnet:\n");
-    let near_rpc = ctx.worker.rpc_addr();
-    println!(
-        "near config add-connection --network-name local --connection-name local --rpc-url {near_rpc} --wallet-url http://127.0.0.1/ --explorer-transaction-url http://127.0.0.1:6666/"
-    );
-    println!("\nAfter run the nodes, please call the following command to init contract: ");
-    let args = json!({
-        "threshold": cfg.threshold,
-        "candidates": candidates,
-        "config": cfg.protocol.clone(),
-    })
-    .to_string();
-    let sk = SecretKey::from_seed(KeyType::ED25519, "testificate");
-
-    println!(
-        "near contract call-function as-transaction {} init json-args '{}' prepaid-gas '100.0 Tgas' attached-deposit '0 NEAR' sign-as {} network-config local sign-with-plaintext-private-key --signer-public-key {} --signer-private-key {} send",
-        ctx.mpc_contract.id(),
-        args,
-        ctx.mpc_contract.id(),
-        sk.public_key(),
-        sk
-    );
-    println!();
-
-    Ok(ctx)
-}
-
 pub async fn host(spawner: &mut ClusterSpawner) -> anyhow::Result<Nodes> {
     let setup_start = std::time::Instant::now();
     let ctx = setup(spawner).await?;
@@ -480,8 +427,4 @@ pub async fn host(spawner: &mut ClusterSpawner) -> anyhow::Result<Nodes> {
 
 pub async fn run(spawner: &mut ClusterSpawner) -> anyhow::Result<Nodes> {
     host(spawner).await
-}
-
-pub async fn dry_run(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
-    dry_host(spawner).await
 }
