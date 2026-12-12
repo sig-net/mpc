@@ -31,6 +31,7 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 
 ## Operations
 
+- [Operational model](operational-model.md): today vs. target operational model, case-by-case change handling, and operational gaps.
 - [Node configuration](node-configuration.md): the principles and rules for the node's parameters: env variables and CLI flags, the contract, feature flags and constants.
 - [Secret management](secret-management.md): how secret material is represented, passed around, logged and stored in the node.
 - [Logging](logging.md): log level policy, what each level means and how to log retries.
