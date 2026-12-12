@@ -54,16 +54,21 @@ pub enum PregeneratedKeys {
     },
 }
 
+/// Returns the embedded pregenerated cluster fixture JSON for `(num_nodes, threshold)`, if one exists.
+pub fn pregenerated_keys_fixture(num_nodes: usize, threshold: usize) -> Option<&'static str> {
+    match (num_nodes, threshold) {
+        (3, 2) => Some(include_str!("./3_nodes_2_threshold.json")),
+        (5, 4) => Some(include_str!("./5_nodes_4_threshold.json")),
+        _ => None,
+    }
+}
+
 impl PregeneratedKeys {
     /// Load pregenerated keys for the given number of nodes and threshold from fixture data.
     pub fn load(num_nodes: usize, threshold: usize) -> Option<Self> {
-        let data = match (num_nodes, threshold) {
-            (3, 2) => include_str!("../mpc_fixture/3_nodes_2_threshold.json"),
-            (5, 4) => include_str!("../mpc_fixture/5_nodes_4_threshold.json"),
-            _ => {
-                tracing::warn!("No pregenerated keys for {num_nodes} nodes, threshold {threshold}");
-                return None;
-            }
+        let Some(data) = pregenerated_keys_fixture(num_nodes, threshold) else {
+            tracing::warn!("No pregenerated keys for {num_nodes} nodes, threshold {threshold}");
+            return None;
         };
 
         #[derive(serde::Deserialize)]
@@ -406,7 +411,7 @@ impl ClusterSpawner {
         DockerNetwork::from_parts(self.docker.clone(), self.network.clone())
     }
 
-    pub async fn spawn_redis(&self) -> containers::Redis {
+    pub async fn spawn_redis(&self) -> anyhow::Result<containers::Redis> {
         containers::Redis::run(&self.docker_network()).await
     }
 
@@ -417,16 +422,18 @@ impl ClusterSpawner {
     /// Prespawns a redis instance where we're able to make use of it before the nodes are spun
     /// up and are in running phase. This redis instance will be reused when the whole environment
     /// is setup.
-    pub async fn prespawn_redis(&mut self) -> &containers::Redis {
-        self.redis = Some(self.spawn_redis().await);
-        self.redis.as_ref().unwrap()
+    pub async fn prespawn_redis(&mut self) -> anyhow::Result<&containers::Redis> {
+        self.redis = Some(self.spawn_redis().await?);
+        self.redis
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("redis was just prespawned above"))
     }
 
     /// Grabs the underlying redis instance that was prespawned, or if not prespawned, create a
     /// new one from start up.
-    pub async fn take_redis(&mut self) -> containers::Redis {
+    pub async fn take_redis(&mut self) -> anyhow::Result<containers::Redis> {
         match self.redis.take() {
-            Some(redis) => redis,
+            Some(redis) => Ok(redis),
             None => self.spawn_redis().await,
         }
     }

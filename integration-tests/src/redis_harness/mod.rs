@@ -52,7 +52,7 @@ impl RedisHarness {
             let network = DockerNetwork::named(&config.docker_network)
                 .await
                 .context("failed to init docker network")?;
-            let container = crate::containers::Redis::run_for_benchmark(&network).await;
+            let container = crate::containers::Redis::run_for_benchmark(&network).await?;
             let url = container.internal_address.to_string();
             (Some(container), url)
         };

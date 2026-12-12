@@ -91,6 +91,9 @@ struct RoleSeeds {
 }
 
 impl DeployedNetwork {
+    // The `MPC_MIDNIGHT_E2E_*` switch selects a deployed network to attach
+    // to instead of spawning local containers; harness config by design.
+    #[allow(clippy::disallowed_methods)]
     fn from_env() -> anyhow::Result<Option<Self>> {
         let Ok(node_http_url) = std::env::var(DEPLOYED_NODE_URL_ENV) else {
             return Ok(None);
@@ -646,6 +649,9 @@ fn responder_config(
 
 /// The ledger's own parameter cache, so runs share what earlier ones fetched; looked
 /// up as `MidnightDataProvider::new` does.
+// Cache-directory discovery reads MIDNIGHT_PP/XDG_CACHE_HOME/HOME, again
+// mirroring the ledger provider rather than configuring a node.
+#[allow(clippy::disallowed_methods)]
 fn zk_params_dir() -> anyhow::Result<PathBuf> {
     if let Some(dir) = std::env::var_os("MIDNIGHT_PP") {
         return Ok(PathBuf::from(dir));
@@ -733,7 +739,7 @@ fn devtools_package_dir() -> anyhow::Result<PathBuf> {
     manifest
         .parent()
         .map(|root| root.join("chain-signatures/midnight-devtools"))
-        .context("integration-tests manifest has no repository parent")
+        .context("mpc-stack manifest has no repository parent")
 }
 
 impl MidnightStack {

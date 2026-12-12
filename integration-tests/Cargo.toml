@@ -1,7 +1,7 @@
 [package]
 name = "integration-tests"
 default-run = "integration-tests"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 publish = false
 
@@ -9,60 +9,40 @@ publish = false
 [dependencies]
 alloy = { workspace = true, features = ["provider-anvil-api"] }
 anyhow.workspace = true
-async-process = "2"
 async-trait.workspace = true
-backon.workspace = true
-bollard = "0.21"
+bollard.workspace = true
 borsh.workspace = true
 bon.workspace = true
-bs58.workspace = true
 ciborium.workspace = true
 clap.workspace = true
 deadpool-redis.workspace = true
-futures = "0.3"
+futures.workspace = true
 hex.workspace = true
 rand.workspace = true
 reqwest.workspace = true
-secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-shell-escape = "0.1.5"
-sysinfo.workspace = true
-testcontainers = "0.28"
 tokio = { workspace = true, features = ["test-util"] }
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-thiserror.workspace = true
 url.workspace = true
-uuid = { version = "1.0", features = ["v4"] }
 sha3.workspace = true
 sha2.workspace = true
 rlp.workspace = true
 
 # solana dependencies
-anchor-client.workspace = true
 solana-sdk.workspace = true
-solana-commitment-config.workspace = true
-solana-rpc-client.workspace = true
-solana-rpc-client-api.workspace = true
-solana-pubsub-client.workspace = true
-solana-transaction-status-client-types.workspace = true
 
 # crypto dependencies
-bip32 = { workspace = true, features = ["secp256k1", "std"] }
-bip39 = "2.2.0"
-ecdsa.workspace = true
 cait-sith.workspace = true
-elliptic-curve = { version = "0.13.5", default-features = false }
+elliptic-curve.workspace = true
 k256.workspace = true
 
 # near dependencies
 near-account-id.workspace = true
 near-crypto.workspace = true
-near-fetch.workspace = true
 near-sdk.workspace = true
-near-jsonrpc-client.workspace = true
 near-primitives.workspace = true
 near-workspaces.workspace = true
 
@@ -78,6 +58,7 @@ mpc-chain-midnight = { workspace = true, features = ["sandbox"] }
 mpc-keys.workspace = true
 mpc-node = { workspace = true, features = ["test-feature", "debug-page"] }
 mpc-primitives.workspace = true
+mpc-stack.workspace = true
 mpc-utils.workspace = true
 
 [dev-dependencies]

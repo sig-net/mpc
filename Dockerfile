@@ -39,6 +39,7 @@ ARG BUILD_TIMESTAMP
 ENV BUILD_TIMESTAMP=$BUILD_TIMESTAMP
 COPY chain-signatures/ ./chain-signatures
 COPY integration-tests/ ./integration-tests
+COPY mpc-stack/ ./mpc-stack
 COPY signet-primitives/ ./signet-primitives
 COPY signet-crypto/ ./signet-crypto
 COPY Cargo.toml .

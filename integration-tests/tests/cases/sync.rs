@@ -23,7 +23,10 @@ async fn test_state_sync_e2e_large_outdated_stockpile() {
     let node1 = Participant::from(1);
     let node1_account_id = spawner.account_id(Into::<u32>::into(node1) as usize);
     let holders = vec![node0, node1];
-    let redis = spawner.prespawn_redis().await;
+    let redis = spawner
+        .prespawn_redis()
+        .await
+        .expect("prespawn Redis container");
 
     // immediately add to triples/presignatures storage the triples/presignatures we want to invalidate.
     let node0_triples = redis.triple_storage(&node0_account_id, node0);
@@ -102,7 +105,10 @@ async fn test_state_sync_e2e() {
     let node1_account_id = spawner.account_id(Into::<u32>::into(node1) as usize);
     let node2_account_id = spawner.account_id(Into::<u32>::into(node2) as usize);
     let holders = vec![node0, node1, node2];
-    let redis = spawner.prespawn_redis().await;
+    let redis = spawner
+        .prespawn_redis()
+        .await
+        .expect("prespawn Redis container");
 
     // Wait for Redis to be fully accepting connections on the host port.
     tokio::time::sleep(Duration::from_secs(1)).await;

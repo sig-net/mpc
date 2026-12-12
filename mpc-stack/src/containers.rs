@@ -275,6 +275,9 @@ impl DockerClient {
 }
 
 impl Default for DockerClient {
+    // Docker socket discovery reads HOME to locate the Docker Desktop
+    // socket; this is test-harness infrastructure, not node configuration.
+    #[allow(clippy::disallowed_methods)]
     fn default() -> Self {
         let timeout = 600;
         let api_version = bollard::API_DEFAULT_VERSION;
@@ -393,19 +396,19 @@ impl Redis {
     /// Starts a Redis container on a thread-scoped Docker network.
     pub async fn start() -> anyhow::Result<Self> {
         let network = DockerNetwork::new().await?;
-        Ok(Self::run(&network).await)
+        Self::run(&network).await
     }
 
-    pub async fn run(network: &DockerNetwork) -> Self {
+    pub async fn run(network: &DockerNetwork) -> anyhow::Result<Self> {
         Self::run_with_debug(network, false).await
     }
 
     /// Start the benchmark Redis with DEBUG commands enabled.
-    pub async fn run_for_benchmark(network: &DockerNetwork) -> Self {
+    pub async fn run_for_benchmark(network: &DockerNetwork) -> anyhow::Result<Self> {
         Self::run_with_debug(network, true).await
     }
 
-    async fn run_with_debug(network: &DockerNetwork, enable_debug: bool) -> Self {
+    async fn run_with_debug(network: &DockerNetwork, enable_debug: bool) -> anyhow::Result<Self> {
         tracing::info!("Running Redis container...");
         let password = enable_debug.then(|| uuid::Uuid::new_v4().simple().to_string());
         let container = start_container_with_network_retry(
@@ -440,12 +443,12 @@ impl Redis {
             &network.name,
         )
         .await
-        .unwrap();
+        .context("failed to start Redis container")?;
         let network_ip = network
             .docker
             .get_network_ip_address(&container, &network.name)
             .await
-            .unwrap();
+            .context("failed to get Redis container network IP")?;
 
         let credentials = password
             .as_ref()
@@ -469,7 +472,9 @@ impl Redis {
                         tracing::warn!(?err, attempts, "redis port not mapped yet; retrying");
                         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                     }
-                    Err(err) => panic!("redis container port mapping failed: {err:?}"),
+                    Err(err) => {
+                        anyhow::bail!("redis container port mapping failed: {err:?}")
+                    }
                 }
             }
         };
@@ -481,11 +486,11 @@ impl Redis {
 
         tracing::info!(network_ip, host_port, "Redis container is running");
 
-        Self {
+        Ok(Self {
             container,
             internal_address,
             external_address,
-        }
+        })
     }
 
     /// Wait for the Redis container to be reachable via the host port.
