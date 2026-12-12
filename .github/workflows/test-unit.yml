@@ -10,15 +10,134 @@ on:
 
 env:
   RUSTFLAGS: -D warnings
+
+# Least-privilege token for every job (CodeQL workflow-permissions rule).
+permissions:
+  contents: read
+
 # Cancel superseded runs of the same PR. Merge-queue and develop runs keep going.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# PR fast lane: the compile jobs below run in parallel and, on pull_request
+# events, only for the packages the diff can affect (plus their dependents),
+# as computed by `scripts/affected-packages.py`. Contract migrations and the
+# Midnight sandbox tests additionally run only when their area changed.
+# Merge-queue runs bypass every gate and run the full workspace. The
+# `lint-and-test` aggregator preserves the required "Lint & Unit Tests"
+# check: it passes only if every needed job succeeded or was gate-skipped.
+# Never gate at the workflow level with `paths:` — a filtered required
+# workflow reports nothing and blocks the PR forever.
 jobs:
-  lint-and-test:
+  changes:
+    name: Changes
     runs-on: warp-ubuntu-2404-x64-4x
-    name: Lint & Unit Tests
+    outputs:
+      packages: ${{ steps.changes.outputs.packages }}
+      unit_args: ${{ steps.changes.outputs.unit_args }}
+      clippy_args: ${{ steps.changes.outputs.clippy_args }}
+      doc_args: ${{ steps.changes.outputs.doc_args }}
+      node: ${{ steps.changes.outputs.node }}
+      deps: ${{ steps.changes.outputs.deps }}
+      midnight: ${{ steps.changes.outputs.midnight }}
+      contract: ${{ steps.changes.outputs.contract }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust (1.100.0)
+        uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+        with:
+          toolchain: 1.100.0
+
+      - name: Compute affected packages
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.base_ref }}" != "testnet" ] && [ "${{ github.base_ref }}" != "mainnet" ]; then
+            git fetch --quiet --depth=1 origin "${{ github.base_ref }}"
+            # Two trees, no merge base: the shallow checkout has no common history.
+            python3 scripts/affected-packages.py --base FETCH_HEAD >> "$GITHUB_OUTPUT"
+          else
+            python3 scripts/affected-packages.py --all >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
+
+  fmt:
+    name: Format
+    runs-on: warp-ubuntu-2404-x64-4x
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust (1.100.0)
+        uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+
+      - name: Install just
+        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: just@1.54.0
+
+      - name: Test format
+        run: just fmt-check
+
+  clippy:
+    name: Clippy
+    runs-on: warp-ubuntu-2404-x64-4x
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.packages != 'NONE'
+    env:
+      # Mold splits the workspace-dev rust-cache key (key hashes RUSTFLAGS);
+      # see doc/ci-caching.md. First run on a new key is a cold seed.
+      RUSTFLAGS: -D warnings -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust (1.100.0)
+        uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+        with:
+          toolchain: 1.100.0
+          targets: wasm32-unknown-unknown
+          components: clippy
+
+      # Cache policy: doc/ci-caching.md
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: workspace-dev
+          cache-targets: true
+          cache-on-failure: false
+          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.changes.outputs.deps == 'true') }}
+
+      - name: Install just
+        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: just@1.54.0
+
+      # Install system OpenSSL explicitly here so the build uses system OpenSSL instead of building OpenSSL from source
+      - name: Install system OpenSSL
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config mold
+      - name: Set OpenSSL to system
+        run: echo "OPENSSL_NO_VENDOR=1" >> $GITHUB_ENV
+
+      - name: Install cargo-near
+        run: scripts/install-cargo-near.sh
+
+      - name: Compile Contract
+        run: just build contract
+
+      - name: Test clippy
+        env:
+          CLIPPY_ARGS: ${{ needs.changes.outputs.clippy_args }}
+        run: just lint-affected "$CLIPPY_ARGS"
+
+  unit:
+    name: Unit tests
+    runs-on: warp-ubuntu-2404-x64-4x
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.packages != 'NONE'
+    env:
+      RUSTFLAGS: -D warnings -C link-arg=-fuse-ld=mold
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -29,35 +148,21 @@ jobs:
           targets: wasm32-unknown-unknown
           components: clippy, rustfmt
 
-      - name: Detect dependency changes vs develop
-        id: depchange
-        if: github.event_name == 'pull_request'
-        run: |
-          git fetch --quiet --depth=1 origin develop
-          # Two trees, no merge base: the shallow checkout has no common history.
-          files=$(git diff --name-only FETCH_HEAD HEAD)
-          if grep -qE '(^|/)(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?)$|^\.cargo/|^\.github/workflows/' <<< "$files"; then
-            echo changed=true >> "$GITHUB_OUTPUT"
-          fi
-
       # Cache policy: doc/ci-caching.md
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           shared-key: workspace-dev
           cache-targets: true
           cache-on-failure: false
-          # Only save the cache if there are dependency changes or it's not a merge group
-          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || steps.depchange.outputs.changed == 'true') }}
-      
-      # After the cache restore, which also restores ~/.cargo/bin over earlier installs.
+          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.changes.outputs.deps == 'true') }}
+
       - name: Install just and cargo-nextest
         uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with:
           tool: just@1.54.0,nextest@0.9.145
 
-      # Install system OpenSSL explicitly here so the build uses system OpenSSL instead of building OpenSSL from source
       - name: Install system OpenSSL
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config mold
       - name: Set OpenSSL to system
         run: echo "OPENSSL_NO_VENDOR=1" >> $GITHUB_ENV
 
@@ -67,14 +172,139 @@ jobs:
       - name: Compile Contract
         run: just build contract
 
-      - name: Test format
-        run: just fmt-check
-      
-      - name: Test clippy
-        run: just lint
-      
       - name: Unit tests
-        run: just test-unit
+        env:
+          UNIT_ARGS: ${{ needs.changes.outputs.unit_args }}
+        run: just test-unit-main "$UNIT_ARGS"
+
+      - name: Check build left no uncommitted changes
+        if: ${{ !cancelled() }}
+        run: git diff --text --exit-code
+
+  unit-node-test-feature:
+    name: Node tests (test-feature)
+    runs-on: warp-ubuntu-2404-x64-4x
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.node == 'true'
+    env:
+      RUSTFLAGS: -D warnings -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust (1.100.0)
+        uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      # Cache policy: doc/ci-caching.md
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: workspace-dev
+          cache-targets: true
+          cache-on-failure: false
+          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.changes.outputs.deps == 'true') }}
+
+      - name: Install just and cargo-nextest
+        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: just@1.54.0,nextest@0.9.145
+
+      - name: Install system OpenSSL
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config mold
+      - name: Set OpenSSL to system
+        run: echo "OPENSSL_NO_VENDOR=1" >> $GITHUB_ENV
+
+      - name: Install cargo-near
+        run: scripts/install-cargo-near.sh
+
+      - name: Compile Contract
+        run: just build contract
+
+      - name: Node tests with test-feature
+        run: just test-unit-node
+
+  doctests:
+    name: Doctests
+    runs-on: warp-ubuntu-2404-x64-4x
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.packages != 'NONE'
+    env:
+      RUSTFLAGS: -D warnings -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust (1.100.0)
+        uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      # Cache policy: doc/ci-caching.md
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: workspace-dev
+          cache-targets: true
+          cache-on-failure: false
+          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.changes.outputs.deps == 'true') }}
+
+      - name: Install just
+        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: just@1.54.0
+
+      - name: Install system OpenSSL
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config mold
+      - name: Set OpenSSL to system
+        run: echo "OPENSSL_NO_VENDOR=1" >> $GITHUB_ENV
+
+      - name: Install cargo-near
+        run: scripts/install-cargo-near.sh
+
+      - name: Compile Contract
+        run: just build contract
+
+      - name: Doctests
+        env:
+          DOC_ARGS: ${{ needs.changes.outputs.doc_args }}
+        run: just test-doc "$DOC_ARGS"
+
+  contract-migrations:
+    name: Contract migration tests
+    runs-on: warp-ubuntu-2404-x64-4x
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.contract == 'true'
+    env:
+      RUSTFLAGS: -D warnings -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust (1.100.0)
+        uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      # Cache policy: doc/ci-caching.md
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: workspace-dev
+          cache-targets: true
+          cache-on-failure: false
+          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.changes.outputs.deps == 'true') }}
+
+      - name: Install just and cargo-nextest
+        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: just@1.54.0,nextest@0.9.145
+
+      - name: Install system OpenSSL
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config mold
+      - name: Set OpenSSL to system
+        run: echo "OPENSSL_NO_VENDOR=1" >> $GITHUB_ENV
+
+      - name: Install cargo-near
+        run: scripts/install-cargo-near.sh
+
+      - name: Compile Contract
+        run: just build contract
 
       # Each test migrates a live contract's state. A branch never upgrades the contracts
       # before it (develop -> testnet -> mainnet), so those are skipped. Merge queue runs all.
@@ -89,14 +319,82 @@ jobs:
       - name: Migration test, mainnet contract
         run: cargo nextest run -p mpc-contract --run-ignored only -E 'test(=test_migrate_mainnet_state)'
 
+      - name: Check build left no uncommitted changes
+        if: ${{ !cancelled() }}
+        run: git diff --text --exit-code
+
+  midnight-sandbox:
+    name: Midnight sandbox tests
+    runs-on: warp-ubuntu-2404-x64-4x
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.midnight == 'true'
+    env:
+      RUSTFLAGS: -D warnings -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install Rust (1.100.0)
+        uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      # Cache policy: doc/ci-caching.md
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: workspace-dev
+          cache-targets: true
+          cache-on-failure: false
+          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.changes.outputs.deps == 'true') }}
+
+      - name: Install system OpenSSL
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config mold
+      - name: Set OpenSSL to system
+        run: echo "OPENSSL_NO_VENDOR=1" >> $GITHUB_ENV
+
+      - name: Install cargo-near
+        run: scripts/install-cargo-near.sh
+
+      - name: Install just
+        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: just@1.54.0
+
+      - name: Compile Contract
+        run: just build contract
+
       - name: Midnight sandbox-gated tests
         run: |
           cargo test -p mpc-chain-midnight --lib --features sandbox output_storage::tests
           cargo test -p mpc-chain-midnight --lib --features sandbox probing_a_node_on_an_unlisted_network
 
-      - name: Check build left no uncommitted changes
-        if: ${{ !cancelled() }}
-        run: git diff --text --exit-code
+  # Required check (ruleset context "Lint & Unit Tests"). Passes only when
+  # every job above succeeded or was skipped by the PR fast-lane gates;
+  # gated jobs always run (and can fail this check) in the merge queue.
+  lint-and-test:
+    name: Lint & Unit Tests
+    runs-on: ubuntu-24.04
+    needs: [changes, fmt, clippy, unit, unit-node-test-feature, doctests, contract-migrations, midnight-sandbox]
+    if: always()
+    steps:
+      - name: Verify required jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          fail=0
+          for job in changes fmt clippy unit unit-node-test-feature doctests contract-migrations midnight-sandbox; do
+            result=$(printf '%s' "$RESULTS" | jq -r --arg j "$job" '.[$j].result // "missing"')
+            echo "$job: $result"
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::$job ended as $result"; fail=1 ;;
+            esac
+          done
+          changes_result=$(printf '%s' "$RESULTS" | jq -r '.changes.result // "missing"')
+          if [ "$changes_result" != "success" ]; then
+            echo "::error::changes job must succeed, got $changes_result"
+            fail=1
+          fi
+          exit $fail
 
   audit:
     name: Dependency Audit

@@ -45,6 +45,44 @@ any `Cargo.toml`, `.cargo/**`, `rust-toolchain*`, `.github/workflows/*`).
 After a develop merge that changes `Cargo.lock`, PRs may run cold until the
 seeding push completes; `workflow_dispatch` on midnight/unit re-seeds instantly.
 
+## PR fast lane (job gating)
+
+A `changes` job in `test-unit.yml`, `test-integration.yml`,
+`test-chain-midnight.yml`, and `test-prod-compatibility.yml` runs
+`scripts/affected-packages.py` over the PR diff (two-tree diff against
+the PR's base branch, like the old depchange step) and emits package
+selections and
+suite gates. On `pull_request` events:
+
+- Unit lint/tests run only for the changed packages plus their dependents
+  (`-p …` args), split into parallel jobs (`fmt`, `clippy`, `unit`,
+  `unit-node-test-feature`, `doctests`); contract migrations and Midnight
+  sandbox tests run only when their area changed.
+- `Fixture Tests` / `Cluster Integration Tests` / `Midnight Real-Stack Tests`
+  / `Prod Compatibility Tests` run only when their inputs changed.
+
+Gating is job-level (`if:` on `needs.changes.outputs.…`), never
+workflow-level `paths:` on `pull_request`: a job skipped by `if:` reports
+`skipped`, which satisfies a required check, while a workflow filtered out
+by `paths:` reports nothing and blocks the PR forever. The required
+`Lint & Unit Tests` context is preserved by the `lint-and-test` aggregator
+job, which fails unless every needed job succeeded or was gate-skipped
+(the `changes` job itself must succeed; the script falls back to the full
+workspace on any error).
+
+`merge_group`, `push` to `develop`, `workflow_dispatch`, and PRs targeting
+`testnet`/`mainnet` bypass all gates (the script emits `--all`), so the
+merge queue always runs the full suites. The `deps` output replaces—not
+changes—the per-job depchange detection used for the cache `save-if`
+policy above.
+
+The unit-family jobs in `test-unit.yml` link with mold
+(`RUSTFLAGS=-D warnings -C link-arg=-fuse-ld=mold`). Because the rust-cache
+key hashes `RUSTFLAGS`, those jobs use a mold variant of the
+`workspace-dev` entry; budget roughly one extra `workspace-dev`-sized
+entry, seeded by the first dep-changing run. `workspace-full` jobs do not
+use mold, to avoid duplicating the ~3.3 GB entry.
+
 ## Troubleshooting
 
 rust-cache's key embeds a hash of `rustc -vV`, `rustup toolchain list` and
