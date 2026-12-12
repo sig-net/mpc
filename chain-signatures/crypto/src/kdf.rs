@@ -157,7 +157,6 @@ pub fn derive_delta(
 mod tests {
     use super::*;
     use crate::near_public_key_to_affine_point;
-    use mpc_primitives::Chain;
     use std::str::FromStr;
 
     #[test]
@@ -213,18 +212,13 @@ mod tests {
         assert_eq!(derived_secret_key.to_bytes().as_slice(), &expected_bytes);
     }
 
-    // This logic is used to determine MPC PK (address) that is set as admin in Ethereum contract
+    // This logic is used to determine MPC PK (address) that is set as admin in Ethereum contract.
+    // The admin key predates key version 2, so its derivation path is spelled out here.
     #[test]
     fn derive_ethereum_admin_key() {
-        // Define epsilon
-        let epsilon = derive_epsilon(
-            mpc_primitives::LEGACY_MPC_KEY_VERSION_0,
-            Chain::Ethereum,
-            KeyPurpose::System {
-                path: "signing_contract_control",
-            },
-        )
-        .unwrap();
+        let derivation_path =
+            "sig.network v1.0.0 epsilon derivation,0x1,%admin#,signing_contract_control";
+        let epsilon = Scalar::from_non_biased(*alloy::primitives::keccak256(derivation_path));
 
         // Mainnet root PK
         let root_pk = "secp256k1:4tY4qMzusmgX5wYdG35663Y3Qar3CTbpApotwk9ZKLoF79XA4DjG8XoByaKdNHKQX9Lz5hd7iJqsWdTKyA7dKa6Z";

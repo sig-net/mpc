@@ -972,16 +972,16 @@ mod tests {
         assert!(spawner.test_tasks_contains(sign_id, RequestKind::Sign));
     }
 
-    /// A checkpoint-recovered first leg below the bidirectional floor never passed
+    /// A checkpoint-recovered first leg below the minimum key version never passed
     /// admission, so the spawner refuses it.
     #[tokio::test]
-    async fn test_refuses_a_recovered_legacy_bidirectional_first_leg() {
+    async fn test_refuses_a_recovered_unsupported_bidirectional_first_leg() {
         let mut spawner = setup();
         let sign_id = SignId::new([13u8; 32]);
         let req = crate::backlog::mock::mock_bidi_request_at_key_version(
             sign_id,
             Chain::Solana,
-            mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+            mpc_primitives::MIN_MPC_KEY_VERSION - 1,
         );
         spawner.request(backlog::SignEntry::generating(req, &spawner.backlog));
         assert!(!spawner.test_requests_contains(&sign_id));
