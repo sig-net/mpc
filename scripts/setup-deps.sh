@@ -67,7 +67,6 @@ check_core() {
     if have git; then ok "git"; else miss "git"; fi
     if have curl; then ok "curl"; else miss "curl"; fi
     if have pkg-config; then ok "pkg-config"; else miss "pkg-config"; fi
-    if pkg-config --exists openssl 2>/dev/null || have openssl; then ok "openssl"; else miss "openssl (system libssl)"; fi
     if have clang || have cc; then ok "clang ($({ command -v clang || command -v cc; } 2>/dev/null))"; else miss "clang"; fi
     if have docker && docker info >/dev/null 2>&1; then ok "docker"; else miss "docker daemon"; hint "rerun just setup to install Docker (Desktop on macOS, docker.io on Linux), then launch/start it"; fi
     if have docker && docker info >/dev/null 2>&1; then
@@ -96,7 +95,6 @@ apt_install() {
     have curl || PKGS="$PKGS curl"
     have git || PKGS="$PKGS git"
     have pkg-config || PKGS="$PKGS pkg-config"
-    pkg-config --exists openssl 2>/dev/null || PKGS="$PKGS libssl-dev"
     if ! have clang && ! have cc; then PKGS="$PKGS clang"; fi
     if [ -z "$PKGS" ]; then return 0; fi
     # shellcheck disable=SC2086
@@ -106,7 +104,6 @@ apt_install() {
 brew_install() {
     have brew || { miss "homebrew"; hint "/bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""; return 1; }
     have pkg-config || brew install pkg-config
-    pkg-config --exists openssl 2>/dev/null || brew install openssl@3
 }
 
 ensure_rust() {

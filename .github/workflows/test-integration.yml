@@ -55,11 +55,8 @@ jobs:
           toolchain: 1.100.0
           targets: wasm32-unknown-unknown
 
-      # Install system OpenSSL explicitly here so the build uses system OpenSSL instead of building OpenSSL from source
-      - name: Install system OpenSSL
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
-      - name: Set OpenSSL to system
-        run: echo "OPENSSL_NO_VENDOR=1" >> $GITHUB_ENV
+      - name: Install pkg-config
+        run: sudo apt-get update && sudo apt-get install -y pkg-config
 
       - name: Detect dependency changes vs develop
         id: depchange
@@ -133,11 +130,8 @@ jobs:
           toolchain: 1.100.0
           targets: wasm32-unknown-unknown
 
-      # Install system OpenSSL explicitly here so the build uses system OpenSSL instead of building OpenSSL from source
-      - name: Install system OpenSSL
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
-      - name: Set OpenSSL to system
-        run: echo "OPENSSL_NO_VENDOR=1" >> $GITHUB_ENV
+      - name: Install pkg-config
+        run: sudo apt-get update && sudo apt-get install -y pkg-config
 
       - name: Setup Solana and Anchor
         uses: metadaoproject/setup-anchor@b29b81b9a4568aafb3faaf42eccc73cefdbfbc9f # v3.1
