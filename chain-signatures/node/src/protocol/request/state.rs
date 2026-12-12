@@ -216,8 +216,7 @@ mod tests {
             &backlog,
         );
 
-        // 0 and 3 sit below the floor and 18 and 40 above it, in both the
-        // production and `test-feature` constants.
+        // 0 and 3 sit below the floor and 18 and 40 above it.
         for round in [0, 3, 18, 40] {
             let carried = Arc::new(AtomicUsize::new(round));
             let first = SignState::new(entry.clone(), mesh_rx.clone(), Arc::clone(&carried));
