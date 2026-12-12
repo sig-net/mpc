@@ -48,6 +48,9 @@ pub struct CantonClient {
     shared_backoff: SharedBackoff,
 }
 
+// Compile-time guard (secret-management rules 2 and 5).
+static_assertions::assert_not_impl_any!(CantonClient: std::fmt::Display, serde::Serialize);
+
 impl std::fmt::Debug for CantonClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CantonClient")
@@ -474,6 +477,40 @@ mod tests {
             signer_contract_id: "test-contract-id".to_string(),
             signer_template_id: "test-template-id".to_string(),
         }
+    }
+
+    /// The existing `<hidden>` marker must survive, and neither the OIDC
+    /// client secret nor an encoding of it may reach `Debug`.
+    #[test]
+    fn client_debug_redacts_the_auth_provider() {
+        let config = mock_canton_config("https://ledger.example.org");
+        let auth_provider = CantonAuthProvider::new(config.auth.clone()).unwrap();
+        let client = CantonClient::new_with_strategy(
+            &config,
+            Arc::new(NoopPublisherTelemetry),
+            fast_retry_strategy(),
+            reqwest::Client::new(),
+            auth_provider,
+            SharedBackoff::new(),
+        );
+
+        let rendered = format!("{client:?}");
+        assert!(
+            rendered.contains("<hidden>"),
+            "expected hidden marker in Debug output"
+        );
+        assert!(
+            !rendered.contains("test-secret"),
+            "client secret leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains(&hex::encode("test-secret".as_bytes())),
+            "client secret leaked as hex"
+        );
+        assert!(
+            !rendered.contains("dGVzdC1zZWNyZXQ="),
+            "client secret leaked as base64"
+        );
     }
 
     async fn setup_mock_server_with_auth() -> ServerGuard {

@@ -13,3 +13,6 @@ mpc-midnight-respond-codec.workspace = true
 mpc-primitives.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -241,8 +241,6 @@ mod tests {
         let hash: [u8; 32] = *alloy::primitives::keccak256(&admin_pk.as_bytes()[1..]);
         let address = alloy::primitives::Address::from_slice(&hash[12..]);
 
-        println!("Admin Ethereum address: {address}");
-
         let expected_address =
             alloy::primitives::Address::from_str("0x3c0f802d66ac9fe56fa90afb0714dbc65b05a445")
                 .unwrap();

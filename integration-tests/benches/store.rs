@@ -1,3 +1,6 @@
+// The harness generates and handles throwaway keys and protocol outputs;
+// none of them are production secrets and none are printed by the node.
+#![allow(clippy::disallowed_types)]
 use std::time::Instant;
 
 use cait_sith::{

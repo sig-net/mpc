@@ -22,6 +22,10 @@ const NEAR_RESPOND_RETRY: RetryConfig = RetryConfig {
     jitter: true,
 };
 
+// Compile-time guard (secret-management rules 2 and 5): the client holds the
+// NEAR signer, so it must never be displayable or serializable.
+static_assertions::assert_not_impl_any!(NearClient: std::fmt::Display, serde::Serialize);
+
 #[derive(Clone)]
 pub struct NearClient {
     client: near_fetch::Client,

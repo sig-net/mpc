@@ -13,6 +13,10 @@ use crate::config::TronConfig;
 use crate::types::{BroadcastOutcome, NowBlock, SolidifiedBlock, TronLog, TronReceipt};
 use mpc_tron_wire::{TronAddress, encoding::decode_bytes, parse_hex};
 
+// Compile-time guard (secret-management rules 2 and 5): the client carries
+// the API key, so it must never be displayable or serializable.
+static_assertions::assert_not_impl_any!(TronHttp: std::fmt::Display, serde::Serialize);
+
 /// Tron HTTP client for interacting with the Tron blockchain.
 pub struct TronHttp {
     http: reqwest::Client,
@@ -870,7 +874,10 @@ mod tests {
             panic!("decode must not classify as transport: {err:#}")
         };
         let rendered = format!("{err:#}");
-        assert!(rendered.contains("contractResult"), "{rendered}");
+        assert!(
+            rendered.contains("contractResult"),
+            "decoded error must retain the contract result"
+        );
     }
 
     /// Transport is the retried class — budget burns, then the variant.

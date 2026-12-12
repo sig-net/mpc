@@ -2,6 +2,9 @@ use mpc_chain_solana::{Keypair, Pubkey, SolConfig, SolIndexerConfig};
 use secrecy::SecretString;
 use url::Url;
 
+// Compile-time guard (secret-management rules 2 and 5).
+static_assertions::assert_not_impl_any!(SolArgs: std::fmt::Display, serde::Serialize);
+
 /// Configures Solana indexer.
 #[derive(Debug, Clone, clap::Parser)]
 #[group(id = "indexer_sol_options")]
@@ -68,6 +71,28 @@ mod tests {
             "--sol-program-address",
             program_address,
         ])
+    }
+
+    /// The derived `Debug` must hide the base58 keypair and its hex bytes.
+    #[test]
+    fn debug_redacts_the_account_secret_key() {
+        let account_sk = Keypair::new().to_base58_string();
+        let key_hex = hex::encode(Keypair::from_base58_string(&account_sk).to_bytes());
+        let args = parse(&account_sk, PROGRAM_ADDRESS).unwrap();
+
+        let rendered = format!("{args:?}");
+        assert!(
+            rendered.contains("[REDACTED]"),
+            "expected redaction marker in Debug output"
+        );
+        assert!(
+            !rendered.contains(&account_sk),
+            "account secret key leaked in Debug output"
+        );
+        assert!(
+            !rendered.contains(&key_hex),
+            "account secret key leaked as hex"
+        );
     }
 
     #[test]

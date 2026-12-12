@@ -1,0 +1,109 @@
+# Repository secret scan (gitleaks 8.30.1, pinned in scripts/install-gitleaks.sh).
+# Default rules apply; the allowlists below are deliberately narrow: each one
+# names the exact file AND the exact throwaway value or public-key declaration
+# it excuses. Anything new, anywhere else, still fails the scan.
+title = "MPC repository secret scan"
+
+[extend]
+useDefault = true
+
+# Cargo build output is gitignored and never part of a review. Dependency
+# .rmeta blobs embed string constants that match the private-key and jwt
+# rules; rescanning them on a developer machine adds no coverage. CI runs on
+# a fresh checkout with no target/ directory.
+[[allowlists]]
+description = "Generated, gitignored Cargo build output"
+paths = ['''^target/''']
+
+# Throwaway secret values used by redaction unit tests. Each regex is the
+# exact test assignment, so replacing a value with a real secret keeps it
+# detectable. See integration-tests/src/mpc_fixture/README.md.
+[[allowlists]]
+description = "Redaction test: ethereum signer key (known test value)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^chain-signatures/chain-ethereum/src/config\.rs$''']
+regexes = ['''let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"''']
+
+[[allowlists]]
+description = "Redaction test: TronGrid key in base58/base64 spellings (known test values)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^chain-signatures/chain-tron/src/config\.rs$''']
+regexes = [
+    '''let key_b58 = "N8HkZsihmMyvXSSDAX2QrAEK7W"''',
+    '''let key_base64 = "c2VjcmV0LXRyb25ncmlkLWtleQ=="''',
+]
+
+[[allowlists]]
+description = "Redaction test: HPKE secret key in hex/base58 (known test values)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^chain-signatures/keys/src/hpke\.rs$''']
+regexes = [
+    '''let key_hex = "cf3df427dc1377914349b592cfff8deb4b9f8ab1cc4baa8e8e004b6502ac1ca0"''',
+    '''let key_base58 = "EwzBmU69EknuASWrCpvW2cAW86XtzPCNwJjCT8rNwMtb"''',
+]
+
+[[allowlists]]
+description = "Golden-value tests: the well-known dev mpc public key"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = [
+    '''^chain-signatures/node/src/sign_bidirectional/eth_tx\.rs$''',
+    '''^integration-tests/src/actions/mod\.rs$''',
+]
+regexes = ['''let mpc_key = "045b4fa179e005361fd858f8a6f896d7afc23a53d3f95d6566a88cde954e7b2f1cb77c554705c35d4ffced67aeafbcda46d9d89d6f200c3a3d109f92872863b3dc"''']
+
+[[allowlists]]
+description = "Log tripwire unit test: the fake leak string it searches for"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^integration-tests/src/log_tripwire\.rs$''']
+regexes = ['''leaky-child-secret-0123456789''']
+
+# Public-key *declarations* in the Compact sources: the rule reads a field
+# named ...Key followed by a type/identifier as an API key. These are
+# Secp256k1Point values/types, not credentials.
+[[allowlists]]
+description = "Compact public-key parameter declaration (not a secret)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^chain-signatures/midnight-devtools/devtools/real-stack/api-parity-oracle\.compact$''']
+regexes = ['''responseKey: Secp256k1Point''']
+
+[[allowlists]]
+description = "Compact public-key ledger declaration (not a secret)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = [
+    '''^chain-signatures/midnight-devtools/devtools/real-stack/caller\.compact$''',
+    '''^chain-signatures/midnight-devtools/devtools/real-stack/erc20-vault\.compact$''',
+]
+regexes = ['''mpcResponseKey: Secp256k1Point''']
+
+# Public Zcash transaction auth digests in regtest golden fixtures: a hash of
+# the public, mined transaction whose hex is in the same file, recomputed and
+# compared in zcash-wire/tests/golden.rs. Not credentials.
+[[allowlists]]
+description = "Zcash regtest fixture: coinbase authdigest (public tx hash)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^chain-signatures/zcash-wire/tests/fixtures/regtest-coinbase-1\.json$''']
+regexes = ['''"authdigest": "d73d317a50a8ccad90eb49feac5235d03b647a4fe69acd0ae27753df5b502eb4"''']
+
+[[allowlists]]
+description = "Zcash regtest fixture: spend authdigest (public tx hash)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^chain-signatures/zcash-wire/tests/fixtures/regtest-p2pkh-spend-mined\.json$''']
+regexes = ['''"authdigest": "6f498b611ec8bb0c5bd23c6f919990993c24cf05f0d81ba8619cb354d3c66f72"''']

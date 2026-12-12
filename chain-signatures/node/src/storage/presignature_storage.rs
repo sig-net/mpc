@@ -2,6 +2,9 @@ use deadpool_redis::Pool;
 use near_sdk::AccountId;
 use redis::{FromRedisValue, RedisWrite, ToRedisArgs};
 
+// Presignatures are stored as CBOR; this module handles the secret output
+// only to serialize it, never to print it.
+#[allow(clippy::disallowed_types)]
 use cait_sith::PresignOutput;
 use cait_sith::protocol::Participant;
 
@@ -156,6 +159,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::print_stdout)] // test-only: reports the CBOR-vs-JSON size comparison
     fn test_presignature_cbor_size_reduction() {
         let presig = test_presignature(1);
         let json_bytes = serde_json::to_vec(&presig).unwrap();

@@ -163,6 +163,10 @@ struct JsonRpcResponse<T> {
     error: Option<JsonRpcError>,
 }
 
+// Compile-time guard (secret-management rules 2 and 5): the client holds the
+// payer keypair, so it must never be displayable or serializable.
+static_assertions::assert_not_impl_any!(SolanaClient: std::fmt::Display, serde::Serialize);
+
 #[derive(Clone)]
 pub struct SolanaClient {
     pub client: Arc<anchor_client::Client<Arc<Keypair>>>,

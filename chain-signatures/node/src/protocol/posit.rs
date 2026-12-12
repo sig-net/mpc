@@ -693,7 +693,6 @@ mod tests {
         actions.sort_by_key(|(id, _)| *id);
         assert_eq!(posits0.len(), 1);
         assert_eq!(actions.len(), 2);
-        println!("actions: {actions:?}");
         assert!(matches!(
             actions[0],
             (

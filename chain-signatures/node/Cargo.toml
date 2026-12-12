@@ -51,6 +51,7 @@ rand.workspace = true
 reqwest.workspace = true
 semver.workspace = true
 serde.workspace = true
+static_assertions.workspace = true
 serde_bytes.workspace = true
 serde_json.workspace = true
 sha3.workspace = true
@@ -106,3 +107,6 @@ bench = []
 test-feature = ["mpc-chain-midnight/sandbox"]
 # Show a debug page
 debug-page = ["maud"]
+
+[lints]
+workspace = true

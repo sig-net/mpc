@@ -1,3 +1,8 @@
+// The harness generates and handles throwaway keys and protocol outputs;
+// none of them are production secrets and none are printed by the node.
+#![allow(clippy::disallowed_types)]
+// Harness library: the localnet/bench helpers print progress to the operator.
+#![allow(clippy::print_stdout)]
 #![allow(clippy::disallowed_methods)]
 
 pub mod actions;
@@ -9,6 +14,7 @@ pub mod eth;
 pub mod execute;
 pub mod gcs;
 pub mod local;
+pub mod log_tripwire;
 pub mod midnight;
 pub mod mpc_fixture;
 mod node_args;
@@ -110,6 +116,15 @@ impl Nodes {
 
     pub fn account_id(&self, id: usize) -> &AccountId {
         self.nodes[id].account.id()
+    }
+
+    /// Explicit check for secrets seen in any node's output so far. Teardown
+    /// performs the same check after all output has been flushed and scanned.
+    pub fn check_secret_leaks(&self) -> anyhow::Result<()> {
+        for node in &self.nodes {
+            node.check_leaks()?;
+        }
+        Ok(())
     }
 
     pub fn near_accounts(&self) -> Vec<&Account> {
@@ -219,6 +234,9 @@ pub struct Context {
     pub storage_options: storage::Options,
     pub log_options: logs::Options,
     pub ethereum: Option<EthereumContext>,
+    /// Pregenerated `KeyShare.private_share` bytes by node account id. Used by
+    /// the log tripwire so a node printing its own share fails the run.
+    pub node_key_shares: HashMap<AccountId, [u8; 32]>,
 }
 
 pub async fn setup(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
@@ -289,11 +307,16 @@ pub async fn setup(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
     let log_options = logs::Options::default();
 
     // If using pregenerated keys, inject them into storage before nodes start
+    let mut node_key_shares = HashMap::new();
     if spawner.pregenerated_keys.is_enabled() {
         tracing::info!("injecting pregenerated keyshares into storage...");
         for (i, account) in spawner.accounts.iter().enumerate() {
             let participant = Participant::from(i as u32);
             if let Some(key_info) = spawner.pregenerated_keys.get(&participant) {
+                node_key_shares.insert(
+                    account.id().clone(),
+                    key_info.private_share.to_bytes().into(),
+                );
                 let mut keystore =
                     storage::keystore::Keystore::init(&storage_options, account.id()).await?;
 
@@ -324,6 +347,7 @@ pub async fn setup(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
         storage_options,
         log_options,
         ethereum,
+        node_key_shares,
     })
 }
 

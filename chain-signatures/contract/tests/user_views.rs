@@ -1,3 +1,5 @@
+// Test-only CLI printer: these messages are the test output.
+#![allow(clippy::print_stdout)]
 pub mod common;
 use common::{create_response, init_env, wait_for_pending_requests};
 

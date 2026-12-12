@@ -12,3 +12,15 @@ disallowed-methods = [
     { path = "std::env::vars", reason = "only clap reads the environment" },
     { path = "std::env::vars_os", reason = "only clap reads the environment" },
 ]
+
+# Third-party secret/key types. Every legitimate use site carries a visible
+# `#[allow(clippy::disallowed_types)]` explaining why it may handle the secret.
+# `KeygenOutput` and `PresignOutput` are re-exported at the cait-sith crate root;
+# `keyshare` and `presign` are private modules, so those paths never match.
+disallowed-types = [
+    { path = "near_crypto::SecretKey", reason = "secret key: wrap in Redacted or justify explicitly" },
+    { path = "near_workspaces::types::SecretKey", reason = "secret key: test harness only, justify explicitly" },
+    { path = "cait_sith::triples::TripleShare", reason = "secret scalar share: justify explicitly" },
+    { path = "cait_sith::PresignOutput", reason = "presignature secret material: justify explicitly" },
+    { path = "cait_sith::KeygenOutput", reason = "keygen secret material: justify explicitly" },
+]

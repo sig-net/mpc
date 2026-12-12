@@ -2,6 +2,9 @@ use mpc_chain_midnight::{MidnightAddress, MidnightConfig, OutputStorageConfig, P
 use secrecy::SecretString;
 use url::Url;
 
+// Compile-time guard (secret-management rules 2 and 5).
+static_assertions::assert_not_impl_any!(MidnightArgs: std::fmt::Display, serde::Serialize);
+
 /// CLI arguments for the Midnight integration. The node url requires the whole
 /// required publisher group. GCS output storage is optional.
 #[derive(Debug, Clone, clap::Parser)]
@@ -197,11 +200,15 @@ mod tests {
 
         assert!(
             !rendered.contains(&funding_seed),
-            "the funding seed reached Debug: {rendered}"
+            "the funding seed reached Debug as hex"
+        );
+        assert!(
+            !rendered.contains("21nS9Wz9sUTQ6MkcYUtnN8aSfPA26xJJP7zqshfzCzqc"),
+            "the funding seed reached Debug as base58"
         );
         assert!(
             rendered.contains("[REDACTED]"),
-            "the secret field must render as redacted: {rendered}"
+            "the secret field must render as redacted"
         );
     }
 

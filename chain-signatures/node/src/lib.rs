@@ -1,4 +1,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
+// Unit tests construct throwaway keys and cait-sith outputs to exercise
+// signing paths; production use sites carry individual visible allows.
+#![cfg_attr(test, allow(clippy::disallowed_types))]
 
 /// Version of the protocol (triples, presignatures, signatures) messages
 /// that the node can currently work with.

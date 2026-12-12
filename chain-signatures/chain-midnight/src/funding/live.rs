@@ -31,6 +31,7 @@ impl DustCheckpointStore for FileCheckpoints {
 /// keeps its checkpoint there, and a second run resumes from it.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs MIDNIGHT_LIVE_INDEXER_WS_URL; replays that indexer's whole DUST history"]
+#[allow(clippy::print_stdout)] // ignored live helper: reports replay progress to the operator
 async fn a_wallet_replays_a_live_indexer_to_its_newest_event() {
     let url = std::env::var("MIDNIGHT_LIVE_INDEXER_WS_URL")
         .ok()

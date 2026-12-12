@@ -7,6 +7,9 @@ use crate::types::SignatureProtocol;
 use mpc_chain_near::AffinePointExt as _;
 
 use cait_sith::protocol::{Action, InitializationError, Participant};
+// The presignature output is consumed here to produce a signature; it is
+// never printed.
+#[allow(clippy::disallowed_types)]
 use cait_sith::{FullSignature, PresignOutput};
 use chrono::Utc;
 use k256::Secp256k1;
@@ -57,6 +60,8 @@ pub(crate) struct SignGenerator {
 impl SignGenerator {
     /// Apply the request's delta to the taken presignature and build the
     /// cait-sith signing protocol.
+    // The presignature's secret output is consumed to build the signature.
+    #[allow(clippy::disallowed_types)]
     pub(crate) async fn new(
         ctx: &GenerateCtx,
         proposer: Participant,

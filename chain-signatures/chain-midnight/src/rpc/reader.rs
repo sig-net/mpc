@@ -1018,6 +1018,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "capture tool: MIDNIGHT_NODE_URL, MIDNIGHT_CAPTURE_BLOCK, MIDNIGHT_CAPTURE_SINGLETON, MIDNIGHT_CAPTURE_OUT_DIR"]
+    #[allow(clippy::print_stdout)] // ignored capture tool: prints the captured fixture summary
     async fn capture_block_fixtures() {
         let node_url = std::env::var("MIDNIGHT_NODE_URL")
             .expect("MIDNIGHT_NODE_URL must name the capture node HTTP endpoint")
