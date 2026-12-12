@@ -7,8 +7,8 @@ use mpc_chain_integration_core::{
     utils::{retry::SharedBackoff, test::ChainIndexerStream},
 };
 use mpc_chain_solana::{SolConfig, SolanaClient, SolanaIndexer};
-use mpc_node::backlog::Backlog;
 use mpc_node::backlog::mock::{BacklogTestExt, mock_bidi_response_request, mock_signature_output};
+use mpc_node::backlog::{Backlog, CheckpointIntervals};
 use mpc_node::mesh::MeshState;
 use mpc_node::mesh::connection::NodeStatus;
 use mpc_node::node_client::NodeClient;
@@ -532,7 +532,8 @@ async fn test_solana_stream_republishes_pending_publish_after_checkpoint_recover
     let config = solana.get_config(program_address);
 
     let storage = CheckpointStorage::in_memory();
-    let seeded_backlog = Backlog::persisted(storage.clone());
+    let seeded_backlog =
+        Backlog::persisted(storage.clone()).with_checkpoint_intervals(CheckpointIntervals::fast());
     let sign_id = SignId::new([77u8; 32]);
     let checkpoint_slot = solana.rpc_client.get_slot().await?;
     let entry = seeded_backlog
@@ -559,7 +560,8 @@ async fn test_solana_stream_republishes_pending_publish_after_checkpoint_recover
         Ok(true)
     ));
 
-    let recovered_backlog = Backlog::persisted(storage);
+    let recovered_backlog =
+        Backlog::persisted(storage).with_checkpoint_intervals(CheckpointIntervals::fast());
     let indexer = SolanaIndexer::new(
         config,
         recovered_backlog.clone(),

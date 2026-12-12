@@ -16,8 +16,8 @@ use mpc_chain_integration_core::{
     utils::{retry::SharedBackoff, test::ChainIndexerStream},
 };
 use mpc_crypto::kdf::generate_signature;
-use mpc_node::backlog::Backlog;
 use mpc_node::backlog::mock::{BacklogTestExt, mock_bidi_request, mock_unsigned_eth_tx};
+use mpc_node::backlog::{Backlog, CheckpointIntervals};
 use mpc_node::mesh::{MeshState, connection::NodeStatus};
 use mpc_node::node_client::NodeClient;
 use mpc_node::protocol::ParticipantInfo;
@@ -360,7 +360,8 @@ async fn stream_ethereum(
 async fn test_ethereum_stream_resume_starts_after_checkpoint_height() -> Result<()> {
     let ctx = EthereumTestEnvironment::new().await?;
     let storage = CheckpointStorage::in_memory();
-    let seeded_backlog = Backlog::persisted(storage.clone());
+    let seeded_backlog =
+        Backlog::persisted(storage.clone()).with_checkpoint_intervals(CheckpointIntervals::fast());
 
     let replayed_payload = [0x31; 32];
     let (_, processed_height) =
@@ -389,7 +390,8 @@ async fn test_ethereum_stream_resume_starts_after_checkpoint_height() -> Result<
         expected_payload[0] = expected_payload[0].saturating_add(1);
     }
 
-    let backlog = Backlog::persisted(storage);
+    let backlog =
+        Backlog::persisted(storage).with_checkpoint_intervals(CheckpointIntervals::fast());
     let indexer = EthereumIndexer::new(
         ctx.config(),
         backlog.clone(),
@@ -479,7 +481,8 @@ async fn test_ethereum_stream_linear_catchup_from_checkpoint() -> Result<()> {
     let checkpoint_nonce = ctx.signer.get_transaction_count(ctx.wallet).await?;
 
     let storage = CheckpointStorage::in_memory();
-    let seeded_backlog = Backlog::persisted(storage.clone());
+    let seeded_backlog =
+        Backlog::persisted(storage.clone()).with_checkpoint_intervals(CheckpointIntervals::fast());
 
     let resolved_sign_id = SignId::new([0x11; 32]);
     let requeued_sign_id = SignId::new([0x22; 32]);
@@ -511,7 +514,8 @@ async fn test_ethereum_stream_linear_catchup_from_checkpoint() -> Result<()> {
         Ok(true)
     ));
 
-    let backlog = Backlog::persisted(storage.clone());
+    let backlog =
+        Backlog::persisted(storage.clone()).with_checkpoint_intervals(CheckpointIntervals::fast());
 
     let responder_contract = ChainSignatures::new(ctx.contract_address, responder_signer.clone());
 

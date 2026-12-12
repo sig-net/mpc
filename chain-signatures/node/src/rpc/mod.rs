@@ -1380,7 +1380,7 @@ mod tests {
         let tx = mock_bidirectional_tx(SignId::new([5u8; 32]), Chain::Midnight);
         let second_leg = publish_action_for(&mock_bidi_response(&tx));
         backlog.insert_mock_final(&tx).await;
-        let interval = crate::backlog::checkpoint_interval(tx.source_chain).unwrap();
+        let interval = backlog.checkpoint_interval(tx.source_chain).unwrap();
         for i in 1..=crate::backlog::MAX_PENDING_CHECKPOINTS as u64 {
             backlog
                 .set_processed_block(tx.source_chain, i * interval)

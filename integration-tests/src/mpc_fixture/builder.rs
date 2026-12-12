@@ -19,7 +19,7 @@ use mpc_contract::primitives::{
     Participants as ParticipantsById,
 };
 use mpc_keys::hpke::{self, Ciphered};
-use mpc_node::backlog::Backlog;
+use mpc_node::backlog::{Backlog, CheckpointIntervals};
 use mpc_node::config::{Config, NetworkConfig, Timeouts};
 use mpc_node::mesh::MeshState;
 use mpc_node::mesh::connection::NodeStatus;
@@ -523,7 +523,7 @@ impl MpcFixtureNodeBuilder {
             context.contract_state.clone(),
         ));
 
-        let backlog = Backlog::new();
+        let backlog = Backlog::new().with_checkpoint_intervals(CheckpointIntervals::fast());
 
         let protocol = MpcSignProtocol::new_test(
             self.participant_info.account_id.clone(),

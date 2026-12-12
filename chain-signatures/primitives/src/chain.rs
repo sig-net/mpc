@@ -12,11 +12,6 @@ pub enum SerDeserFormat {
 /// these are operational knobs of this node implementation, not part of the
 /// public interface.
 pub trait ChainConfig {
-    /// Blocks between checkpoints, or `None` for chains without one. Every
-    /// node of a network must use the same value: nodes vote on the digest at
-    /// each boundary, and a node on its own cadence would vote at boundaries
-    /// nobody else has.
-    fn checkpoint_interval(&self) -> Option<u64>;
     /// `ChainEvent::Block` silence budget before the supervisor restarts
     /// the indexer.
     fn stall_timeout_secs(&self) -> u64;
@@ -36,17 +31,6 @@ pub trait ChainConfig {
 }
 
 impl ChainConfig for Chain {
-    fn checkpoint_interval(&self) -> Option<u64> {
-        match self {
-            Chain::NEAR | Chain::Bitcoin | Chain::Tron => None,
-            Chain::Ethereum => Some(20),
-            Chain::Solana => Some(1200),
-            Chain::Hydration => Some(240),
-            Chain::Canton => Some(50),
-            Chain::Midnight => Some(120),
-        }
-    }
-
     fn stall_timeout_secs(&self) -> u64 {
         const FLOOR_SECS: u64 = 300;
         const BUFFER_SECS: u64 = 300;
@@ -153,18 +137,5 @@ mod tests {
     fn feed_stall_timeouts_pin_the_fast_signal_budgets() {
         assert_eq!(Chain::Canton.feed_stall_timeout_secs(), 60);
         assert_eq!(Chain::Solana.feed_stall_timeout_secs(), 60);
-    }
-
-    /// Pins the production cadence: every node of a network votes on it.
-    #[test]
-    fn checkpoint_intervals_pin_the_production_cadence() {
-        assert_eq!(Chain::Ethereum.checkpoint_interval(), Some(20));
-        assert_eq!(Chain::Solana.checkpoint_interval(), Some(1200));
-        assert_eq!(Chain::Hydration.checkpoint_interval(), Some(240));
-        assert_eq!(Chain::Canton.checkpoint_interval(), Some(50));
-        assert_eq!(Chain::Midnight.checkpoint_interval(), Some(120));
-        assert_eq!(Chain::NEAR.checkpoint_interval(), None);
-        assert_eq!(Chain::Bitcoin.checkpoint_interval(), None);
-        assert_eq!(Chain::Tron.checkpoint_interval(), None);
     }
 }

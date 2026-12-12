@@ -1,4 +1,3 @@
-use super::checkpoint_interval;
 use super::{
     AnyProgress, Backlog, BacklogEntry, BacklogError, Bidirectional, Checkpoint, Checkpoints,
     Executing, ExecutionWatch, Final, Generating, Initial, PendingRequests, Publishing, Sign,
@@ -240,7 +239,7 @@ async fn test_total_pending_accounting() {
 async fn test_automatic_checkpoint_on_interval() {
     for chain in [Chain::Ethereum, Chain::Solana] {
         let backlog = Backlog::new();
-        let interval = checkpoint_interval(chain).unwrap();
+        let interval = backlog.checkpoint_interval(chain).unwrap();
 
         backlog
             .insert_mock_bidirectional(SignId::from_u8(1), chain)
@@ -1149,7 +1148,7 @@ async fn test_recovery_requeues_completed_bidirectional_requests() {
 async fn test_recovery_preserves_pending_checkpoints() {
     let backlog = Backlog::new();
     let chain = Chain::Ethereum;
-    let interval = checkpoint_interval(chain).unwrap();
+    let interval = backlog.checkpoint_interval(chain).unwrap();
 
     backlog.set_processed_block(chain, interval).await.unwrap();
     backlog
@@ -1809,16 +1808,27 @@ async fn advance_carries_the_origin_into_the_final_response() {
     assert_eq!(response.origin_indexed_at, origin);
 }
 
-/// The mock cadence must checkpoint exactly the chains production does: a
-/// chain checkpointed only in tests, or only in production, would hide bugs.
+/// Pins both cadences: every node of a network votes on them.
 #[test]
-fn mock_cadence_covers_the_same_chains_as_production() {
-    for chain in Chain::iter() {
-        assert_eq!(
-            super::mock_checkpoint_interval(chain).is_some(),
-            mpc_primitives::ChainConfig::checkpoint_interval(&chain).is_some(),
-            "{chain:?}"
-        );
+fn checkpoint_intervals_are_pinned() {
+    let production = super::CheckpointIntervals::default();
+    let fast = super::CheckpointIntervals::fast();
+
+    assert_eq!(production.get(Chain::Ethereum), Some(20));
+    assert_eq!(production.get(Chain::Solana), Some(1200));
+    assert_eq!(production.get(Chain::Hydration), Some(240));
+    assert_eq!(production.get(Chain::Canton), Some(50));
+    assert_eq!(production.get(Chain::Midnight), Some(120));
+
+    assert_eq!(fast.get(Chain::Ethereum), Some(2));
+    assert_eq!(fast.get(Chain::Solana), Some(5));
+    assert_eq!(fast.get(Chain::Hydration), Some(5));
+    assert_eq!(fast.get(Chain::Canton), Some(5));
+    assert_eq!(fast.get(Chain::Midnight), Some(5));
+
+    for chain in [Chain::NEAR, Chain::Bitcoin, Chain::Tron] {
+        assert_eq!(production.get(chain), None, "{chain:?}");
+        assert_eq!(fast.get(chain), None, "{chain:?}");
     }
 }
 
