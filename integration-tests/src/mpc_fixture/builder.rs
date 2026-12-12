@@ -213,8 +213,25 @@ impl MpcFixtureBuilder {
             }
         }
 
-        // Clear parts of the fixture that weren't requested.
+        // Clear parts of the fixture that weren't requested. A fixture that
+        // lacks requested material (the 2/2 fixture is keys-only) must fail
+        // here, loudly, instead of silently generating nothing downstream
+        // and stalling at signing time.
         if let Some(input) = fixture_input.as_mut() {
+            if self.fixture_config.use_preshared_triples && input.triples.is_empty() {
+                panic!(
+                    "fixture for {} nodes/threshold {} has no triples; \
+                     preshared triples are only available for 3/2 and 5/4",
+                    self.fixture_config.num_nodes, self.fixture_config.threshold
+                );
+            }
+            if self.fixture_config.use_preshared_presignatures && input.presignatures.is_empty() {
+                panic!(
+                    "fixture for {} nodes/threshold {} has no presignatures; \
+                     preshared presignatures are only available for 3/2 and 5/4",
+                    self.fixture_config.num_nodes, self.fixture_config.threshold
+                );
+            }
             if !self.fixture_config.use_preshared_triples {
                 input.triples.clear();
             }

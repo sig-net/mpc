@@ -8,10 +8,14 @@ use test_log::test;
 async fn test_latest_release_compatibility() -> anyhow::Result<()> {
     // Spawn a cluster with 1 latest release node and 1 current code node.
     // Threshold is 2, so both nodes must work together to sign.
+    // Pregenerated keys are disabled on purpose: at 2/2 a fixture exists,
+    // and this test must exercise cross-version key generation, not just
+    // signing cooperation between injected shares (doc/node-configuration.md P5).
     let nodes = cluster::spawn()
         .nodes(1)
         .latest_release_nodes(1)
         .threshold(2)
+        .disable_pregenerated_keys()
         .await?;
 
     assert_eq!(nodes.len(), 2, "should have 2 nodes total");

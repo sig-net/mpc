@@ -51,12 +51,29 @@ pub enum PregeneratedKeys {
         keys: BTreeMap<Participant, NodeKeyInfo>,
         /// The shared public key for all participants
         public_key: mpc_crypto::PublicKey,
+        /// Signing threshold the shares were generated for. Reloads must
+        /// match on `(len, threshold)`: shares for a different threshold
+        /// would silently run under the wrong signing policy.
+        threshold: usize,
     },
 }
 
+/// `(nodes, threshold)` combinations with a pregenerated fixture. Keep in
+/// sync with [`pregenerated_keys_fixture`]; a test below asserts both agree.
+pub const SUPPORTED_PREGENERATED: [(usize, usize); 3] = [(2, 2), (3, 2), (5, 4)];
+
 /// Returns the embedded pregenerated cluster fixture JSON for `(num_nodes, threshold)`, if one exists.
+///
+/// The fixtures are test-only key shares (never use them outside local
+/// testing). They were produced by running the real key-generation protocol
+/// in-process (`MpcFixtureBuilder`, cf. `test_basic_generate_keys`) and
+/// dumping each node's `NodeKeyInfo`. The 2/2 fixture carries keys only
+/// (empty `triples`/`presignatures`): the cluster path stockpiles those
+/// live, so only the 3/2 and 5/4 fixtures are usable as full in-process
+/// fixture inputs, while all three work for cluster spawning.
 pub fn pregenerated_keys_fixture(num_nodes: usize, threshold: usize) -> Option<&'static str> {
     match (num_nodes, threshold) {
+        (2, 2) => Some(include_str!("./2_nodes_2_threshold.json")),
         (3, 2) => Some(include_str!("./3_nodes_2_threshold.json")),
         (5, 4) => Some(include_str!("./5_nodes_4_threshold.json")),
         _ => None,
@@ -89,6 +106,7 @@ impl PregeneratedKeys {
         Some(Self::Enabled {
             keys: fixture.keys,
             public_key,
+            threshold,
         })
     }
 
@@ -110,6 +128,14 @@ impl PregeneratedKeys {
         match self {
             Self::Disabled => None,
             Self::Enabled { public_key, .. } => Some(*public_key),
+        }
+    }
+
+    /// Threshold the loaded shares were generated for, if enabled.
+    pub fn threshold(&self) -> Option<usize> {
+        match self {
+            Self::Disabled => None,
+            Self::Enabled { threshold, .. } => Some(*threshold),
         }
     }
 
@@ -315,8 +341,23 @@ impl ClusterSpawner {
             .filter(|_| self.pregenerated_keys.is_enabled())
     }
 
+    /// Never use pregenerated fixture keys: generate fresh keys with the
+    /// full protocol instead. Callers that must exercise key generation
+    /// (e.g. the release-compat test, or `--full-keygen`) need this even
+    /// when a fixture exists for their `(nodes, threshold)`.
+    pub fn disable_pregenerated_keys(mut self) -> Self {
+        self.pregenerated_keys = PregeneratedKeys::Disabled;
+        self
+    }
+
     fn load_pregenerated_keys(mut self) -> Self {
-        if self.pregenerated_keys.is_enabled() && self.pregenerated_keys.len() != self.cfg.nodes {
+        // Reload when the preloaded fixture does not match the requested
+        // (nodes, threshold) pair — matching on node count alone would
+        // silently keep e.g. 2-of-3 shares for a threshold-3 contract.
+        let mismatch = self.pregenerated_keys.is_enabled()
+            && (self.pregenerated_keys.len() != self.cfg.nodes
+                || self.pregenerated_keys.threshold() != Some(self.cfg.threshold));
+        if mismatch {
             self.pregenerated_keys = PregeneratedKeys::load(self.cfg.nodes, self.cfg.threshold)
                 .unwrap_or(PregeneratedKeys::Disabled);
         }
@@ -600,7 +641,7 @@ async fn spawn_sandbox_with_retry() -> anyhow::Result<Worker<Sandbox>> {
 mod tests {
     use mpc_chain_midnight::{MidnightAddress, MidnightConfig, PublisherConfig};
 
-    use super::node_config;
+    use super::{PregeneratedKeys, SUPPORTED_PREGENERATED, node_config, pregenerated_keys_fixture};
     use crate::NodeConfig;
     use secrecy::ExposeSecret as _;
 
@@ -637,6 +678,95 @@ mod tests {
     fn midnight_node_without_funding_seed_is_an_error() {
         let seeds = ["04", "05"].map(|byte| byte.repeat(32));
         assert!(node_config(&midnight_cfg(), &seeds, 2).is_err());
+    }
+
+    #[test]
+    fn every_supported_combo_has_a_loadable_fixture_with_one_public_key() {
+        // Pin the exact supported set: adding a match arm to
+        // `pregenerated_keys_fixture` without listing it here (or vice
+        // versa) must fail this test in either direction.
+        assert_eq!(SUPPORTED_PREGENERATED, [(2, 2), (3, 2), (5, 4)]);
+        for (nodes, threshold) in SUPPORTED_PREGENERATED {
+            assert!(
+                pregenerated_keys_fixture(nodes, threshold).is_some(),
+                "supported combo {nodes}/{threshold} has no fixture"
+            );
+            let loaded = PregeneratedKeys::load(nodes, threshold)
+                .unwrap_or_else(|| panic!("fixture for {nodes}/{threshold} must load"));
+            assert!(loaded.is_enabled());
+            assert_eq!(loaded.len(), nodes, "{nodes}/{threshold} share count");
+            assert_eq!(loaded.threshold(), Some(threshold));
+            let public_key = loaded.public_key().expect("fixture public key");
+            for (participant, info) in match &loaded {
+                PregeneratedKeys::Enabled { keys, .. } => keys,
+                PregeneratedKeys::Disabled => panic!("checked enabled above"),
+            } {
+                assert_eq!(
+                    info.public_key, public_key,
+                    "participant {participant:?} in {nodes}/{threshold} fixture"
+                );
+            }
+        }
+        for combo in [(1, 1), (3, 3), (4, 2), (4, 3), (5, 5)] {
+            assert!(
+                pregenerated_keys_fixture(combo.0, combo.1).is_none(),
+                "unsupported combo {combo:?} unexpectedly has a fixture"
+            );
+            assert!(PregeneratedKeys::load(combo.0, combo.1).is_none());
+        }
+    }
+
+    #[test]
+    fn threshold_subset_of_each_fixture_reconstructs_its_public_key() {
+        use k256::Scalar;
+        use k256::elliptic_curve::sec1::ToEncodedPoint as _;
+
+        // A fixture whose shares were corrupted (but whose JSON still
+        // parses and whose stored public key is self-consistent) must
+        // fail here: Shamir-interpolate the first `threshold` shares at
+        // x = participant + 1 back to x = 0 and check secret*G.
+        for (nodes, threshold) in SUPPORTED_PREGENERATED {
+            let loaded = PregeneratedKeys::load(nodes, threshold).expect("supported fixture loads");
+            let PregeneratedKeys::Enabled {
+                keys, public_key, ..
+            } = &loaded
+            else {
+                panic!("checked enabled above");
+            };
+            let subset: Vec<(u32, Scalar)> = keys
+                .iter()
+                .take(threshold)
+                .map(|(participant, info)| {
+                    // Participant ids are 0-based; shares sit at x = id + 1.
+                    let x = u32::from(*participant) + 1;
+                    (x, info.private_share)
+                })
+                .collect();
+            assert_eq!(subset.len(), threshold);
+
+            let mut secret = Scalar::ZERO;
+            for (xi, yi) in &subset {
+                let mut numerator = Scalar::ONE;
+                let mut denominator = Scalar::ONE;
+                for (xj, _) in &subset {
+                    if xj == xi {
+                        continue;
+                    }
+                    // Lagrange basis at 0: prod(-xj) / prod(xi - xj).
+                    numerator *= -Scalar::from(*xj);
+                    denominator *= Scalar::from(*xi) - Scalar::from(*xj);
+                }
+                secret += *yi * numerator * denominator.invert().unwrap();
+            }
+
+            let reconstructed = (k256::ProjectivePoint::GENERATOR * secret).to_affine();
+            let expected = public_key.to_encoded_point(false);
+            assert_eq!(
+                reconstructed.to_encoded_point(false),
+                expected,
+                "{nodes}/{threshold} fixture shares do not reconstruct its public key"
+            );
+        }
     }
 
     #[test]
