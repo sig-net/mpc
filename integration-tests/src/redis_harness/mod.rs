@@ -12,8 +12,7 @@ use cait_sith::protocol::Participant;
 use deadpool_redis::Pool;
 use near_account_id::AccountId;
 
-use crate::cluster::spawner::ClusterSpawner;
-use crate::containers::Redis;
+use crate::containers::{DockerNetwork, Redis};
 use diagnostics::print_summary_header;
 
 pub use config::RedisHarnessConfig;
@@ -50,12 +49,10 @@ impl RedisHarness {
         let (redis, redis_url) = if let Some(ref url) = config.redis_url {
             (None, url.clone())
         } else {
-            let spawner = ClusterSpawner::default()
-                .network(&config.docker_network)
-                .init_network()
+            let network = DockerNetwork::named(&config.docker_network)
                 .await
                 .context("failed to init docker network")?;
-            let container = crate::containers::Redis::run_for_benchmark(&spawner).await;
+            let container = crate::containers::Redis::run_for_benchmark(&network).await;
             let url = container.internal_address.to_string();
             (Some(container), url)
         };
