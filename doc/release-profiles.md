@@ -51,6 +51,30 @@ globally (no entry in `.cargo/config.toml`).
 - Operator requirement that follows: amd64 nodes need a CPU with AVX2/BMI2
   (2013+; universal on GCP).
 
+## Profile-guided optimisation
+
+The Docker image build must apply PGO on top of `[profile.prod]`:
+
+1. Install the `llvm-tools` rustup component in the builder (for `llvm-profdata`).
+2. Build the trainer example instrumented:
+   `cargo build --profile prod --package mpc-node --example pgo_trainer` with
+   `-C profile-generate=<dir>` added to `RUSTFLAGS` (plus the `target-cpu` above).
+3. Run `target/prod/examples/pgo_trainer`. It exercises the node's CPU-bound hot
+   paths offline — Cait-Sith triple/presignature generation, derived-key
+   signing, checkpoint CBOR plus digest, hashing, Ed25519 signing — with no
+   network, Redis, or chain access, so it can run in the builder stage. The
+   trainer binary is not shipped; only its counters are used.
+4. Merge counters: `llvm-profdata merge -o merged.profdata <dir>/*.profraw`
+   (binary at `$(rustc --print sysroot)/lib/rustlib/*/bin/llvm-profdata`).
+5. Rebuild the node with `-C profile-use=<merged.profdata>` (plus the
+   `target-cpu` above): `cargo build --profile prod --package mpc-node`.
+
+Keep the trainer's workload representative of production hot paths as they
+move; PGO spends its budget where the trainer spends time. Expect the builder
+stage to take roughly twice a plain `--profile prod` build (instrumented
+trainer build, training run, final build) — that cost is accepted for the
+shipped binary. `just build-pgo` runs the same pipeline locally.
+
 ## Resource envelope
 
 Fat LTO makes deployment builds slower and the link step heavier than a plain
@@ -62,9 +86,8 @@ weakening the profile silently or dropping optimisation settings ad hoc.
 
 ## Deliberately not enabled
 
-- **PGO / BOLT**: only adopt with a representative training workload. The honest
-  trainer is the fixture signing cluster (bench.md L3), which does not exist as
-  a harness yet; do not train on micro-kernels.
+- **BOLT**: not used; the toolchain image ships no `llvm-bolt`, and post-link
+  optimisation would need its own measurement pass.
 - **A non-glibc global allocator** (jemalloc/mimalloc): the node uses glibc
   malloc with `MALLOC_ARENA_MAX=4` (see the `Dockerfile`). A different allocator
   changes memory retention under multi-day uptime and must wait for the L6 soak
@@ -79,6 +102,7 @@ weakening the profile silently or dropping optimisation settings ad hoc.
 ## Reproducing the deployment binary
 
 ```sh
-just build-prod          # local binary identical in configuration to the image
+just build-prod          # --profile prod binary without PGO
+just build-pgo           # exact image pipeline: trainer, merge, profile-use
 ls -lh target/prod/mpc-node
 ```
