@@ -24,6 +24,13 @@ use super::triple::TripleId;
 /// issue will more than likely not be the channel size.
 const MAX_SYNC_REPORTS: usize = 1024;
 
+/// How often `SyncTask` polls `need_sync` for newly connected or desynced peers.
+const SYNC_POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+/// How often `SyncTask` reconciles artifact state with already-active peers,
+/// pruning shares that were consumed by a threshold subset of participants.
+const PERIODIC_ACTIVE_SYNC_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
     #[error("not a participant yet")]
@@ -157,17 +164,23 @@ impl SyncTask {
 
     pub async fn run(self) -> anyhow::Result<()> {
         tracing::info!("sync task has been started");
-        // Trigger sync broadcasts to peers in need_sync state
-        let mut sync_interval = tokio::time::interval(Duration::from_millis(200));
+        let mut sync_interval = tokio::time::interval(SYNC_POLL_INTERVAL);
+        sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_active_sync = Instant::now();
 
         loop {
             sync_interval.tick().await;
-            self.run_step().await;
+            let include_active = last_active_sync.elapsed() >= PERIODIC_ACTIVE_SYNC_INTERVAL;
+            if include_active {
+                last_active_sync = Instant::now();
+            }
+            self.run_step(include_active).await;
         }
     }
 
-    /// Runs a single iteration of the sync cycle if any peers need syncing.
-    pub(crate) async fn run_step(&self) {
+    /// Runs a single iteration of the sync cycle, optionally including active
+    /// peers for periodic reconciliation.
+    pub(crate) async fn run_step(&self, include_active: bool) {
         // Skip the sync cycle unless the contract is Running and we are an active participant.
         let Some(ProtocolState::Running(running)) = self.contract.state() else {
             return;
@@ -179,8 +192,8 @@ impl SyncTask {
             return;
         };
 
-        let need_sync = self.mesh_state.borrow().need_sync().clone();
-        if need_sync.is_empty() {
+        let receivers = self.collect_sync_targets(me, include_active);
+        if receivers.is_empty() {
             return;
         }
 
@@ -194,7 +207,7 @@ impl SyncTask {
         let responses = broadcast_sync(
             self.client.clone(),
             update,
-            need_sync.into_iter(),
+            receivers.into_iter(),
             me,
             self.network.clone(),
         )
@@ -207,6 +220,21 @@ impl SyncTask {
             tracing::warn!(?err, "failed to process sync responses");
         }
         tracing::debug!(elapsed = ?start.elapsed(), "processed broadcast");
+    }
+
+    /// Collect peers to sync: always `need_sync`, plus `active` peers (excluding
+    /// `me`) when `include_active` is set.
+    fn collect_sync_targets(&self, me: Participant, include_active: bool) -> Participants {
+        let mesh = self.mesh_state.borrow();
+        let mut targets = mesh.need_sync().clone();
+        if include_active {
+            for (p, info) in mesh.active().iter() {
+                if *p != me && !targets.contains_key(p) {
+                    targets.insert(p, info.clone());
+                }
+            }
+        }
+        targets
     }
 
     /// Process responses from a sync broadcast if the contract is still running.
@@ -703,7 +731,7 @@ mod tests {
         let mut ctx = test_setup(3).await;
         ctx.set_need_sync();
 
-        ctx.sync_task.run_step().await;
+        ctx.sync_task.run_step(false).await;
 
         assert_eq!(
             ctx.sync_report_rx.try_recv(),
@@ -732,7 +760,7 @@ mod tests {
             )))
             .unwrap();
 
-        ctx.sync_task.run_step().await;
+        ctx.sync_task.run_step(false).await;
 
         assert!(ctx.sync_report_rx.try_recv().is_err());
     }
@@ -757,8 +785,32 @@ mod tests {
                 .unwrap();
         }
 
-        ctx.sync_task.run_step().await;
+        ctx.sync_task.run_step(false).await;
 
         assert!(ctx.sync_report_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn test_collect_sync_targets_includes_active_only_when_requested() {
+        let ctx = test_setup(3).await;
+        let peer_info = ParticipantInfo::new(ctx.peer.into());
+        let other = Participant::from(2);
+        let other_info = ParticipantInfo::new(other.into());
+
+        let mut mesh = MeshState::default();
+        mesh.update(ctx.me, NodeStatus::Active, ctx.my_info.clone());
+        mesh.update(ctx.peer, NodeStatus::Active, peer_info);
+        mesh.update(other, NodeStatus::Syncing, other_info);
+        ctx.mesh_tx.send(mesh).unwrap();
+
+        let only_need_sync = ctx.sync_task.collect_sync_targets(ctx.me, false);
+        assert_eq!(only_need_sync.len(), 1);
+        assert!(only_need_sync.contains_key(&other));
+
+        let with_active = ctx.sync_task.collect_sync_targets(ctx.me, true);
+        assert_eq!(with_active.len(), 2);
+        assert!(with_active.contains_key(&other));
+        assert!(with_active.contains_key(&ctx.peer));
+        assert!(!with_active.contains_key(&ctx.me));
     }
 }
