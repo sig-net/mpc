@@ -201,7 +201,10 @@ mod tests {
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
-    #[allow(clippy::enum_variant_names)]
+    #[expect(
+        clippy::enum_variant_names,
+        reason = "variant names mirror the legacy persisted status values."
+    )]
     enum LegacySignStatus {
         PendingGeneration,
         PendingPublish { publish: LegacyPublishState },

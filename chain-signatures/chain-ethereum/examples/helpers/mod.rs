@@ -1,6 +1,9 @@
 //! Shared helpers for the Ethereum benchmark examples.
 
-#![allow(clippy::disallowed_methods)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "example code may read the environment (see clippy.toml)."
+)]
 
 use anyhow::anyhow;
 use futures_util::StreamExt;
@@ -120,7 +123,10 @@ pub async fn run_catchup(
 /// `processed_block = start - 1` so that `catchup_range(end)` covers
 /// `[start, end)`. If `START` is unset, `start` defaults to `end` (an
 /// empty/"live-anchor" range — mainly useful as a smoke test).
-#[allow(dead_code)] // `bench_watchers` doesn't use this, but `bench_catchup` does.
+#[allow(
+    dead_code,
+    reason = "`bench_watchers` doesn't use this, but `bench_catchup` does."
+)]
 pub fn parse_start_end() -> anyhow::Result<(u64, u64)> {
     let end = env_u64("END", None)?;
     let start = match std::env::var("START") {

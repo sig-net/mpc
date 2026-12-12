@@ -117,7 +117,6 @@ pub struct ReshareRunning {
     pub last_activity: Instant,
 }
 
-#[allow(clippy::large_enum_variant)]
 pub enum ResharingPhase {
     Awaiting(ReshareAwaiting),
     Resharing(ReshareRunning),
@@ -175,13 +174,12 @@ pub enum NodeStatus {
     },
 }
 
-#[allow(clippy::large_enum_variant)]
 pub enum NodeState {
     Started(StartedState),
     Generating(GeneratingState),
     WaitingForConsensus(WaitingForConsensusState),
     Running(RunningState),
-    Resharing(ResharingState),
+    Resharing(Box<ResharingState>),
     Joining(JoiningState),
 }
 

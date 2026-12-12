@@ -32,7 +32,10 @@ pub type AnvilWalletProvider = FillProvider<
 >;
 
 /// Local Anvil + deployed `ChainSignatures`
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "shared across test binaries; unused fields are dead in some of them."
+)]
 pub struct EthTestEnv {
     /// Anvil instance, killed when dropped.
     pub anvil: AnvilInstance,

@@ -42,3 +42,6 @@ base64.workspace = true
 wincode = "0.6"
 mockito.workspace = true
 tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

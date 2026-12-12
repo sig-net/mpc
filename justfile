@@ -60,6 +60,8 @@ alias tk := test-keep
 
 # Run clippy (mirrors CI). --all-features/--all-targets so dead code behind
 # feature gates (bench, test-feature, debug-page, ...) is checked too.
+# allow_attributes_without_reason is denied via [workspace.lints], so every
+# allow/expect must carry a reason (doc/style.md).
 lint:
     cargo clippy --workspace --all-targets --all-features -- -Dclippy::all
 

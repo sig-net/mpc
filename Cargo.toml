@@ -145,6 +145,10 @@ signet-crypto = { path = "./signet-crypto" }
 signet-midnight-serde = "=0.24.0"
 signet-primitives = { path = "./signet-primitives" }
 
+[workspace.lints.clippy]
+# Every allow/expect attribute must carry a reason (doc/style.md).
+allow_attributes_without_reason = "deny"
+
 # big optimization even in test builds for math heavy crates
 [profile.dev.package.curve25519-dalek]
 opt-level = 3

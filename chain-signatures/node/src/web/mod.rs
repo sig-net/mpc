@@ -55,15 +55,24 @@ fn timeout(timeout: Duration) -> TimeoutLayer {
 struct AxumState {
     node: NodeStateWatcher,
     /// Only used by the debug page.
-    #[cfg_attr(not(feature = "debug-page"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "debug-page"),
+        allow(dead_code, reason = "only used by the debug page")
+    )]
     triple_storage: TripleStorage<Initializing>,
-    #[cfg_attr(not(feature = "debug-page"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "debug-page"),
+        allow(dead_code, reason = "only used by the debug page")
+    )]
     presignature_storage: PresignatureStorage<Initializing>,
     contract: ContractStateWatcher,
     network: NetworkConfig,
     msg_channel: MessageChannel,
     /// Only used to label the debug page.
-    #[cfg_attr(not(feature = "debug-page"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "debug-page"),
+        allow(dead_code, reason = "only used by the debug page")
+    )]
     my_account_id: AccountId,
     backlog: Backlog,
 }
@@ -296,7 +305,10 @@ pub struct CheckpointQuery {
 }
 
 impl CheckpointQuery {
-    #[allow(clippy::result_large_err)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "called once per checkpoint query; the error is not on a hot path."
+    )]
     fn parse(self) -> Result<Vec<ChainAndDigest>, Error> {
         let Some(query) = self.query else {
             return Ok(Chain::iter()

@@ -4,7 +4,10 @@
 //! The recorded-response replay runs in CI; live legs are opt-in via
 //! env vars (see README).
 
-#![allow(clippy::disallowed_methods)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test code may read the environment (see clippy.toml)."
+)]
 
 use anyhow::{Context, bail};
 use k256::ecdsa::SigningKey;

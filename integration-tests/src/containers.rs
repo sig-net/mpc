@@ -1363,7 +1363,10 @@ impl Solana {
         anyhow::bail!("failed sign tx was not confirmed in time")
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "test helper mirroring the publish inputs it signs for."
+    )]
     pub async fn sign_bidirectional(
         &self,
         serialized_transaction: &[u8],

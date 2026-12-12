@@ -7207,6 +7207,7 @@ dependencies = [
  "k256 0.13.4",
  "serde",
  "serde_bytes",
+ "serde_json",
  "sha3 0.10.9",
  "signet-primitives",
 ]
