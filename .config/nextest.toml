@@ -12,6 +12,25 @@ slow-timeout = { period = "60s", terminate-after = 60 }
 [test-groups]
 cluster = { max-threads = "num-cpus" }
 fixture = { max-threads = "num-cpus" }
+# The heavy channel-contention tests run one at a time: measured locally,
+# four concurrent instances on four CPUs all blow their publish budgets
+# (each test alone takes ~13s), which is how they failed in CI.
+contention = { max-threads = 1 }
+
+# Heavy contention tests: serial, with slow-timeout budgets above their
+# internal 600s/900s publish timeouts (see mpc_with_stream.rs). These must
+# precede the fixture/cluster group assignments below: the first matching
+# override wins per setting, and the fixture assignment also matches these
+# tests (via cases::mpc_with_stream).
+[[profile.default.overrides]]
+filter = 'test(=cases::mpc_with_stream::test_channel_contention_10k_requests)'
+test-group = 'contention'
+slow-timeout = { period = "60s", terminate-after = 12 }
+
+[[profile.default.overrides]]
+filter = 'test(=cases::mpc_with_stream::test_channel_contention_100k_requests)'
+test-group = 'contention'
+slow-timeout = { period = "60s", terminate-after = 18 }
 
 [[profile.default.overrides]]
 filter = 'test(cases::mpc) | test(cases::state_sync) | test(cases::mpc_with_stream) | test(cases::checkpoint)'

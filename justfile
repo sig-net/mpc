@@ -40,6 +40,17 @@ test-fixture filter="":
     cargo nextest run -p integration-tests --profile fixture {{ if filter != "" { "-E 'test(" + filter + ")'" } else { "" } }}
 alias tf := test-fixture
 
+# Fixture profile minus the heavy channel-contention tests. CI runs those
+# afterwards via test-contention: running them alongside the fixture
+# profile oversubscribes the runner and starves neighbouring tests.
+test-fixture-except-contention:
+    cargo nextest run -p integration-tests --profile fixture -E '(test(cases::mpc) | test(cases::state_sync) | test(cases::mpc_with_stream) | test(cases::checkpoint)) & not (test(=cases::mpc_with_stream::test_channel_contention_10k_requests) | test(=cases::mpc_with_stream::test_channel_contention_100k_requests))'
+
+# The heavy channel-contention tests alone (serial group and slow-timeout
+# budgets in .config/nextest.toml).
+test-contention:
+    cargo nextest run -p integration-tests --profile fixture -E 'test(=cases::mpc_with_stream::test_channel_contention_10k_requests) | test(=cases::mpc_with_stream::test_channel_contention_100k_requests)'
+
 # Run only full cluster tests
 # Usage: just tc [filter]
 test-cluster filter="": (setup "")

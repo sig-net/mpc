@@ -44,7 +44,7 @@ fn encode_signed_eip1559(
         .encoded_2718())
 }
 
-#[ignore] // requires dpm + Docker (for Ethereum)
+#[ignore = "requires the dpm Canton CLI on PATH (plus JDK) and Docker for Ethereum; run via the test-chain-canton workflow"]
 #[serial]
 #[test(tokio::test)]
 async fn test_canton_eth_bidirectional_flow() -> Result<()> {
@@ -242,7 +242,7 @@ async fn run_canton_eth_bidirectional_flow_case(case: EvmType2AnvilCase) -> Resu
 // These are auth wiring smoke tests for our Canton sandbox setup, not Canton
 // auth implementation tests. They verify the sandbox is actually enforcing the
 // OAuth bearer token signing configuration that the MPC integration relies on.
-#[ignore] // requires dpm
+#[ignore = "requires the dpm Canton CLI on PATH (plus JDK); run via the test-chain-canton workflow"]
 #[serial]
 #[test(tokio::test)]
 async fn test_canton_rejects_unauthenticated_requests() -> Result<()> {
@@ -272,7 +272,7 @@ async fn test_canton_rejects_unauthenticated_requests() -> Result<()> {
     Ok(())
 }
 
-#[ignore] // requires dpm
+#[ignore = "requires the dpm Canton CLI on PATH (plus JDK); run via the test-chain-canton workflow"]
 #[serial]
 #[test(tokio::test)]
 async fn test_canton_rejects_token_signed_by_untrusted_jwks_key() -> Result<()> {
