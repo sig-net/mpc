@@ -74,6 +74,14 @@ impl PositMailbox {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn holds(&self, from: Participant, presignature_id: PresignatureId) -> bool {
+        let guard = self.messages.lock().unwrap();
+        guard
+            .get(&from)
+            .is_some_and(|msg| msg.presignature_id == presignature_id)
+    }
+
     fn try_recv(&self) -> Option<SignPositMessage> {
         let mut guard = self.messages.lock().unwrap();
         let key = guard.keys().next().copied()?;
