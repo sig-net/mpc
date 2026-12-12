@@ -170,3 +170,36 @@ debug = 0
 
 [profile.release]
 debug = 0
+
+# Deployment profile: only the Docker image (see `Dockerfile`) and
+# `just build-prod` build with this. It inherits `release` but maximises
+# runtime performance at the cost of build time: fat LTO and a single
+# codegen unit let the optimiser inline across all workspace crates and
+# dependencies (the Cait-Sith `poke` paths are generic-heavy).
+#
+# Panic handling deliberately stays `unwind` (pinned explicitly):
+# supervisors rely on it to restart single chains on panic
+# (`stream/supervisor.rs`), to drop single triple/presignature generator
+# tasks (`utils::task::TaskMap`), and to resubscribe the Midnight funding
+# subscription. `panic = "abort"` would collapse all of those to
+# whole-node restarts — including crash loops when one peer's malformed
+# message panics a generator task — for no measured gain. Do not switch
+# this profile to abort without revisiting those supervisors.
+#
+# Kept separate from `release` so the inner loop (`just tf`, `just tc`,
+# `just build test-node`) does not pay the fat-LTO link on every test
+# build. `fixture`/`cluster` inherit `release` directly for the same
+# reason; running tests under this profile would only pay that link cost.
+#
+# `target-cpu` is deliberately not set here: it is a deployment concern
+# and is passed by the `Dockerfile` (and `just build-prod`) so dev
+# machines keep the portable baseline. See `doc/release-profiles.md`.
+[profile.prod]
+inherits = "release"
+opt-level = 3
+debug = 0
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
+incremental = false

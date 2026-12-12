@@ -125,6 +125,18 @@ build target="":
       echo "Unknown build target: {{target}} (expected '' | contract | test-node | midnight | tests | compat)" >&2; exit 1; \
     fi
 
+# Build the deployment binary exactly as the Dockerfile does: `--profile prod`
+# (fat LTO, stripped) plus x86-64-v3 on x86_64 Linux. Slow to build;
+# for measuring or smoke-testing the shipped binary, not the inner loop.
+# Usage: just build-prod
+build-prod:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ]; then
+      export RUSTFLAGS="-C target-cpu=x86-64-v3"
+    fi
+    cargo build -p mpc-node --profile prod --locked
+
 # Anvil-backed EVM tests: real EVM + real contract bytecode (needs anvil)
 # Usage: just test-eth [filter]
 test-eth filter="":
