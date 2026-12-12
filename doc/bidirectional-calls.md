@@ -256,7 +256,11 @@ before the contract upgraded to this library.
 
 * Finality. A block the MPC treats as final (on Tron, solidified) stays
   in the chain. The MPC reads requests and attests outcomes only from
-  such blocks.
+  such blocks. On targets with probabilistic finality, finality is an
+  application-level assumption of k confirmations, not a chain event. k
+  is configured identically across a deployment, and is changed — or
+  re-derived when a target's block spacing changes — only through a
+  coordinated release.
 * Replay protection. Executing a transaction uses up its replay protection:
   the account nonce on EVM, the durable nonce on Solana. Each can be used
   up only once, and a transaction whose replay protection is used up can
@@ -269,9 +273,12 @@ before the contract upgraded to this library.
   `expiration` is after the parent block's timestamp, by at most 24 h
   (java-tron's `MAXIMUM_TIME_UNTIL_EXPIRATION`), and the transaction's
   reference block is on the chain. Each block takes a later 3-second slot
-  than its parent. UTXO target chains are out
-  of scope: their replay protection is a set of outputs, and M4 would need
-  a rule for requests whose sets only overlap.
+  than its parent. On UTXO-style targets, execution consumes input
+  outpoints. A format whose transaction spends exactly one outpoint uses
+  it as its replay-protection key, and generic backlog handling compares
+  these keys opaquely, without parsing target formats, and only within
+  one target chain. A format spending
+  several would need a rule for overlapping outpoint sets.
 * Progress. All source and target chains keep producing final blocks.
   An outage delays delivery and changes nothing else. A correct node
   processes final blocks faster than the chains produce them, so it
@@ -441,8 +448,8 @@ processable(req): bool
       req.key's path is not the attestation key's
     req.tx is non-empty, parses as an unsigned transaction in target's
       format, commits to the network this MPC watches for target (EVM:
-      carries that network's chain id; not required on Tron, which has
-      none), has replay protection (Section 3.3), and attaching any
+      carries that network's chain id; not required on Tron or Zcash, which
+      have none), has replay protection (Section 3.3), and attaching any
       signature yields a well-formed signed transaction
     req.schema is well formed: it is empty, or it parses and names only
       types the MPC can decode from target and encode for the source chain
@@ -565,16 +572,20 @@ Properties:
   watched, so nothing is lost.
 * M3 The MPC attests Executed or Failed only from the receipt of a
   transaction in a final block that was sent by the request's own account
-  and whose unsigned bytes are req.tx. Only the network can send from
-  that account. If the transaction succeeded but its return data does not
-  decode, the MPC attests nothing, and the entry stays in the backlog,
-  parked and unwatched.
+  and whose unsigned transaction matches the one in req.tx. A
+  signature-independent transaction ID only locates a candidate; the
+  target's authorization rule must bind it to the request
+  ([transparent Zcash](#763-authorizing-an-execution-m3)). Only the
+  network can send from that account. If the transaction succeeded but its
+  return data does not decode, the MPC attests nothing, and the entry
+  stays in the backlog, parked and unwatched.
 * M4 The MPC attests Unviable for a replay-protection conflict only when
   another request's transaction, from the same account, on the same
   target chain, with the same replay protection and other unsigned bytes,
   was included in a final block: a node finds that execution itself, or
   reads a `Response` saying Executed or Failed. It attests at that block's
-  height.
+  height. Transparent Zcash's [conflict rule](#762-replay-protection)
+  uses the spent outpoint.
 * M5 An attestation binds rid, height, kind and data, with data's length
   in the hash, and describes only target chain state final at that height.
 * M6 Where the transaction ID does not depend on the signature, the MPC
@@ -731,13 +742,13 @@ a path from B48 through A15; the first at A12 has none.
   transaction carries its signature, and anyone may publish it, after
   which every node finds the execution.
 * Finding an execution without its signature. Where the transaction ID is
-  computed from the unsigned bytes alone (Tron, for instance), a
-  node needs no signature and G4's exception (iii) does not arise. On EVM
-  and Solana it does. EVM offers a way around it that this design does
-  not use: a binary search on the account's nonce over block heights
-  finds the block where req.tx's nonce was used up, and with it the
-  transaction that used it. The archive state that History requires on
-  EVM serves the account state at old blocks this needs. On Solana,
+  computed from the unsigned bytes alone (Tron, transparent Zcash), a node
+  needs no signature and G4's exception (iii) does not arise. On EVM and
+  Solana it does. EVM offers a way around it that this
+  design does not use: a binary search on the account's nonce over block
+  heights finds the block where req.tx's nonce was used up, and with it
+  the transaction that used it. The archive state that History requires
+  on EVM serves the account state at old blocks this needs. On Solana,
   listing the account's transactions does the same.
 * Other signing APIs. A request on another signing API, a plain sign
   request for instance, names only a payload hash, so the MPC could not
@@ -779,14 +790,17 @@ a path from B48 through A15; the first at A12 has none.
   `expiry_block(req.tx) <= last_seen[target]`, C3c drops the M6 response, so
   the MPC entry ends but the application entry stays outstanding.
   Applications must not submit such requests.
-* A Tron transaction carries no chain id, so it commits to no network.
-  Its reference block is a validity condition, like the EVM nonce, and
-  the MPC signs without reading either. A transaction whose reference
-  block is not on the watched network never executes there and is answered
-  Unviable at `expiry_block(req.tx)`, but it can execute on a network that
-  holds that block. This is harmless: every MPC
-  deployment has its own root key, so the derived address holds nothing
-  elsewhere.
+* A Tron transaction carries no chain id, so it commits to no network, and
+  neither does a Zcash one: its branch id is the same on Mainnet, Testnet
+  and regtest. A Tron reference block is a validity condition, like the
+  EVM nonce, and the MPC signs without reading it. A transaction whose
+  reference block is not on the watched network never executes there and
+  is answered Unviable at `expiry_block(req.tx)`, but it can execute on a
+  network that holds that block. This is harmless: every MPC deployment
+  has its own root key, so the derived address holds nothing elsewhere.
+  A Zcash transaction is never answered there: with no expiry, nothing
+  settles it (Section 7.6). The network is fixed by each deployment's
+  configuration, not by the request.
 * Future enhancement: indexed Tron expiry. An authoritative negative
   result from a full-history transaction-ID index synchronized through a
   final head past expiry could replace the packable walk while still
@@ -809,8 +823,8 @@ Shared vocabulary (`RequestId`, `OutputKind`, `Signature`, the enums, the
 transaction parameter structures) carries none, nor do the signet
 contract's entry points.
 
-`OutputKind` and `HashDomain` are hashed by position. Their variant indices
-are permanent, and variants may only be appended.
+`OutputKind`, `HashDomain` and `TxParamType` are hashed by position. Their
+variant indices are permanent, and variants may only be appended.
 
 Types: `u8` to `u128` unsigned integers, `bool`, `bytes(N)`, `address` (a
 source-chain contract), `enum`, `T[n]` a vector of capacity n, `hash` the
@@ -831,6 +845,8 @@ The single append-only enum has at most 256 variants and assigns these indices:
 | `attestedOutput` | 6 |
 | `tronTriggerSmartContractTxHeader` | 7 |
 | `tronTriggerSmartContractTxWord` | 8 |
+| `zcashUnshieldedTxHeader` | 9 |
+| `zcashUnshieldedTxOutput` | 10 |
 
 `E` must preserve the leading tag: inputs with different tags must have
 different encodings, including when their remaining tuple shapes differ.
@@ -864,15 +880,16 @@ stay out.
 | `path` | `bytes(32)` | yes | key derivation path; at key version 1 the reserved response-key path is refused |
 | `algo` | `enum MPCSignatureAlgorithm` | yes | [signing scheme](glossary.md#signing-scheme) |
 | `txParamType` | `enum TxParamType` | yes | which transaction structure `txParams` holds |
-| `txParams` | per `txParamType` (7.3, 7.4) | as its digest | the transaction |
-| `executionDest` | `bytes(64)` | yes | CAIP-2 id of the target chain family in ASCII, zero padded, matched exactly; one fixed id per family, `eip155:1` for every Ethereum network and `tron:728126428` for every Tron network. Which network the MPC executes on is set per deployment. An id contains no zero byte, so the padding is unambiguous |
+| `txParams` | per `txParamType` (7.3, 7.4, 7.6) | as its digest | the transaction |
+| `executionDest` | `bytes(64)` | yes | CAIP-2 id of the target chain family in ASCII, zero padded, matched exactly; one fixed id per family, `eip155:1` for every Ethereum network, `tron:728126428` for every Tron network and `bip122:00040fe8ec8471911baa1db1266ea15` for every Zcash network. Which network the MPC executes on is set per deployment. An id contains no zero byte, so the padding is unambiguous |
 | `signatureDest` | `enum MPCDestination` | no | reserved, request construction refuses any value except `unused` |
 | `params` | `bytes(64)` | no | reserved, request construction refuses any non-zero byte |
 | `outputDeserializationSchema` | `bytes` | no | how the MPC decodes the execution output |
 | `respondSerializationSchema` | `bytes` | no | no longer used where the MPC derives the response encoding from `outputDeserializationSchema` and the source chain's types; integrations not yet migrated still read it |
 
 Enums: `MPCSignatureAlgorithm { ecdsa, reserved }`,
-`MPCDestination { unused, reserved }`, `TxParamType { evmType2, tronTriggerSmartContract }`.
+`MPCDestination { unused, reserved }`,
+`TxParamType { evmType2, tronTriggerSmartContract, zcashUnshielded }`.
 
 `RequestId` is `bytes(32)`. `Signature` is the MPC's ECDSA signature:
 `bigR`, an affine point `{ x: bytes(32), y: bytes(32) }`, `s: bytes(32)`
@@ -897,7 +914,7 @@ rid = bytes32(H(E[
 ]))
 ```
 
-`D` is defined with each transaction type (7.3 for `evmType2`). It covers
+`D` is defined with each transaction type (7.3, 7.4, 7.6). It covers
 the entries up to their declared counts and nothing else, so one transaction
 has one rid whatever capacities the requester compiled its structure with
 and whatever bytes sit in unused slots.
@@ -1160,6 +1177,12 @@ retrieves the receipt, decodes that data with the request's
 encoding, reproducing the MPC's conversions. Events are not read: a
 contract that reports a result only through an event has no output, same as on EVM.
 
+###### Transparent Zcash
+
+A plain P2PKH transfer has no return data. For `Executed`, the MPC uses
+the source schema's plain-transfer encoding described below; `Failed`
+and `Unviable` are empty.
+
 As a convenience, MPC nodes may serve the serialized output they attest in
 a public cache. This helps dApp developers who lack access to a node that
 supports the required recovery method. For example, EVM RPC providers often
@@ -1184,9 +1207,144 @@ application contract's library recomputes the attestation digest and
 verifies the signature against the attestation key (Section 4.1). Incorrect
 or forged bytes fail verification.
 
+### 7.6 Transparent Zcash transaction
+
+The transaction for `txParamType = zcashUnshielded` is an unshielded
+P2PKH spend; a shielded format would need its own structure.
+
+| field | type | meaning |
+|---|---|---|
+| `consensusBranchId` | `u32` | network-upgrade epoch the request expects inclusion in; admission accepts only the deployment's accepted set (below) |
+| `input` | `{ prevoutTxid: bytes(32), prevoutN: u32, amount: u64 }` | one spent UTXO; zatoshi; txid in serialized byte order, reversed for display |
+| `outputs` | `{ address: bytes(20), value: u64 }[2]`, with `noOutputs: u16` | P2PKH hash160 payloads and zatoshi values; `noOutputs` slots used |
+
+The digest `D_zcashUnshielded(txParams)`:
+
+```
+require 1 <= noOutputs <= 2,
+        input.amount <= MAX_MONEY,
+        0 < output.value <= MAX_MONEY for every used output,
+        and the checked sum of used output values <= input.amount
+require input is not the null outpoint (zero prevoutTxid, prevoutN 0xffffffff),
+        which marks a coinbase input and spends nothing
+
+acc = H(E[
+    HashDomain.zcashUnshieldedTxHeader: u8,
+    consensusBranchId: u32,
+    input.prevoutTxid: bytes(32),
+    input.prevoutN: u32,
+    input.amount: u64,
+    noOutputs: u16
+])
+
+for each output at index < noOutputs, in order:
+    acc = H(E[
+        HashDomain.zcashUnshieldedTxOutput: u8,
+        acc: hash,
+        output.address: bytes(20),
+        output.value: u64
+    ])
+
+D = bytes32(acc)
+```
+
+`MAX_MONEY` is 2.1 × 10^15 zatoshi. Unused slots are not hashed. The
+request id follows Section 7.2 with `txParamsDigest = D`.
+
+The assembler fixes version 5 with the overwintered bit,
+`versionGroupId 0x26A7270A`, zero lock time and expiry height,
+`nSequence 0xffffffff`, an empty `scriptSig`, and empty Sapling and
+Orchard bundles. Admission requires canonical encoding, one input
+spending a P2PKH prevout, and one or two P2PKH outputs. Zero expiry
+means no validity window, so M6 does not apply.
+
+The node assembles the carrier (`req.tx`) canonically from `txParams` and
+the request's derived key: `unsigned_v5_tx ‖ amount: u64 LE ‖
+prevout_script: bytes(25)`, where `amount` is `input.amount` and
+`prevout_script` is the derived key's canonical P2PKH,
+`76 a9 14 ‖ HASH160(key) ‖ 88 ac`. The 33-byte trailer supplies the
+ZIP-244 signing context absent from the unsigned transaction. It is
+derived data: outside `D_zcashUnshielded` and the request id, and admission
+refuses a request whose trailer is not this canonical one.
+
+ZIP-244 uses personalized BLAKE2b-256. Its txid excludes `scriptSig` and
+authorization data, while the signature digest commits to the trailer's
+amount and script. Signed bytes, internal txid, reversed display hex and
+`auth_digest` are distinct; `auth_digest` is never a lookup key. The MPC
+emits a strict-DER low-S signature of at most 72 bytes, followed by
+`0x01` (`SIGHASH_ALL`); `scriptSig` pushes it and the compressed pubkey.
+
+Admission accepts only branch ids from the deployment's accepted set,
+without an RPC lookup: the epoch live when Zcash is activated (NU7
+`0x77190ad9` on Mainnet today) and each later one from its activation.
+The known ids, each from its deployment ZIP, are NU5 `0xc2d6d0b4`
+(ZIP-252), NU6 `0xc8e71055` (ZIP-253), NU6.1 `0x4dec4df0` (ZIP-255),
+NU6.2 `0x5437f330` (ZIP-257), NU6.3 `0x37a5165b` (ZIP-258) and NU7
+`0x77190ad9` (ZIP-259). A later id joins the accepted set only from a
+Final deployment ZIP under which version 5 remains valid. A request whose id goes
+stale at an upgrade before it is included can never execute. It is
+answered only when another request from the same key spends its outpoint
+(Section 7.6.2), which a resubmission under the new id that keeps the
+outpoint does; otherwise it stays pending.
+
+An upgrade follows one order: stop admitting the outgoing id at a
+coordinated source height, drain the requests carrying it, then activate.
+Before activation, nodes SHOULD NOT accept a transaction of the new epoch
+into their mempool (ZIP-200), so a request made under a future id is
+normally included only after activation.
+
+Consensus requires only `sum(outputs) <= input.amount`. Relay policy
+(ZIP-317) sets a conventional fee: at least 2000 zatoshi for this shape
+from `FEE_REDUCTION_HEIGHT` (3,590,000 on Mainnet) under Revision 2
+(Proposed, ZIP-2009), and 10,000 before it. Admission checks neither; an
+underpaying request may stay pending where no node relays it.
+
+#### 7.6.1 Finality
+
+At NU7 a transparent transaction is final at k = 72 confirmations
+(Section 3.3), chosen to match the 30-minute budget other targets assume,
+at about 30 min at 25-second spacing (ZIP-218, applied by ZIP-259). The
+MPC reads it with
+Zebra's `getrawtransaction <txid> 1`: `in_active_chain` true, an
+inclusion height and block hash, a tip at least `height + k - 1` that
+has not moved during the check, the block hash at that height matching,
+and raw bytes that recompute to the txid; confirmations are recomputed
+from the tip, not taken from the reply. Malformed replies, inactive
+transactions, future heights, and inconsistent observations stay pending.
+
+#### 7.6.2 Replay protection
+
+The spent outpoint is the replay-protection key (Section 3.3). An
+unanswered request conflicts only with a request on the same source and
+target CAIP-2, with the same derived key and outpoint, whose carrier
+differs. Same-source requests with an identical
+carrier are refused at admission. A same-source request with the same
+transaction ID but a different carrier is admitted and conflicts as above,
+so a corrected retry settles the earlier request as the loser.
+Cross-source txid aliases and unknown or unwatched spenders stay pending.
+
+#### 7.6.3 Authorizing an execution (M3)
+
+For each final txid candidate, the node fetches the signed raw
+transaction once per ID. For each request watching that ID, it:
+
+1. Decodes the single canonical P2PKH `scriptSig` into a strict-DER
+   signature, its trailing `SIGHASH_ALL` byte, and a compressed pubkey.
+2. Compares the transaction with `scriptSig` removed to the exact
+   unsigned bytes in the request carrier.
+3. Requires the carrier's prevout script and pushed pubkey to match the
+   request's derived P2PKH address.
+4. Recomputes the request-specific ZIP-244 sighash from the carrier's
+   amount and script, and verifies the signature. Consensus-valid high-S
+   signatures are accepted even though the MPC emits low-S.
+
+An unauthorized alias yields neither success nor conflict on its own; it
+stays pending unless another request is authorized on that ID, in which
+case Section 7.6.2 applies.
+
 ## 8. Implementation status
 
-Target chains are Ethereum and Tron (`Chain::supports_bidirectional_signing`).
+Target chains are Ethereum, Tron and Zcash (pending) (`Chain::supports_bidirectional_signing`).
 Source chains are Midnight, Solana and Canton.
 
 Refusing key version 0 at admission applies at once, not from a source
@@ -1206,3 +1364,10 @@ Still to change:
   before enabling requests, with emission gated throughout rollout. No
   activation height is needed without existing requests.
 * Solana and Canton: structures of Section 7, and Unviable.
+* Transparent Zcash: implement Section 7.6, activating admission at a
+  coordinated source height after the MPC network upgrade, with enough
+correct nodes watching it to meet the response threshold.
+* Transparent Zcash: zero expiry gives M6 no settlement point when a
+  network upgrade makes an unanswered request's branch id stale, so G5
+  does not settle it automatically; it is settled only by a same-outpoint
+  spend (Section 7.6). Deterministic settlement needs an expiry mechanism.

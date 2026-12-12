@@ -132,6 +132,10 @@ async fn duplicate_destination(
             SignKind::SignBidirectional(other) => Some(other),
             _ => None,
         })
+        // TODO: compare the serialized transaction, not the flat id. A Zcash
+        // txid leaves out the amount/script trailer, so a request with a
+        // wrong amount and its fixed retry share an id, and the retry is
+        // refused for good (doc/bidirectional-calls.md §7.6.2).
         .any(|other| other.flat_destination_id() == Some(id));
     duplicate.then_some(id)
 }
