@@ -26,7 +26,7 @@ pub struct TronHttp {
 impl TronHttp {
     pub fn new(config: &TronConfig) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
-            .timeout(config.request_timeout)
+            .timeout(config.rpc.request_timeout)
             .build()
             .context("building tron http client")?;
 
@@ -34,8 +34,8 @@ impl TronHttp {
             http,
             endpoint: config.endpoint.clone(),
             api_key: config.api_key.clone(),
-            request_timeout: config.request_timeout,
-            retry: config.retry,
+            request_timeout: config.rpc.request_timeout,
+            retry: config.rpc.retry,
             gate: SharedBackoff::new(),
         })
     }
@@ -461,6 +461,7 @@ mod tests {
     use mockito::Matcher;
 
     use super::*;
+    use crate::config::RpcConfig;
 
     fn fast_retry() -> RetryConfig {
         RetryConfig {
@@ -493,8 +494,11 @@ mod tests {
         let client = TronHttp::new(&TronConfig {
             endpoint: Url::parse(&server.url()).unwrap(),
             api_key: Some("test-key".into()),
-            retry,
-            ..TronConfig::default()
+            rpc: RpcConfig {
+                retry,
+                ..Default::default()
+            },
+            indexer: Default::default(),
         })
         .unwrap();
         (server, client)
@@ -765,8 +769,12 @@ mod tests {
         // Nothing listens on port 1; the path stands in for a provider key.
         let client = TronHttp::new(&TronConfig {
             endpoint: Url::parse("http://127.0.0.1:1/provider-key/").unwrap(),
-            retry: once_retry(),
-            ..TronConfig::default()
+            api_key: None,
+            rpc: RpcConfig {
+                retry: once_retry(),
+                ..Default::default()
+            },
+            indexer: Default::default(),
         })
         .unwrap();
 

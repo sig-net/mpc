@@ -1,6 +1,6 @@
 use anyhow::Context as _;
 use cait_sith::protocol::Participant;
-use mpc_chain_canton::{CantonAuthConfig, CantonConfig};
+use mpc_chain_canton::{AuthConfig, CantonConfig};
 use mpc_chain_solana::SolConfig;
 use mpc_contract::config::ProtocolConfig;
 use mpc_node::protocol::state::NodeKeyInfo;
@@ -410,7 +410,7 @@ impl ClusterSpawner {
             self.cfg.canton = Some(CantonConfig {
                 json_api_url: placeholder_url(),
                 json_api_ws_url: placeholder_url(),
-                auth: CantonAuthConfig {
+                auth: AuthConfig {
                     token_url: placeholder_url(),
                     client_id: String::new(),
                     client_secret: String::new().into(),

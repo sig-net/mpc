@@ -5,7 +5,7 @@ use alloy::primitives::keccak256;
 use anyhow::{Context as _, Result};
 use async_process::{Child, Command};
 use mpc_chain_canton::{
-    CantonAuthConfig, CantonClient, CantonConfig,
+    AuthConfig, CantonClient, CantonConfig,
     daml::{
         EvmAccessListEntry, EvmType2TransactionParams, SignBidirectionalRequestedEvent, TxParams,
     },
@@ -542,7 +542,7 @@ canton.participants.sandbox.ledger-api {{
         CantonConfig {
             json_api_url: self.json_api_url.clone(),
             json_api_ws_url: self.json_api_ws_url.clone(),
-            auth: CantonAuthConfig {
+            auth: AuthConfig {
                 token_url: self.oidc_provider.token_url().clone(),
                 client_id: self.ledger_api_user.clone(),
                 client_secret: LOCAL_OIDC_CLIENT_SECRET.into(),
@@ -880,7 +880,7 @@ fn canton_test_client_config(
     CantonConfig {
         json_api_url: base_url.clone(),
         json_api_ws_url: ws_url.clone(),
-        auth: CantonAuthConfig {
+        auth: AuthConfig {
             token_url: token_url.clone(),
             client_id: ledger_api_user.to_string(),
             client_secret: LOCAL_OIDC_CLIENT_SECRET.into(),

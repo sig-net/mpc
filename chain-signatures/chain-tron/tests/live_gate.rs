@@ -10,7 +10,8 @@ use anyhow::{Context, bail};
 use k256::ecdsa::SigningKey;
 use mpc_chain_integration_core::{ChainIndexer, MockStateManager, StateManager};
 use mpc_chain_tron::{
-    BroadcastOutcome, TronConfig, TronExecutionResult, TronHttp, TronReceipt, TronWatcher,
+    BroadcastOutcome, IndexerConfig, RpcConfig, TronConfig, TronExecutionResult, TronHttp,
+    TronReceipt, TronWatcher,
 };
 use mpc_primitives::{
     BidirectionalTx, BidirectionalTxId, Chain, ChainEvent, ExecutionOutcome, SignId,
@@ -279,8 +280,10 @@ impl Gate {
         let config = TronConfig {
             endpoint: endpoint.clone(),
             api_key: std::env::var("TRON_API_KEY").ok().map(Into::into),
-            poll_interval: poll,
-            ..Default::default()
+            indexer: IndexerConfig {
+                poll_interval: poll,
+            },
+            rpc: Default::default(),
         };
         let owner = TronAddress::from_evm(derive_address(&key));
         let client = TronHttp::new(&config)?;
@@ -392,8 +395,10 @@ impl Gate {
         TronConfig {
             endpoint: self.endpoint.clone(),
             api_key: self.api_key.clone(),
-            poll_interval: self.poll,
-            ..TronConfig::default()
+            indexer: IndexerConfig {
+                poll_interval: self.poll,
+            },
+            rpc: Default::default(),
         }
     }
 
@@ -728,9 +733,14 @@ impl Gate {
 fn mock_config(endpoint: Url) -> TronConfig {
     TronConfig {
         endpoint,
-        poll_interval: Duration::from_millis(10),
-        request_timeout: Duration::from_secs(2),
-        ..Default::default()
+        indexer: IndexerConfig {
+            poll_interval: Duration::from_millis(10),
+        },
+        rpc: RpcConfig {
+            request_timeout: Duration::from_secs(2),
+            ..Default::default()
+        },
+        api_key: None,
     }
 }
 

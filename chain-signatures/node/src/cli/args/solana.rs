@@ -1,4 +1,4 @@
-use mpc_chain_solana::{Keypair, Pubkey, SolConfig, SolIndexerConfig};
+use mpc_chain_solana::{IndexerConfig, Keypair, Pubkey, SolConfig};
 use secrecy::SecretString;
 use url::Url;
 
@@ -44,7 +44,7 @@ impl SolArgs {
             account_sk: self.sol_account_sk?,
             rpc_http_url: self.sol_rpc_http_url?,
             program_address: self.sol_program_address?,
-            indexer: SolIndexerConfig::default(),
+            indexer: IndexerConfig::default(),
         })
     }
 }

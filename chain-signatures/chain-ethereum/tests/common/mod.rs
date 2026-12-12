@@ -77,7 +77,7 @@ impl EthTestEnv {
                 ..Default::default()
             },
             indexer: IndexerConfig {
-                refresh_interval: Duration::from_millis(100), // faster head polling for tests
+                poll_interval: Duration::from_millis(100), // faster head polling for tests
                 ..Default::default()
             },
         };
