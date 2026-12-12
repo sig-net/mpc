@@ -10,10 +10,12 @@ use clap::{Args, Parser, Subcommand};
 use mpc_chain_ethereum::{EthConfig, EthNetwork};
 use mpc_stack::cluster::{self, Cluster};
 use mpc_stack::state::{
-    EthereumState, NodeState, StackState, default_state_file, is_running_harness,
-    is_unverifiable_harness, read_state, remove_state, write_state_atomic, write_state_provisional,
+    EthereumState, MidnightState, NodeState, SolanaState, StackState, default_state_file,
+    is_running_harness, is_unverifiable_harness, read_state, remove_state, write_state_atomic,
+    write_state_provisional,
 };
 use secrecy::{ExposeSecret as _, SecretString};
+use solana_sdk::pubkey::Pubkey as SolanaPubkey;
 use tokio::signal;
 use url::Url;
 
@@ -124,6 +126,20 @@ struct UpArgs {
     /// Network kind for external EVM attachment (default: anvil)
     #[arg(long, requires = "eth_execution_rpc_http_url")]
     eth_network: Option<EthNetwork>,
+
+    /// Spawn a local Solana test validator and deploy the Signet program
+    #[arg(long)]
+    solana: bool,
+
+    /// Watch an already-deployed Solana program instead of deploying one
+    /// (skips deployment entirely; the program must exist on the validator)
+    #[arg(long, requires = "solana")]
+    sol_program_address: Option<SolanaPubkey>,
+
+    /// Spawn a local Midnight node, indexer, proof server, and GCS emulator
+    /// (attaches to the deployed network named by `MPC_MIDNIGHT_E2E_*` when set)
+    #[arg(long)]
+    midnight: bool,
 }
 
 #[tokio::main]
@@ -261,6 +277,15 @@ fn build_spawner(args: &UpArgs) -> anyhow::Result<cluster::spawner::ClusterSpawn
             cfg.eth = Some(eth_config);
         });
     }
+    if args.solana {
+        spawner = spawner.solana();
+        if let Some(program_address) = args.sol_program_address {
+            spawner = spawner.program_address(program_address);
+        }
+    }
+    if args.midnight {
+        spawner = spawner.midnight();
+    }
     Ok(spawner)
 }
 
@@ -312,6 +337,16 @@ fn detached_argv(args: &UpArgs) -> Vec<String> {
     if let Some(network) = &args.eth_network {
         argv.push("--eth-network".to_string());
         argv.push(network.to_string());
+    }
+    if args.solana {
+        argv.push("--solana".to_string());
+        if let Some(program_address) = &args.sol_program_address {
+            argv.push("--sol-program-address".to_string());
+            argv.push(program_address.to_string());
+        }
+    }
+    if args.midnight {
+        argv.push("--midnight".to_string());
     }
     argv
 }
@@ -439,6 +474,31 @@ fn rpc_host(url: &Url) -> String {
     }
 }
 
+/// Persistable form of a chain endpoint URL for the state file. Userinfo,
+/// query, and fragment are always stripped because they routinely carry
+/// API keys. Loopback endpoints keep their path (the local sandboxes
+/// serve at the origin, so the result stays connectable); non-loopback
+/// URLs are reduced to their `scheme://host:port` origin, since a path
+/// on a remote endpoint may embed a key (for example `/v3/<key>`).
+fn persisted_url(url: &Url) -> String {
+    let mut sanitized = url.clone();
+    let _ = sanitized.set_username("");
+    let _ = sanitized.set_password(None);
+    sanitized.set_query(None);
+    sanitized.set_fragment(None);
+    let is_loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+    if !is_loopback {
+        sanitized.set_path("/");
+    }
+    sanitized.to_string()
+}
+
+fn persisted_url_str(value: &str) -> String {
+    Url::parse(value)
+        .map(|url| persisted_url(&url))
+        .unwrap_or_else(|_| "unknown".to_string())
+}
+
 async fn build_state(cluster: &Cluster) -> anyhow::Result<StackState> {
     let ctx = cluster.nodes.ctx();
     let root_public_key = cluster.root_public_key().await?.to_string();
@@ -470,6 +530,34 @@ async fn build_state(cluster: &Cluster) -> anyhow::Result<StackState> {
         })
     };
 
+    let solana = cluster.solana.as_ref().map(|sol| {
+        // The spawner sets `cfg.sol` (with the effective program address)
+        // before constructing the `Cluster` whenever Solana is enabled.
+        let program_address = cluster
+            .cfg
+            .sol
+            .as_ref()
+            .expect("spawner sets cfg.sol before constructing Cluster when Solana is enabled")
+            .program_address
+            .to_string();
+        SolanaState {
+            rpc_url: persisted_url(&sol.rpc_address),
+            ws_url: persisted_url_str(&sol.ws_address),
+            program_address,
+        }
+    });
+
+    let midnight = cluster.midnight.as_ref().map(|mn| MidnightState {
+        node_url: persisted_url(&mn.config.node_url),
+        indexer_url: persisted_url_str(mn.indexer_url()),
+        indexer_ws_url: persisted_url(&mn.config.publisher.indexer_ws_url),
+        proof_server_url: persisted_url_str(mn.proof_server_url()),
+        central_address: mn.config.central_address.to_hex(),
+        responder_address: mn.config.responder_address.to_hex(),
+        output_storage_url: Some(persisted_url_str(&mn.output_storage.endpoint)),
+        output_storage_bucket: Some(mn.output_storage.bucket.clone()),
+    });
+
     let pid_start_time = mpc_stack::state::own_process_start_time()
         .filter(|start_time| *start_time != 0)
         .context(
@@ -487,8 +575,8 @@ async fn build_state(cluster: &Cluster) -> anyhow::Result<StackState> {
         redis_url: ctx.redis.internal_address.to_string(),
         nodes,
         ethereum,
-        solana: None,
-        midnight: None,
+        solana,
+        midnight,
     })
 }
 
@@ -508,6 +596,29 @@ fn print_summary(state: &StackState, state_file: &Path) {
         println!("  contract:        {}", eth.contract_address);
         if let Some(deployer) = &eth.deployer_address {
             println!("  deployer:        {deployer}");
+        }
+    }
+
+    if let Some(sol) = &state.solana {
+        println!("\nSolana:");
+        println!("  rpc:             {}", sol.rpc_url);
+        println!("  ws:              {}", sol.ws_url);
+        println!("  program:         {}", sol.program_address);
+    }
+
+    if let Some(mn) = &state.midnight {
+        println!("\nMidnight:");
+        println!("  node:            {}", mn.node_url);
+        println!("  indexer:         {}", mn.indexer_url);
+        println!("  indexer ws:      {}", mn.indexer_ws_url);
+        println!("  proof server:    {}", mn.proof_server_url);
+        println!("  central:         {}", mn.central_address);
+        println!("  responder:       {}", mn.responder_address);
+        if let Some(url) = &mn.output_storage_url {
+            println!("  output storage:  {url}");
+        }
+        if let Some(bucket) = &mn.output_storage_bucket {
+            println!("  storage bucket:  {bucket}");
         }
     }
 
@@ -577,12 +688,8 @@ async fn print_node_health(nodes: &[NodeState]) -> anyhow::Result<bool> {
                 any_reachable = true;
                 println!("  Node {i}: reachable ({})", resp.status());
             }
-            Ok(resp) => {
-                println!("  Node {i}: HTTP {}", resp.status());
-            }
-            Err(err) => {
-                println!("  Node {i}: unreachable ({err})");
-            }
+            Ok(resp) => println!("  Node {i}: HTTP {}", resp.status()),
+            Err(err) => println!("  Node {i}: unreachable ({err})"),
         }
     }
     Ok(any_reachable)
@@ -752,6 +859,9 @@ mod tests {
             eth_contract_address: None,
             eth_account_sk: None,
             eth_network: None,
+            solana: false,
+            sol_program_address: None,
+            midnight: false,
         };
         assert!(validate_up_args(&base).is_ok());
         for (nodes, threshold) in [(0, 0), (3, 0), (2, 3)] {
@@ -789,6 +899,9 @@ mod tests {
                 "5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a",
             )),
             eth_network: Some(EthNetwork::Mainnet),
+            solana: true,
+            sol_program_address: Some(SolanaPubkey::default()),
+            midnight: true,
         };
         let argv = detached_argv(&args);
         let joined = argv.join(" ");
@@ -802,11 +915,83 @@ mod tests {
             "keyed RPC URL in argv: {joined}"
         );
         assert!(joined.contains("--eth-network mainnet"), "{joined}");
+        assert!(joined.contains("--solana"), "{joined}");
+        assert!(joined.contains("--sol-program-address"), "{joined}");
+        assert!(
+            joined.contains(&SolanaPubkey::default().to_string()),
+            "{joined}"
+        );
+        assert!(joined.contains("--midnight"), "{joined}");
     }
 
     #[test]
     fn rpc_host_drops_credentials_path_and_query() {
         let url = Url::parse("https://user:pass@rpc.example.test:8443/v3/KEY?k=v").unwrap();
         assert_eq!(rpc_host(&url), "rpc.example.test:8443");
+    }
+
+    #[test]
+    fn persisted_url_keeps_loopback_origin_without_credentials() {
+        let url = Url::parse("http://user:pass@127.0.0.1:8899/?api-key=x#frag").unwrap();
+        assert_eq!(persisted_url(&url), "http://127.0.0.1:8899/");
+    }
+
+    #[test]
+    fn persisted_url_reduces_external_url_to_origin() {
+        let url = Url::parse("https://user:pass@rpc.example.test:8443/v3/KEY?q=1").unwrap();
+        assert_eq!(persisted_url(&url), "https://rpc.example.test:8443/");
+        assert_eq!(persisted_url_str("not a url"), "unknown");
+    }
+
+    #[test]
+    fn parses_solana_and_midnight_flags() {
+        let cli = Cli::try_parse_from([
+            "mpc-stack",
+            "up",
+            "--solana",
+            "--sol-program-address",
+            "11111111111111111111111111111111",
+            "--midnight",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Up(args) => {
+                assert!(args.solana);
+                assert_eq!(
+                    args.sol_program_address,
+                    Some(SolanaPubkey::default()),
+                    "11111111111111111111111111111111 is the all-zero pubkey"
+                );
+                assert!(args.midnight);
+            }
+            _ => panic!("expected Up"),
+        }
+    }
+
+    #[test]
+    fn sol_program_address_requires_solana() {
+        let res = Cli::try_parse_from([
+            "mpc-stack",
+            "up",
+            "--sol-program-address",
+            "11111111111111111111111111111111",
+        ]);
+        let err = res.unwrap_err();
+        assert!(
+            format!("{err}").contains("--solana"),
+            "error should name the required --solana flag: {err}"
+        );
+    }
+
+    #[test]
+    fn parses_ethereum_solana_and_midnight_together() {
+        let cli = Cli::try_parse_from(["mpc-stack", "up", "--ethereum", "--solana", "--midnight"])
+            .unwrap();
+        match cli.command {
+            Command::Up(args) => {
+                assert!(args.ethereum && args.solana && args.midnight);
+            }
+            _ => panic!("expected Up"),
+        }
     }
 }
