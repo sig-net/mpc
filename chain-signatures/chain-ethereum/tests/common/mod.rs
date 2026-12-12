@@ -76,10 +76,7 @@ impl EthTestEnv {
                 batch_flush_interval: Duration::from_millis(100), // faster flush for tests
                 ..Default::default()
             },
-            indexer: IndexerConfig {
-                poll_interval: Duration::from_millis(100), // faster head polling for tests
-                ..Default::default()
-            },
+            indexer: IndexerConfig::fast_polling(),
         };
 
         Ok(Self {

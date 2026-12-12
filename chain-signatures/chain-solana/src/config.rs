@@ -20,6 +20,15 @@ impl Default for IndexerConfig {
     }
 }
 
+impl IndexerConfig {
+    /// Polls every 100ms, so tests never wait on the production cadence.
+    pub fn fast_polling() -> Self {
+        Self {
+            poll_interval: Duration::from_millis(100),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SolConfig {
     /// The solana account secret key used to sign solana respond txn.
@@ -42,5 +51,22 @@ impl SolConfig {
         solana_sdk::signer::keypair::Keypair::from_base58_string(self.account_sk.expose_secret())
             .pubkey()
             .to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poll_intervals_are_pinned() {
+        assert_eq!(
+            IndexerConfig::default().poll_interval,
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            IndexerConfig::fast_polling().poll_interval,
+            Duration::from_millis(100)
+        );
     }
 }
