@@ -418,7 +418,7 @@ impl<S: StateManager, T: ChainTelemetry> SolanaIndexer<S, T> {
         cancel: &CancellationToken,
     ) -> anyhow::Result<()> {
         // The first attempt uses the captured block; retries re-fetch live data
-        // (a transient fault like a served-null `blockTime` may heal).
+        // (a transient fault like an undecodable served transaction may heal).
         match self.process_catchup_item(events_tx, slot, block).await {
             Ok(()) => return Ok(()),
             Err(err) if !is_retryable_typed(&err) => {
@@ -2136,10 +2136,10 @@ mod tests {
         f.cancel_and_join().await;
     }
 
-    /// A captured null `blockTime` holds the block; the retry re-fetches,
-    /// and once the provider serves the time the drain advances.
+    /// A captured undecodable transaction fails the block; the retry re-fetches,
+    /// and once the provider serves it decodable the drain advances.
     #[tokio::test]
-    async fn drain_range_refetches_until_a_time_less_block_is_served() {
+    async fn drain_range_refetches_until_a_decodable_block_is_served() {
         let mut server = mockito::Server::new_async().await;
 
         // Program activity at 10 and 11; slot 9 (< start 10) ends pagination.
@@ -2216,10 +2216,10 @@ mod tests {
         // `.expect(1)` pins one batch fetch and one re-fetch.
     }
 
-    /// The time-less block fixture at slot 401: the `slot 401` context
+    /// The undecodable block fixture at slot 401: the `slot 401` context
     /// must read as retryable, not as HTTP 401.
     #[tokio::test]
-    async fn drain_range_retries_a_time_less_block_at_slot_401() {
+    async fn drain_range_retries_an_undecodable_block_at_slot_401() {
         let mut server = mockito::Server::new_async().await;
 
         let entries: Vec<_> = [401, 400].into_iter().map(signature_entry).collect();
@@ -2251,18 +2251,18 @@ mod tests {
             .with_body(serde_json::json!([undecodable.clone()]).to_string())
             .create_async()
             .await;
-        let null_envelope = serde_json::json!({
+        let undecodable_envelope = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,
             "result": undecodable["result"],
         })
         .to_string();
-        let _refetch_null = server
+        let _refetch_undecodable = server
             .mock("POST", "/")
             .match_body(mockito::Matcher::Regex(r#"^\{.*getBlock"#.to_string()))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(null_envelope)
+            .with_body(undecodable_envelope)
             .expect(1)
             .create_async()
             .await;
