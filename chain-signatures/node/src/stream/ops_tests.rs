@@ -1529,7 +1529,7 @@ async fn process_sign_request_rejects_a_legacy_bidirectional_key_version() {
     let err = process_sign_request(request, &ctx, test_root_pk())
         .await
         .expect_err("a key version 1 bidirectional request must be rejected");
-    assert!(format!("{err:#}").contains("predates bidirectional keys"));
+    assert!(format!("{err:#}").contains("has no bidirectional keys"));
     assert!(backlog.get(Chain::Solana, &sign_id).await.is_none());
 }
 
