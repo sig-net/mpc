@@ -40,6 +40,7 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 
 - [Dependencies](dependencies.md): how crates, tools, actions and images are added, pinned, checked and updated.
 - [CI caching](ci-caching.md): cache policy for the GitHub workflows.
+- [Fuzzing and chaos testing strategy](fuzzing-and-chaos-testing.md): the planned testing programme — fuzzing hostile input, property testing hostile structure, and seeded chaos/DST for hostile scheduling.
 
 ## Benchmarking
 
