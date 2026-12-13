@@ -3,7 +3,7 @@
 
 use crate::containers::Redis;
 use crate::mpc_fixture::fixture_interface::SharedOutput;
-use crate::mpc_fixture::fixture_tasks::MessageFilter;
+use crate::mpc_fixture::fixture_tasks::{MessageFilter, SeededDropFilter};
 use crate::mpc_fixture::input::FixtureInput;
 use crate::mpc_fixture::message_collector::CollectMessages;
 use crate::mpc_fixture::mock_chain::{ChainEventFilter, MockChain};
@@ -365,6 +365,20 @@ impl MpcFixtureBuilder {
     /// Specify a method that acts as message filter for all sent messages the given node.
     pub fn with_outgoing_message_filter(mut self, node_idx: usize, filter: MessageFilter) -> Self {
         self.prepared_nodes[node_idx].messaging.filter = filter;
+        self
+    }
+
+    /// Drop a seeded fraction (`drop_percent`, 0-100) of the given node's
+    /// outgoing messages. Chaos phase 1: drop only. The same seed and load
+    /// replay the same decision sequence; call per node for multiple nodes
+    /// (distinct seeds keep their schedules independent).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `drop_percent > 100` (see [`SeededDropFilter::new`]).
+    pub fn with_seeded_drop_filter(mut self, node_idx: usize, seed: u64, drop_percent: u8) -> Self {
+        self.prepared_nodes[node_idx].messaging.filter =
+            SeededDropFilter::new(seed, drop_percent).into_message_filter();
         self
     }
 

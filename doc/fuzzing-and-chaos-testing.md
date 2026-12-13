@@ -193,9 +193,14 @@ form only.
 
 ## 4. Chaos and deterministic simulation testing (planned)
 
-Status: **planned — not implemented.** No seeded fault scheduler exists
-today. This section designs one around the fixture that already exists and
-names the determinism work that has to land before a seed means anything.
+Status: **chaos phase 1 landed (PR 5) — seeded drop only.** `SeededDropFilter`
+(`integration-tests/src/mpc_fixture/fixture_tasks.rs`) drops a seeded fraction
+of one node's outgoing messages via
+`MpcFixtureBuilder::with_seeded_drop_filter`; delay, reorder, duplicate,
+partition, reorg, and the S1/S4/liveness checkers are planned follow-ups, not
+implemented. The rest of this section designs the scheduler around the fixture
+that already exists and names the determinism work that has to land before a
+seed means anything.
 
 ### 4.1 Hook point: the existing fixture
 
@@ -341,7 +346,7 @@ order and each is re-based onto `develop`.
 | PR 2 | Property tests for the wire codecs (landed for `mpc-tron-wire` and `mpc-zcash-wire`) | `proptest` generators and round-trip/non-canonical property tests for `mpc-tron-wire` and `mpc-zcash-wire` (§2.1, §3.2, §3.3), following the dependency policy in [dependencies.md](dependencies.md). |
 | PR 3 | Property tests for the Midnight codec and compact hashing (landed for `mpc-midnight-respond-codec` and `mpc-compact-hashing`) | Generators for output schemas and return data for `mpc-midnight-respond-codec`, sensitivity properties for `mpc-compact-hashing` (§3.4, §3.5). |
 | PR 4 | `cargo-fuzz` targets, nightly (landed for `mpc-tron-wire` and `mpc-zcash-wire`) | Fuzz targets `tx_parse`/`address_parse` (Tron) and `tx_parse`/`signature_parse`/`carrier_parse` (Zcash), seeded from the golden corpora of §2.1 with a checked-in `seed-*` corpus per target (§6.1), run only by the nightly `.github/workflows/fuzz-nightly.yml` (schedule/`workflow_dispatch`, never a PR gate); crashes become regression corpus entries (§6). Fuzz targets for `mpc-midnight-respond-codec` and `mpc-compact-hashing` are an explicit follow-up, not part of PR 4. |
-| PR 5 | Seeded chaos fixture (planned) | The §4 fault scheduler over `mpc_fixture`, seedable fixture randomness, the S1/S4/liveness checkers, the reorg primitive, and the nightly seed matrix. |
+| PR 5 | Seeded chaos fixture — phase 1: seeded drop (landed): `SeededDropFilter` + `MpcFixtureBuilder::with_seeded_drop_filter` in `integration-tests`, with unit tests and one fixture signing test under seeded drops | Phase 1 only: seeded drop. Delay, reorder, duplicate, partition, reorg, the S1/S4/liveness checkers, the nightly seed matrix, and seedable fixture randomness remain planned follow-ups (§4). |
 
 Follow-ups, explicitly **after** the stack and tracked separately:
 
