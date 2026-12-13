@@ -364,6 +364,33 @@ async fn test_presignature_timeout() {
         .await;
 }
 
+/// Chaos phase 1: a sign request still completes when one node's outgoing
+/// messages are dropped by a seeded filter (30% of node 0's messages, fixed
+/// seed). The protocol's signature-generation retry recovers from the drops,
+/// as it does for the hand-written drop filter in `test_presignature_timeout`.
+#[test(tokio::test(flavor = "multi_thread"))]
+async fn test_signature_succeeds_under_seeded_drops() {
+    let network = MpcFixtureBuilder::default()
+        .only_generate_signatures()
+        .with_seeded_drop_filter(0, 42, 30)
+        .build()
+        .await;
+
+    network
+        .assert_presignatures(2, Duration::from_millis(300))
+        .await;
+
+    network.broadcast(&sign_request(0)).await;
+
+    // Generous vs `test_basic_sign`'s 10s: dropped shares are only recovered
+    // on the signature-generation retry.
+    let actions = network
+        .assert_publish_actions(1, Duration::from_secs(60))
+        .await;
+
+    assert_eq!(actions.len(), 1);
+}
+
 /// Test that with adequate presignature stockpile, sign requests complete
 /// without burning extra presignatures. Each signature should consume exactly
 /// one presignature. This test verifies that the sign task organization
