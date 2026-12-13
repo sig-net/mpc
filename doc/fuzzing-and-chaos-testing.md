@@ -338,7 +338,7 @@ order and each is re-based onto `develop`.
 | Step | Change | Delivers |
 |---|---|---|
 | PR 1 | This document (`docs/fuzzing-and-chaos-testing-strategy`) | The strategy: fault-model distinction, scope, invariants, chaos design, rollout, triage rules. No code. |
-| PR 2 | Property tests for the wire codecs (planned) | `proptest` generators and round-trip/non-canonical property tests for `mpc-tron-wire` and `mpc-zcash-wire` (§2.1, §3.2, §3.3), following the dependency policy in [dependencies.md](dependencies.md). |
+| PR 2 | Property tests for the wire codecs (landed for `mpc-tron-wire` and `mpc-zcash-wire`) | `proptest` generators and round-trip/non-canonical property tests for `mpc-tron-wire` and `mpc-zcash-wire` (§2.1, §3.2, §3.3), following the dependency policy in [dependencies.md](dependencies.md). |
 | PR 3 | Property tests for the Midnight codec and compact hashing (planned) | Generators for output schemas and return data for `mpc-midnight-respond-codec`, sensitivity properties for `mpc-compact-hashing` (§3.4, §3.5). |
 | PR 4 | `cargo-fuzz` targets, nightly (planned) | Fuzz targets seeded from the golden corpora of §2.1, a checked-in seed corpus per target, and a nightly workflow; crashes become regression corpus entries (§6). |
 | PR 5 | Seeded chaos fixture (planned) | The §4 fault scheduler over `mpc_fixture`, seedable fixture randomness, the S1/S4/liveness checkers, the reorg primitive, and the nightly seed matrix. |
