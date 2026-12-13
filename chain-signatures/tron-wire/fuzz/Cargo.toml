@@ -1,0 +1,32 @@
+[package]
+name = "mpc-tron-wire-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.mpc-tron-wire]
+path = ".."
+
+[[bin]]
+name = "tx_parse"
+path = "fuzz_targets/tx_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "address_parse"
+path = "fuzz_targets/address_parse.rs"
+test = false
+doc = false
+bench = false
+
+# Use independent workspace for fuzzers
+[workspace]
+members = ["."]

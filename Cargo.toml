@@ -22,6 +22,12 @@ members = [
     "chain-signatures/evm-common",
     "chain-signatures/utils",
 ]
+# cargo-fuzz crates are standalone (nightly + libfuzzer-sys), never
+# workspace members: they must not affect `just tu` / `just ci`.
+exclude = [
+    "chain-signatures/tron-wire/fuzz",
+    "chain-signatures/zcash-wire/fuzz",
+]
 resolver = "2"
 
 [workspace.package]
