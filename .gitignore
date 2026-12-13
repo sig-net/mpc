@@ -23,3 +23,6 @@ integration-tests/test-ledger/
 test-ledger/
 
 node_modules/
+
+# Midnight wallet sync caches, written by @sig-net/midnight-contract-deploy
+.wallet-cache-*.json

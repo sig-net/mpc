@@ -16,6 +16,7 @@ members = [
     "chain-signatures/chain-midnight",
 "chain-signatures/chain-tron",
     "chain-signatures/tron-wire",
+    "chain-signatures/zcash-wire",
     "chain-signatures/compact-hashing",
     "chain-signatures/midnight-respond-codec",
     "chain-signatures/evm-common",
@@ -109,7 +110,7 @@ near-jsonrpc-client = { version = "0.23", default-features = false, features = [
 ] }
 near-jsonrpc-primitives = "0.38"
 near-sdk = { version = "5.30.2", features = ["unstable", "non-contract-usage"] }
-near-workspaces = "0.24.0"
+near-workspaces = "0.24.2"
 
 memchr = "2"
 midnight-base-crypto = "1.1.1"
@@ -145,6 +146,10 @@ signet-crypto = { path = "./signet-crypto" }
 signet-midnight-serde = "=0.24.0"
 signet-primitives = { path = "./signet-primitives" }
 
+[workspace.lints.clippy]
+# Every allow/expect attribute must carry a reason (doc/style.md).
+allow_attributes_without_reason = "deny"
+
 # big optimization even in test builds for math heavy crates
 [profile.dev.package.curve25519-dalek]
 opt-level = 3
@@ -166,3 +171,36 @@ debug = 0
 
 [profile.release]
 debug = 0
+
+# Deployment profile: only the Docker image (see `Dockerfile`) and
+# `just build-prod` build with this. It inherits `release` but maximises
+# runtime performance at the cost of build time: fat LTO and a single
+# codegen unit let the optimiser inline across all workspace crates and
+# dependencies (the Cait-Sith `poke` paths are generic-heavy).
+#
+# Panic handling deliberately stays `unwind` (pinned explicitly):
+# supervisors rely on it to restart single chains on panic
+# (`stream/supervisor.rs`), to drop single triple/presignature generator
+# tasks (`utils::task::TaskMap`), and to resubscribe the Midnight funding
+# subscription. `panic = "abort"` would collapse all of those to
+# whole-node restarts — including crash loops when one peer's malformed
+# message panics a generator task — for no measured gain. Do not switch
+# this profile to abort without revisiting those supervisors.
+#
+# Kept separate from `release` so the inner loop (`just tf`, `just tc`,
+# `just build test-node`) does not pay the fat-LTO link on every test
+# build. `fixture`/`cluster` inherit `release` directly for the same
+# reason; running tests under this profile would only pay that link cost.
+#
+# `target-cpu` is deliberately not set here: it is a deployment concern
+# and is passed by the `Dockerfile` (and `just build-prod`) so dev
+# machines keep the portable baseline. See `doc/release-profiles.md`.
+[profile.prod]
+inherits = "release"
+opt-level = 3
+debug = 0
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
+incremental = false

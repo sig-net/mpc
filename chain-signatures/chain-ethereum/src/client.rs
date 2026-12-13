@@ -15,9 +15,8 @@ pub type BlockNumber = u64;
 
 /// Result of attempting to fetch a single block
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)]
 pub enum MaybeBlock {
-    Block(Block),
+    Block(Box<Block>),
     Missing(BlockId),
 }
 
@@ -42,11 +41,10 @@ pub(crate) fn logs_filter(address: Address, block_id: BlockId) -> alloy::rpc::ty
 /// Catchup item yielded by [`EthereumClient::catchup_batch_stream`] and
 /// consumed by `process_catchup`.
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)]
 pub enum CatchupItem {
     /// A block fetched as part of a catchup batch, plus its logs.
     /// `logs` is `Vec::new()` for blocks with no relevant logs.
-    BatchBlock { block: Block, logs: Vec<Log> },
+    BatchBlock { block: Box<Block>, logs: Vec<Log> },
     /// A block that was missing from the catchup batch response.
     /// `process_catchup` refetches both block and receipts individually.
     Missing(BlockId),
@@ -86,9 +84,9 @@ async fn fetch_catchup_batch(
             MaybeBlock::Missing(_) => BlockSlot::Missing(block_id),
             MaybeBlock::Block(block) => {
                 if block_may_contain_logs(&block, contract_address) {
-                    BlockSlot::PendingLogs(block, block_id)
+                    BlockSlot::PendingLogs(*block, block_id)
                 } else {
-                    BlockSlot::NoLogs(block)
+                    BlockSlot::NoLogs(*block)
                 }
             }
         })
@@ -121,14 +119,14 @@ async fn fetch_catchup_batch(
         .map(|slot| match slot {
             BlockSlot::Missing(block_id) => CatchupItem::Missing(block_id),
             BlockSlot::NoLogs(block) => CatchupItem::BatchBlock {
-                block,
+                block: Box::new(block),
                 logs: Vec::new(),
             },
             BlockSlot::PendingLogs(_block, block_id) if logs_failed => {
                 CatchupItem::Missing(block_id)
             }
             BlockSlot::PendingLogs(block, _) => CatchupItem::BatchBlock {
-                block,
+                block: Box::new(block),
                 logs: logs_iter.next().unwrap_or_default(),
             },
         })

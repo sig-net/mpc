@@ -12,3 +12,6 @@ hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 signet-midnight-serde.workspace = true
+
+[lints]
+workspace = true

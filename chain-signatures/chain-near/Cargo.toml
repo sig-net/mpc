@@ -34,3 +34,6 @@ test-support = ["dep:mockito"]
 base64.workspace = true
 mockito.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

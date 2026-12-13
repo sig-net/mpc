@@ -107,3 +107,6 @@ bench = []
 test-feature = ["mpc-chain-midnight/sandbox"]
 # Show a debug page
 debug-page = ["maud"]
+
+[lints]
+workspace = true
