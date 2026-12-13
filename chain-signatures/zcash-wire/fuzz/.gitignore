@@ -1,0 +1,10 @@
+target
+artifacts
+coverage
+# Seed corpus is committed as seed-* (see doc/fuzzing-and-chaos-testing.md
+# §6.1); other corpus entries are fuzzer-generated inputs and crash
+# artifacts, triaged deliberately instead of being committed blindly.
+corpus/*
+!corpus/*/
+corpus/*/*
+!corpus/*/seed-*

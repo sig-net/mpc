@@ -1,0 +1,72 @@
+# Nightly cargo-fuzz runs for the wire codecs (PR 4 of the fuzzing
+# stack, doc/fuzzing-and-chaos-testing.md §5/§6).
+#
+# Non-gating by construction: this workflow triggers only on a
+# schedule and on manual dispatch — never on pull_request or push —
+# so a fuzz finding can never block a PR or a merge. Each target is
+# its own matrix job, so a failure is visible in the nightly run
+# without affecting any other signal.
+#
+# No rust-cache save: per doc/ci-caching.md, cache saves are
+# restricted to dependency-changing PRs and seed pushes on develop;
+# a nightly fuzz job must not upload cache entries with
+# `save-if: always`. This workflow does not use rust-cache at all.
+name: Fuzz Nightly
+
+on:
+  schedule:
+    # Daily 03:17 UTC.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.crate }} / ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    # A failure here is a nightly signal, not a PR gate (see header);
+    # it is still reported as a failed job, never hidden.
+    continue-on-error: false
+    # 600s fuzz budget per target plus build time fits in 20 minutes.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - crate: mpc-tron-wire
+            crate_dir: chain-signatures/tron-wire
+            target: tx_parse
+          - crate: mpc-tron-wire
+            crate_dir: chain-signatures/tron-wire
+            target: address_parse
+          - crate: mpc-zcash-wire
+            crate_dir: chain-signatures/zcash-wire
+            target: tx_parse
+          - crate: mpc-zcash-wire
+            crate_dir: chain-signatures/zcash-wire
+            target: signature_parse
+          - crate: mpc-zcash-wire
+            crate_dir: chain-signatures/zcash-wire
+            target: carrier_parse
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      # cargo-fuzz requires a nightly rustc (sanitizer support), so
+      # this workflow cannot use the stable 1.100.0 pin from
+      # test-unit.yml. The action is pinned by SHA as there; the
+      # `nightly` channel floats, as cargo-fuzz upstream requires.
+      - name: Install Rust (nightly)
+        uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # nightly
+        with:
+          toolchain: nightly
+
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: cargo-fuzz@0.13.2
+
+      - name: Fuzz ${{ matrix.target }} (600s)
+        working-directory: ${{ matrix.crate_dir }}
+        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=600 -print_final_stats=1
