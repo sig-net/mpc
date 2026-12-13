@@ -10,5 +10,6 @@ mpc-primitives.workspace = true
 midnight-transient-crypto.workspace = true
 
 [dev-dependencies]
+proptest = "1"
 serde_json.workspace = true
 hex.workspace = true

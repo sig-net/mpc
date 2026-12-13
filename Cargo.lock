@@ -7090,6 +7090,7 @@ dependencies = [
  "hex",
  "midnight-transient-crypto 3.1.0",
  "mpc-primitives",
+ "proptest",
  "serde_json",
 ]
 
@@ -7164,6 +7165,7 @@ dependencies = [
  "alloy",
  "anyhow",
  "hex",
+ "proptest",
  "serde",
  "serde_json",
  "signet-midnight-serde",
