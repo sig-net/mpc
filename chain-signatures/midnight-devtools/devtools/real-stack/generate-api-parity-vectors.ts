@@ -331,6 +331,13 @@ for (const [name, modify] of [
     },
   ],
   [
+    "zero-values",
+    (value: TronRecords[1]) => {
+      value.txParams.callValue = 0n;
+      value.txParams.feeLimit = 0n;
+    },
+  ],
+  [
     "integer-boundaries",
     (value: TronRecords[1]) => {
       value.keyVersion = 255n;
@@ -522,5 +529,5 @@ writeFileSync(
   `${JSON.stringify(fixture, null, 2)}\n`,
 );
 console.log(
-  `generated ${requestVectors.length} request and ${vectors.length} Compact attestation vectors`,
+  `generated ${requestVectors.length} EVM request, ${tronVectors.length} Tron request, and ${vectors.length} Compact attestation vectors`,
 );
