@@ -4286,11 +4286,13 @@ async fn quarantining_on_a_late_signature_drops_both_late_legs() {
     let (sign_tx, _sign_rx) = mpsc::channel(32);
     let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
     watch_as_indexed_now(&ctx, &poison);
-    // Answered as the taker's nonce sibling, which watches its leg two.
+    let budget = Duration::from_secs(chain.expected_response_time_secs() + 1);
+    tokio::time::sleep(budget).await;
+    // Answered late as the taker's nonce sibling, which watches its leg two.
     confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    tokio::time::sleep(budget).await;
     for kind in [first, second] {
         assert!(
             ctx.delay_monitor.is_late(chain, poison.id, kind),
