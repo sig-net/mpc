@@ -197,6 +197,13 @@ pub(crate) async fn requeue_pending_sign_requests(
     ctx: &StreamContext,
     source_chain: Chain,
 ) -> anyhow::Result<()> {
+    // Keep the late records of requests still pending, whatever their leg: a leg rebuilt after
+    // a rebase is the one already counted.
+    ctx.backlog
+        .with_pending_ids(source_chain, |is_pending| {
+            ctx.delay_monitor.prune_late(source_chain, is_pending);
+        })
+        .await;
     // Register the whole batch before the first enqueue can block, including signed legs.
     for request in ctx.backlog.unanswered_legs(source_chain).await {
         if signs(&request) {
@@ -312,6 +319,7 @@ pub(crate) async fn process_respond_event(
         entry.verify_signature(root_pk, &respond_event.signature)?;
         let Some(kind) = advance_bidirectional_to_execution(entry, respond_event, root_pk).await?
         else {
+            ctx.delay_monitor.departed(source_chain, sign_id);
             return Ok(());
         };
         // The leg's task runs until told to stop, holding the sign id the next leg
@@ -324,6 +332,7 @@ pub(crate) async fn process_respond_event(
             .record_published_transaction_signature(respond_event.signature, root_pk)
             .await?;
         if !kept {
+            ctx.delay_monitor.departed(source_chain, sign_id);
             ctx.sign_tx
                 .send(SignCommand::Completion(sign_id))
                 .await

@@ -4112,3 +4112,212 @@ async fn a_request_the_node_refuses_to_sign_is_not_watched() {
         );
     }
 }
+
+/// Rebase `chain` onto a peer's copy of this node's checkpoint, as recovery does on a
+/// regression, then catch up.
+async fn rebase_and_catch_up(ctx: &mut StreamContext, chain: Chain) {
+    let checkpoint = ctx.backlog.checkpoint(chain).await.unwrap();
+    let body = crate::backlog::Checkpoint::from(checkpoint.facts());
+    ctx.caught_up = false;
+    ctx.backlog.set_caught_up(chain, false);
+    ctx.delay_monitor.abort_chain(chain);
+    ctx.backlog.regress(&body, test_root_pk()).await.unwrap();
+    crate::stream::handle_chain_event(
+        mpc_primitives::ChainEvent::CatchupCompleted,
+        ctx,
+        &NoopChainTelemetry,
+        test_root_pk(),
+        chain,
+    )
+    .await
+    .unwrap();
+}
+
+/// A Midnight nonce sibling's late leg two, after a rebase puts the request back at its first
+/// leg marked unviable: catch-up does not list it as unanswered, yet keeps its late record, so
+/// the leg two it rebuilds counts nothing more and its response records the latency.
+#[tokio::test(start_paused = true)]
+async fn a_late_leg_two_rebuilt_from_an_unviable_mark_counts_once() {
+    use mpc_primitives::ChainConfig as _;
+    let (chain, leg) = (Chain::Midnight, RequestKind::RespondBidirectional);
+    let backlog = Backlog::new();
+    backlog.mark_caught_up(chain);
+    let taker = nonce_request(1, chain, "p", 7, 1);
+    seed_executing_entry(&backlog, Arc::clone(&taker), signed_tx(&taker, 7)).await;
+    let sibling = nonce_request(2, chain, "p", 7, 2);
+    backlog.insert_bidirectional(Arc::clone(&sibling)).await;
+    let (sign_tx, _sign_rx) = mpsc::channel(32);
+    let mut ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+
+    // The taker's Response marks the sibling, which this caught-up node answers at once.
+    let response = midnight_response(&taker, AttestationOutcomeKind::Executed, 500);
+    process_respond_bidirectional_event(response, &ctx, test_root_pk())
+        .await
+        .unwrap();
+    assert!(ctx.delay_monitor.is_watched(chain, sibling.id, leg));
+    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, sibling.id, leg),
+        [Outcome::Delayed]
+    );
+
+    rebase_and_catch_up(&mut ctx, chain).await;
+    // Catch-up answered the marked request again: its leg two is back, and already counted.
+    let entry = ctx.backlog.get(chain, &sibling.id).await.unwrap();
+    assert_matches!(entry.request().kind, SignKind::RespondBidirectional(_));
+    assert!(!ctx.delay_monitor.is_watched(chain, sibling.id, leg));
+    assert!(ctx.delay_monitor.is_late(chain, sibling.id, leg));
+
+    let response = midnight_response(&sibling, AttestationOutcomeKind::Unviable, 500);
+    process_respond_bidirectional_event(response, &ctx, test_root_pk())
+        .await
+        .unwrap();
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, sibling.id, leg),
+        [Outcome::Delayed, Outcome::Expired]
+    );
+    assert_eq!(ctx.delay_monitor.late_legs(chain), 0);
+}
+
+/// A late leg two of a request with a published signature, after a rebase rebuilds it as
+/// Executing: the execution found again rebuilds leg two, which counts nothing more.
+#[tokio::test(start_paused = true)]
+async fn a_late_leg_two_rebuilt_from_executing_counts_once() {
+    use mpc_primitives::ChainConfig as _;
+    let (chain, leg) = (Chain::Solana, RequestKind::RespondBidirectional);
+    let backlog = Backlog::new();
+    backlog.mark_caught_up(chain);
+    let request = nonce_request(1, chain, "p", 7, 1);
+    let tx = signed_tx(&request, 7);
+    seed_executing_entry(&backlog, Arc::clone(&request), Arc::clone(&tx)).await;
+    let (sign_tx, _sign_rx) = mpsc::channel(32);
+    let mut ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+
+    confirm_execution(&tx, 123, ExecutionOutcome::Failed, &ctx)
+        .await
+        .unwrap();
+    assert!(ctx.delay_monitor.is_watched(chain, request.id, leg));
+    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, request.id, leg),
+        [Outcome::Delayed]
+    );
+
+    rebase_and_catch_up(&mut ctx, chain).await;
+    let entry = ctx.backlog.get(chain, &request.id).await.unwrap();
+    assert_matches!(
+        entry.status(),
+        SignStatus::Bidirectional(BidirectionalProgress::Executing(_))
+    );
+    confirm_execution(&tx, 123, ExecutionOutcome::Failed, &ctx)
+        .await
+        .unwrap();
+    assert!(!ctx.delay_monitor.is_watched(chain, request.id, leg));
+
+    let entry = ctx.backlog.get(chain, &request.id).await.unwrap();
+    let root_sk = k256::SecretKey::from_slice(&[1; 32]).unwrap();
+    let signature = mpc_crypto::generate_signature(&root_sk, &entry.request().args);
+    process_respond_bidirectional_event(respond_event(request.id, signature), &ctx, test_root_pk())
+        .await
+        .unwrap();
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, request.id, leg),
+        [Outcome::Delayed, Outcome::Expired]
+    );
+    assert_eq!(ctx.delay_monitor.late_legs(chain), 0);
+}
+
+/// A first leg quarantined after its deadline counted it leaves no late record behind.
+#[tokio::test(start_paused = true)]
+async fn quarantining_a_late_first_leg_drops_its_late_record() {
+    use mpc_primitives::ChainConfig as _;
+    let chain = Chain::Solana;
+    let sign_id = SignId::new([24u8; 32]);
+    let request = undecodable_bidi_request(sign_id);
+    let backlog = Backlog::new();
+    backlog.insert(Arc::clone(&request)).await;
+    let (sign_tx, _sign_rx) = mpsc::channel(8);
+    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+    watch_as_indexed_now(&ctx, &request);
+    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    assert_eq!(ctx.delay_monitor.late_legs(chain), 1);
+
+    let root_sk = k256::SecretKey::from_slice(&[1; 32]).unwrap();
+    let event = SignatureRespondedEvent {
+        request_id: sign_id.request_id,
+        signature: mpc_crypto::generate_signature(&root_sk, &request.args),
+        chain,
+    };
+    process_respond_event(event, &ctx, test_root_pk())
+        .await
+        .unwrap();
+
+    assert!(ctx.backlog.get(chain, &sign_id).await.is_none());
+    assert_eq!(ctx.delay_monitor.late_legs(chain), 0);
+    assert_eq!(
+        ctx.delay_monitor
+            .outcomes(chain, sign_id, RequestKind::SignBidirectional),
+        [Outcome::Delayed]
+    );
+}
+
+/// A request answered as a sibling and quarantined on its late first signature leaves no late
+/// record of either leg.
+#[tokio::test(start_paused = true)]
+async fn quarantining_on_a_late_signature_drops_both_late_legs() {
+    use mpc_primitives::ChainConfig as _;
+    let chain = Chain::Solana;
+    let (first, second) = (
+        RequestKind::SignBidirectional,
+        RequestKind::RespondBidirectional,
+    );
+    let taker = nonce_request(1, chain, "p", 7, 1);
+    let taker_tx = signed_tx(&taker, 7);
+    let backlog = Backlog::new();
+    backlog.mark_caught_up(chain);
+    seed_executing_entry(&backlog, Arc::clone(&taker), Arc::clone(&taker_tx)).await;
+    let mut poison = (*nonce_request(3, chain, "p", 7, 3)).clone();
+    let SignKind::SignBidirectional(event) = &mut poison.kind else {
+        unreachable!()
+    };
+    event.respond_serialization_schema = b"not a schema".to_vec();
+    let poison = Arc::new(poison);
+    backlog.insert_bidirectional(Arc::clone(&poison)).await;
+    let (sign_tx, _sign_rx) = mpsc::channel(32);
+    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+    watch_as_indexed_now(&ctx, &poison);
+    // Answered as the taker's nonce sibling, which watches its leg two.
+    confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    for kind in [first, second] {
+        assert!(
+            ctx.delay_monitor.is_late(chain, poison.id, kind),
+            "{kind:?}"
+        );
+    }
+
+    let root_sk = k256::SecretKey::from_slice(&[1; 32]).unwrap();
+    let event = SignatureRespondedEvent {
+        request_id: poison.id.request_id,
+        signature: mpc_crypto::generate_signature(&root_sk, &poison.args),
+        chain,
+    };
+    process_respond_event(event, &ctx, test_root_pk())
+        .await
+        .unwrap();
+
+    assert!(ctx.backlog.get(chain, &poison.id).await.is_none());
+    for kind in [first, second] {
+        assert!(
+            !ctx.delay_monitor.is_late(chain, poison.id, kind),
+            "{kind:?}"
+        );
+        assert_eq!(
+            ctx.delay_monitor.outcomes(chain, poison.id, kind),
+            [Outcome::Delayed],
+            "{kind:?}"
+        );
+    }
+}
