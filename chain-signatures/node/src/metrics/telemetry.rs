@@ -5,7 +5,10 @@ use mpc_primitives::{Chain, ChainConfig as _, RequestKind};
 use mpc_utils::time::unix_elapsed;
 
 use super::{
-    indexers::{BIDIRECTIONAL_EXTRACTION_FAILURES, LATEST_BLOCK_NUMBER, TRON_EXPIRY_SCAN_DEFERRED},
+    indexers::{
+        BIDIRECTIONAL_EXTRACTION_FAILURES, LATEST_BLOCK_NUMBER, TRON_EXPIRY_PASS_DROPPED,
+        TRON_EXPIRY_SCAN_DEFERRED,
+    },
     publishers::{FUNDING_WALLET_BALANCE, FUNDING_WALLET_REPLAY_RESTARTS, PUBLISH_REFUSALS},
     requests::{SignRequestStep, record_indexing_step_reached, record_request_latency_since},
 };
@@ -103,6 +106,12 @@ impl ChainTelemetry for NodeTelemetry {
             .with_label_values(&[kind.as_str()])
             .inc();
     }
+
+    fn expiry_pass_dropped(&self, dropped: usize) {
+        TRON_EXPIRY_PASS_DROPPED
+            .with_label_values(&[] as &[&str])
+            .inc_by(dropped as f64);
+    }
 }
 
 #[cfg(test)]
@@ -147,6 +156,21 @@ mod tests {
         assert_eq!(
             TRON_EXPIRY_SCAN_DEFERRED.with_label_values(&["lag"]).get(),
             2.0
+        );
+    }
+
+    #[test]
+    fn expiry_pass_drops_sum_into_the_counter() {
+        let telemetry = NodeTelemetry::new(Chain::Tron);
+
+        telemetry.expiry_pass_dropped(2);
+        telemetry.expiry_pass_dropped(1);
+
+        assert_eq!(
+            TRON_EXPIRY_PASS_DROPPED
+                .with_label_values(&[] as &[&str])
+                .get(),
+            3.0
         );
     }
 
