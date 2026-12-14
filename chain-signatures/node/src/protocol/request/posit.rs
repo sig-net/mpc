@@ -13,7 +13,10 @@ pub struct PositPhase {
 
 impl PositPhase {
     /// Deliberator: wait for the proposer's Propose, reply Accept.
-    #[allow(clippy::result_large_err)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "the boxed phase error is built once per posit round, not per message."
+    )]
     async fn wait_for_propose(
         ctx: &mut SignTask,
         state: &mut SignState,

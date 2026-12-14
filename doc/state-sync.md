@@ -23,7 +23,7 @@ flowchart TB
     request ~~~ response
 ```
 
-During state sync, the owner sends a list of Pre-signatures and Triples that it expects the other node to hold a share of. Specifically, it sends all owned IDs which satisfy:
+During state sync, the owner sends a list of presignatures (P) and triple pairs (T) that it expects the other node to hold a share of. Specifically, it sends all owned IDs which satisfy:
 
 - Is in the current directory of the owner
 - The non-owning peer node (Node B) is in the list of valid participants in the owner's directory

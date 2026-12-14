@@ -224,10 +224,36 @@ pub(crate) fn solidity_nowblock_mock(server: &mut mockito::ServerGuard) {
 pub(crate) const LADDER_TOP: u64 = 45;
 
 pub(crate) fn ladder_ts(number: u64) -> i64 {
-    SOLIDITY_TS as i64 - (LADDER_TOP - number) as i64 * 3_000
+    SOLIDITY_TS as i64 - (LADDER_TOP as i64 - number as i64) * 3_000
+}
+
+/// The heights the boundary descent probes for `expiration` under `head`.
+pub(crate) fn search_probes(head: u64, expiration: i64) -> Vec<u64> {
+    std::iter::successors(Some((0, head)), |&(lo, hi)| {
+        let mid = lo + (hi - lo) / 2;
+        Some(if ladder_ts(mid) >= expiration {
+            (lo, mid)
+        } else {
+            (mid + 1, hi)
+        })
+    })
+    .take_while(|&(lo, hi)| lo < hi)
+    .map(|(lo, hi)| lo + (hi - lo) / 2)
+    .collect()
 }
 
 pub(crate) fn solid_block_mock(server: &mut mockito::ServerGuard, number: u64, txids: &[[u8; 32]]) {
+    solid_block_mock_at(server, number, ladder_ts(number), txids).create();
+}
+
+/// The un-created block mock at an explicit timestamp — callers chain
+/// `.create()` or `.expect(n).create()`.
+pub(crate) fn solid_block_mock_at(
+    server: &mut mockito::ServerGuard,
+    number: u64,
+    timestamp: i64,
+    txids: &[[u8; 32]],
+) -> mockito::Mock {
     let transactions: Vec<String> = txids
         .iter()
         .map(|id| format!(r#"{{ "txID": "{}" }}"#, hex::encode(id)))
@@ -238,13 +264,11 @@ pub(crate) fn solid_block_mock(server: &mut mockito::ServerGuard, number: u64, t
         .with_header("content-type", "application/json")
         .with_body(format!(
             r#"{{ "blockID": "{}",
-             "block_header": {{ "raw_data": {{ "number": {number}, "timestamp": {} }} }},
+             "block_header": {{ "raw_data": {{ "number": {number}, "timestamp": {timestamp} }} }},
              "transactions": [{}] }}"#,
             hex::encode([number as u8; 32]),
-            ladder_ts(number),
             transactions.join(",")
         ))
-        .create();
 }
 
 pub(crate) fn solid_block_ladder(server: &mut mockito::ServerGuard, resident: &[(u64, [u8; 32])]) {

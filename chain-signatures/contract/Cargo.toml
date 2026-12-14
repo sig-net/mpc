@@ -39,3 +39,6 @@ near-workspaces.workspace = true
 default = []
 # utilized for benchmarking the node:
 bench = []
+
+[lints]
+workspace = true
