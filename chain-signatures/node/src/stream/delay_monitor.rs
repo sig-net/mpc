@@ -198,6 +198,16 @@ impl DelayMonitor {
             .collect()
     }
 
+    /// How many legs of `chain` this monitor recorded with `outcome`.
+    #[cfg(test)]
+    pub(crate) fn recorded(&self, chain: Chain, outcome: Outcome) -> usize {
+        let state = self.state.lock().unwrap();
+        let outcomes = state.outcomes.iter();
+        outcomes
+            .filter(|((c, _, _), o)| *c == chain && *o == outcome)
+            .count()
+    }
+
     #[cfg(test)]
     fn watch_until(
         &self,
@@ -403,55 +413,80 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(millis)).await;
     }
 
-    // Each test uses its own chain and kind: the metrics are process-wide.
+    // Lifecycle tests assert this monitor's own outcomes: the metrics are process-wide, and
+    // tests running in parallel share them. Only `outcomes_reach_the_metrics` reads them.
+
+    /// No other test counts a NEAR `respond_bidirectional` leg, so these counts are this test's.
+    #[tokio::test(start_paused = true)]
+    async fn outcomes_reach_the_metrics() {
+        let (chain, kind) = (Chain::NEAR, RequestKind::RespondBidirectional);
+        let counts = || {
+            (
+                delayed_count(chain, kind),
+                total(chain, kind, "in_time"),
+                total(chain, kind, "expired"),
+            )
+        };
+        let before = counts();
+        let monitor = DelayMonitor::spawn();
+
+        monitor.watch_until(sign_id(40), kind, chain, 0, after(20));
+        monitor.watch_until(sign_id(41), kind, chain, 0, after(20));
+        settle(5).await;
+        monitor.responded(chain, sign_id(40), kind);
+        settle(30).await;
+        monitor.responded(chain, sign_id(41), kind);
+
+        let after = counts();
+        assert_eq!(
+            (after.0 - before.0, after.1 - before.1, after.2 - before.2),
+            (1, 1, 1)
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_leg_past_its_deadline_counts_as_delayed_once() {
         let (chain, kind) = (Chain::Ethereum, RequestKind::Sign);
-        let before = delayed_count(chain, kind);
         let monitor = DelayMonitor::spawn();
 
         monitor.watch_until(sign_id(1), kind, chain, 0, after(20));
         settle(10).await;
-        assert_eq!(delayed_count(chain, kind) - before, 0);
+        assert!(monitor.outcomes(chain, sign_id(1), kind).is_empty());
         settle(20).await;
-        assert_eq!(delayed_count(chain, kind) - before, 1);
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(1), kind),
+            [Outcome::Delayed]
+        );
 
         // Re-admission, e.g. after a rebase, does not count it again.
         monitor.watch_until(sign_id(1), kind, chain, 0, after(0));
         settle(10).await;
-        assert_eq!(delayed_count(chain, kind) - before, 1);
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(1), kind),
+            [Outcome::Delayed]
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_response_before_the_deadline_counts_as_in_time() {
         let (chain, kind) = (Chain::Solana, RequestKind::Sign);
-        let (delayed_before, in_time_before) =
-            (delayed_count(chain, kind), total(chain, kind, "in_time"));
         let monitor = DelayMonitor::spawn();
 
         monitor.watch_until(sign_id(2), kind, chain, 0, after(20));
         settle(5).await;
         monitor.responded(chain, sign_id(2), kind);
         settle(30).await;
-
-        assert_eq!(total(chain, kind, "in_time") - in_time_before, 1);
-        assert_eq!(delayed_count(chain, kind) - delayed_before, 0);
+        assert_eq!(monitor.outcomes(chain, sign_id(2), kind), [Outcome::InTime]);
 
         // A replayed response does not count again.
         monitor.responded(chain, sign_id(2), kind);
         settle(5).await;
-        assert_eq!(total(chain, kind, "in_time") - in_time_before, 1);
+        assert_eq!(monitor.outcomes(chain, sign_id(2), kind), [Outcome::InTime]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_late_response_records_its_latency_as_expired() {
         let (chain, kind) = (Chain::Canton, RequestKind::Sign);
-        let (delayed_before, expired_before, in_time_before) = (
-            delayed_count(chain, kind),
-            total(chain, kind, "expired"),
-            total(chain, kind, "in_time"),
-        );
         let monitor = DelayMonitor::spawn();
 
         monitor.watch_until(sign_id(3), kind, chain, 0, after(10));
@@ -460,33 +495,38 @@ mod tests {
         monitor.responded(chain, sign_id(3), kind);
         settle(5).await;
 
-        assert_eq!(delayed_count(chain, kind) - delayed_before, 1);
-        assert_eq!(total(chain, kind, "expired") - expired_before, 1);
-        assert_eq!(total(chain, kind, "in_time") - in_time_before, 0);
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(3), kind),
+            [Outcome::Delayed, Outcome::Expired]
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn an_answered_leg_is_forgotten() {
         let (chain, kind) = (Chain::Canton, RequestKind::SignBidirectional);
-        let before = delayed_count(chain, kind);
         let monitor = DelayMonitor::spawn();
 
         monitor.watch_until(sign_id(9), kind, chain, 0, after(10));
         settle(20).await;
         monitor.responded(chain, sign_id(9), kind);
         settle(1).await;
-        assert_eq!(delayed_count(chain, kind) - before, 1);
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(9), kind),
+            [Outcome::Delayed, Outcome::Expired]
+        );
 
         // An answered request is never requeued, so nothing is kept to stop a recount.
         monitor.watch_until(sign_id(9), kind, chain, 0, after(0));
         settle(1).await;
-        assert_eq!(delayed_count(chain, kind) - before, 2);
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(9), kind),
+            [Outcome::Delayed, Outcome::Expired, Outcome::Delayed]
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_leg_admitted_after_its_deadline_counts_at_once() {
         let (chain, kind) = (Chain::Hydration, RequestKind::RespondBidirectional);
-        let before = delayed_count(chain, kind);
         let monitor = DelayMonitor::spawn();
         settle(50).await;
 
@@ -499,7 +539,10 @@ mod tests {
             Instant::now() - Duration::from_millis(10),
         );
         settle(1).await;
-        assert_eq!(delayed_count(chain, kind) - before, 1);
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(4), kind),
+            [Outcome::Delayed]
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -507,20 +550,17 @@ mod tests {
         let (chain, kind) = (Chain::Midnight, RequestKind::RespondBidirectional);
         let deadline = Instant::now();
         settle(10).await;
-        let before = delayed_count(chain, kind);
         let monitor = DelayMonitor::spawn();
 
         monitor.watch_until(sign_id(5), kind, chain, 0, deadline);
         settle(10).await;
-        assert_eq!(delayed_count(chain, kind) - before, 0);
+        assert!(monitor.outcomes(chain, sign_id(5), kind).is_empty());
     }
 
     #[tokio::test(start_paused = true)]
     async fn each_leg_is_counted_separately() {
         let chain = Chain::Midnight;
         let (leg1, leg2) = (RequestKind::SignBidirectional, RequestKind::Sign);
-        let (leg1_before, leg2_in_time_before) =
-            (delayed_count(chain, leg1), total(chain, leg2, "in_time"));
         let monitor = DelayMonitor::spawn();
 
         monitor.watch_until(sign_id(6), leg1, chain, 0, after(20));
@@ -528,8 +568,11 @@ mod tests {
         monitor.responded(chain, sign_id(6), leg2);
         settle(30).await;
 
-        assert_eq!(delayed_count(chain, leg1) - leg1_before, 1);
-        assert_eq!(total(chain, leg2, "in_time") - leg2_in_time_before, 1);
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(6), leg1),
+            [Outcome::Delayed]
+        );
+        assert_eq!(monitor.outcomes(chain, sign_id(6), leg2), [Outcome::InTime]);
     }
 
     /// A request with no indexing time, like one adopted from a peer's checkpoint, is watched
@@ -556,8 +599,6 @@ mod tests {
     async fn aborting_a_chain_drops_its_watches_uncounted() {
         let kind = RequestKind::SignBidirectional;
         let (aborted, kept) = (Chain::Solana, Chain::Ethereum);
-        let (aborted_before, kept_before) =
-            (delayed_count(aborted, kind), delayed_count(kept, kind));
         let monitor = DelayMonitor::spawn();
 
         monitor.watch_until(sign_id(7), kind, aborted, 0, after(20));
@@ -565,19 +606,21 @@ mod tests {
         monitor.abort_chain(aborted);
         settle(30).await;
 
-        assert_eq!(delayed_count(aborted, kind) - aborted_before, 0);
-        assert_eq!(delayed_count(kept, kind) - kept_before, 1);
+        assert!(monitor.outcomes(aborted, sign_id(7), kind).is_empty());
+        assert_eq!(monitor.outcomes(kept, sign_id(7), kind), [Outcome::Delayed]);
 
         // Re-admitted after the rebase, it is watched again.
         monitor.watch_until(sign_id(7), kind, aborted, 0, after(0));
         settle(1).await;
-        assert_eq!(delayed_count(aborted, kind) - aborted_before, 1);
+        assert_eq!(
+            monitor.outcomes(aborted, sign_id(7), kind),
+            [Outcome::Delayed]
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_late_leg_is_not_recounted_after_its_chain_is_aborted() {
         let (chain, kind) = (Chain::Ethereum, RequestKind::RespondBidirectional);
-        let before = delayed_count(chain, kind);
         let monitor = DelayMonitor::spawn();
 
         monitor.watch_until(sign_id(11), kind, chain, 0, after(10));
@@ -586,50 +629,42 @@ mod tests {
         monitor.watch_until(sign_id(11), kind, chain, 0, after(0));
         settle(10).await;
 
-        assert_eq!(delayed_count(chain, kind) - before, 1);
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(11), kind),
+            [Outcome::Delayed]
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_duplicate_watch_keeps_the_first_deadline() {
         let (chain, kind) = (Chain::Solana, RequestKind::RespondBidirectional);
-        let before = delayed_count(chain, kind);
         let monitor = DelayMonitor::spawn();
 
         monitor.watch_until(sign_id(12), kind, chain, 0, after(20));
         monitor.watch_until(sign_id(12), kind, chain, 0, after(100));
         settle(30).await;
 
-        assert_eq!(delayed_count(chain, kind) - before, 1);
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(12), kind),
+            [Outcome::Delayed]
+        );
     }
 
     /// Without the deadline task, the response itself decides at the deadline.
     #[tokio::test(start_paused = true)]
     async fn response_at_deadline_before_timer_runs_counts_as_late() {
         let (chain, kind) = (Chain::Tron, RequestKind::RespondBidirectional);
-        let (late, expired, in_time) = (
-            delayed_count(chain, kind),
-            total(chain, kind, "expired"),
-            total(chain, kind, "in_time"),
-        );
         let (monitor, _changed) = DelayMonitor::new();
         let id = sign_id(13);
         monitor.watch_until(id, kind, chain, 0, after(20));
-        assert_eq!(delayed_count(chain, kind) - late, 0);
+        assert!(monitor.outcomes(chain, id, kind).is_empty());
 
         tokio::time::advance(Duration::from_millis(20)).await;
         monitor.responded(chain, id, kind);
-        assert_eq!(delayed_count(chain, kind) - late, 1);
-        assert_eq!(total(chain, kind, "expired") - expired, 1);
-        assert_eq!(total(chain, kind, "in_time") - in_time, 0);
-    }
-
-    /// The outcomes `monitor` recorded for `chain`, of one kind.
-    fn recorded(monitor: &DelayMonitor, chain: Chain, outcome: Outcome) -> usize {
-        let state = monitor.state.lock().unwrap();
-        let outcomes = state.outcomes.iter();
-        outcomes
-            .filter(|((c, _, _), o)| *c == chain && *o == outcome)
-            .count()
+        assert_eq!(
+            monitor.outcomes(chain, id, kind),
+            [Outcome::DelayedAnswered]
+        );
     }
 
     fn burst_id(index: u32) -> SignId {
@@ -649,7 +684,7 @@ mod tests {
             monitor.watch_until(burst_id(index), kind, chain, 0, after(10));
         }
         settle(20).await;
-        assert_eq!(recorded(&monitor, chain, Outcome::Delayed), BURST as usize);
+        assert_eq!(monitor.recorded(chain, Outcome::Delayed), BURST as usize);
 
         for _ in 0..2 {
             monitor.prune_late(chain, &|_| true);
@@ -660,8 +695,8 @@ mod tests {
         }
         monitor.responded(chain, burst_id(0), kind);
 
-        assert_eq!(recorded(&monitor, chain, Outcome::Delayed), BURST as usize);
-        assert_eq!(recorded(&monitor, chain, Outcome::Expired), 1);
+        assert_eq!(monitor.recorded(chain, Outcome::Delayed), BURST as usize);
+        assert_eq!(monitor.recorded(chain, Outcome::Expired), 1);
         assert_eq!(
             monitor.outcomes(chain, burst_id(0), kind),
             [Outcome::Delayed, Outcome::Expired]

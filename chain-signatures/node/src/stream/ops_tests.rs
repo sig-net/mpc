@@ -3774,12 +3774,13 @@ async fn indexed_leg_counts_delayed_while_sign_queue_is_full() {
     let ctx = make_test_stream_context_with_generator_pk(Backlog::new(), sign_tx, true);
     let mut req = mock_sign_request(id, chain);
     Arc::make_mut(&mut req).unix_timestamp_indexed = Some(current_unix_timestamp());
-    let delayed = || crate::metrics::requests::delayed_count(chain, RequestKind::Sign);
-    let before = delayed();
     let mut indexing = Box::pin(process_sign_request(req, &ctx, test_root_pk()));
     assert!(futures_util::poll!(&mut indexing).is_pending());
     tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
-    assert_eq!(delayed() - before, 1);
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, id, RequestKind::Sign),
+        [Outcome::Delayed]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -3798,18 +3799,12 @@ async fn observed_response_counts_in_time_while_sign_queue_is_full() {
         chain,
     };
     process_sign_request(req, &ctx, pk).await.unwrap();
-    let in_time = || {
-        crate::metrics::requests::request_latency_count(
-            chain,
-            SignRequestStep::Total,
-            "in_time",
-            RequestKind::Sign,
-        )
-    };
-    let before = in_time();
     let mut response = Box::pin(process_respond_event(event, &ctx, pk));
     assert!(futures_util::poll!(&mut response).is_pending());
-    assert_eq!(in_time() - before, 1);
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, id, RequestKind::Sign),
+        [Outcome::InTime]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -3820,16 +3815,6 @@ async fn catchup_watches_all_pending_legs_before_requeue_blocks() {
     let pk = sk.public_key().into();
     let (sign_tx, _rx) = mpsc::channel(1);
     let mut ctx = make_test_stream_context_with_generator_pk(Backlog::new(), sign_tx, false);
-    let in_time = || {
-        crate::metrics::requests::request_latency_count(
-            chain,
-            SignRequestStep::Total,
-            "in_time",
-            RequestKind::Sign,
-        )
-    };
-    let delayed = || crate::metrics::requests::delayed_count(chain, RequestKind::Sign);
-    let before = (in_time(), delayed());
     for byte in 1..=4 {
         let id = SignId::new([byte; 32]);
         let mut req = mock_sign_request(id, chain);
@@ -3859,7 +3844,11 @@ async fn catchup_watches_all_pending_legs_before_requeue_blocks() {
     let mut replay = Box::pin(requeue_pending_sign_requests(&ctx, chain));
     assert!(futures_util::poll!(&mut replay).is_pending());
     tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
-    assert_eq!((in_time() - before.0, delayed() - before.1), (0, 3));
+    let recorded = |outcome| ctx.delay_monitor.recorded(chain, outcome);
+    assert_eq!(
+        (recorded(Outcome::InTime), recorded(Outcome::Delayed)),
+        (0, 3)
+    );
 }
 
 /// Sibling marking runs before the watch resolves, so a blocked sibling send delays the
