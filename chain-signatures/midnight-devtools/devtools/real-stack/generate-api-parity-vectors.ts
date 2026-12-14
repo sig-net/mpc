@@ -1,4 +1,6 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import assert from "node:assert/strict";
 import { createCircuitContext, createConstructorContext } from "@midnight-ntwrk/compact-runtime";
 import { SigningKey, decodeRlp, encodeRlp, getBytes, toBeArray } from "ethers";
@@ -504,11 +506,19 @@ const responseEvent = {
   },
 };
 
+// The exports map hides ./package.json, so read it relative to the resolved entry.
+const { resolve } = createRequire(import.meta.url);
+const midnightPkg = JSON.parse(
+  readFileSync(join(dirname(resolve("@sig-net/midnight")), "..", "package.json"), "utf8"),
+) as { version: string };
+
 const fixture = {
   responseEvent,
   compiler: "0.36.0",
   runtime: "0.21.0",
-  reference: "@sig-net/midnight@0.27.0-rc.10/src/Signet.compact",
+  reference: `@sig-net/midnight@${midnightPkg.version}/src/Signet.compact`,
+  // Pinned by hand: the package.json has no gitHead/commit field and the lockfile
+  // resolves a registry tarball, which records no commit.
   referenceCommit: "336e65fe4e9cfe80a5e7278059cbc73e9b535089",
   request: requestVectors[0],
   requestVectors,
