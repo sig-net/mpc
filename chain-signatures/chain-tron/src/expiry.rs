@@ -236,12 +236,14 @@ impl SolidityCache {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Deferral {
     #[error(
-        "solidified block {number} below the scan head {head} is absent: \
+        "solidified block {number} at or below the scan head {head} is absent: \
          pruned history or a lagging instance"
     )]
     Absent { number: u64, head: u64 },
-    #[error("nothing solidified at or past {ts}")]
-    NothingSolidified { ts: i64 },
+    #[error(
+        "the provider cannot serve the announced head {head}: nothing solidified at or past {ts}"
+    )]
+    NothingSolidified { ts: i64, head: u64 },
     #[error("solidified block {number} read failed")]
     Provider {
         number: u64,
@@ -336,7 +338,10 @@ impl<'a> SolidityView<'a> {
         self.header(lo)
             .await?
             .filter(|header| header.timestamp >= ts)
-            .ok_or(Deferral::NothingSolidified { ts })?;
+            .ok_or(Deferral::NothingSolidified {
+                ts,
+                head: self.head,
+            })?;
         Ok(lo)
     }
 
@@ -661,6 +666,7 @@ mod tests {
         };
         let nothing = Deferral::NothingSolidified {
             ts: SOLIDITY_TS as i64,
+            head: 45,
         };
         let provider = Deferral::Provider {
             number: 3,
@@ -888,6 +894,8 @@ mod tests {
         assert_absent(verdict_of(&config, &tx).await, 3..=31);
     }
 
+    /// An absent TaPoS candidate defers, naming the block and the
+    /// scan head it sits at or below.
     #[tokio::test]
     async fn an_unreadable_candidate_header_defers() {
         let (mut server, config, _) = expiry_stack().await;
@@ -898,14 +906,61 @@ mod tests {
         }
         server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 3 })))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 3 })))
             .with_header("content-type", "application/json")
             .with_body("{}")
             .create();
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
 
         let err = format!("{:#}", verdict_of(&config, &tx).await.unwrap_err());
-        assert!(err.contains("block 3"), "{err}");
+        assert!(
+            err.contains(
+                "solidified block 3 at or below the scan head 45 is absent: \
+                 pruned history or a lagging instance"
+            ),
+            "{err}"
+        );
+    }
+
+    /// A window closing one slot past the head's timestamp defers with
+    /// the announced head and the unserved timestamp named.
+    #[tokio::test]
+    async fn a_window_closing_past_the_head_defers_naming_the_unserved_head() {
+        let (mut server, config, _) = expiry_stack().await;
+        solid_block_ladder(&mut server, &[]);
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS + 3_000);
+
+        let err = format!("{:#}", verdict_of(&config, &tx).await.unwrap_err());
+        assert!(
+            err.contains(
+                "the provider cannot serve the announced head 45: \
+                 nothing solidified at or past 1728000103000"
+            ),
+            "{err}"
+        );
+    }
+
+    /// A boundary-search probe failing on every retry defers with the
+    /// underlying HTTP error rendered as the deferral's `#[source]`.
+    #[tokio::test]
+    async fn a_failed_probe_read_defers_with_its_cause_rendered() {
+        let (mut server, config, _) = expiry_stack().await;
+        let failing_probe = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 22 })))
+            .with_status(500)
+            .expect_at_least(1 + RETRY.max_times)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+
+        let err = format!("{:#}", verdict_of(&config, &tx).await.unwrap_err());
+        assert!(err.contains("solidified block 22 read failed"), "{err}");
+        assert!(
+            err.contains("tron http walletsolidity/getblockbynum: 500"),
+            "{err}"
+        );
+        failing_probe.assert_async().await;
     }
 
     #[tokio::test]
