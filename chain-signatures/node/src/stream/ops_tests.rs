@@ -4474,3 +4474,40 @@ async fn a_sibling_overdue_when_superseded_before_admission_registers_counts_del
         [Outcome::Delayed]
     );
 }
+
+/// An overdue first leg on a caught-up source, superseded before catch-up scans the backlog:
+/// the scan finds only the answer, so supersession counts the first leg itself, once.
+#[tokio::test(start_paused = true)]
+async fn an_overdue_sibling_superseded_before_the_catch_up_scan_counts_delayed() {
+    use mpc_primitives::ChainConfig as _;
+    let (chain, leg) = (Chain::Solana, RequestKind::SignBidirectional);
+    let backlog = Backlog::new();
+    let taker = nonce_request(1, chain, "p", 7, 1);
+    let taker_tx = signed_tx(&taker, 7);
+    seed_executing_entry(&backlog, taker, Arc::clone(&taker_tx)).await;
+    let (sign_tx, _sign_rx) = mpsc::channel(8);
+    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+    // Its deadline falls after this monitor started, and before catch-up completes.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut sibling = (*nonce_request(2, chain, "p", 7, 2)).clone();
+    sibling.unix_timestamp_indexed =
+        Some(current_unix_timestamp() - (chain.expected_response_time_secs() + 1));
+    let sibling = Arc::new(sibling);
+    ctx.backlog.insert(Arc::clone(&sibling)).await;
+
+    // Catch-up has set the flag; the execution lands before it scans the backlog.
+    ctx.backlog.set_caught_up(chain, true);
+    confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
+        .await
+        .unwrap();
+    requeue_pending_sign_requests(&ctx, chain).await.unwrap();
+
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, sibling.id, leg),
+        [Outcome::Delayed]
+    );
+    assert!(
+        ctx.delay_monitor
+            .is_watched(chain, sibling.id, RequestKind::RespondBidirectional)
+    );
+}

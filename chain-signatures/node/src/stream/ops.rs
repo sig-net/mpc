@@ -696,8 +696,17 @@ async fn mark_nonce_siblings(
 async fn supersede_unsigned_first_leg(ctx: &StreamContext, chain: Chain, sign_id: SignId) {
     ctx.backlog
         .with_entry(chain, &sign_id, |stored| {
-            if stored.is_some_and(|entry| entry.tx_ids.is_empty()) {
-                ctx.delay_monitor.superseded(chain, sign_id);
+            if let Some(entry) = stored
+                && entry.tx_ids.is_empty()
+            {
+                // A caught-up source registers its legs from the backlog, which lists only the
+                // answer from now on: judge an unwatched first leg by its own indexing time.
+                let indexed = ctx
+                    .backlog
+                    .is_caught_up(chain)
+                    .then_some(entry.request.unix_timestamp_indexed)
+                    .flatten();
+                ctx.delay_monitor.superseded(chain, sign_id, indexed);
             }
         })
         .await;
