@@ -134,20 +134,16 @@ mod tests {
     fn expiry_deferrals_are_labelled_by_kind() {
         let telemetry = NodeTelemetry::new(Chain::Tron);
 
-        telemetry.expiry_scan_deferred(ExpiryDeferralKind::History);
-        telemetry.expiry_scan_deferred(ExpiryDeferralKind::Lag);
-        telemetry.expiry_scan_deferred(ExpiryDeferralKind::Lag);
+        for kind in [ExpiryDeferralKind::Provider, ExpiryDeferralKind::History] {
+            telemetry.expiry_scan_deferred(kind);
 
-        assert_eq!(
-            TRON_EXPIRY_SCAN_DEFERRED
-                .with_label_values(&["history"])
-                .get(),
-            1.0
-        );
-        assert_eq!(
-            TRON_EXPIRY_SCAN_DEFERRED.with_label_values(&["lag"]).get(),
-            2.0
-        );
+            assert_eq!(
+                TRON_EXPIRY_SCAN_DEFERRED
+                    .with_label_values(&[kind.as_str()])
+                    .get(),
+                1.0
+            );
+        }
     }
 
     #[test]

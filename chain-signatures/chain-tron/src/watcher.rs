@@ -329,7 +329,6 @@ mod tests {
         terminal: Arc<AtomicUsize>,
         provider_deferrals: Arc<AtomicUsize>,
         history_deferrals: Arc<AtomicUsize>,
-        lag_deferrals: Arc<AtomicUsize>,
     }
 
     impl CountingTelemetry {
@@ -343,7 +342,6 @@ mod tests {
             match kind {
                 ExpiryDeferralKind::Provider => &self.provider_deferrals,
                 ExpiryDeferralKind::History => &self.history_deferrals,
-                ExpiryDeferralKind::Lag => &self.lag_deferrals,
             }
         }
         fn deferred_scans(&self, kind: ExpiryDeferralKind) -> usize {
@@ -351,7 +349,7 @@ mod tests {
         }
         fn all_deferrals(&self) -> usize {
             use ExpiryDeferralKind::*;
-            [Provider, History, Lag]
+            [Provider, History]
                 .into_iter()
                 .map(|kind| self.deferred_scans(kind))
                 .sum()
@@ -1377,9 +1375,9 @@ mod tests {
         run.stop().await;
     }
 
-    /// An announced head the provider cannot serve defers as `Lag`, not `History`.
+    /// An announced head the provider cannot serve defers as `History`, not `Provider`.
     #[tokio::test]
-    async fn an_unservable_announced_head_defers_as_lag() {
+    async fn an_unservable_announced_head_defers_as_history() {
         let (mut server, config, state) = expiry_stack().await;
         solidity_nowblock_mock(&mut server);
         pending_expiry_entry(&state, 1, Chain::Midnight, ladder_ts(41) as u64).await;
@@ -1397,14 +1395,14 @@ mod tests {
         let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
         assert!(events.is_empty(), "{events:?}");
         assert_eq!(
-            telemetry.deferred_scans(ExpiryDeferralKind::Lag),
+            telemetry.deferred_scans(ExpiryDeferralKind::History),
             1,
-            "the announced-but-unserved head defers as lag"
+            "the announced-but-unserved head defers as history"
         );
         assert_eq!(
-            telemetry.deferred_scans(ExpiryDeferralKind::History),
+            telemetry.deferred_scans(ExpiryDeferralKind::Provider),
             0,
-            "the unserved head is not a pruned-history deferral"
+            "the unserved head is not a provider fetch failure"
         );
         assert_eq!(telemetry.all_deferrals(), 1);
         unserved.assert_async().await;

@@ -254,8 +254,9 @@ enum Deferral {
 /// deliberate default for an unclassified error.
 pub(crate) fn deferral_kind(err: &anyhow::Error) -> ExpiryDeferralKind {
     match err.downcast_ref::<Deferral>() {
-        Some(Deferral::Absent { .. }) => ExpiryDeferralKind::History,
-        Some(Deferral::NothingSolidified { .. }) => ExpiryDeferralKind::Lag,
+        Some(Deferral::Absent { .. }) | Some(Deferral::NothingSolidified { .. }) => {
+            ExpiryDeferralKind::History
+        }
         Some(Deferral::Provider { .. }) | None => ExpiryDeferralKind::Provider,
     }
 }
