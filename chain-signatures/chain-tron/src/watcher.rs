@@ -10,7 +10,8 @@ use alloy::primitives::B256;
 use anyhow::Context;
 use futures_util::stream::{Stream, StreamExt, iter};
 use mpc_chain_integration_core::{
-    ChainIndexer, ChainTelemetry, ExtractionFailure, StateManager, WatchedExecution,
+    ChainIndexer, ChainTelemetry, ExpiryDeferralKind, ExtractionFailure, StateManager,
+    WatchedExecution,
 };
 use mpc_primitives::{BidirectionalTxId, Chain, ChainEvent, ExecutionOutcome};
 use tokio::sync::mpsc;
@@ -20,7 +21,7 @@ use crate::client::TronHttp;
 use crate::config::TronConfig;
 use crate::expiry::{
     ExpiryVerdict, Group, MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityCache, SolidityView, TxWindow,
-    closed_groups, expired_event,
+    closed_groups, deferral_kind, expired_event,
 };
 use crate::types::{SolidifiedBlock, TronReceipt};
 
@@ -210,7 +211,8 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             .await
             .map_err(|err| {
                 tracing::warn!(?err, "solidity head fetch failed; expiry scan deferred");
-                self.telemetry.expiry_scan_deferred();
+                self.telemetry
+                    .expiry_scan_deferred(ExpiryDeferralKind::Provider);
             })
             .ok()
     }
@@ -245,7 +247,7 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
                 .collect(),
             Err(err) => {
                 tracing::warn!(?tx.id, ?sign_id, "expiry walk failed; deferring: {err:#}");
-                self.telemetry.expiry_scan_deferred();
+                self.telemetry.expiry_scan_deferred(deferral_kind(&err));
                 Vec::new()
             }
         }
@@ -320,12 +322,14 @@ mod tests {
     use crate::test_utils::*;
 
     /// Counts `bidirectional_extraction_failed` and
-    /// `expiry_scan_deferred` calls.
+    /// `expiry_scan_deferred` calls, the latter by kind.
     #[derive(Clone, Default)]
     struct CountingTelemetry {
         retryable: Arc<AtomicUsize>,
         terminal: Arc<AtomicUsize>,
-        deferred_expiry_scans: Arc<AtomicUsize>,
+        provider_deferrals: Arc<AtomicUsize>,
+        history_deferrals: Arc<AtomicUsize>,
+        lag_deferrals: Arc<AtomicUsize>,
     }
 
     impl CountingTelemetry {
@@ -335,8 +339,22 @@ mod tests {
         fn terminal_failures(&self) -> usize {
             self.terminal.load(Ordering::Relaxed)
         }
-        fn deferred_expiry_scans(&self) -> usize {
-            self.deferred_expiry_scans.load(Ordering::Relaxed)
+        fn deferral_slot(&self, kind: ExpiryDeferralKind) -> &AtomicUsize {
+            match kind {
+                ExpiryDeferralKind::Provider => &self.provider_deferrals,
+                ExpiryDeferralKind::History => &self.history_deferrals,
+                ExpiryDeferralKind::Lag => &self.lag_deferrals,
+            }
+        }
+        fn deferred_scans(&self, kind: ExpiryDeferralKind) -> usize {
+            self.deferral_slot(kind).load(Ordering::Relaxed)
+        }
+        fn all_deferrals(&self) -> usize {
+            use ExpiryDeferralKind::*;
+            [Provider, History, Lag]
+                .into_iter()
+                .map(|kind| self.deferred_scans(kind))
+                .sum()
         }
     }
 
@@ -353,8 +371,8 @@ mod tests {
             }
             .fetch_add(1, Ordering::Relaxed);
         }
-        fn expiry_scan_deferred(&self) {
-            self.deferred_expiry_scans.fetch_add(1, Ordering::Relaxed);
+        fn expiry_scan_deferred(&self, kind: ExpiryDeferralKind) {
+            self.deferral_slot(kind).fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -821,7 +839,11 @@ mod tests {
         let mut run = spawn_watcher(config, state, telemetry);
         first_is_catchup_completed(&mut run).await;
         let events = until_blocks(&mut run, 2).await;
-        assert_eq!(counting.deferred_expiry_scans(), 2, "events: {events:?}");
+        assert_eq!(
+            counting.deferred_scans(ExpiryDeferralKind::Provider),
+            2,
+            "events: {events:?}"
+        );
         assert!(
             events
                 .iter()
@@ -1235,7 +1257,7 @@ mod tests {
         assert_eq!(height, 32);
         assert!(matches!(result, ExecutionOutcome::Unviable));
         assert_eq!(
-            telemetry.deferred_expiry_scans(),
+            telemetry.deferred_scans(ExpiryDeferralKind::Provider),
             1,
             "one failing group surfaces one deferral"
         );
@@ -1331,10 +1353,12 @@ mod tests {
             .match_body(Matcher::PartialJson(serde_json::json!({ "num": 10 })))
             .with_header("content-type", "application/json")
             .with_body("{}")
+            .expect(2)
             .create();
         solid_block_ladder(&mut server, &[(10, id.0)]);
 
-        let mut run = spawn_watcher(config, state, NoopChainTelemetry);
+        let telemetry = CountingTelemetry::default();
+        let mut run = spawn_watcher(config, state, telemetry.clone());
         first_is_catchup_completed(&mut run).await;
         let events = until_blocks(&mut run, 2).await;
         assert!(
@@ -1343,8 +1367,47 @@ mod tests {
                 .all(|event| matches!(event, ChainEvent::Block(_))),
             "an absent span block must defer, not attest: {events:?}"
         );
+        assert_eq!(
+            telemetry.deferred_scans(ExpiryDeferralKind::History),
+            2,
+            "one absent-block deferral per tick, like the head-failure test"
+        );
+        assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::Provider), 0);
 
         run.stop().await;
+    }
+
+    /// An announced head the provider cannot serve defers as `Lag`, not `History`.
+    #[tokio::test]
+    async fn an_unservable_announced_head_defers_as_lag() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        pending_expiry_entry(&state, 1, Chain::Midnight, ladder_ts(41) as u64).await;
+        let unserved = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 41 })))
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let telemetry = CountingTelemetry::default();
+        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
+
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(
+            telemetry.deferred_scans(ExpiryDeferralKind::Lag),
+            1,
+            "the announced-but-unserved head defers as lag"
+        );
+        assert_eq!(
+            telemetry.deferred_scans(ExpiryDeferralKind::History),
+            0,
+            "the unserved head is not a pruned-history deferral"
+        );
+        assert_eq!(telemetry.all_deferrals(), 1);
+        unserved.assert_async().await;
     }
 
     #[tokio::test]
@@ -1589,7 +1652,7 @@ mod tests {
             "{event:?}"
         );
         assert_eq!(
-            telemetry.deferred_expiry_scans(),
+            telemetry.deferred_scans(ExpiryDeferralKind::Provider),
             2,
             "one deferral per covering walk"
         );
@@ -1709,7 +1772,7 @@ mod tests {
             ),
             "{event:?}"
         );
-        assert_eq!(telemetry.deferred_expiry_scans(), 1);
+        assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::Provider), 1);
         failed_block.assert_async().await;
     }
 

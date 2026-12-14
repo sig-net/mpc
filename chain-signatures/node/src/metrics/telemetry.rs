@@ -1,5 +1,5 @@
 use mpc_chain_integration_core::{
-    ChainTelemetry, ExtractionFailureKind, PublishAction, PublisherTelemetry,
+    ChainTelemetry, ExpiryDeferralKind, ExtractionFailureKind, PublishAction, PublisherTelemetry,
 };
 use mpc_primitives::{Chain, ChainConfig as _, RequestKind};
 use mpc_utils::time::unix_elapsed;
@@ -98,9 +98,9 @@ impl ChainTelemetry for NodeTelemetry {
             .inc();
     }
 
-    fn expiry_scan_deferred(&self) {
+    fn expiry_scan_deferred(&self, kind: ExpiryDeferralKind) {
         TRON_EXPIRY_SCAN_DEFERRED
-            .with_label_values(&[] as &[&str])
+            .with_label_values(&[kind.as_str()])
             .inc();
     }
 }
@@ -126,6 +126,26 @@ mod tests {
             PUBLISH_REFUSALS
                 .with_label_values(&[chain, "wallet_unfunded"])
                 .get(),
+            2.0
+        );
+    }
+
+    #[test]
+    fn expiry_deferrals_are_labelled_by_kind() {
+        let telemetry = NodeTelemetry::new(Chain::Tron);
+
+        telemetry.expiry_scan_deferred(ExpiryDeferralKind::History);
+        telemetry.expiry_scan_deferred(ExpiryDeferralKind::Lag);
+        telemetry.expiry_scan_deferred(ExpiryDeferralKind::Lag);
+
+        assert_eq!(
+            TRON_EXPIRY_SCAN_DEFERRED
+                .with_label_values(&["history"])
+                .get(),
+            1.0
+        );
+        assert_eq!(
+            TRON_EXPIRY_SCAN_DEFERRED.with_label_values(&["lag"]).get(),
             2.0
         );
     }
