@@ -845,6 +845,22 @@ mod tests {
         assert_eq!(total(chain, kind, "in_time") - in_time, 0);
     }
 
+    /// A late leg superseded after its request left the backlog counts once and is not kept.
+    #[tokio::test(start_paused = true)]
+    async fn superseding_a_released_leg_at_its_deadline_does_not_keep_it() {
+        let (chain, kind) = (Chain::Canton, RequestKind::SignBidirectional);
+        let (monitor, _changed) = DelayMonitor::new();
+        let id = sign_id(19);
+        monitor.watch_until(id, kind, chain, 0, after(20));
+        monitor.departed(chain, id);
+
+        tokio::time::advance(Duration::from_millis(20)).await;
+        monitor.superseded(chain, id, kind);
+
+        assert_eq!(monitor.outcomes(chain, id, kind), [Outcome::Delayed]);
+        assert_eq!(monitor.late_legs(chain), 0);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn dropping_the_last_handle_releases_pending_watches() {
         let monitor = DelayMonitor::spawn();
