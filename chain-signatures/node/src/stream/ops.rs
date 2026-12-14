@@ -145,11 +145,11 @@ pub(crate) async fn requeue_pending_sign_requests(
     ctx: &StreamContext,
     source_chain: Chain,
 ) -> anyhow::Result<()> {
-    // Keep the late records of requests still pending, whatever their leg: a leg rebuilt after
-    // a rebase is the one already counted.
+    // Keep the remembered legs of requests still pending, whatever their leg: a leg rebuilt
+    // after a rebase is the one already counted, and a superseded one stays superseded.
     ctx.backlog
         .with_pending_ids(source_chain, |is_pending| {
-            ctx.delay_monitor.prune_late(source_chain, is_pending);
+            ctx.delay_monitor.prune_remembered(source_chain, is_pending);
         })
         .await;
     // Register the whole batch before the first enqueue can block, including signed legs.
@@ -611,8 +611,12 @@ pub async fn process_execution_confirmed(
         .backlog
         .unwatch_nonce_siblings(source_chain, entry.execution_tx(), root_pk)
         .await;
-    for sibling in siblings {
+    // Supersede every unsigned sibling before answering any: an answer can block on the
+    // signing queue, and a sibling still watched meanwhile could count delayed.
+    for sibling in &siblings {
         supersede_unsigned_first_leg(ctx, sibling.chain, sibling.sign_id()).await;
+    }
+    for sibling in siblings {
         let sibling_id = sibling.execution_tx().id;
         tracing::info!(
             ?sibling_id,
@@ -687,12 +691,17 @@ async fn mark_nonce_siblings(
 
 /// Stop watching the first leg of a nonce sibling (M4) with no signature of it recorded: the
 /// request is answered instead, so that leg gets no response. Counted only if already late.
+/// Decided under the backlog's read guard, so a request settled or signed meanwhile is left
+/// alone, and a departed one is never remembered.
 async fn supersede_unsigned_first_leg(ctx: &StreamContext, chain: Chain, sign_id: SignId) {
-    let stored = ctx.backlog.entry(chain, &sign_id).await;
-    if stored.is_some_and(|entry| entry.tx_ids.is_empty()) {
-        ctx.delay_monitor
-            .superseded(chain, sign_id, RequestKind::SignBidirectional);
-    }
+    ctx.backlog
+        .with_entry(chain, &sign_id, |stored| {
+            if stored.is_some_and(|entry| entry.tx_ids.is_empty()) {
+                ctx.delay_monitor
+                    .superseded(chain, sign_id, RequestKind::SignBidirectional);
+            }
+        })
+        .await;
 }
 
 /// Answers `entry`, whose transaction `tx_id` ended with `result` at `block_height`.

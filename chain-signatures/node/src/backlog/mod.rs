@@ -390,6 +390,18 @@ impl Backlog {
         f(&|id| pending.get(id).is_some())
     }
 
+    /// Runs `f` on the pending entry of `id` on `chain`, if any, under the chain's read guard,
+    /// so the entry neither leaves nor records a signature while `f` runs.
+    pub(crate) async fn with_entry<R>(
+        &self,
+        chain: Chain,
+        id: &SignId,
+        f: impl FnOnce(Option<&BacklogEntry>) -> R,
+    ) -> R {
+        let pending = self.pending(&chain).read().await;
+        f(pending.get(id))
+    }
+
     /// Returns backlog requests for a chain that are still eligible to be
     /// enqueued for processing after catchup completes.
     pub async fn requeueable_requests(&self, chain: Chain) -> Vec<SignEntry<Generating>> {
