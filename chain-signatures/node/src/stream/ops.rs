@@ -697,8 +697,7 @@ async fn supersede_unsigned_first_leg(ctx: &StreamContext, chain: Chain, sign_id
     ctx.backlog
         .with_entry(chain, &sign_id, |stored| {
             if stored.is_some_and(|entry| entry.tx_ids.is_empty()) {
-                ctx.delay_monitor
-                    .superseded(chain, sign_id, RequestKind::SignBidirectional);
+                ctx.delay_monitor.superseded(chain, sign_id);
             }
         })
         .await;

@@ -4306,7 +4306,7 @@ async fn quarantining_on_a_late_signature_drops_both_late_legs() {
     let remembered = |kind| ctx.delay_monitor.remembered(chain, poison.id, kind);
     assert_eq!(
         remembered(first),
-        Some(crate::stream::delay_monitor::Remembered::Superseded)
+        Some(crate::stream::delay_monitor::Remembered::Superseded { unwatched_at: None })
     );
     assert!(ctx.delay_monitor.is_late(chain, poison.id, second));
 
@@ -4389,10 +4389,10 @@ async fn supersession_skips_a_departed_or_signed_request() {
     }
 
     assert_eq!(ctx.delay_monitor.remembered_legs(chain), 1);
-    assert_eq!(
+    assert!(matches!(
         ctx.delay_monitor.remembered(chain, unsigned.id, leg),
-        Some(crate::stream::delay_monitor::Remembered::Superseded)
-    );
+        Some(crate::stream::delay_monitor::Remembered::Superseded { .. })
+    ));
     ctx.delay_monitor
         .responded(chain, unsigned.id, RequestKind::RespondBidirectional);
     assert_eq!(ctx.delay_monitor.remembered_legs(chain), 0);
@@ -4441,4 +4441,36 @@ async fn a_blocked_sibling_answer_does_not_delay_superseding_the_others() {
             sibling.id
         );
     }
+}
+
+/// A sibling buffered past its deadline, whose nonce is taken between admission's insert and its
+/// watch: admission's registration still counts it delayed, once.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_overdue_when_superseded_before_admission_registers_counts_delayed() {
+    use mpc_primitives::ChainConfig as _;
+    let (chain, leg) = (Chain::Solana, RequestKind::SignBidirectional);
+    let backlog = Backlog::new();
+    let taker = nonce_request(1, chain, "p", 7, 1);
+    let taker_tx = signed_tx(&taker, 7);
+    seed_executing_entry(&backlog, taker, Arc::clone(&taker_tx)).await;
+    let (sign_tx, _sign_rx) = mpsc::channel(8);
+    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+    // Its deadline falls after this monitor started, and before it is admitted.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut sibling = (*nonce_request(2, chain, "p", 7, 2)).clone();
+    sibling.unix_timestamp_indexed =
+        Some(current_unix_timestamp() - (chain.expected_response_time_secs() + 1));
+    let sibling = Arc::new(sibling);
+
+    let (entry, is_new) = ctx.backlog.insert(Arc::clone(&sibling)).await;
+    assert!(is_new);
+    confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
+        .await
+        .unwrap();
+    ctx.try_enqueue(entry).await.unwrap();
+
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, sibling.id, leg),
+        [Outcome::Delayed]
+    );
 }
