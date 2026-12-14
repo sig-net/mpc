@@ -602,7 +602,7 @@ mod tests {
         let transaction = include_bytes!("../../fixtures/fallible-deposit-tx-432.mn");
         let err = read_fallible_transaction(events, transaction, FixtureTimestamp::Corrupted)
             .await
-            .expect_err("a traffic block must carry a decodable timestamp");
+            .expect_err("corrupted call data fails the body decode");
         assert!(
             err.downcast_ref::<BlockHold>().is_none(),
             "arg corruption is a fetch failure, not a hold: {err:#}"
