@@ -1220,7 +1220,8 @@ mod tests {
         solid_block_absent(&mut server);
         pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
 
-        let mut run = spawn_watcher(config, state, NoopChainTelemetry);
+        let telemetry = CountingTelemetry::default();
+        let mut run = spawn_watcher(config, state, telemetry.clone());
         first_is_catchup_completed(&mut run).await;
         let events = until_blocks(&mut run, 2).await;
         assert!(
@@ -1229,6 +1230,13 @@ mod tests {
                 .all(|event| matches!(event, ChainEvent::Block(_))),
             "an absent probe must defer, not attest: {events:?}"
         );
+        assert_eq!(
+            telemetry.deferred_scans(ExpiryDeferralKind::History),
+            2,
+            "one absent-probe deferral per tick"
+        );
+        assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::Provider), 0);
+        assert_eq!(telemetry.all_deferrals(), 2);
 
         run.stop().await;
     }
@@ -1346,9 +1354,9 @@ mod tests {
         solidity_nowblock_mock(&mut server);
         let (id, _, _) =
             pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
-        server
+        let absent_block10 = server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 10 })))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 10 })))
             .with_header("content-type", "application/json")
             .with_body("{}")
             .expect(2)
@@ -1371,6 +1379,7 @@ mod tests {
             "one absent-block deferral per tick, like the head-failure test"
         );
         assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::Provider), 0);
+        absent_block10.assert_async().await;
 
         run.stop().await;
     }
@@ -1461,7 +1470,7 @@ mod tests {
         solidity_nowblock_mock(&mut server);
         let absent_candidate = server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 3 })))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 3 })))
             .with_header("content-type", "application/json")
             .with_body("{}")
             .expect(1)
@@ -1469,13 +1478,20 @@ mod tests {
         solid_block_ladder(&mut server, &[]);
         let (id, _, _) =
             pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
-        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let telemetry = CountingTelemetry::default();
+        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
 
         let deferred: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
         assert!(
             deferred.is_empty(),
             "the candidate read fails, so nothing attests: {deferred:?}"
         );
+        assert_eq!(
+            telemetry.deferred_scans(ExpiryDeferralKind::History),
+            1,
+            "the failed candidate read defers as history"
+        );
+        assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::Provider), 0);
 
         // Mockito falls through to the ladder's block-3 stub once the
         // absent stub's expectation is met.
@@ -1493,6 +1509,11 @@ mod tests {
                 }
             ),
             "{event:?}"
+        );
+        assert_eq!(
+            telemetry.all_deferrals(),
+            1,
+            "the attesting pass adds no deferral"
         );
         absent_candidate.assert_async().await;
         assert_eq!(
