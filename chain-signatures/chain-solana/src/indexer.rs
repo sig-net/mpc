@@ -1628,7 +1628,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn holds_a_bidirectional_block_without_block_time() {
+    async fn a_bidirectional_block_without_block_time_passes_through() {
         let indexer = test_indexer("http://localhost:1", MockStateManager::new());
         let transaction = event_transaction(
             indexer.program_id,
@@ -1643,16 +1643,20 @@ mod tests {
             let block: UiConfirmedBlock =
                 serde_json::from_value(response["result"].clone()).unwrap();
 
-            let err = indexer
-                .process_block(&events_tx, 7, &block)
-                .await
-                .unwrap_err();
+            indexer.process_block(&events_tx, 7, &block).await.unwrap();
 
-            assert_eq!(
-                format!("{err:#}"),
-                "block carries a bidirectional request but no block time"
+            let event = events_rx.try_recv().unwrap();
+            assert!(
+                matches!(
+                    event,
+                    ChainEvent::SignRequest {
+                        block_timestamp: None,
+                        ..
+                    }
+                ),
+                "admission reads no clock: {event:?}"
             );
-            assert!(events_rx.try_recv().is_err());
+            events_rx.try_recv().unwrap();
         }
     }
 
@@ -2157,17 +2161,15 @@ mod tests {
             Signature::new_unique(),
             sign_bidirectional_ix_data("eip155:1"),
         );
-        // The batched fetch (array body) captures slot 10 without a time;
-        // the retry's single-slot re-fetch (object body, `jsonrpc` envelope
-        // for `solana_client`) serves one.
-        let mut null_time = event_block_response(0, 10, transaction.clone());
-        null_time["result"]["blockTime"] = serde_json::json!(null);
+        let mut undecodable = event_block_response(0, 10, transaction.clone());
+        undecodable["result"]["transactions"][0]["transaction"] =
+            serde_json::json!(["not-base64", "base64"]);
         let _batch = server
             .mock("POST", "/")
             .match_body(mockito::Matcher::Regex(r#"^\["#.to_string()))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(serde_json::json!([null_time, block_response(1, 11)]).to_string())
+            .with_body(serde_json::json!([undecodable, block_response(1, 11)]).to_string())
             .expect(1)
             .create_async()
             .await;
@@ -2238,22 +2240,21 @@ mod tests {
             Signature::new_unique(),
             sign_bidirectional_ix_data("eip155:1"),
         );
-        let mut null_time = event_block_response(0, 401, transaction.clone());
-        null_time["result"]["blockTime"] = serde_json::json!(null);
+        let mut undecodable = event_block_response(0, 401, transaction.clone());
+        undecodable["result"]["transactions"][0]["transaction"] =
+            serde_json::json!(["not-base64", "base64"]);
         let _batch = server
             .mock("POST", "/")
             .match_body(mockito::Matcher::Regex(r#"^\["#.to_string()))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(serde_json::json!([null_time.clone()]).to_string())
+            .with_body(serde_json::json!([undecodable.clone()]).to_string())
             .create_async()
             .await;
-        // refetch time-less once so the `slot 401` bail reaches the loop,
-        // then served; mockito answers the first unmet stub
         let null_envelope = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,
-            "result": null_time["result"],
+            "result": undecodable["result"],
         })
         .to_string();
         let _refetch_null = server
@@ -2581,21 +2582,21 @@ mod tests {
             .create_async()
             .await;
 
-        // time-less block: first attempt fails retryable, refetch is terminal
         let indexer = test_indexer(&server.url(), MockStateManager::new());
         let transaction = event_transaction(
             indexer.program_id,
             Signature::new_unique(),
             sign_bidirectional_ix_data("eip155:1"),
         );
-        let mut null_time = event_block_response(0, 10, transaction);
-        null_time["result"]["blockTime"] = serde_json::json!(null);
+        let mut undecodable = event_block_response(0, 10, transaction);
+        undecodable["result"]["transactions"][0]["transaction"] =
+            serde_json::json!(["not-base64", "base64"]);
         let _batch = server
             .mock("POST", "/")
             .match_body(mockito::Matcher::Regex(r"^\[\{.*getBlock".to_string()))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(serde_json::json!([null_time]).to_string())
+            .with_body(serde_json::json!([undecodable]).to_string())
             .expect(1)
             .create_async()
             .await;

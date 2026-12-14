@@ -37,7 +37,14 @@ impl Keystore {
     /// credentials can only be built inside a running Tokio runtime.
     pub async fn init(
         opts: &Options,
-        #[cfg_attr(not(feature = "test-feature"), allow(unused_variables))] account_id: &AccountId,
+        #[cfg_attr(
+            not(feature = "test-feature"),
+            expect(
+                unused_variables,
+                reason = "account_id is only used by the test-feature file store"
+            )
+        )]
+        account_id: &AccountId,
     ) -> anyhow::Result<Self> {
         #[cfg(feature = "test-feature")]
         if let Some(base_path) = &opts.sk_share_local_path {
