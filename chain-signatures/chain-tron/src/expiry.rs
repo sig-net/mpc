@@ -419,6 +419,9 @@ impl<'a> SolidityView<'a> {
     /// writes preserve existing bits. Every covering id relies on the
     /// provider's complete transaction list (doc/bidirectional-calls.md
     /// §3.3) for the widened fan-out.
+    // TODO: a per-pass set of failed block numbers would let later walks fail
+    // on that block at once instead of each retrying it (~75 s per covering
+    // id). `Absent` still needs complete reads and the next pass retries.
     async fn contains(
         &self,
         txid: BidirectionalTxId,
