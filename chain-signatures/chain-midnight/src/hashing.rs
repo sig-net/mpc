@@ -233,7 +233,8 @@ mod tests {
                 "{}",
                 vector["name"]
             );
-            let owner = TronAddress::from(parse_hex(vector["ownerAddress"].as_str().unwrap()).unwrap());
+            let owner =
+                TronAddress::from(parse_hex(vector["ownerAddress"].as_str().unwrap()).unwrap());
             let raw = to_unsigned_tron_tx(params, owner).unwrap();
             assert_eq!(
                 hex::encode(&raw),
