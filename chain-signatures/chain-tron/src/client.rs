@@ -59,8 +59,10 @@ impl TronHttp {
 
     /// `POST /walletsolidity/getnowblock` — the solidified head as a
     /// [`SolidifiedBlock`] with empty `txids` (the response carries no
-    /// transactions; the head only gates the expiry scan).
-    pub async fn get_now_block_solidity(&self) -> anyhow::Result<SolidifiedBlock> {
+    /// transactions; the head only gates the expiry scan). `Ok(None)`
+    /// when the instance has nothing solidified, as with
+    /// [`Self::get_block_solidity`].
+    pub async fn get_now_block_solidity(&self) -> anyhow::Result<Option<SolidifiedBlock>> {
         retry_rpc!(
             self.request_timeout,
             self.retry,
@@ -70,7 +72,7 @@ impl TronHttp {
                 let response: SolidBlockResponse = self
                     .post_json("walletsolidity/getnowblock", &serde_json::json!({}))
                     .await?;
-                response.into_block().context("solidified head absent")
+                Ok(response.into_block())
             }
         )
     }
@@ -536,7 +538,11 @@ mod tests {
             .create_async()
             .await;
 
-        let block = client.get_now_block_solidity().await.unwrap();
+        let block = client
+            .get_now_block_solidity()
+            .await
+            .unwrap()
+            .expect("the recorded solidity head");
         assert_eq!(block.number, 72_266_582);
         assert_eq!(block.timestamp, 1_793_335_731_000);
     }
@@ -587,6 +593,24 @@ mod tests {
             .await;
 
         assert!(client.get_block_solidity(99).await.unwrap().is_none());
+    }
+
+    /// The empty head is `None` after one attempt — the ladder retries
+    /// only failures.
+    #[tokio::test]
+    async fn solidity_head_absent_reads_as_none() {
+        let (mut server, client) = test_client(fast_retry()).await;
+        let unserved = server
+            .mock("POST", "/walletsolidity/getnowblock")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+
+        assert!(client.get_now_block_solidity().await.unwrap().is_none());
+        unserved.assert_async().await;
     }
 
     #[tokio::test]

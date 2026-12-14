@@ -203,18 +203,26 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
         (!groups.is_empty()).then_some((head, groups))
     }
 
-    /// The scan head — a gate only, never part of an attestation.
-    /// Failure defers, counted through `expiry_scan_deferred`.
+    /// The scan head — a gate only, never part of an attestation; a
+    /// fetch failure defers as `Provider`, an empty instance as `History`.
     async fn solidified_head(&self) -> Option<SolidifiedBlock> {
-        self.client
-            .get_now_block_solidity()
-            .await
-            .map_err(|err| {
+        match self.client.get_now_block_solidity().await {
+            Ok(Some(head)) => Some(head),
+            Ok(None) => {
+                tracing::warn!(
+                    "solidity head unserved: nothing solidified on the instance; expiry scan deferred"
+                );
+                self.telemetry
+                    .expiry_scan_deferred(ExpiryDeferralKind::History);
+                None
+            }
+            Err(err) => {
                 tracing::warn!(?err, "solidity head fetch failed; expiry scan deferred");
                 self.telemetry
                     .expiry_scan_deferred(ExpiryDeferralKind::Provider);
-            })
-            .ok()
+                None
+            }
+        }
     }
 
     /// Settles one flat id's group against its already-derived
@@ -848,6 +856,47 @@ mod tests {
                 .all(|event| matches!(event, ChainEvent::Block(_))),
             "a deferred scan resolves nothing: {events:?}"
         );
+
+        run.stop().await;
+    }
+
+    /// An unserved solidified head defers the scan as history, once
+    /// per tick, without a retry ladder.
+    #[tokio::test]
+    async fn an_unserved_solidity_head_defers_as_history() {
+        let server = mockito::Server::new_async().await;
+        let config = test_config(server.url().parse().unwrap());
+        let mut server = server;
+        nowblock_mock(&mut server);
+        let unserved = server
+            .mock("POST", "/walletsolidity/getnowblock")
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(2)
+            .create();
+
+        let state = MockStateManager::new();
+        pending_expiry_entry(&state, 7, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let telemetry = CountingTelemetry::default();
+        let counting = telemetry.clone();
+
+        let mut run = spawn_watcher(config, state, telemetry);
+        first_is_catchup_completed(&mut run).await;
+        let events = until_blocks(&mut run, 2).await;
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, ChainEvent::Block(_))),
+            "an unserved head defers, resolving nothing: {events:?}"
+        );
+        assert_eq!(
+            counting.deferred_scans(ExpiryDeferralKind::History),
+            2,
+            "one unserved-head deferral per tick; events: {events:?}"
+        );
+        assert_eq!(counting.deferred_scans(ExpiryDeferralKind::Provider), 0);
+        assert_eq!(counting.all_deferrals(), 2);
+        unserved.assert_async().await;
 
         run.stop().await;
     }
