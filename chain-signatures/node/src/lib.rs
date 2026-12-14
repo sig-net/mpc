@@ -1,4 +1,10 @@
-#![cfg_attr(test, allow(clippy::disallowed_methods))]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::disallowed_methods,
+        reason = "tests may read the environment (see clippy.toml)"
+    )
+)]
 
 /// Version of the protocol (triples, presignatures, signatures) messages
 /// that the node can currently work with.

@@ -40,10 +40,9 @@ impl From<u64> for UpdateId {
     }
 }
 
-#[allow(clippy::large_enum_variant)] // TODO: Config is big
 #[derive(Debug, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
 pub enum Update {
-    Config(ProtocolConfig),
+    Config(Box<ProtocolConfig>),
     Contract(Vec<u8>),
 }
 
@@ -91,10 +90,10 @@ impl ProposedUpdates {
         let bytes_used = bytes_used(&code, &config);
         let updates = match (code, config) {
             (Some(contract), Some(config)) => {
-                vec![Update::Contract(contract), Update::Config(config)]
+                vec![Update::Contract(contract), Update::Config(Box::new(config))]
             }
             (Some(contract), None) => vec![Update::Contract(contract)],
-            (None, Some(config)) => vec![Update::Config(config)],
+            (None, Some(config)) => vec![Update::Config(Box::new(config))],
             (None, None) => return None,
         };
 
@@ -133,7 +132,7 @@ impl ProposedUpdates {
                 Update::Config(config) => {
                     promise = promise.function_call(
                         "update_config",
-                        serde_json::to_vec(&(&config,)).unwrap(),
+                        serde_json::to_vec(&(&*config,)).unwrap(),
                         NearToken::from_near(0),
                         gas,
                     );
@@ -171,4 +170,72 @@ fn bytes_used(code: &Option<Vec<u8>>, config: &Option<ProtocolConfig>) -> u128 {
 
 fn required_deposit(bytes_used: u128) -> NearToken {
     env::storage_byte_cost().saturating_mul(bytes_used)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Update` is Borsh-persisted in contract storage, so its wire format
+    /// must not change when a variant payload is boxed (or otherwise
+    /// refactored). Golden bytes: variant ordinal, then payload.
+    #[test]
+    fn update_wire_format_is_stable() {
+        let config = ProtocolConfig {
+            min_mine_triple_pairs: 1,
+            min_mine_presignatures: 2,
+            max_mine_generations: 3,
+        };
+        let mut config_bytes = Vec::new();
+        BorshSerialize::serialize(&Update::Config(Box::new(config)), &mut config_bytes).unwrap();
+        assert_eq!(
+            config_bytes,
+            vec![0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0],
+            "Config variant ordinal 0 + three u32 LE fields"
+        );
+        let roundtripped = Update::try_from_slice(&config_bytes).unwrap();
+        assert!(matches!(
+            roundtripped,
+            Update::Config(config) if *config == ProtocolConfig {
+                min_mine_triple_pairs: 1,
+                min_mine_presignatures: 2,
+                max_mine_generations: 3,
+            }
+        ));
+
+        let mut contract_bytes = Vec::new();
+        BorshSerialize::serialize(&Update::Contract(vec![9, 8, 7]), &mut contract_bytes).unwrap();
+        assert_eq!(
+            contract_bytes,
+            vec![1, 3, 0, 0, 0, 9, 8, 7],
+            "Contract variant ordinal 1 + vec length + bytes"
+        );
+
+        // The serde (JSON-RPC) representation is likewise transparent
+        // through the box: externally tagged, payload unchanged.
+        let config_json = serde_json::to_string(&Update::Config(Box::new(ProtocolConfig {
+            min_mine_triple_pairs: 1,
+            min_mine_presignatures: 2,
+            max_mine_generations: 3,
+        })))
+        .unwrap();
+        // `ProtocolConfig`'s custom `Serialize` impl also emits the legacy
+        // nested `protocol` shape; assert the head of the JSON plus a
+        // roundtrip instead of pinning the whole legacy object here.
+        assert!(
+            config_json.starts_with(
+                r#"{"Config":{"min_mine_triple_pairs":1,"min_mine_presignatures":2,"max_mine_generations":3"#
+            ),
+            "{config_json}"
+        );
+        let contract_json = serde_json::to_string(&Update::Contract(vec![9, 8, 7])).unwrap();
+        assert_eq!(contract_json, r#"{"Contract":[9,8,7]}"#);
+        let from_json: Update = serde_json::from_str(&config_json).unwrap();
+        assert!(matches!(
+            from_json,
+            Update::Config(config) if config.min_mine_triple_pairs == 1
+                && config.min_mine_presignatures == 2
+                && config.max_mine_generations == 3
+        ));
+    }
 }

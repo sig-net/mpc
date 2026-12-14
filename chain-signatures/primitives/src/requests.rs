@@ -1,10 +1,9 @@
 use crate::{Chain, RespondBidirectionalTx, SignArgs, SignBidirectionalEvent, SignId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[allow(clippy::large_enum_variant)]
 pub enum SignKind {
     Sign,
-    SignBidirectional(SignBidirectionalEvent),
+    SignBidirectional(Box<SignBidirectionalEvent>),
     RespondBidirectional(RespondBidirectionalTx),
 }
 
@@ -89,7 +88,7 @@ impl IndexedSignRequest {
             args,
             chain,
             unix_timestamp_indexed,
-            SignKind::SignBidirectional(event),
+            SignKind::SignBidirectional(Box::new(event)),
         )
     }
 
@@ -113,6 +112,57 @@ impl IndexedSignRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `SignKind` is persisted in checkpoint storage, so its serde wire
+    /// format must not change when a variant payload is boxed.
+    #[test]
+    fn sign_kind_serde_roundtrip_is_stable() {
+        let event = SignBidirectionalEvent {
+            sender: [1; 32],
+            serialized_transaction: vec![9],
+            caip2_id: "eip155:1".to_string(),
+            key_version: 1,
+            deposit: 2,
+            path: "p".to_string(),
+            algo: "ecdsa".to_string(),
+            dest: "d".to_string(),
+            params: "{}".to_string(),
+            output_deserialization_schema: vec![3],
+            respond_serialization_schema: vec![4],
+            chain: Chain::Ethereum,
+            chain_ctx: None,
+        };
+        let sign_bidi = SignKind::SignBidirectional(Box::new(event));
+        // Hand-written per the pre-boxing format: externally tagged, payload
+        // fields in declaration order, `None` optionals omitted.
+        let expected = concat!(
+            r#"{"SignBidirectional":{"sender":["#,
+            "1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1",
+            r#"],"serialized_transaction":[9],"caip2_id":"eip155:1","key_version":1,"deposit":2,"path":"p","algo":"ecdsa","dest":"d","params":"{}","output_deserialization_schema":[3],"respond_serialization_schema":[4],"chain":"Ethereum"}}"#,
+        );
+        let json = serde_json::to_string(&sign_bidi).unwrap();
+        assert_eq!(json, expected);
+        let back: SignKind = serde_json::from_str(expected).unwrap();
+        assert_eq!(back, sign_bidi);
+
+        let respond = SignKind::RespondBidirectional(RespondBidirectionalTx {
+            tx_id: crate::BidirectionalTxId([7; 32]),
+            output: vec![5],
+            attestation: None,
+            outcome_kind: None,
+            origin_indexed_at: None,
+            chain_ctx: None,
+        });
+        let expected_respond = concat!(
+            r#"{"RespondBidirectional":{"tx_id":["#,
+            "7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7",
+            r#"],"output":[5]}}"#,
+        );
+        let json = serde_json::to_string(&respond).unwrap();
+        assert_eq!(json, expected_respond);
+        let back: SignKind = serde_json::from_str(expected_respond).unwrap();
+        assert_eq!(back, respond);
+    }
 
     /// The label strings are a metrics contract: dashboards and alerts select on
     /// them, so a rename here silently breaks queries rather than the build.
