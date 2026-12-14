@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 use crate::client::TronHttp;
 use crate::config::TronConfig;
 use crate::expiry::{
-    ExpiryVerdict, Group, MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityCache, SolidityView, TxWindow,
-    closed_groups, deferral_kind, expired_event,
+    Deferral, ExpiryVerdict, Group, MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityCache, SolidityView,
+    TxWindow, closed_groups, expired_event,
 };
 use crate::types::{SolidifiedBlock, TronReceipt};
 
@@ -224,7 +224,7 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
     async fn resolve_group(
         &self,
         group: Group,
-        verdict: anyhow::Result<ExpiryVerdict>,
+        verdict: Result<ExpiryVerdict, Deferral>,
     ) -> Vec<ChainEvent> {
         let (sign_id, tx, _) = &group[0];
         match verdict {
@@ -246,8 +246,8 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
                 })
                 .collect(),
             Err(err) => {
-                tracing::warn!(?tx.id, ?sign_id, "expiry walk failed; deferring: {err:#}");
-                self.telemetry.expiry_scan_deferred(deferral_kind(&err));
+                self.telemetry.expiry_scan_deferred(err.kind());
+                tracing::warn!(?tx.id, ?sign_id, "expiry walk failed; deferring: {:#}", anyhow::Error::new(err));
                 Vec::new()
             }
         }

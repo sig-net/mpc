@@ -232,9 +232,9 @@ impl SolidityCache {
     }
 }
 
-/// Why an id got no verdict; [`deferral_kind`] gives its metric class.
+/// Why an id got no verdict; [`Deferral::kind`] gives its metric class.
 #[derive(Debug, thiserror::Error)]
-enum Deferral {
+pub(crate) enum Deferral {
     #[error(
         "solidified block {number} below the scan head {head} is absent: \
          pruned history or a lagging instance"
@@ -250,14 +250,13 @@ enum Deferral {
     },
 }
 
-/// Every `Err` the pass streams wraps a `Deferral`; `None` is the
-/// deliberate default for an unclassified error.
-pub(crate) fn deferral_kind(err: &anyhow::Error) -> ExpiryDeferralKind {
-    match err.downcast_ref::<Deferral>() {
-        Some(Deferral::Absent { .. }) | Some(Deferral::NothingSolidified { .. }) => {
-            ExpiryDeferralKind::History
+impl Deferral {
+    /// The operator fix this deferral calls for.
+    pub(crate) fn kind(&self) -> ExpiryDeferralKind {
+        match self {
+            Self::Absent { .. } | Self::NothingSolidified { .. } => ExpiryDeferralKind::History,
+            Self::Provider { .. } => ExpiryDeferralKind::Provider,
         }
-        Some(Deferral::Provider { .. }) | None => ExpiryDeferralKind::Provider,
     }
 }
 
@@ -382,7 +381,7 @@ impl<'a> SolidityView<'a> {
     pub(crate) fn verdicts(
         self,
         targets: Vec<(BidirectionalTxId, TxWindow)>,
-    ) -> impl Stream<Item = (BidirectionalTxId, anyhow::Result<ExpiryVerdict>)> + 'a {
+    ) -> impl Stream<Item = (BidirectionalTxId, Result<ExpiryVerdict, Deferral>)> + 'a {
         futures_util::stream::once(async move {
             let view = &self;
             let mut results = iter(targets)
@@ -416,7 +415,7 @@ impl<'a> SolidityView<'a> {
                         }),
                         Err(deferral) => Err(deferral),
                     };
-                    (tx_id, verdict.map_err(anyhow::Error::new))
+                    (tx_id, verdict)
                 }
             })
         })
@@ -617,7 +616,7 @@ mod tests {
             (tx_a.id, tx_window(&tx_a).unwrap()),
             (tx_b.id, tx_window(&tx_b).unwrap()),
         ];
-        let verdicts: Vec<(BidirectionalTxId, anyhow::Result<ExpiryVerdict>)> =
+        let verdicts: Vec<(BidirectionalTxId, Result<ExpiryVerdict, Deferral>)> =
             view.verdicts(targets).collect().await;
         let [(id_a, verdict_a), (id_b, verdict_b)] = verdicts.as_slice() else {
             panic!("one verdict per target: {verdicts:?}")
@@ -651,6 +650,26 @@ mod tests {
             tx_window(&malformed).is_none(),
             "old-checkpoint entries with malformed TaPoS fields never scan"
         );
+    }
+
+    /// Pins the metric class of every `Deferral` variant.
+    #[test]
+    fn a_deferral_names_its_kind_over_every_variant() {
+        let absent = Deferral::Absent {
+            number: 3,
+            head: 41,
+        };
+        let nothing = Deferral::NothingSolidified {
+            ts: SOLIDITY_TS as i64,
+        };
+        let provider = Deferral::Provider {
+            number: 3,
+            cause: anyhow::anyhow!("boom"),
+        };
+
+        assert_eq!(absent.kind(), ExpiryDeferralKind::History);
+        assert_eq!(nothing.kind(), ExpiryDeferralKind::History);
+        assert_eq!(provider.kind(), ExpiryDeferralKind::Provider);
     }
 
     /// Eligibility over a live window; assembly refuses dead ones.
@@ -721,7 +740,7 @@ mod tests {
         stream
             .next()
             .await
-            .map(|(.., verdict)| verdict)
+            .map(|(.., verdict)| verdict.map_err(anyhow::Error::new))
             .expect("one verdict per target")
     }
 
