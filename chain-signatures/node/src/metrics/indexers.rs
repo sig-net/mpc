@@ -38,12 +38,12 @@ pub static BIDIRECTIONAL_EXTRACTION_FAILURES: LazyLock<CounterVec> = LazyLock::n
 });
 
 /// Distinguishes "nothing expires" from "oracle down" when `/wallet`
-/// paths stay green.
+/// requests still succeed.
 pub static TRON_EXPIRY_SCAN_DEFERRED: LazyLock<CounterVec> = LazyLock::new(|| {
     try_create_counter_vec_with_node_account_id(
         "multichain_tron_expiry_scan_deferred",
-        "Tron expiry scans deferred by a solidity head-fetch or walk read failure, once per failing group per tick; a head failure defers the whole scan once per tick",
-        &[],
+        "Tron expiry scans deferred, once per failing group per tick, by kind: provider - a head-fetch failure defers the whole scan once per tick and a walk-read failure defers once per covering id; history - a block below the scan head is absent; lag - the provider cannot serve the announced head",
+        &["kind"],
     )
     .unwrap()
 });

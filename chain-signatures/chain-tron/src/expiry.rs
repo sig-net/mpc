@@ -6,10 +6,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use anyhow::Context;
 use futures_util::TryStreamExt;
 use futures_util::stream::{Stream, StreamExt, iter};
-use mpc_chain_integration_core::{WatchedExecution, unexecutable_outcome};
+use mpc_chain_integration_core::{ExpiryDeferralKind, WatchedExecution, unexecutable_outcome};
 use mpc_primitives::{BidirectionalTx, BidirectionalTxId, ChainEvent, SignId};
 use mpc_tron_wire::{MAX_EXPIRATION_SPAN_MS, pb::RawTransaction};
 use tokio::sync::Mutex;
@@ -233,6 +232,34 @@ impl SolidityCache {
     }
 }
 
+/// Why an id got no verdict; [`deferral_kind`] gives its metric class.
+#[derive(Debug, thiserror::Error)]
+enum Deferral {
+    #[error(
+        "solidified block {number} below the scan head {head} is absent: \
+         pruned history or a lagging instance"
+    )]
+    Absent { number: u64, head: u64 },
+    #[error("nothing solidified at or past {ts}")]
+    NothingSolidified { ts: i64 },
+    #[error("solidified block {number} read failed")]
+    Provider {
+        number: u64,
+        #[source]
+        cause: anyhow::Error,
+    },
+}
+
+/// Every `Err` the pass streams wraps a `Deferral`; `None` is the
+/// deliberate default for an unclassified error.
+pub(crate) fn deferral_kind(err: &anyhow::Error) -> ExpiryDeferralKind {
+    match err.downcast_ref::<Deferral>() {
+        Some(Deferral::Absent { .. }) => ExpiryDeferralKind::History,
+        Some(Deferral::NothingSolidified { .. }) => ExpiryDeferralKind::Lag,
+        Some(Deferral::Provider { .. }) | None => ExpiryDeferralKind::Provider,
+    }
+}
+
 /// One scan pass's read surface over the shared cache.
 #[derive(Clone)]
 pub(crate) struct SolidityView<'a> {
@@ -252,7 +279,7 @@ impl<'a> SolidityView<'a> {
 
     /// A block's header; `None` when not solidified on the serving
     /// instance.
-    async fn header(&self, number: u64) -> anyhow::Result<Option<BlockHeader>> {
+    async fn header(&self, number: u64) -> Result<Option<BlockHeader>, Deferral> {
         let hit = self.cache.headers.lock().await.get(&number).copied();
         if let Some(hit) = hit {
             return Ok(Some(hit));
@@ -262,8 +289,13 @@ impl<'a> SolidityView<'a> {
 
     /// One provider fetch, its header memoized; `None` when not
     /// solidified on the serving instance.
-    async fn fetched_block(&self, number: u64) -> anyhow::Result<Option<SolidifiedBlock>> {
-        let block = self.client.get_block_solidity(number).await?;
+    async fn fetched_block(&self, number: u64) -> Result<Option<SolidifiedBlock>, Deferral> {
+        let block = self
+            .client
+            .get_block_solidity(number)
+            .await
+            .map_err(|cause| Deferral::Provider { number, cause })?;
+
         if let Some(block) = &block {
             self.cache
                 .headers
@@ -276,18 +308,11 @@ impl<'a> SolidityView<'a> {
 
     /// A header that must resolve; misreading absent as ancient would
     /// converge on a wrong boundary, the height every node shares.
-    async fn require_header(&self, number: u64) -> anyhow::Result<BlockHeader> {
-        self.header(number)
-            .await?
-            .with_context(|| self.absent_below_head(number))
-    }
-
-    fn absent_below_head(&self, number: u64) -> anyhow::Error {
-        anyhow::anyhow!(
-            "solidified block {number} below the scan head {} is absent: \
-             pruned history or a lagging instance",
-            self.head
-        )
+    async fn require_header(&self, number: u64) -> Result<BlockHeader, Deferral> {
+        self.header(number).await?.ok_or(Deferral::Absent {
+            number,
+            head: self.head,
+        })
     }
 
     /// The first block number at or past `ts`, deferring when nothing
@@ -296,7 +321,7 @@ impl<'a> SolidityView<'a> {
     // TODO: require a genesis block ID check before enabling Tron
     // requests - with the floor fallback, a wrong-network provider can
     // attest Absent for a transaction executed on the intended network.
-    async fn first_at_or_after(&self, ts: i64) -> anyhow::Result<u64> {
+    async fn first_at_or_after(&self, ts: i64) -> Result<u64, Deferral> {
         let (mut lo, mut hi) = (0, self.head);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
@@ -311,8 +336,8 @@ impl<'a> SolidityView<'a> {
         self.header(lo)
             .await?
             .filter(|header| header.timestamp >= ts)
-            .with_context(|| format!("nothing solidified at or past {ts}"))
-            .map(|_| lo)
+            .ok_or(Deferral::NothingSolidified { ts })?;
+        Ok(lo)
     }
 
     /// The walk's start: the in-window candidate whose ID bytes 8..16
@@ -321,7 +346,7 @@ impl<'a> SolidityView<'a> {
     // TODO(spec doc/bidirectional-calls.md §7.4): after amendment,
     // check the previous-cycle reference too; two mismatches prove
     // absence and a match shortens the walk through the candidate.
-    async fn walk_start(&self, window: &TxWindow, boundary: u64) -> anyhow::Result<u64> {
+    async fn walk_start(&self, window: &TxWindow, boundary: u64) -> Result<u64, Deferral> {
         let floor = boundary.saturating_sub(MAX_WALK_SPAN);
         let residue = u16::from_be_bytes(window.ref_block_bytes);
         let Some(candidate) = tapos_candidate(floor, boundary, residue) else {
@@ -338,7 +363,7 @@ impl<'a> SolidityView<'a> {
 
     /// The id's span, memoized across passes. A failed read caches
     /// nothing: a provisional span would attest over the wrong blocks.
-    async fn span(&self, tx_id: BidirectionalTxId, window: &TxWindow) -> anyhow::Result<Span> {
+    async fn span(&self, tx_id: BidirectionalTxId, window: &TxWindow) -> Result<Span, Deferral> {
         let hit = self.cache.spans.lock().await.get(&tx_id).copied();
         if let Some(hit) = hit {
             return Ok(hit);
@@ -388,9 +413,9 @@ impl<'a> SolidityView<'a> {
                                 }
                             }
                         }),
-                        Err(err) => Err(err),
+                        Err(deferral) => Err(deferral),
                     };
-                    (tx_id, verdict)
+                    (tx_id, verdict.map_err(anyhow::Error::new))
                 }
             })
         })
@@ -406,7 +431,7 @@ impl<'a> SolidityView<'a> {
         tx_id: BidirectionalTxId,
         span: Span,
         covering: &[(BidirectionalTxId, Span)],
-    ) -> anyhow::Result<bool> {
+    ) -> Result<bool, Deferral> {
         iter(span.start..=span.boundary)
             .map(|number| self.contains(tx_id, number, covering))
             .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)
@@ -427,7 +452,7 @@ impl<'a> SolidityView<'a> {
         txid: BidirectionalTxId,
         number: u64,
         covering: &[(BidirectionalTxId, Span)],
-    ) -> anyhow::Result<bool> {
+    ) -> Result<bool, Deferral> {
         let hit = self
             .cache
             .membership
@@ -439,10 +464,12 @@ impl<'a> SolidityView<'a> {
         if let Some(hit) = hit {
             return Ok(hit);
         }
-        let block = self
-            .fetched_block(number)
-            .await?
-            .with_context(|| self.absent_below_head(number))?;
+
+        let block = self.fetched_block(number).await?.ok_or(Deferral::Absent {
+            number,
+            head: self.head,
+        })?;
+
         let residents: HashSet<_> = block.txids.iter().collect();
         let mut membership = self.cache.membership.lock().await;
         for (covered, _) in covering.iter().filter(|(.., span)| span.covers(number)) {

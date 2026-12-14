@@ -28,8 +28,8 @@ pub trait ChainTelemetry: Send + Sync + Clone + 'static {
     /// per polled id, classification failures once per watched request.
     fn bidirectional_extraction_failed(&self, kind: ExtractionFailureKind);
 
-    /// Counts a deferred Tron expiry scan.
-    fn expiry_scan_deferred(&self) {}
+    /// Counts a deferred Tron expiry scan, by the deferral's class.
+    fn expiry_scan_deferred(&self, _kind: ExpiryDeferralKind) {}
 }
 
 /// Consensus-safety classification of a bidirectional output extraction
@@ -50,6 +50,30 @@ impl ExtractionFailureKind {
         match self {
             Self::Retryable => "retryable",
             Self::Terminal => "terminal",
+        }
+    }
+}
+
+/// Classifies a deferred Tron expiry scan by the operator response it
+/// calls for; names the metric's `kind` label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpiryDeferralKind {
+    /// A head or block fetch failed upstream.
+    Provider,
+    /// A solidified block below the scan head is absent: pruned history
+    /// or a lagging instance.
+    History,
+    /// Nothing has solidified past the expiration: the provider cannot
+    /// serve the head it announced.
+    Lag,
+}
+
+impl ExpiryDeferralKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::History => "history",
+            Self::Lag => "lag",
         }
     }
 }
