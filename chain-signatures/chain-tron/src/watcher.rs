@@ -1848,8 +1848,43 @@ mod tests {
         );
     }
 
-    /// Fixture: one flat id whose twin member makes `Absent` yield two
-    /// events, so a capacity-1 channel can park a send mid-id.
+    /// Every offered id attests exactly once per drained pass, at any scale.
+    #[tokio::test]
+    async fn a_large_drained_pass_settles_every_id() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        let mut offered = HashSet::new();
+        for seed in 1..=u8::MAX {
+            let (id, _, _) =
+                pending_expiry_entry(&state, seed, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+            offered.insert(id);
+        }
+        solid_block_ladder(&mut server, &[]);
+        let logs = CapturedLogs::install();
+        let mut run = spawn_watcher(config, state, NoopChainTelemetry);
+        first_is_catchup_completed(&mut run).await;
+        let tick = until_blocks(&mut run, 1).await;
+        run.stop().await;
+        let attested: HashSet<BidirectionalTxId> = tick
+            .iter()
+            .filter_map(|event| match event {
+                ChainEvent::ExecutionConfirmed { tx_id, .. } => Some(*tx_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            attested,
+            offered,
+            "every seed attests once: {} events in the tick",
+            tick.len()
+        );
+        let drained_line = logs.line("reached a verdict for every offered id");
+        assert!(
+            drained_line.contains("offered=255 included=0 absented=255 deferred=0 dropped=0"),
+            "{drained_line}"
+        );
+        assert!(!logs.contains("WARN"), "{}", logs.text());
+    }
     async fn two_event_pass<T: ChainTelemetry>(
         telemetry: T,
     ) -> (

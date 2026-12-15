@@ -55,13 +55,13 @@ pub static TRON_EXPIRY_SCAN_DEFERRED: LazyLock<CounterVec> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Counts the ids a begun Tron expiry scan pass did not deliver.
+/// Counts the request ids whose events a begun Tron expiry scan pass did not get fully accepted.
 // TODO: a dropped rate needs a denominator — `multichain_tron_expiry_pass_offered`
 // or a pass-duration histogram.
 pub static TRON_EXPIRY_PASS_DROPPED: LazyLock<CounterVec> = LazyLock::new(|| {
     try_create_counter_vec_with_node_account_id(
         "multichain_tron_expiry_pass_dropped",
-        "Tron expiry-pass ids a begun scan pass did not deliver - watchdog stall or a closed receiver; a cut during the solidity-head fetch or the receipt poll is not counted; the next run re-derives them",
+        "Tron request ids whose events a begun expiry scan pass did not get fully accepted - watchdog stall or closed receiver; a watchdog stall re-derives them on the next run, a closed receiver ends the run; ids are offered only once the solidity head is read, so a cut before that counts nothing",
         &[],
     )
     .unwrap()

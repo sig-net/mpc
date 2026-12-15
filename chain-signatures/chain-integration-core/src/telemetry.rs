@@ -31,8 +31,7 @@ pub trait ChainTelemetry: Send + Sync + Clone + 'static {
     /// Counts a deferred Tron expiry scan, by the deferral's class.
     fn expiry_scan_deferred(&self, _kind: ExpiryDeferralKind) {}
 
-    /// Counts the ids a begun Tron expiry scan pass did not deliver, the
-    /// next run re-derives them.
+    /// Counts the request ids whose events a begun Tron expiry scan pass did not get fully accepted.
     fn expiry_pass_dropped(&self, _dropped: usize) {}
 }
 
