@@ -73,8 +73,7 @@ struct ExpiryPassAccounting {
 enum PassEnd {
     /// Every offered id is tallied, deferrals included.
     Drained,
-    /// Cancelled mid-pass; the undelivered ids are re-derived by the
-    /// next run.
+    /// Cancelled mid-pass; the next run re-derives the whole pass.
     Cut,
     ReceiverClosed,
 }
@@ -165,7 +164,7 @@ impl ExpiryPassAccounting {
                 deferred,
                 dropped,
                 un_tallied = ?self.un_tallied().collect::<Vec<_>>(),
-                "expiry pass cut; the next run re-derives the undelivered ids"
+                "expiry pass cut; the next run re-derives the whole pass"
             ),
             PassEnd::Cut => tracing::debug!(
                 offered,
@@ -173,7 +172,7 @@ impl ExpiryPassAccounting {
                 absented,
                 deferred,
                 dropped,
-                "expiry pass cut after every verdict was delivered"
+                "expiry pass cut after every offered id was accepted; the next run re-derives the whole pass"
             ),
             PassEnd::Drained => tracing::debug!(
                 offered,
@@ -189,7 +188,7 @@ impl ExpiryPassAccounting {
                 absented,
                 deferred,
                 dropped,
-                "expiry pass ended by the closed events channel; undelivered ids count as dropped"
+                "expiry pass ended by the closed events channel; unaccepted ids count as dropped"
             ),
         }
     }
@@ -508,8 +507,8 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
                 return Ok(());
             }
 
-            // TODO: a cut during the head fetch inside `expiry_scan` is
-            // untraced — select it against `cancel.cancelled()` like `run`'s loop-head select.
+            // TODO: a cancel during the head fetch inside `expiry_scan` is not noticed
+            // until the read completes — select it against `cancel.cancelled()` like `run`'s loop-head select.
             let (scans, mut accounting) = self.expiry_scan().await;
             let end = self
                 .forward_ids(scans, &events_tx, &cancel, &mut accounting)
@@ -565,6 +564,7 @@ mod tests {
         history_deferrals: Arc<AtomicUsize>,
         refused_deferrals: Arc<AtomicUsize>,
         dropped: Arc<AtomicUsize>,
+        blocks_indexed: Arc<AtomicUsize>,
     }
 
     impl CountingTelemetry {
@@ -593,10 +593,15 @@ mod tests {
         fn dropped_ids(&self) -> usize {
             self.dropped.load(Ordering::Relaxed)
         }
+        fn blocks_indexed(&self) -> usize {
+            self.blocks_indexed.load(Ordering::Relaxed)
+        }
     }
 
     impl ChainTelemetry for CountingTelemetry {
-        fn block_indexed(&self, _: u64) {}
+        fn block_indexed(&self, _: u64) {
+            self.blocks_indexed.fetch_add(1, Ordering::Relaxed);
+        }
         fn block_finalized(&self, _: u64) {}
         fn checkpoint_created(&self, _: u64) {}
         fn request_indexed_at(&self, _: u64, _: RequestKind) {}
@@ -631,7 +636,7 @@ mod tests {
     }
 
     // TODO: share one captured-logs helper with chain-midnight's LogWriter/EventRecorder tests.
-    /// Thread-local DEBUG capture; the guards drop in field order, fmt before the registry it sits on.
+    /// Captures DEBUG logs from this thread; the guards must drop in field order.
     struct CapturedLogs {
         sink: LogWriter,
         _subscriber: tracing::subscriber::DefaultGuard,
@@ -640,9 +645,9 @@ mod tests {
 
     impl CapturedLogs {
         fn install() -> Self {
-            // A second scoped dispatch keeps callsites first reached by a
-            // parallel test registering against a live dispatch, as in
-            // chain-midnight/src/funding/tests.rs.
+            // A bare registry stays installed underneath, so log callsites first reached
+            // by a parallel test register against a live dispatch (as in
+            // chain-midnight/src/funding/tests.rs).
             let registration = tracing::subscriber::set_default(tracing_subscriber::registry());
             let sink = LogWriter::default();
             let writer = sink.clone();
@@ -705,7 +710,7 @@ mod tests {
         spawn_watcher_with_capacity(watcher, 64)
     }
 
-    /// A capacity under the pass's event count parks a send mid-pass, as the mid-send pin needs.
+    /// A capacity smaller than the pass's event count leaves a send waiting mid-pass, which some pins need.
     fn spawn_watcher_with_capacity(
         watcher: Arc<TronWatcher<MockStateManager, impl ChainTelemetry + 'static>>,
         capacity: usize,
@@ -719,6 +724,17 @@ mod tests {
             events: events_rx,
             done,
         }
+    }
+
+    /// Waits until `cond` is true; counters and stub hits change only while the test yields.
+    async fn until_true(what: &str, cond: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !cond() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what} never held within the deadline"));
     }
 
     /// Waits for `seed`'s `ExecutionConfirmed`, returning it with the
@@ -1303,7 +1319,7 @@ mod tests {
         .unwrap_or_else(|_| panic!("fewer than {n} blocks within {deadline:?}"))
     }
 
-    /// Polls until the stub's first hit: mockito's asserts check once, without waiting.
+    /// Waits until the stub is hit once; mockito's asserts do not wait.
     async fn until_mock_hit(mock: &mockito::Mock) {
         tokio::time::timeout(Duration::from_secs(5), async {
             while !mock.matched() {
@@ -1314,7 +1330,7 @@ mod tests {
         .expect("no hit on the stalling stub");
     }
 
-    /// A 500 on one block read; `expect` sets the stub's budget.
+    /// A 500 stub for one block read; `expect` decides how many times it answers.
     fn stalling_block(
         server: &mut mockito::ServerGuard,
         num: u64,
@@ -1331,8 +1347,7 @@ mod tests {
         .create()
     }
 
-    /// Two closed ids in boundary order, the later held in a retry ladder on block 33;
-    /// `expect` sets that stub's budget.
+    /// Two closed ids; the later one gets stuck retrying block 33. `expect` decides for how long.
     async fn stalling_pass<T: ChainTelemetry>(
         telemetry: T,
         expect: impl FnOnce(mockito::Mock) -> mockito::Mock,
@@ -1738,7 +1753,7 @@ mod tests {
         run.stop().await;
     }
 
-    /// Drops the late walk's attestation on cancel; the next run re-derives it.
+    /// On cancel the late id is not attested; the next run re-derives it.
     #[tokio::test]
     async fn a_mid_pass_cut_drops_the_unresolved_tail() {
         let telemetry = CountingTelemetry::default();
@@ -1764,7 +1779,7 @@ mod tests {
             "{warn_line}"
         );
         assert!(
-            warn_line.contains("the next run re-derives the undelivered ids"),
+            warn_line.contains("the next run re-derives the whole pass"),
             "{warn_line}"
         );
         assert!(
@@ -1773,8 +1788,49 @@ mod tests {
         );
     }
 
-    /// The next `run()` is the supervisor's restart path: it re-offers the
-    /// cut tail and resolves it once the stub's finite budget is spent.
+    /// A cancel during the head read is counted once the read returns: the pass starts
+    /// and is cut before any walk.
+    #[tokio::test]
+    async fn a_cut_during_the_head_read_is_counted_once_the_read_returns() {
+        let (mut server, mut config, state) = expiry_stack().await;
+        config.retry = RetryConfig {
+            min_delay: Duration::from_millis(300),
+            max_delay: Duration::from_millis(300),
+            max_times: 2,
+            jitter: false,
+        };
+        // mockito answers a stub that still owes hits before one with no limit, so the
+        // 500 stub goes first: attempt 1 gets the 500, the retry the real head.
+        let head_stub = server
+            .mock("POST", "/walletsolidity/getnowblock")
+            .with_status(500)
+            .expect(1)
+            .create();
+        solidity_nowblock_mock(&mut server);
+        pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        solid_block_ladder(&mut server, &[]);
+        let telemetry = CountingTelemetry::default();
+        let logs = CapturedLogs::install();
+        let mut run = spawn_watcher(config, state, telemetry.clone());
+        first_is_catchup_completed(&mut run).await;
+        until_mock_hit(&head_stub).await;
+        tokio::time::timeout(Duration::from_secs(5), run.stop())
+            .await
+            .expect("the read returns within the drain");
+        assert_eq!(
+            telemetry.dropped_ids(),
+            1,
+            "the offered id counts although no walk ran"
+        );
+        let warn_line = logs.line("expiry pass cut");
+        assert!(
+            warn_line.contains("WARN") && warn_line.contains("dropped=1"),
+            "{warn_line}"
+        );
+    }
+
+    /// A restart calls `run()` again on the same watcher: the cut id is offered again
+    /// and resolves once the 500 stub runs out.
     #[tokio::test]
     async fn a_cut_pass_retries_its_tail_on_the_next_run() {
         let telemetry = CountingTelemetry::default();
@@ -1798,8 +1854,8 @@ mod tests {
         stalling.assert_async().await;
     }
 
-    /// The drained line renders every arm's tally; the counts'
-    /// asymmetry makes a `TallyArm::of` swap visible.
+    /// The drained log line shows every tally. Two absent ids make the counts differ,
+    /// so swapping two `TallyArm::of` arms changes the line.
     #[tokio::test]
     async fn a_drained_pass_tallies_each_arm() {
         let (mut server, mut config, state) = expiry_stack().await;
@@ -1816,11 +1872,11 @@ mod tests {
             pending_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 40_000).await;
         let (absented_twice, _, _) =
             pending_expiry_entry(&state, 4, Chain::Midnight, ladder_ts(29) as u64).await;
-        // Block 37 is read only by this id's walk (boundary 41 is past every other span).
+        // Only this id's walk reads block 37 (its boundary, 41, is past every other span).
         let (_deferred, _, _) =
             pending_expiry_entry(&state, 3, Chain::Midnight, ladder_ts(41) as u64).await;
-        // Both ladder attempts must take the 500: mockito prefers a
-        // matching stub still under its expectation over the ladder.
+        // Both retries must get the 500: mockito prefers a stub that still owes hits
+        // over the ladder stub.
         stalling_block(&mut server, 37, |mock| mock.expect_at_least(2));
         solid_block_ladder(&mut server, &[(20, included.0)]);
 
@@ -1848,7 +1904,7 @@ mod tests {
         );
     }
 
-    /// Every offered id attests exactly once per drained pass, at any scale.
+    /// With many ids, a pass that finishes still attests every id exactly once.
     #[tokio::test]
     async fn a_large_drained_pass_settles_every_id() {
         let (mut server, config, state) = expiry_stack().await;
@@ -1905,14 +1961,15 @@ mod tests {
         (server, watcher, id)
     }
 
-    /// The second send fails, so the id is never tallied — dropped
-    /// counts untallied ids, not unsent events.
+    /// The second send fails, so the id is never tallied and counts as dropped. When
+    /// the cancel and the closed channel are both seen, the closed channel wins.
     #[tokio::test]
-    async fn a_cut_mid_resolve_counts_the_id_dropped() {
+    async fn a_set_cancel_keeps_the_closed_receivers_verdict() {
         let telemetry = CountingTelemetry::default();
         let (_server, watcher, id) = two_event_pass(telemetry.clone()).await;
         let logs = CapturedLogs::install();
-        // One slot parks the second send until the first is read; the close runs before it is polled again.
+        // With one slot, the second event waits until the first is read; the channel is
+        // closed right after.
         let mut run = spawn_watcher_with_capacity(Arc::new(watcher), 1);
         first_is_catchup_completed(&mut run).await;
         until_tx_confirmed(&mut run, &id).await;
@@ -1926,35 +1983,107 @@ mod tests {
         );
     }
 
-    /// A send blocked on a full channel must still see the cancel, so the cut
-    /// is accounted instead of aborted.
+    /// Node shutdown's shape: the consumer closes the channel without a cancel, the
+    /// waiting send fails by itself, and the pass still counts the id as dropped.
     #[tokio::test]
-    async fn a_blocked_send_observes_cancellation() {
+    async fn a_closed_receiver_ends_the_pass_without_a_cancel() {
         let telemetry = CountingTelemetry::default();
         let (_server, watcher, id) = two_event_pass(telemetry.clone()).await;
         let logs = CapturedLogs::install();
-        // Capacity 1: the second send parks until the cancel is observed.
         let mut run = spawn_watcher_with_capacity(Arc::new(watcher), 1);
         first_is_catchup_completed(&mut run).await;
         until_tx_confirmed(&mut run, &id).await;
-        tokio::time::timeout(Duration::from_secs(5), run.stop())
+        run.events.close();
+        tokio::time::timeout(Duration::from_secs(5), run.done)
             .await
-            .expect("a blocked send must observe cancellation");
+            .expect("the run ends once the closed receiver is noticed")
+            .expect("the watcher task did not panic")
+            .expect("the run does not fail the supervisor");
+        assert_eq!(telemetry.dropped_ids(), 1, "the untallied id is counted");
+        let info_line = logs.line("closed events channel");
+        assert!(
+            info_line.contains("INFO") && info_line.contains("dropped=1"),
+            "{info_line}"
+        );
+        assert!(!logs.contains("WARN"), "{}", logs.text());
+    }
+
+    /// A send waiting on a full channel must still see the cancel, so the id stays
+    /// pending instead of the run being aborted.
+    #[tokio::test]
+    async fn a_blocked_send_observes_cancellation() {
+        let (_server, config, state) = expiry_stack().await;
+        let (id, _, _) =
+            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let mut accounting = ExpiryPassAccounting::new(vec![id]);
+        let stream = futures_util::stream::iter([SettledId {
+            id,
+            events: vec![ChainEvent::CatchupCompleted, ChainEvent::Block(1)],
+            arm: TallyArm::Absent,
+        }])
+        .chain(futures_util::stream::pending::<SettledId>());
+        let (events_tx, mut rx) = mpsc::channel(1);
+        let cancel = CancellationToken::new();
+        let end = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                end = watcher.forward_ids(stream, &events_tx, &cancel, &mut accounting) => end,
+                _ = async {
+                    // `capacity()` reaches 0 only after the first event is buffered and the
+                    // second is waiting.
+                    while events_tx.capacity() > 0 {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    cancel.cancel();
+                    std::future::pending::<()>().await
+                } => unreachable!("the control branch never completes"),
+            }
+        })
+        .await
+        .expect("a parked send must observe the cancel");
+        assert!(matches!(end, PassEnd::Cut));
         assert_eq!(
-            telemetry.dropped_ids(),
+            accounting.dropped(),
             1,
             "the partially sent id stays pending"
         );
-        let warn_line = logs.line("expiry pass cut");
         assert!(
-            warn_line.contains("WARN") && warn_line.contains("dropped=1"),
-            "{warn_line}"
+            matches!(rx.try_recv(), Ok(ChainEvent::CatchupCompleted)),
+            "the first event was accepted"
         );
+        assert!(rx.try_recv().is_err(), "the second event was never sent");
     }
 
-    /// The dropped balance, not the cut itself, picks WARN over DEBUG.
+    /// With one slot already holding the unread attestation, the Block event waits.
+    /// The cancel must still end `run()` quickly.
     #[tokio::test]
-    async fn a_cut_after_every_verdict_was_delivered_logs_debug() {
+    async fn a_cut_on_the_block_send_is_prompt() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        solid_block_ladder(&mut server, &[]);
+        let telemetry = CountingTelemetry::default();
+        let logs = CapturedLogs::install();
+        let mut run = spawn_watcher_with_capacity(
+            Arc::new(TronWatcher::new(config, state, telemetry.clone()).unwrap()),
+            1,
+        );
+        first_is_catchup_completed(&mut run).await;
+        until_true("blocks_indexed == 1", || telemetry.blocks_indexed() == 1).await;
+        tokio::time::timeout(Duration::from_secs(5), run.stop())
+            .await
+            .expect("the parked Block send must observe the cut promptly");
+        assert_eq!(
+            telemetry.dropped_ids(),
+            0,
+            "the pass drained before the cut"
+        );
+        logs.line("reached a verdict for every offered id");
+    }
+
+    /// A cut logs WARN only when ids were dropped; otherwise DEBUG.
+    #[tokio::test]
+    async fn a_cut_after_every_offered_id_was_accepted_logs_debug() {
         let (_server, config, state) = expiry_stack().await;
         let (id, _, _) =
             pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
@@ -1974,7 +2103,7 @@ mod tests {
         let control = {
             let cancel = cancel.clone();
             tokio::spawn(async move {
-                let event = rx.recv().await.expect("the offered verdict is delivered");
+                let event = rx.recv().await.expect("the offered verdict is accepted");
                 assert!(matches!(event, ChainEvent::CatchupCompleted), "{event:?}");
                 cancel.cancel();
             })
@@ -1987,7 +2116,7 @@ mod tests {
         assert!(matches!(end, PassEnd::Cut));
         assert_eq!(accounting.dropped(), 0, "the offered id was tallied");
 
-        let cut_line = logs.line("cut after every verdict was delivered");
+        let cut_line = logs.line("cut after every offered id was accepted");
         assert!(cut_line.contains("DEBUG"), "{cut_line}");
         assert!(cut_line.contains("dropped=0"), "{cut_line}");
         assert!(!logs.contains("WARN"), "{}", logs.text());
