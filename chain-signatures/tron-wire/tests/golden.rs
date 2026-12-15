@@ -110,7 +110,7 @@ fn tron_tx_params_rebuild_the_recorded_raw_byte_identically() {
             TriggerSmartContract::decode(contract.parameter.as_ref().unwrap().value.as_slice())
                 .unwrap();
         // One recorded transfer is permission-gated (`permission_id`), which
-        // the §7.4 record does not name.
+        // the bidirectional-tron §3 record does not name.
         if contract.permission_id != 0 || trigger.call_token_value != 0 || trigger.token_id != 0 {
             assert_eq!(path, "tests/fixtures/usdt-transfer-3.json");
             continue;
@@ -145,7 +145,7 @@ fn tron_tx_params_rebuild_the_recorded_raw_byte_identically() {
         assert_eq!(
             hex::encode(&assembled),
             hex::encode(&raw_bytes),
-            "{path}: §7.4 params rebuild the raw byte-identically"
+            "{path}: bidirectional-tron §3 params rebuild the raw byte-identically"
         );
     }
 }

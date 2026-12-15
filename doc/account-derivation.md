@@ -51,7 +51,7 @@ Two purposes never derive the same key, whatever the sender and path: neither th
 
 The attestation key has no `DERIVATION_PATH`: a contract has one per key version, used for all its attestations.
 
-Every key version after 2 has a root key of its own, so the same sender and path derive a different key at each key version; an application keeps the key version its users' accounts are under.
+Key versions 0 and 1, which the MPC no longer serves, derived from the same MPC root key as key version 2, so a compromise of that root key also exposes key version 2. Every key version after 2 has a root key of its own, so the same sender and path derive a different key at each key version; an application keeps the key version its users' accounts are under.
 
 ### From Path to Key
 

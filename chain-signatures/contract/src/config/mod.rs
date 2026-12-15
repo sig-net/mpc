@@ -5,7 +5,10 @@
 pub mod deprecated;
 mod impls;
 
-#[allow(deprecated)]
+#[expect(
+    deprecated,
+    reason = "re-exports the deprecated pre-1.23 config types for migration."
+)]
 pub use deprecated::{
     PresignatureConfig as DeprecatedPresignatureConfig, ProtocolConfig as DeprecatedProtocolConfig,
     SignatureConfig as DeprecatedSignatureConfig, TripleConfig as DeprecatedTripleConfig,

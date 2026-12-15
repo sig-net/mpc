@@ -17,24 +17,20 @@ use crate::storage::presignature_storage::{PresignatureReservation, Presignature
 use crate::storage::{Initializing, PresignatureStorage};
 use crate::types::SignCommand;
 
-use mpc_utils::{
-    task::JoinMap,
-    time::{TimeoutBudget, unix_elapsed},
-};
+use mpc_utils::{task::JoinMap, time::TimeoutBudget};
 
 use cait_sith::protocol::Participant;
 use enum_map::EnumMap;
 use lru::LruCache;
-use mpc_primitives::{ChainConfig as _, IndexedSignRequest, RequestKind, SignId, SignKind};
+use mpc_primitives::{IndexedSignRequest, RequestKind, SignId, SignKind};
 use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
-mod delay_monitor;
 mod limiter;
 mod mailbox;
 mod metrics;
@@ -43,7 +39,6 @@ mod posit;
 mod state;
 mod task;
 
-use delay_monitor::DelayMonitor;
 use limiter::SignLimiter;
 use task::SignTask;
 
@@ -115,10 +110,34 @@ fn round_timeout(round: usize) -> Duration {
 }
 
 /// Upper bound on the number of recently-completed/aborted sign IDs we remember
-/// so that late-arriving peer posit messages do not re-create orphan mailboxes.
+/// so that late-arriving peer Proposes are dropped instead of kept as early Proposes.
 const MAX_DEAD_IDS: usize = 4096;
 
+/// Generous flood cap per sender: a dropped Propose costs at most that round. When full,
+/// the sender's oldest goes, most likely for an ended round, so it only pushes out its own.
+const EARLY_PROPOSES_PER_SENDER: usize = 4096;
+
 type SignTaskKey = (SignId, RequestKind);
+
+/// A Propose kept until its request has a running task.
+struct EarlyPropose {
+    msg: SignPositMessage,
+    received: tokio::time::Instant,
+}
+
+impl EarlyPropose {
+    fn new(msg: SignPositMessage) -> Self {
+        Self {
+            msg,
+            received: tokio::time::Instant::now(),
+        }
+    }
+
+    /// No round outlives [`ROUND_TIMEOUT_CEILING`], so a Propose this old is for an ended round.
+    fn is_expired(&self) -> bool {
+        self.received.elapsed() > ROUND_TIMEOUT_CEILING
+    }
+}
 type SignTaskExit = Result<(SignTaskKey, Result<(), SignError>), SignTaskKey>;
 
 /// Compact bitmask of request kinds considered dead for a given [`SignId`].
@@ -164,17 +183,14 @@ impl DeadKinds {
     }
 }
 
-/// A retained in-flight request. `is_proposer` is shared with the current
-/// task incarnation and read by the deadline watcher; `round` carries the
-/// posit round across respawns.
+/// A retained request and its posit round across respawns.
 struct SignEntry {
     entry: backlog::SignEntry<Generating>,
-    is_proposer: Arc<AtomicBool>,
     round: Arc<AtomicUsize>,
 }
 
 /// Router and lifecycle owner for all in-flight sign tasks: one task per
-/// `sign_id`, plus the posit mailboxes, delayed-response watchers, and dedup state
+/// `sign_id`, plus the posit mailboxes and dedup state
 /// that outlive individual tasks. (TODO: needs refactoring)
 pub struct SignatureSpawner {
     contract: ContractStateWatcher,
@@ -182,15 +198,15 @@ pub struct SignatureSpawner {
     presignatures: PresignatureStorage<Initializing>,
     /// Consolidated signature tasks - one per (sign_id, kind), each task is an async task handling complete lifecycle
     tasks: JoinMap<SignTaskKey, Result<(), SignError>>,
-    /// Per-(sign, kind) posit mailboxes; also buffer messages that arrive before their
-    /// task spawns. Segregating by RequestKind prevents second leg posits from entering
-    /// first leg mailboxes.
+    /// Per-(sign, kind) posit mailboxes of tracked requests. Segregating by RequestKind
+    /// prevents second leg posits from entering first leg mailboxes.
     posit_mailboxes: HashMap<SignTaskKey, Arc<PositMailbox>>,
-    /// Monitor alerting when signature requests exceed their expected response time.
-    delay_monitor: DelayMonitor,
+    /// Per sender, its latest Propose for each request without a running task (untracked
+    /// or held for governance), capped at [`EARLY_PROPOSES_PER_SENDER`].
+    early_proposes: HashMap<Participant, LruCache<SignTaskKey, EarlyPropose>>,
     /// In-flight requests: enables chain-scoped abort and respawning.
     requests: HashMap<SignId, SignEntry>,
-    /// Recently completed/aborted sign IDs and leg kinds; prevents late peer posit messages from recreating orphan mailboxes.
+    /// Recently completed/aborted sign IDs and leg kinds; late peer Proposes for them are dropped.
     dead_ids: LruCache<SignId, DeadKinds>,
     mesh_state: watch::Receiver<MeshState>,
     /// Caps concurrent sign-task progress per chain so requests don't flood the system's compute.
@@ -221,7 +237,7 @@ impl SignatureSpawner {
             presignatures,
             tasks: JoinMap::new(),
             posit_mailboxes: HashMap::new(),
-            delay_monitor: DelayMonitor::spawn(),
+            early_proposes: HashMap::new(),
             requests: HashMap::new(),
             dead_ids: LruCache::new(NonZeroUsize::new(MAX_DEAD_IDS).unwrap()),
             mesh_state,
@@ -237,7 +253,7 @@ impl SignatureSpawner {
         crate::metrics::requests::SIGN_QUEUE_SIZE.set(self.tasks.len() as i64);
     }
 
-    /// Admit a request: retain it, start its deadline watcher, and spawn its
+    /// Admit a request: retain it and spawn its
     /// task (held until `spawn_tasks` when governance is not running).
     fn add_request(
         &mut self,
@@ -250,34 +266,13 @@ impl SignatureSpawner {
         // Ensure we don't retain the dead tag from a prior incarnation of this
         // sign ID (e.g. after regression recovery re-queues a completed request).
         self.unmark_dead(sign_id, kind);
-        let is_proposer = Arc::new(AtomicBool::new(false));
-        let chain = entry.chain();
         let request = Arc::clone(entry.request());
         self.requests.insert(
             sign_id,
             SignEntry {
                 entry,
-                is_proposer: Arc::clone(&is_proposer),
                 round: Arc::new(AtomicUsize::new(0)),
             },
-        );
-
-        // Watcher that increments the delayed metric if not completed within the expected response time.
-        // An adopted request has no indexing time, so its budget starts here.
-        let unix_timestamp_indexed = request
-            .unix_timestamp_indexed
-            .unwrap_or_else(mpc_utils::time::current_unix_timestamp);
-        let expected_response_time_secs = chain.expected_response_time_secs();
-        let already_elapsed = unix_elapsed(unix_timestamp_indexed);
-        let remaining_time =
-            Duration::from_secs(expected_response_time_secs).saturating_sub(already_elapsed);
-        self.delay_monitor.watch(
-            sign_id,
-            chain,
-            request.request_kind(),
-            unix_timestamp_indexed,
-            remaining_time,
-            Arc::clone(&is_proposer),
         );
 
         if !governance.is_running {
@@ -297,27 +292,29 @@ impl SignatureSpawner {
         let sign_id = request.id;
         tracing::info!(?sign_id, "spawning signature task");
 
-        let (is_proposer, round, entry) = self
+        let (round, entry) = self
             .requests
             .get(&sign_id)
-            .map(|q| {
-                (
-                    Arc::clone(&q.is_proposer),
-                    Arc::clone(&q.round),
-                    q.entry.clone(),
-                )
-            })
+            .map(|q| (Arc::clone(&q.round), q.entry.clone()))
             .expect("sign request entry must exist when spawning its task");
 
         let kind = request.request_kind();
 
-        // Take (or create) the posit mailbox; it may already hold messages
-        // that arrived before this task spawned.
+        // Take (or create) the posit mailbox, adding the Proposes that arrived
+        // before this request was tracked.
+        let key = (sign_id, kind);
         let mailbox = Arc::clone(
             self.posit_mailboxes
-                .entry((sign_id, kind))
+                .entry(key)
                 .or_insert_with(PositMailbox::new),
         );
+        for proposes in self.early_proposes.values_mut() {
+            if let Some(early) = proposes.pop(&key)
+                && !early.is_expired()
+            {
+                mailbox.push(early.msg);
+            }
+        }
 
         let task = SignTask {
             governance: governance.clone(),
@@ -327,7 +324,6 @@ impl SignatureSpawner {
             msg: self.msg.clone(),
             rpc: self.rpc.clone(),
             signature_timeout,
-            is_proposer,
             round,
             limiter: self.limiters[request.chain].clone(),
             node_account_id: self.node_account_id.clone(),
@@ -342,8 +338,8 @@ impl SignatureSpawner {
     }
 
     /// Spawn a fresh incarnation for every retained request; the caller must
-    /// have aborted previous incarnations. Not a retirement: mailboxes,
-    /// watchers, and dedup state survive.
+    /// have aborted previous incarnations. Not a retirement: mailboxes
+    /// and dedup state survive.
     fn spawn_tasks(&mut self, governance: &GovernanceInfo, signature_timeout: Duration) {
         let requests: Vec<Arc<IndexedSignRequest>> = self
             .requests
@@ -359,10 +355,9 @@ impl SignatureSpawner {
         }
     }
 
-    /// Handle a posit message - routes to existing task or buffers if task not yet created
+    /// Route a posit to its task's mailbox, or keep a Propose for a request without one.
     fn handle_posit(&mut self, sign_id: SignId, kind: RequestKind, msg: SignPositMessage) {
-        // Drop late-arriving posits for already-completed/aborted sign IDs
-        // to prevent re-creating orphan mailboxes.
+        // Drop late-arriving posits for already-completed/aborted sign IDs.
         if self
             .dead_ids
             .peek(&sign_id)
@@ -370,10 +365,46 @@ impl SignatureSpawner {
         {
             return;
         }
-        self.posit_mailboxes
-            .entry((sign_id, kind))
-            .or_insert_with(PositMailbox::new)
-            .push(msg);
+        let key = (sign_id, kind);
+        if let Some(mailbox) = self.posit_mailboxes.get(&key) {
+            mailbox.push(msg);
+            return;
+        }
+        // Accept, Reject and Start only go to a node that already runs the task.
+        if !matches!(msg.action, PositAction::Propose) {
+            return;
+        }
+        let proposes = self.early_proposes.entry(msg.from).or_insert_with(|| {
+            LruCache::new(NonZeroUsize::new(EARLY_PROPOSES_PER_SENDER).unwrap())
+        });
+        if proposes
+            .peek(&key)
+            .is_none_or(|old| old.is_expired() || msg.round >= old.msg.round)
+        {
+            proposes.put(key, EarlyPropose::new(msg));
+        }
+    }
+
+    /// Drop early Proposes of senders that left. A new epoch drops all of them,
+    /// since they name presignatures of the old epoch. A pause drops every mailbox.
+    fn prune_early_proposes(&mut self, old_epoch: u64, governance: &GovernanceInfo) {
+        if governance.epoch == old_epoch {
+            self.early_proposes
+                .retain(|from, _| governance.participants.contains(from));
+        } else {
+            self.early_proposes.clear();
+        }
+        if !governance.is_running {
+            self.posit_mailboxes.clear();
+        }
+    }
+
+    /// Drop the mailbox and the early Proposes of a retired (sign, kind).
+    fn forget_posits(&mut self, key: SignTaskKey) {
+        self.posit_mailboxes.remove(&key);
+        for proposes in self.early_proposes.values_mut() {
+            proposes.pop(&key);
+        }
     }
 
     /// A peer/chain reported this signature done: tear down and abort our task.
@@ -423,10 +454,8 @@ impl SignatureSpawner {
                 return;
             }
         };
-        // Retires only this task's specific leg kind. If this was leg 1 (SignBidirectional),
-        // leg 2 (RespondBidirectional) is not retired here because leg 2 is expected
-        // to arrive on chain and may already have pre-buffered posits. If leg 2 never
-        // arrives, its mailboxes are retired upon on-chain completion or chain abort.
+        // Retire only this leg: leg 2 may already have early Proposes, which are
+        // dropped on on-chain completion or chain abort if leg 2 never arrives.
         self.retire_task(sign_id, kind, "task completion");
         match result {
             Ok(()) => {
@@ -438,9 +467,8 @@ impl SignatureSpawner {
         }
     }
 
-    /// Record a sign ID and leg kind as dead so that late-arriving peer posits are dropped
-    /// instead of recreating an orphan mailbox. Automatically LRU-evicts the
-    /// stalest entry when the cache exceeds [`MAX_DEAD_IDS`].
+    /// Record a sign ID and leg kind as dead so that late-arriving peer Proposes are dropped
+    /// instead of kept. Automatically LRU-evicts the stalest entry past [`MAX_DEAD_IDS`].
     fn mark_dead(&mut self, sign_id: SignId, kind: RequestKind) {
         if let Some(dead) = self.dead_ids.get_mut(&sign_id) {
             dead.insert(kind);
@@ -465,8 +493,8 @@ impl SignatureSpawner {
     }
 
     /// Common teardown when a sign request ends: abort its task if one is still
-    /// running, mark the id and leg kind dead, forget the request, drop its mailbox and
-    /// unwatch its delay monitoring. Returns whether a task was aborted.
+    /// running, mark the id and leg kind dead, forget the request and drop its
+    /// mailbox. Returns whether a task was aborted.
     fn retire_task(&mut self, sign_id: SignId, kind: RequestKind, reason: &'static str) -> bool {
         self.mark_dead(sign_id, kind);
         let aborted = self.tasks.abort((sign_id, kind));
@@ -474,15 +502,15 @@ impl SignatureSpawner {
             && tracked.entry.request().request_kind() == kind
         {
             self.requests.remove(&sign_id);
-            self.delay_monitor.unwatch(sign_id, reason);
+            tracing::info!(?sign_id, ?kind, %reason, "retired sign request");
         }
-        self.posit_mailboxes.remove(&(sign_id, kind));
+        self.forget_posits((sign_id, kind));
         aborted
     }
 
     /// Complete teardown when a sign request completes, is refused, or aborts on chain regression:
-    /// abort tasks and drop mailboxes for all kinds, mark all kinds dead, forget the request,
-    /// and unwatch its delay monitoring. Returns whether any task was aborted.
+    /// abort tasks and drop mailboxes for all kinds, mark all kinds dead and forget the
+    /// request. Returns whether any task was aborted.
     fn retire_all(&mut self, sign_id: SignId, reason: &'static str) -> bool {
         self.mark_dead_all(sign_id);
         let mut aborted = false;
@@ -492,10 +520,10 @@ impl SignatureSpawner {
             RequestKind::RespondBidirectional,
         ] {
             aborted |= self.tasks.abort((sign_id, kind));
-            self.posit_mailboxes.remove(&(sign_id, kind));
+            self.forget_posits((sign_id, kind));
         }
         if self.requests.remove(&sign_id).is_some() {
-            self.delay_monitor.unwatch(sign_id, reason);
+            tracing::info!(?sign_id, %reason, "retired sign request");
         }
         aborted
     }
@@ -531,14 +559,8 @@ impl SignatureSpawner {
             SignCommand::Request(entry) => {
                 let sign_id = entry.sign_id();
 
-                // Skip requests we already track. Use the request map rather than
-                // the mailbox map, which may already hold buffered messages (e.g. a
-                // Propose arriving before the indexer notifies us), and rather than
-                // the task map, which is empty while requests are held for governance.
-                //
-                // A bidirectional request's second leg carries its first leg's
-                // sign id, so that one transition is the next leg superseding
-                // the tracked one. Every other pairing is a duplicate.
+                // Skip tracked requests; the task map is empty while held for governance.
+                // Only a second leg superseding its first leg (same sign id) is not a duplicate.
                 if let Some(tracked) = self.requests.get(&sign_id) {
                     let tracked_kind = tracked.entry.request().request_kind();
                     let incoming_kind = entry.request().request_kind();
@@ -621,7 +643,9 @@ impl SignatureSpawner {
                     self.handle_task_exit(result);
                 }
                 new_governance = contract_watcher.next_governance(governance.clone()) => {
+                    let old_epoch = governance.epoch;
                     governance = new_governance?;
+                    self.prune_early_proposes(old_epoch, &governance);
                     // A governance change invalidates every incarnation — even
                     // running -> running: the watch coalesces fast transitions.
                     self.tasks.abort_all();
@@ -655,6 +679,17 @@ impl SignatureSpawner {
 
     fn test_posit_mailboxes_contains(&self, sign_id: &SignId, kind: RequestKind) -> bool {
         self.posit_mailboxes.contains_key(&(*sign_id, kind))
+    }
+
+    fn test_early_proposes_contains(&self, sign_id: &SignId, kind: RequestKind) -> bool {
+        let key = (*sign_id, kind);
+        self.early_proposes
+            .values()
+            .any(|proposes| proposes.contains(&key))
+    }
+
+    fn test_mailbox_holds(&self, sign_id: SignId, kind: RequestKind, presignature_id: u64) -> bool {
+        self.posit_mailboxes[&(sign_id, kind)].holds(Participant::from(1), presignature_id)
     }
 
     fn test_tasks_contains(&self, sign_id: SignId, kind: RequestKind) -> bool {
@@ -770,6 +805,11 @@ mod tests {
             self.handle_sign(SignCommand::AbortChain(chain));
         }
 
+        fn sign_entry(&self, sign_id: SignId, chain: Chain) -> backlog::SignEntry<Generating> {
+            let req = crate::backlog::mock::mock_sign_request(sign_id, chain);
+            backlog::SignEntry::generating(req, &self.backlog)
+        }
+
         fn bidi_entry(&self, sign_id: SignId, chain: Chain) -> backlog::SignEntry<Generating> {
             let req = crate::backlog::mock::mock_bidi_request(sign_id, chain);
             backlog::SignEntry::generating(req, &self.backlog)
@@ -786,6 +826,11 @@ mod tests {
                 chain,
             );
             backlog::SignEntry::generating(req, &self.backlog)
+        }
+
+        fn request_sign(&mut self, sign_id: SignId, chain: Chain) {
+            let entry = self.sign_entry(sign_id, chain);
+            self.request(entry);
         }
 
         fn request_bidi(&mut self, sign_id: SignId, chain: Chain) {
@@ -871,7 +916,6 @@ mod tests {
             probe_id,
             SignEntry {
                 entry,
-                is_proposer: Arc::new(AtomicBool::new(false)),
                 round: Arc::new(AtomicUsize::new(0)),
             },
         );
@@ -900,9 +944,9 @@ mod tests {
         assert!(!spawner.test_requests_contains(&sign_id));
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::Sign));
 
-        // Step 3: Late posit → dropped (dead_id check), mailbox NOT recreated
+        // Step 3: Late posit → dropped (dead_id check), not kept as an early Propose
         spawner.handle_posit(sign_id, RequestKind::Sign, propose(0));
-        assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::Sign));
+        assert!(!spawner.test_early_proposes_contains(&sign_id, RequestKind::Sign));
 
         // Step 4: Re-spawn → dead cleared, request retained again
         let entry = backlog::SignEntry::generating(request, &spawner.backlog);
@@ -910,9 +954,9 @@ mod tests {
         assert!(spawner.test_tasks_contains(sign_id, RequestKind::Sign));
         assert!(!spawner.test_dead_ids_contains(&sign_id, RequestKind::Sign));
 
-        // Step 5: Posit after re-spawn → accepted, mailbox re-created
-        spawner.handle_posit(sign_id, RequestKind::Sign, propose(0));
-        assert!(spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::Sign));
+        // Step 5: Posit after re-spawn → delivered to the new task's mailbox
+        spawner.handle_posit(sign_id, RequestKind::Sign, propose(3));
+        assert!(spawner.test_mailbox_holds(sign_id, RequestKind::Sign, 3));
 
         // Step 6: Governance respawn → task swapped in place, nothing retired,
         // and the new incarnation resumes from the entry's carried round.
@@ -953,17 +997,8 @@ mod tests {
             spawner.test_dead_ids_contains(&sign_id, RequestKind::Sign),
             "late posits for the completed leg are dropped; the next leg is admitted via `requests`"
         );
-        spawner.handle_posit(
-            sign_id,
-            RequestKind::Sign,
-            SignPositMessage {
-                presignature_id: 0,
-                round: 0,
-                from: Participant::from(1),
-                action: PositAction::Accept,
-            },
-        );
-        assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::Sign));
+        spawner.handle_posit(sign_id, RequestKind::Sign, propose(0));
+        assert!(!spawner.test_early_proposes_contains(&sign_id, RequestKind::Sign));
 
         // Second leg, same sign id: admitted rather than skipped as a duplicate.
         let entry = backlog::SignEntry::generating(request, &spawner.backlog);
@@ -983,9 +1018,33 @@ mod tests {
             Chain::Solana,
             mpc_primitives::MIN_MPC_KEY_VERSION - 1,
         );
+        spawner.handle_posit(sign_id, RequestKind::SignBidirectional, propose(0));
+        spawner.handle_posit(sign_id, RequestKind::RespondBidirectional, propose(0));
         spawner.request(backlog::SignEntry::generating(req, &spawner.backlog));
         assert!(!spawner.test_requests_contains(&sign_id));
         assert!(!spawner.test_tasks_contains(sign_id, RequestKind::SignBidirectional));
+        for kind in [
+            RequestKind::Sign,
+            RequestKind::SignBidirectional,
+            RequestKind::RespondBidirectional,
+        ] {
+            spawner.handle_posit(sign_id, kind, propose(0));
+            assert!(
+                !spawner.test_early_proposes_contains(&sign_id, kind),
+                "posits for a refused id must not be kept"
+            );
+        }
+
+        // A refusal sharing a tracked request's id must not retire that request.
+        let tracked_id = SignId::new([14u8; 32]);
+        spawner.request_bidi(tracked_id, Chain::Solana);
+        let req = crate::backlog::mock::mock_bidi_request_at_key_version(
+            tracked_id,
+            Chain::Solana,
+            mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+        );
+        spawner.request(backlog::SignEntry::generating(req, &spawner.backlog));
+        assert!(spawner.test_tasks_contains(tracked_id, RequestKind::SignBidirectional));
     }
 
     /// The duplicate guard admits a next leg over the leg it supersedes, while
@@ -1218,23 +1277,24 @@ mod tests {
         );
 
         // 2. Deliver a second leg Propose while first leg is still running.
-        // It must NOT be routed into first leg's mailbox. It buffers into second leg's mailbox.
+        // It must NOT be routed into first leg's mailbox. It waits until the second leg spawns.
         spawner.handle_posit(sign_id, RequestKind::RespondBidirectional, propose(999));
-        assert!(spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional));
+        assert!(spawner.test_early_proposes_contains(&sign_id, RequestKind::RespondBidirectional));
 
         // 3. Supersede first leg with second leg (RespondBidirectional).
         // First leg must be retired/marked dead, and second leg task must be spawned.
         spawner.request_bidi_response(sign_id, Chain::Solana);
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::SignBidirectional));
         assert!(!spawner.test_dead_ids_contains(&sign_id, RequestKind::RespondBidirectional));
-        assert!(spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional));
+        assert!(spawner.test_mailbox_holds(sign_id, RequestKind::RespondBidirectional, 999));
+        assert!(!spawner.test_early_proposes_contains(&sign_id, RequestKind::RespondBidirectional));
         assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::SignBidirectional));
         assert!(spawner.test_tasks_contains(sign_id, RequestKind::RespondBidirectional));
         assert!(!spawner.test_tasks_contains(sign_id, RequestKind::SignBidirectional));
 
         // 4. A late first leg Propose arriving after first leg was superseded must be dropped by dead_ids.
         spawner.handle_posit(sign_id, RequestKind::SignBidirectional, propose(111));
-        assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::SignBidirectional));
+        assert!(!spawner.test_early_proposes_contains(&sign_id, RequestKind::SignBidirectional));
 
         // 5. When the cancelled first leg task yields its exit from tasks.join_next(),
         // handle_task_exit must NOT tear down the running second leg task or its request entry.
@@ -1255,18 +1315,16 @@ mod tests {
         assert!(spawner.test_tasks_contains(sign_id, RequestKind::SignBidirectional));
         assert!(spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::SignBidirectional));
 
-        // 2. Deliver a second leg Propose while first leg is still running (pre-buffered by ahead peers)
+        // 2. Deliver a second leg Propose while first leg is still running (sent by ahead peers)
         spawner.handle_posit(sign_id, RequestKind::RespondBidirectional, propose(123));
-        assert!(spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional));
+        assert!(spawner.test_early_proposes_contains(&sign_id, RequestKind::RespondBidirectional));
 
         // 3. Abort chain: must retire first leg AND buffered second leg posits
         spawner.abort_chain(Chain::Solana);
         assert!(!spawner.test_tasks_contains(sign_id, RequestKind::SignBidirectional));
         assert!(!spawner.test_requests_contains(&sign_id));
         assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::SignBidirectional));
-        assert!(
-            !spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional)
-        );
+        assert!(!spawner.test_early_proposes_contains(&sign_id, RequestKind::RespondBidirectional));
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::SignBidirectional));
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::RespondBidirectional));
         assert_eq!(spawner.test_dead_ids_len(), 1);
@@ -1283,16 +1341,14 @@ mod tests {
 
         // 2. Deliver a second leg Propose while first leg is still running
         spawner.handle_posit(sign_id, RequestKind::RespondBidirectional, propose(124));
-        assert!(spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional));
+        assert!(spawner.test_early_proposes_contains(&sign_id, RequestKind::RespondBidirectional));
 
         // 3. Completion arrives: must retire first leg AND buffered second leg posits, consuming exactly 1 LRU slot
         spawner.completion(sign_id);
         assert!(!spawner.test_tasks_contains(sign_id, RequestKind::SignBidirectional));
         assert!(!spawner.test_requests_contains(&sign_id));
         assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::SignBidirectional));
-        assert!(
-            !spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::RespondBidirectional)
-        );
+        assert!(!spawner.test_early_proposes_contains(&sign_id, RequestKind::RespondBidirectional));
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::SignBidirectional));
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::RespondBidirectional));
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::Sign));
@@ -1321,5 +1377,187 @@ mod tests {
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::Sign));
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::SignBidirectional));
         assert!(spawner.test_dead_ids_contains(&sign_id, RequestKind::RespondBidirectional));
+    }
+
+    /// A Propose that arrives before its request is tracked waits per sender, newest round
+    /// winning, and reaches the task's mailbox when the request spawns, held or not.
+    #[tokio::test]
+    async fn test_early_propose_reaches_the_task_mailbox() {
+        let mut spawner = setup();
+        let sign_id = SignId::new([21u8; 32]);
+        spawner.handle_posit(
+            sign_id,
+            RequestKind::Sign,
+            SignPositMessage {
+                round: 1,
+                ..propose(8)
+            },
+        );
+        spawner.handle_posit(sign_id, RequestKind::Sign, propose(7));
+        assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::Sign));
+        assert!(spawner.test_early_proposes_contains(&sign_id, RequestKind::Sign));
+
+        spawner.request_sign(sign_id, Chain::Solana);
+        assert!(!spawner.test_early_proposes_contains(&sign_id, RequestKind::Sign));
+        assert!(spawner.test_mailbox_holds(sign_id, RequestKind::Sign, 8));
+
+        // Held for governance: tracked but without a mailbox, so the Propose waits the same way.
+        let held = SignId::new([22u8; 32]);
+        spawner.governance.is_running = false;
+        let entry = spawner.sign_entry(held, Chain::Solana);
+        spawner.add_request(entry);
+        spawner.handle_posit(held, RequestKind::Sign, propose(9));
+        assert!(spawner.test_early_proposes_contains(&held, RequestKind::Sign));
+        spawner.governance.is_running = true;
+        spawner.tasks.abort_all();
+        spawner.spawn_tasks();
+        assert!(spawner.test_mailbox_holds(held, RequestKind::Sign, 9));
+    }
+
+    /// Accept, Reject and Start only go to a node that already runs the task.
+    #[tokio::test]
+    async fn test_only_proposes_wait_for_an_untracked_request() {
+        let mut spawner = setup();
+        let sign_id = SignId::new([23u8; 32]);
+        for action in [
+            PositAction::Accept,
+            PositAction::RejectWithReason(PositRejectReason::InvalidRequest),
+            PositAction::Start(vec![Participant::from(1)]),
+        ] {
+            spawner.handle_posit(
+                sign_id,
+                RequestKind::Sign,
+                SignPositMessage {
+                    action,
+                    ..propose(0)
+                },
+            );
+        }
+        assert!(!spawner.test_early_proposes_contains(&sign_id, RequestKind::Sign));
+        assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::Sign));
+    }
+
+    /// A sender proposing for too many untracked requests pushes out only its own oldest.
+    #[tokio::test]
+    async fn test_early_proposes_are_bounded_per_sender() {
+        let mut spawner = setup();
+        let other = SignId::new([5u8; 32]);
+        spawner.handle_posit(
+            other,
+            RequestKind::Sign,
+            SignPositMessage {
+                from: Participant::from(2),
+                ..propose(7)
+            },
+        );
+        let flood_id = |i: u64| {
+            let mut id = [1u8; 32];
+            id[..8].copy_from_slice(&i.to_le_bytes());
+            SignId::new(id)
+        };
+        for i in 0..=EARLY_PROPOSES_PER_SENDER as u64 {
+            spawner.handle_posit(flood_id(i), RequestKind::Sign, propose(0));
+        }
+        assert_eq!(
+            spawner.early_proposes[&Participant::from(1)].len(),
+            EARLY_PROPOSES_PER_SENDER
+        );
+        assert!(!spawner.test_early_proposes_contains(&flood_id(0), RequestKind::Sign));
+        let newest = flood_id(EARLY_PROPOSES_PER_SENDER as u64);
+        assert!(spawner.test_early_proposes_contains(&newest, RequestKind::Sign));
+        assert!(spawner.test_early_proposes_contains(&other, RequestKind::Sign));
+    }
+
+    /// An early Propose older than the round ceiling is for an ended round, so spawning
+    /// its request does not deliver it.
+    #[tokio::test(start_paused = true)]
+    async fn test_early_proposes_expire_after_the_round_ceiling() {
+        let mut spawner = setup();
+        let stale = SignId::new([31u8; 32]);
+        spawner.handle_posit(stale, RequestKind::Sign, propose(0));
+        tokio::time::advance(ROUND_TIMEOUT_CEILING + Duration::from_secs(1)).await;
+
+        spawner.request_sign(stale, Chain::Solana);
+        assert!(!spawner.test_early_proposes_contains(&stale, RequestKind::Sign));
+        assert!(!spawner.test_mailbox_holds(stale, RequestKind::Sign, 0));
+    }
+
+    /// An expired early Propose does not block a fresher one with a lower round.
+    #[tokio::test(start_paused = true)]
+    async fn test_expired_early_propose_yields_to_a_lower_round() {
+        let mut spawner = setup();
+        let sign_id = SignId::new([32u8; 32]);
+        spawner.handle_posit(
+            sign_id,
+            RequestKind::Sign,
+            SignPositMessage {
+                round: 5,
+                ..propose(5)
+            },
+        );
+        tokio::time::advance(ROUND_TIMEOUT_CEILING + Duration::from_secs(1)).await;
+        spawner.handle_posit(
+            sign_id,
+            RequestKind::Sign,
+            SignPositMessage {
+                round: 1,
+                ..propose(1)
+            },
+        );
+
+        spawner.request_sign(sign_id, Chain::Solana);
+        assert!(spawner.test_mailbox_holds(sign_id, RequestKind::Sign, 1));
+    }
+
+    /// A governance change drops the early Proposes of senders that left, and all on a new epoch.
+    #[tokio::test]
+    async fn test_governance_change_prunes_early_proposes() {
+        let mut spawner = setup();
+        let stays = SignId::new([33u8; 32]);
+        let leaves = SignId::new([34u8; 32]);
+        let mut governance = spawner.governance.clone();
+        governance.participants.insert(Participant::from(1));
+        spawner.handle_posit(stays, RequestKind::Sign, propose(0));
+        spawner.handle_posit(
+            leaves,
+            RequestKind::Sign,
+            SignPositMessage {
+                from: Participant::from(2),
+                ..propose(0)
+            },
+        );
+
+        spawner.prune_early_proposes(governance.epoch, &governance);
+        assert!(spawner.test_early_proposes_contains(&stays, RequestKind::Sign));
+        assert!(!spawner.test_early_proposes_contains(&leaves, RequestKind::Sign));
+
+        let old_epoch = governance.epoch;
+        governance.epoch += 1;
+        spawner.prune_early_proposes(old_epoch, &governance);
+        assert!(!spawner.test_early_proposes_contains(&stays, RequestKind::Sign));
+    }
+
+    /// A respawn keeps mailboxes; a pause drops them, so a held request only keeps Proposes.
+    #[tokio::test]
+    async fn test_governance_pause_drops_mailboxes() {
+        let mut spawner = setup();
+        let sign_id = SignId::new([35u8; 32]);
+        spawner.request_sign(sign_id, Chain::Solana);
+        let mut governance = spawner.governance.clone();
+        spawner.prune_early_proposes(governance.epoch, &governance);
+        assert!(spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::Sign));
+
+        governance.is_running = false;
+        spawner.prune_early_proposes(governance.epoch, &governance);
+        assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::Sign));
+
+        let accept = SignPositMessage {
+            action: PositAction::Accept,
+            ..propose(0)
+        };
+        spawner.handle_posit(sign_id, RequestKind::Sign, accept);
+        assert!(!spawner.test_early_proposes_contains(&sign_id, RequestKind::Sign));
+        spawner.handle_posit(sign_id, RequestKind::Sign, propose(4));
+        assert!(spawner.test_early_proposes_contains(&sign_id, RequestKind::Sign));
     }
 }

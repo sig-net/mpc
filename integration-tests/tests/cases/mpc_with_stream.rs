@@ -307,7 +307,10 @@ async fn test_channel_contention_10k_requests() {
 // fine locally
 #[ignore = "fails in CI"]
 #[test(tokio::test(flavor = "multi_thread"))]
-#[allow(non_snake_case)]
+#[expect(
+    non_snake_case,
+    reason = "the name encodes the 1M-request scale under test."
+)]
 async fn test_channel_contention_1M_requests() {
     // sending 1000 x 1000 requests at once
     check_channel_contention(1000, 1000, 75, None).await;
