@@ -100,16 +100,28 @@ impl ChainConfig for Chain {
     }
 
     fn sli_response_budget_secs(&self) -> u64 {
-        // Preserve the existing deadlines until testnet has measurements from the
-        // per-node response SLI. Tune these independently of stall and failover.
-        match self {
-            Chain::NEAR => 11,
-            Chain::Ethereum => 3605,
-            Chain::Solana | Chain::Canton => 35,
-            Chain::Bitcoin => 9605,
-            Chain::Hydration => 29,
-            Chain::Midnight | Chain::Tron => 125,
-        }
+        // Provisional SLI allowances from dev (#1943). The watch starts after
+        // request finality. Keep these independent of stall and failover timing.
+        const SIGNING_SECS: u64 = 15;
+        const MARGIN_SECS: u64 = 5;
+        const ETHEREUM_RESPONSE_FINALITY_SECS: u64 = 30 * 60;
+        const SOLANA_RESPONSE_FINALITY_SECS: u64 = 15;
+        // Midnight also proves twice before submitting the response.
+        const MIDNIGHT_RESPONSE_SECS: u64 = 105;
+        const MIDNIGHT_MARGIN_SECS: u64 = 15;
+
+        let (response_secs, margin_secs) = match self {
+            Chain::Ethereum => (ETHEREUM_RESPONSE_FINALITY_SECS, MARGIN_SECS),
+            Chain::Solana => (SOLANA_RESPONSE_FINALITY_SECS, MARGIN_SECS),
+            Chain::Midnight => (MIDNIGHT_RESPONSE_SECS, MIDNIGHT_MARGIN_SECS),
+            // Preserve the previous deadlines until we have dev samples.
+            Chain::NEAR => return 11,
+            Chain::Bitcoin => return 9605,
+            Chain::Hydration => return 29,
+            Chain::Canton => return 35,
+            Chain::Tron => return 125,
+        };
+        SIGNING_SECS + response_secs + margin_secs
     }
 
     fn respond_serialization_format(&self) -> SerDeserFormat {
@@ -144,6 +156,20 @@ impl ChainConfig for Chain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sli_deadlines_from_indexing() {
+        assert_eq!(Chain::Ethereum.sli_response_budget_secs(), 1820);
+        assert_eq!(Chain::Solana.sli_response_budget_secs(), 35);
+        assert_eq!(Chain::Midnight.sli_response_budget_secs(), 135);
+
+        // Chains without samples retain their existing deadlines.
+        assert_eq!(Chain::NEAR.sli_response_budget_secs(), 11);
+        assert_eq!(Chain::Bitcoin.sli_response_budget_secs(), 9605);
+        assert_eq!(Chain::Hydration.sli_response_budget_secs(), 29);
+        assert_eq!(Chain::Canton.sli_response_budget_secs(), 35);
+        assert_eq!(Chain::Tron.sli_response_budget_secs(), 125);
+    }
 
     /// Pins the cadence-derived defaults
     #[test]
