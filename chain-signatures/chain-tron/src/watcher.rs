@@ -79,6 +79,41 @@ enum PassEnd {
     ReceiverClosed,
 }
 
+/// Why a send stopped.
+enum SendEnd {
+    Cut,
+    ReceiverClosed,
+}
+
+impl From<SendEnd> for PassEnd {
+    fn from(end: SendEnd) -> Self {
+        match end {
+            SendEnd::Cut => Self::Cut,
+            SendEnd::ReceiverClosed => Self::ReceiverClosed,
+        }
+    }
+}
+
+/// A send outside a select cannot see cancellation: a stalled consumer
+/// would turn the watchdog's cut into an abort with no accounting.
+async fn send_event(
+    events_tx: &mpsc::Sender<ChainEvent>,
+    event: ChainEvent,
+    cancel: &CancellationToken,
+) -> Result<(), SendEnd> {
+    // Biased so a set cancel decides instead of racing the arm order; a
+    // receiver the consumer closed keeps its own verdict over the cut.
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => if events_tx.is_closed() {
+            Err(SendEnd::ReceiverClosed)
+        } else {
+            Err(SendEnd::Cut)
+        },
+        sent = events_tx.send(event) => sent.map_err(|_| SendEnd::ReceiverClosed),
+    }
+}
+
 impl ExpiryPassAccounting {
     fn new(ids: Vec<BidirectionalTxId>) -> Self {
         Self {
@@ -191,8 +226,8 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
                     None => return PassEnd::Drained,
                 },
             };
-            if events_tx.send(event).await.is_err() {
-                return PassEnd::ReceiverClosed;
+            if let Err(end) = send_event(events_tx, event, cancel).await {
+                return end.into();
             }
         }
     }
@@ -214,8 +249,8 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             };
             let SettledId { id, events, arm } = settled;
             for event in events {
-                if events_tx.send(event).await.is_err() {
-                    return PassEnd::ReceiverClosed;
+                if let Err(end) = send_event(events_tx, event, cancel).await {
+                    return end.into();
                 }
             }
             accounting.tally(id, arm);
@@ -452,7 +487,10 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
         // No catchup — txID lookups need none; recovery rebuilds the map.
         // The respond leg gates on the source chain's flag, so this event
         // only satisfies the indexer contract.
-        if events_tx.send(ChainEvent::CatchupCompleted).await.is_err() {
+        if send_event(&events_tx, ChainEvent::CatchupCompleted, &cancel)
+            .await
+            .is_err()
+        {
             return Ok(());
         }
         loop {
@@ -491,7 +529,10 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
 
             // Provider head as a liveness gauge; Tron indexes no blocks.
             self.telemetry.block_indexed(head);
-            if events_tx.send(ChainEvent::Block(head)).await.is_err() {
+            if send_event(&events_tx, ChainEvent::Block(head), &cancel)
+                .await
+                .is_err()
+            {
                 return Ok(());
             }
             tokio::select! {
@@ -1814,10 +1855,15 @@ mod tests {
         );
     }
 
-    /// The second send fails, so the id is never tallied — dropped
-    /// counts untallied ids, not unsent events.
-    #[tokio::test]
-    async fn a_cut_mid_resolve_counts_the_id_dropped() {
+    /// Fixture: one flat id whose twin member makes `Absent` yield two
+    /// events, so a capacity-1 channel can park a send mid-id.
+    async fn two_event_pass<T: ChainTelemetry>(
+        telemetry: T,
+    ) -> (
+        mockito::ServerGuard,
+        TronWatcher<MockStateManager, T>,
+        BidirectionalTxId,
+    ) {
         let (mut server, config, state) = expiry_stack().await;
         solidity_nowblock_mock(&mut server);
         let (id, _, tx) =
@@ -1827,12 +1873,19 @@ mod tests {
         twin.request_id = [0x7f; 32];
         state.add_pending_execution(twin.into()).await;
         solid_block_ladder(&mut server, &[]);
+        let watcher = TronWatcher::new(config, state, telemetry).unwrap();
+        (server, watcher, id)
+    }
 
+    /// The second send fails, so the id is never tallied — dropped
+    /// counts untallied ids, not unsent events.
+    #[tokio::test]
+    async fn a_cut_mid_resolve_counts_the_id_dropped() {
         let telemetry = CountingTelemetry::default();
-        let watcher = Arc::new(TronWatcher::new(config, state, telemetry.clone()).unwrap());
+        let (_server, watcher, id) = two_event_pass(telemetry.clone()).await;
         let logs = CapturedLogs::install();
         // One slot parks the second send until the first is read; the close runs before it is polled again.
-        let mut run = spawn_watcher_with_capacity(watcher, 1);
+        let mut run = spawn_watcher_with_capacity(Arc::new(watcher), 1);
         first_is_catchup_completed(&mut run).await;
         until_tx_confirmed(&mut run, &id).await;
         run.events.close();
@@ -1842,6 +1895,32 @@ mod tests {
         assert!(
             info_line.contains("INFO") && info_line.contains("dropped=1"),
             "{info_line}"
+        );
+    }
+
+    /// A send blocked on a full channel must still see the cancel, so the cut
+    /// is accounted instead of aborted.
+    #[tokio::test]
+    async fn a_blocked_send_observes_cancellation() {
+        let telemetry = CountingTelemetry::default();
+        let (_server, watcher, id) = two_event_pass(telemetry.clone()).await;
+        let logs = CapturedLogs::install();
+        // Capacity 1: the second send parks until the cancel is observed.
+        let mut run = spawn_watcher_with_capacity(Arc::new(watcher), 1);
+        first_is_catchup_completed(&mut run).await;
+        until_tx_confirmed(&mut run, &id).await;
+        tokio::time::timeout(Duration::from_secs(5), run.stop())
+            .await
+            .expect("a blocked send must observe cancellation");
+        assert_eq!(
+            telemetry.dropped_ids(),
+            1,
+            "the partially sent id stays pending"
+        );
+        let warn_line = logs.line("expiry pass cut");
+        assert!(
+            warn_line.contains("WARN") && warn_line.contains("dropped=1"),
+            "{warn_line}"
         );
     }
 
