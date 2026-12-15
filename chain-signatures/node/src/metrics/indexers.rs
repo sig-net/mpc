@@ -54,3 +54,14 @@ pub static TRON_EXPIRY_SCAN_DEFERRED: LazyLock<CounterVec> = LazyLock::new(|| {
     )
     .unwrap()
 });
+
+/// Counts the ids a cut Tron expiry pass left undelivered; the next
+/// pass retries them.
+pub static TRON_EXPIRY_PASS_DROPPED: LazyLock<CounterVec> = LazyLock::new(|| {
+    try_create_counter_vec_with_node_account_id(
+        "multichain_tron_expiry_pass_dropped",
+        "Tron expiry-pass ids the pass did not deliver - watchdog stall, deploy cancellation, or a closed receiver; they retry next pass",
+        &[],
+    )
+    .unwrap()
+});
