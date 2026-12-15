@@ -1545,6 +1545,36 @@ async fn process_sign_request_rejects_a_legacy_bidirectional_key_version() {
     assert!(backlog.get(Chain::Solana, &sign_id).await.is_none());
 }
 
+/// A first leg below the bidirectional floor that comes back through checkpoint recovery
+/// skipped admission. The spawner refuses it, so no stream watches it.
+#[tokio::test]
+async fn a_recovered_legacy_bidirectional_first_leg_is_not_watched() {
+    let chain = Chain::Solana;
+    let backlog = Backlog::new();
+    let sign_id = SignId::new([14u8; 32]);
+    let mut request = (*mock_bidi_request_at_key_version(
+        sign_id,
+        chain,
+        mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+    ))
+    .clone();
+    request.unix_timestamp_indexed = Some(current_unix_timestamp());
+    backlog.insert(Arc::new(request)).await;
+
+    let (sign_tx, mut sign_rx) = mpsc::channel(4);
+    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, false);
+    requeue_pending_sign_requests(&ctx, chain).await.unwrap();
+
+    assert!(
+        !ctx.delay_monitor
+            .is_watched(chain, sign_id, RequestKind::SignBidirectional)
+    );
+    assert!(matches!(
+        sign_rx.try_recv(),
+        Ok(SignCommand::Request(entry)) if entry.sign_id() == sign_id
+    ));
+}
+
 /// Admission cannot be the only gate: checkpoint recovery restores backlog entries
 /// wholesale, so a poison entry can exist without ever passing admission. The
 /// respond path must then quarantine it (deterministically, on every node), or it

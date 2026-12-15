@@ -46,6 +46,11 @@ fn validate_midnight_signing_request(request: &IndexedSignRequest) -> anyhow::Re
 
 /// Whether the node signs `request`. One it refuses gets no response, so it is not watched.
 pub(crate) fn signs(request: &IndexedSignRequest) -> bool {
+    if let SignKind::SignBidirectional(event) = &request.kind
+        && event.validate().is_err()
+    {
+        return false;
+    }
     validate_midnight_signing_request(request).is_ok()
 }
 
