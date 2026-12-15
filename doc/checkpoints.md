@@ -404,8 +404,8 @@ The interval is `checkpoint_interval`, a per-chain constant with no per-node ove
    Now: the contract holds no start height, and a node with nothing stored starts indexing at the first block it reads (Canton at the start of the ledger).
    Design: the contract holds each chain's start height, and a node with nothing stored builds the genesis checkpoint there and indexes from it.
 2. Resetting checkpoints (§2).
-   Now: the contract account can call `reset_checkpoints`, which settles an empty checkpoint without votes, at any height, and drops every vote for the chain.
-   Design: no reset option.
+   Now: the contract account can call `reset_checkpoints`, which settles an empty checkpoint without votes.
+   Design: on mainnet there must not be a reset option.
 
 ### Node: backlog and digest
 
