@@ -63,6 +63,9 @@ pub enum ExpiryDeferralKind {
 }
 
 impl ExpiryDeferralKind {
+    /// Enumerates the complete closed family that the metric's label admits.
+    pub const ALL: [Self; 2] = [Self::Provider, Self::History];
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Provider => "provider",

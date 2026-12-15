@@ -41,10 +41,9 @@ pub static BIDIRECTIONAL_EXTRACTION_FAILURES: LazyLock<CounterVec> = LazyLock::n
 /// Records which [`ExpiryDeferralKind`] deferred the Tron expiry scan:
 /// "nothing expires" versus a down oracle while `/wallet` still succeeds.
 pub static TRON_EXPIRY_SCAN_DEFERRED: LazyLock<CounterVec> = LazyLock::new(|| {
-    let kinds = [ExpiryDeferralKind::Provider, ExpiryDeferralKind::History];
     let help = format!(
         "Tron expiry scans deferred, by kind: {}",
-        kinds
+        ExpiryDeferralKind::ALL
             .map(|kind| format!("{} - {}", kind.as_str(), kind.help()))
             .join("; ")
     );

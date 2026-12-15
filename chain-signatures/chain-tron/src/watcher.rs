@@ -356,8 +356,7 @@ mod tests {
             self.deferral_slot(kind).load(Ordering::Relaxed)
         }
         fn all_deferrals(&self) -> usize {
-            use ExpiryDeferralKind::*;
-            [Provider, History]
+            ExpiryDeferralKind::ALL
                 .into_iter()
                 .map(|kind| self.deferred_scans(kind))
                 .sum()

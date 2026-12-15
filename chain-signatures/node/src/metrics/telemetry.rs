@@ -132,9 +132,15 @@ mod tests {
 
     #[test]
     fn expiry_deferrals_are_labelled_by_kind() {
+        assert_eq!(
+            ExpiryDeferralKind::ALL.map(|kind| kind.as_str()),
+            ["provider", "history"],
+            "the metric's label values, and no others"
+        );
+
         let telemetry = NodeTelemetry::new(Chain::Tron);
 
-        for kind in [ExpiryDeferralKind::Provider, ExpiryDeferralKind::History] {
+        for kind in ExpiryDeferralKind::ALL {
             telemetry.expiry_scan_deferred(kind);
 
             assert_eq!(
@@ -150,7 +156,7 @@ mod tests {
     fn the_expiry_deferral_metric_help_renders_each_kinds_help() {
         use prometheus::core::Collector;
 
-        for kind in [ExpiryDeferralKind::Provider, ExpiryDeferralKind::History] {
+        for kind in ExpiryDeferralKind::ALL {
             let counter = TRON_EXPIRY_SCAN_DEFERRED.with_label_values(&[kind.as_str()]);
             let help = &counter.desc()[0].help;
 
