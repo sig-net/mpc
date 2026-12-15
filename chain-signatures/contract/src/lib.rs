@@ -1665,4 +1665,32 @@ mod tests {
         let migrated = MpcContract::migrate().unwrap();
         assert_eq!(migrated.checkpoint_votes(Chain::Solana), vec![(far, 1)]);
     }
+
+    #[test]
+    fn test_refuses_key_versions_below_the_minimum() {
+        let context = VMContextBuilder::new()
+            .predecessor_account_id("alice.near".parse().unwrap())
+            .attached_deposit(NearToken::from_near(1))
+            .prepaid_gas(near_sdk::Gas::from_tgas(300))
+            .build();
+        testing_env!(context);
+        let mut contract = MpcContract::init(0, BTreeMap::new(), None).unwrap();
+        let key_version = signet_primitives::MIN_MPC_KEY_VERSION - 1;
+
+        let err = contract
+            .derived_public_key(key_version, "test".to_string(), None)
+            .unwrap_err();
+        assert!(err.to_string().contains("is not supported"), "{err}");
+
+        let request = SignRequest {
+            payload: [1u8; 32],
+            path: "test".to_string(),
+            key_version,
+        };
+        let Err(err) = contract.sign(request) else {
+            panic!("sign must refuse a key version below the minimum");
+        };
+        assert!(err.to_string().contains("is not supported"), "{err}");
+        assert_eq!(contract.pending_requests(), 0);
+    }
 }
