@@ -213,7 +213,7 @@ on settlement poll period expiry:
   h, d = contract.latest_checkpoint(chain), or the genesis checkpoint,
          no older than any read already handled   // drop lagging RPC replicas
   if (h, d) is the base's:           // nothing new
-    want = none ; return
+    return
   if stored[h] holds c with digest d:// node created it and holds
     rebase(c)
   else if d is the digest of an empty backlog at h:
