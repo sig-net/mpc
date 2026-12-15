@@ -1041,7 +1041,7 @@ mod tests {
         let req = crate::backlog::mock::mock_bidi_request_at_key_version(
             tracked_id,
             Chain::Solana,
-            mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+            mpc_primitives::MIN_MPC_KEY_VERSION - 1,
         );
         spawner.request(backlog::SignEntry::generating(req, &spawner.backlog));
         assert!(spawner.test_tasks_contains(tracked_id, RequestKind::SignBidirectional));
