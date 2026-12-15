@@ -6,10 +6,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use anyhow::Context;
 use futures_util::TryStreamExt;
 use futures_util::stream::{Stream, StreamExt, iter};
-use mpc_chain_integration_core::{WatchedExecution, unexecutable_outcome};
+use mpc_chain_integration_core::utils::retry::is_retryable_typed;
+use mpc_chain_integration_core::{ExpiryDeferralKind, WatchedExecution, unexecutable_outcome};
 use mpc_primitives::{BidirectionalTx, BidirectionalTxId, ChainEvent, SignId};
 use mpc_tron_wire::{MAX_EXPIRATION_SPAN_MS, pb::RawTransaction};
 use tokio::sync::Mutex;
@@ -233,6 +233,55 @@ impl SolidityCache {
     }
 }
 
+/// Why a scan pass, or one of its ids, got no verdict;
+/// [`Deferral::kind`] gives its metric class.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Deferral {
+    #[error(
+        "solidified block {number} at or below the scan head {head} is absent: \
+         pruned history or a lagging instance"
+    )]
+    Absent { number: u64, head: u64 },
+    #[error("announced head {head} unserved by number, or nothing solidified at or past {ts}")]
+    NothingSolidified { ts: i64, head: u64 },
+    #[error("solidity head unserved: nothing solidified on the instance")]
+    HeadUnserved,
+    #[error("solidity head read failed")]
+    HeadReadFailed {
+        #[source]
+        cause: anyhow::Error,
+    },
+    #[error("solidified block {number} read failed")]
+    Provider {
+        number: u64,
+        #[source]
+        cause: anyhow::Error,
+    },
+}
+
+impl Deferral {
+    /// The operator fix this deferral calls for.
+    pub(crate) fn kind(&self) -> ExpiryDeferralKind {
+        match self {
+            Self::Absent { .. } | Self::NothingSolidified { .. } | Self::HeadUnserved => {
+                ExpiryDeferralKind::History
+            }
+            Self::HeadReadFailed { cause } | Self::Provider { cause, .. } => read_kind(cause),
+        }
+    }
+}
+
+/// Reads the same typed verdict `retry_rpc!` retried by
+/// (`is_retryable_typed`), so the kind cannot disagree with whether the
+/// request was re-sent.
+fn read_kind(cause: &anyhow::Error) -> ExpiryDeferralKind {
+    if is_retryable_typed(cause) {
+        ExpiryDeferralKind::Provider
+    } else {
+        ExpiryDeferralKind::Refused
+    }
+}
+
 /// One scan pass's read surface over the shared cache.
 #[derive(Clone)]
 pub(crate) struct SolidityView<'a> {
@@ -252,7 +301,7 @@ impl<'a> SolidityView<'a> {
 
     /// A block's header; `None` when not solidified on the serving
     /// instance.
-    async fn header(&self, number: u64) -> anyhow::Result<Option<BlockHeader>> {
+    async fn header(&self, number: u64) -> Result<Option<BlockHeader>, Deferral> {
         let hit = self.cache.headers.lock().await.get(&number).copied();
         if let Some(hit) = hit {
             return Ok(Some(hit));
@@ -262,8 +311,13 @@ impl<'a> SolidityView<'a> {
 
     /// One provider fetch, its header memoized; `None` when not
     /// solidified on the serving instance.
-    async fn fetched_block(&self, number: u64) -> anyhow::Result<Option<SolidifiedBlock>> {
-        let block = self.client.get_block_solidity(number).await?;
+    async fn fetched_block(&self, number: u64) -> Result<Option<SolidifiedBlock>, Deferral> {
+        let block = self
+            .client
+            .get_block_solidity(number)
+            .await
+            .map_err(|cause| Deferral::Provider { number, cause })?;
+
         if let Some(block) = &block {
             self.cache
                 .headers
@@ -276,18 +330,11 @@ impl<'a> SolidityView<'a> {
 
     /// A header that must resolve; misreading absent as ancient would
     /// converge on a wrong boundary, the height every node shares.
-    async fn require_header(&self, number: u64) -> anyhow::Result<BlockHeader> {
-        self.header(number)
-            .await?
-            .with_context(|| self.absent_below_head(number))
-    }
-
-    fn absent_below_head(&self, number: u64) -> anyhow::Error {
-        anyhow::anyhow!(
-            "solidified block {number} below the scan head {} is absent: \
-             pruned history or a lagging instance",
-            self.head
-        )
+    async fn require_header(&self, number: u64) -> Result<BlockHeader, Deferral> {
+        self.header(number).await?.ok_or(Deferral::Absent {
+            number,
+            head: self.head,
+        })
     }
 
     /// The first block number at or past `ts`, deferring when nothing
@@ -296,7 +343,7 @@ impl<'a> SolidityView<'a> {
     // TODO: require a genesis block ID check before enabling Tron
     // requests - with the floor fallback, a wrong-network provider can
     // attest Absent for a transaction executed on the intended network.
-    async fn first_at_or_after(&self, ts: i64) -> anyhow::Result<u64> {
+    async fn first_at_or_after(&self, ts: i64) -> Result<u64, Deferral> {
         let (mut lo, mut hi) = (0, self.head);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
@@ -311,8 +358,11 @@ impl<'a> SolidityView<'a> {
         self.header(lo)
             .await?
             .filter(|header| header.timestamp >= ts)
-            .with_context(|| format!("nothing solidified at or past {ts}"))
-            .map(|_| lo)
+            .ok_or(Deferral::NothingSolidified {
+                ts,
+                head: self.head,
+            })?;
+        Ok(lo)
     }
 
     /// The walk's start: the in-window candidate whose ID bytes 8..16
@@ -321,7 +371,7 @@ impl<'a> SolidityView<'a> {
     // TODO(spec doc/bidirectional-calls.md §7.4): after amendment,
     // check the previous-cycle reference too; two mismatches prove
     // absence and a match shortens the walk through the candidate.
-    async fn walk_start(&self, window: &TxWindow, boundary: u64) -> anyhow::Result<u64> {
+    async fn walk_start(&self, window: &TxWindow, boundary: u64) -> Result<u64, Deferral> {
         let floor = boundary.saturating_sub(MAX_WALK_SPAN);
         let residue = u16::from_be_bytes(window.ref_block_bytes);
         let Some(candidate) = tapos_candidate(floor, boundary, residue) else {
@@ -338,7 +388,7 @@ impl<'a> SolidityView<'a> {
 
     /// The id's span, memoized across passes. A failed read caches
     /// nothing: a provisional span would attest over the wrong blocks.
-    async fn span(&self, tx_id: BidirectionalTxId, window: &TxWindow) -> anyhow::Result<Span> {
+    async fn span(&self, tx_id: BidirectionalTxId, window: &TxWindow) -> Result<Span, Deferral> {
         let hit = self.cache.spans.lock().await.get(&tx_id).copied();
         if let Some(hit) = hit {
             return Ok(hit);
@@ -356,7 +406,7 @@ impl<'a> SolidityView<'a> {
     pub(crate) fn verdicts(
         self,
         targets: Vec<(BidirectionalTxId, TxWindow)>,
-    ) -> impl Stream<Item = (BidirectionalTxId, anyhow::Result<ExpiryVerdict>)> + 'a {
+    ) -> impl Stream<Item = (BidirectionalTxId, Result<ExpiryVerdict, Deferral>)> + 'a {
         futures_util::stream::once(async move {
             let view = &self;
             let mut results = iter(targets)
@@ -388,7 +438,7 @@ impl<'a> SolidityView<'a> {
                                 }
                             }
                         }),
-                        Err(err) => Err(err),
+                        Err(deferral) => Err(deferral),
                     };
                     (tx_id, verdict)
                 }
@@ -406,7 +456,7 @@ impl<'a> SolidityView<'a> {
         tx_id: BidirectionalTxId,
         span: Span,
         covering: &[(BidirectionalTxId, Span)],
-    ) -> anyhow::Result<bool> {
+    ) -> Result<bool, Deferral> {
         iter(span.start..=span.boundary)
             .map(|number| self.contains(tx_id, number, covering))
             .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)
@@ -427,7 +477,7 @@ impl<'a> SolidityView<'a> {
         txid: BidirectionalTxId,
         number: u64,
         covering: &[(BidirectionalTxId, Span)],
-    ) -> anyhow::Result<bool> {
+    ) -> Result<bool, Deferral> {
         let hit = self
             .cache
             .membership
@@ -439,10 +489,12 @@ impl<'a> SolidityView<'a> {
         if let Some(hit) = hit {
             return Ok(hit);
         }
-        let block = self
-            .fetched_block(number)
-            .await?
-            .with_context(|| self.absent_below_head(number))?;
+
+        let block = self.fetched_block(number).await?.ok_or(Deferral::Absent {
+            number,
+            head: self.head,
+        })?;
+
         let residents: HashSet<_> = block.txids.iter().collect();
         let mut membership = self.cache.membership.lock().await;
         for (covered, _) in covering.iter().filter(|(.., span)| span.covers(number)) {
@@ -470,6 +522,7 @@ mod tests {
     use crate::config::TronConfig;
     use crate::test_utils::*;
     use mockito::Matcher;
+    use mpc_chain_integration_core::utils::retry::RpcFailure;
     use mpc_primitives::{Chain, ExecutionOutcome};
     use mpc_tron_wire::pb::{Message as _, RawTransaction};
 
@@ -589,7 +642,7 @@ mod tests {
             (tx_a.id, tx_window(&tx_a).unwrap()),
             (tx_b.id, tx_window(&tx_b).unwrap()),
         ];
-        let verdicts: Vec<(BidirectionalTxId, anyhow::Result<ExpiryVerdict>)> =
+        let verdicts: Vec<(BidirectionalTxId, Result<ExpiryVerdict, Deferral>)> =
             view.verdicts(targets).collect().await;
         let [(id_a, verdict_a), (id_b, verdict_b)] = verdicts.as_slice() else {
             panic!("one verdict per target: {verdicts:?}")
@@ -623,6 +676,52 @@ mod tests {
             tx_window(&malformed).is_none(),
             "old-checkpoint entries with malformed TaPoS fields never scan"
         );
+    }
+
+    /// Pins the metric class of every `Deferral` variant.
+    #[test]
+    fn a_deferral_names_its_kind_over_every_variant() {
+        let absent = Deferral::Absent {
+            number: 3,
+            head: 41,
+        };
+        let nothing = Deferral::NothingSolidified {
+            ts: SOLIDITY_TS as i64,
+            head: 45,
+        };
+        let provider = Deferral::Provider {
+            number: 3,
+            cause: anyhow::anyhow!("boom"),
+        };
+        let head_unserved = Deferral::HeadUnserved;
+        let head_failed = Deferral::HeadReadFailed {
+            cause: anyhow::anyhow!("boom"),
+        };
+
+        // Matches `post_text`'s refused-read cause so classification branches identically.
+        let refused_cause = || {
+            anyhow::Error::new(RpcFailure::read_status(
+                reqwest::StatusCode::UNAUTHORIZED,
+                "tron http walletsolidity/getblockbynum: 401 Unauthorized".to_owned(),
+            ))
+        };
+
+        let refused = Deferral::Provider {
+            number: 3,
+            cause: refused_cause(),
+        };
+
+        let head_refused = Deferral::HeadReadFailed {
+            cause: refused_cause(),
+        };
+
+        assert_eq!(absent.kind(), ExpiryDeferralKind::History);
+        assert_eq!(nothing.kind(), ExpiryDeferralKind::History);
+        assert_eq!(provider.kind(), ExpiryDeferralKind::Provider);
+        assert_eq!(head_unserved.kind(), ExpiryDeferralKind::History);
+        assert_eq!(head_failed.kind(), ExpiryDeferralKind::Provider);
+        assert_eq!(refused.kind(), ExpiryDeferralKind::Refused);
+        assert_eq!(head_refused.kind(), ExpiryDeferralKind::Refused);
     }
 
     /// Eligibility over a live window; assembly refuses dead ones.
@@ -693,7 +792,7 @@ mod tests {
         stream
             .next()
             .await
-            .map(|(.., verdict)| verdict)
+            .map(|(.., verdict)| verdict.map_err(anyhow::Error::new))
             .expect("one verdict per target")
     }
 
@@ -779,7 +878,7 @@ mod tests {
         let (mut server, config, _) = expiry_stack().await;
         let below_reference = server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 1 })))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 1 })))
             .expect(0)
             .create();
         solid_block_ladder(&mut server, &[]);
@@ -841,8 +940,10 @@ mod tests {
         assert_absent(verdict_of(&config, &tx).await, 3..=31);
     }
 
+    /// An absent TaPoS candidate defers, naming the block and the
+    /// scan head it sits at or below.
     #[tokio::test]
-    async fn an_unreadable_candidate_header_defers() {
+    async fn an_absent_candidate_header_defers_naming_block_and_head() {
         let (mut server, config, _) = expiry_stack().await;
         for number in 0..=LADDER_TOP {
             if number != 3 {
@@ -851,14 +952,123 @@ mod tests {
         }
         server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 3 })))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 3 })))
             .with_header("content-type", "application/json")
             .with_body("{}")
             .create();
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
 
         let err = format!("{:#}", verdict_of(&config, &tx).await.unwrap_err());
-        assert!(err.contains("block 3"), "{err}");
+        assert!(
+            err.contains(
+                "solidified block 3 at or below the scan head 45 is absent: \
+                 pruned history or a lagging instance"
+            ),
+            "{err}"
+        );
+    }
+
+    /// A window closing one slot past the head's timestamp defers with
+    /// the announced head and the unserved timestamp named.
+    #[tokio::test]
+    async fn a_window_closing_past_the_head_defers_naming_the_unserved_head() {
+        let (mut server, config, _) = expiry_stack().await;
+        solid_block_ladder(&mut server, &[]);
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS + 3_000);
+
+        let err = format!("{:#}", verdict_of(&config, &tx).await.unwrap_err());
+        assert!(
+            err.contains(
+                "announced head 45 unserved by number, \
+                 or nothing solidified at or past 1728000103000"
+            ),
+            "{err}"
+        );
+    }
+
+    /// A head announced but unserved by number defers, naming the head.
+    #[tokio::test]
+    async fn an_announced_head_unserved_by_number_defers_naming_it() {
+        let (mut server, config, _) = expiry_stack().await;
+        let unserved = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 41 })))
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, ladder_ts(41) as u64);
+        let client = TronHttp::new(&config).unwrap();
+        let view = SolidityView::new(&client, 41, SolidityCache::default());
+
+        let err = format!("{:#}", single_verdict(view, &tx).await.unwrap_err());
+        assert!(
+            err.contains(&format!(
+                "announced head 41 unserved by number, or nothing solidified at or past {}",
+                ladder_ts(41)
+            )),
+            "{err}"
+        );
+        unserved.assert_async().await;
+    }
+
+    /// A boundary-search probe failing on every retry defers with the
+    /// underlying HTTP error rendered as the deferral's `#[source]`.
+    #[tokio::test]
+    async fn a_failed_probe_read_defers_with_its_cause_rendered() {
+        let (mut server, config, _) = expiry_stack().await;
+        let failing_probe = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 22 })))
+            .with_status(500)
+            .expect(1 + RETRY.max_times)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+
+        let err = format!("{:#}", verdict_of(&config, &tx).await.unwrap_err());
+        assert!(err.contains("solidified block 22 read failed"), "{err}");
+        assert!(
+            err.contains("tron http walletsolidity/getblockbynum: 500"),
+            "{err}"
+        );
+        assert!(
+            err.contains(&format!("exhausted after {} attempts", 1 + RETRY.max_times)),
+            "{err}"
+        );
+        failing_probe.assert_async().await;
+    }
+
+    /// A probe the provider refuses with a terminal 4xx defers as
+    /// `Refused`, read once: the ladder does not retry it.
+    #[tokio::test]
+    async fn a_refused_probe_read_defers_as_refused_without_a_ladder() {
+        let (mut server, config, _) = expiry_stack().await;
+        let refused = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 22 })))
+            .with_status(401)
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+        let client = TronHttp::new(&config).unwrap();
+        let view = SolidityView::new(&client, LADDER_TOP, SolidityCache::default());
+
+        let stream = view.verdicts(vec![(tx.id, tx_window(&tx).unwrap())]);
+        tokio::pin!(stream);
+        let (.., verdict) = stream.next().await.expect("one verdict per target");
+        let err = verdict.expect_err("a refused probe defers");
+
+        assert_eq!(err.kind(), ExpiryDeferralKind::Refused);
+        assert!(
+            format!("{:#}", anyhow::Error::new(err))
+                .contains("tron http walletsolidity/getblockbynum: 401"),
+            "the typed status renders"
+        );
+
+        refused.assert_async().await;
     }
 
     #[tokio::test]

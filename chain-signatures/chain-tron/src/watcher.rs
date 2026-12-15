@@ -19,8 +19,8 @@ use tokio_util::sync::CancellationToken;
 use crate::client::TronHttp;
 use crate::config::TronConfig;
 use crate::expiry::{
-    ExpiryVerdict, Group, MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityCache, SolidityView, TxWindow,
-    closed_groups, expired_event,
+    Deferral, ExpiryVerdict, Group, MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityCache, SolidityView,
+    TxWindow, closed_groups, expired_event,
 };
 use crate::types::{SolidifiedBlock, TronReceipt};
 
@@ -197,22 +197,30 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
         if pending.is_empty() {
             return None;
         }
-        let head = self.solidified_head().await?;
+        let head = self
+            .solidified_head()
+            .await
+            .inspect_err(|err| {
+                self.telemetry.expiry_scan_deferred(err.kind());
+                tracing::warn!(
+                    kind = err.kind().as_str(),
+                    ?err,
+                    "expiry scan deferred: {err}"
+                );
+            })
+            .ok()?;
         let groups = closed_groups(pending, &head);
         (!groups.is_empty()).then_some((head, groups))
     }
 
-    /// The scan head — a gate only, never part of an attestation.
-    /// Failure defers, counted through `expiry_scan_deferred`.
-    async fn solidified_head(&self) -> Option<SolidifiedBlock> {
-        self.client
-            .get_now_block_solidity()
-            .await
-            .map_err(|err| {
-                tracing::warn!(?err, "solidity head fetch failed; expiry scan deferred");
-                self.telemetry.expiry_scan_deferred();
-            })
-            .ok()
+    /// Fetches the solidity head that gates the expiry scan — never an
+    /// attestation height.
+    async fn solidified_head(&self) -> Result<SolidifiedBlock, Deferral> {
+        match self.client.get_now_block_solidity().await {
+            Ok(Some(head)) => Ok(head),
+            Ok(None) => Err(Deferral::HeadUnserved),
+            Err(cause) => Err(Deferral::HeadReadFailed { cause }),
+        }
     }
 
     /// Settles one flat id's group against its already-derived
@@ -222,7 +230,7 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
     async fn resolve_group(
         &self,
         group: Group,
-        verdict: anyhow::Result<ExpiryVerdict>,
+        verdict: Result<ExpiryVerdict, Deferral>,
     ) -> Vec<ChainEvent> {
         let (sign_id, tx, _) = &group[0];
         match verdict {
@@ -244,8 +252,14 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
                 })
                 .collect(),
             Err(err) => {
-                tracing::warn!(?tx.id, ?sign_id, "expiry walk failed; deferring: {err:#}");
-                self.telemetry.expiry_scan_deferred();
+                self.telemetry.expiry_scan_deferred(err.kind());
+                tracing::warn!(
+                    ?tx.id,
+                    ?sign_id,
+                    kind = err.kind().as_str(),
+                    ?err,
+                    "expiry walk failed; deferring: {err}"
+                );
                 Vec::new()
             }
         }
@@ -310,7 +324,8 @@ mod tests {
     use mockito::Matcher;
     use mpc_chain_integration_core::utils::retry::RetryConfig;
     use mpc_chain_integration_core::{
-        ExtractionFailureKind, MockStateManager, NoopChainTelemetry, StateManager, WatchKey,
+        ExpiryDeferralKind, ExtractionFailureKind, MockStateManager, NoopChainTelemetry,
+        StateManager, WatchKey,
     };
     use mpc_primitives::{
         BidirectionalTx, BidirectionalTxId, ExecutionOutcome, RequestKind, SignId,
@@ -320,12 +335,14 @@ mod tests {
     use crate::test_utils::*;
 
     /// Counts `bidirectional_extraction_failed` and
-    /// `expiry_scan_deferred` calls.
+    /// `expiry_scan_deferred` calls, the latter by kind.
     #[derive(Clone, Default)]
     struct CountingTelemetry {
         retryable: Arc<AtomicUsize>,
         terminal: Arc<AtomicUsize>,
-        deferred_expiry_scans: Arc<AtomicUsize>,
+        provider_deferrals: Arc<AtomicUsize>,
+        history_deferrals: Arc<AtomicUsize>,
+        refused_deferrals: Arc<AtomicUsize>,
     }
 
     impl CountingTelemetry {
@@ -335,8 +352,21 @@ mod tests {
         fn terminal_failures(&self) -> usize {
             self.terminal.load(Ordering::Relaxed)
         }
-        fn deferred_expiry_scans(&self) -> usize {
-            self.deferred_expiry_scans.load(Ordering::Relaxed)
+        fn deferral_slot(&self, kind: ExpiryDeferralKind) -> &AtomicUsize {
+            match kind {
+                ExpiryDeferralKind::Provider => &self.provider_deferrals,
+                ExpiryDeferralKind::History => &self.history_deferrals,
+                ExpiryDeferralKind::Refused => &self.refused_deferrals,
+            }
+        }
+        fn deferred_scans(&self, kind: ExpiryDeferralKind) -> usize {
+            self.deferral_slot(kind).load(Ordering::Relaxed)
+        }
+        fn all_deferrals(&self) -> usize {
+            ExpiryDeferralKind::ALL
+                .into_iter()
+                .map(|kind| self.deferred_scans(kind))
+                .sum()
         }
     }
 
@@ -353,8 +383,8 @@ mod tests {
             }
             .fetch_add(1, Ordering::Relaxed);
         }
-        fn expiry_scan_deferred(&self) {
-            self.deferred_expiry_scans.fetch_add(1, Ordering::Relaxed);
+        fn expiry_scan_deferred(&self, kind: ExpiryDeferralKind) {
+            self.deferral_slot(kind).fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -800,17 +830,18 @@ mod tests {
         );
     }
 
-    /// Solidity-only outage: no resolution, no shutdown, one deferral
-    /// per tick.
+    /// Solidity-only outage: no resolution, no shutdown, one ladder and
+    /// one deferral per tick.
     #[tokio::test]
     async fn solidity_head_failure_defers_the_scan_and_keeps_the_run_alive() {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
         nowblock_mock(&mut server);
-        server
+        let failing = server
             .mock("POST", "/walletsolidity/getnowblock")
             .with_status(500)
+            .expect(2 * (1 + RETRY.max_times))
             .create();
 
         let state = MockStateManager::new();
@@ -821,13 +852,95 @@ mod tests {
         let mut run = spawn_watcher(config, state, telemetry);
         first_is_catchup_completed(&mut run).await;
         let events = until_blocks(&mut run, 2).await;
-        assert_eq!(counting.deferred_expiry_scans(), 2, "events: {events:?}");
+        assert_eq!(
+            counting.deferred_scans(ExpiryDeferralKind::Provider),
+            2,
+            "events: {events:?}"
+        );
+        assert_eq!(counting.deferred_scans(ExpiryDeferralKind::History), 0);
         assert!(
             events
                 .iter()
                 .all(|event| matches!(event, ChainEvent::Block(_))),
             "a deferred scan resolves nothing: {events:?}"
         );
+        failing.assert_async().await;
+
+        run.stop().await;
+    }
+
+    /// An unserved solidified head defers the scan as history, once
+    /// per tick, without a retry ladder.
+    #[tokio::test]
+    async fn an_unserved_solidity_head_defers_as_history() {
+        let server = mockito::Server::new_async().await;
+        let config = test_config(server.url().parse().unwrap());
+        let mut server = server;
+        nowblock_mock(&mut server);
+        let unserved = server
+            .mock("POST", "/walletsolidity/getnowblock")
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(2)
+            .create();
+
+        let state = MockStateManager::new();
+        pending_expiry_entry(&state, 7, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let telemetry = CountingTelemetry::default();
+        let counting = telemetry.clone();
+
+        let mut run = spawn_watcher(config, state, telemetry);
+        first_is_catchup_completed(&mut run).await;
+        let events = until_blocks(&mut run, 2).await;
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, ChainEvent::Block(_))),
+            "an unserved head defers, resolving nothing: {events:?}"
+        );
+        assert_eq!(
+            counting.deferred_scans(ExpiryDeferralKind::History),
+            2,
+            "one unserved-head deferral per tick; events: {events:?}"
+        );
+        assert_eq!(counting.deferred_scans(ExpiryDeferralKind::Provider), 0);
+        assert_eq!(counting.all_deferrals(), 2);
+        unserved.assert_async().await;
+
+        run.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_solidity_head_defers_as_refused_without_a_ladder() {
+        let server = mockito::Server::new_async().await;
+        let config = test_config(server.url().parse().unwrap());
+        let mut server = server;
+        nowblock_mock(&mut server);
+        let refused = server
+            .mock("POST", "/walletsolidity/getnowblock")
+            .with_status(401)
+            .expect(2)
+            .create();
+
+        let state = MockStateManager::new();
+        pending_expiry_entry(&state, 7, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let telemetry = CountingTelemetry::default();
+        let counting = telemetry.clone();
+
+        let mut run = spawn_watcher(config, state, telemetry);
+        first_is_catchup_completed(&mut run).await;
+        let events = until_blocks(&mut run, 2).await;
+
+        assert_eq!(
+            counting.deferred_scans(ExpiryDeferralKind::Refused),
+            2,
+            "one refused-head deferral per tick; events: {events:?}"
+        );
+        assert_eq!(counting.deferred_scans(ExpiryDeferralKind::Provider), 0);
+        assert_eq!(counting.deferred_scans(ExpiryDeferralKind::History), 0);
+        assert_eq!(counting.all_deferrals(), 2);
+
+        refused.assert_async().await;
 
         run.stop().await;
     }
@@ -1200,7 +1313,8 @@ mod tests {
         solid_block_absent(&mut server);
         pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
 
-        let mut run = spawn_watcher(config, state, NoopChainTelemetry);
+        let telemetry = CountingTelemetry::default();
+        let mut run = spawn_watcher(config, state, telemetry.clone());
         first_is_catchup_completed(&mut run).await;
         let events = until_blocks(&mut run, 2).await;
         assert!(
@@ -1209,6 +1323,13 @@ mod tests {
                 .all(|event| matches!(event, ChainEvent::Block(_))),
             "an absent probe must defer, not attest: {events:?}"
         );
+        assert_eq!(
+            telemetry.deferred_scans(ExpiryDeferralKind::History),
+            2,
+            "one absent-probe deferral per tick"
+        );
+        assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::Provider), 0);
+        assert_eq!(telemetry.all_deferrals(), 2);
 
         run.stop().await;
     }
@@ -1235,7 +1356,7 @@ mod tests {
         assert_eq!(height, 32);
         assert!(matches!(result, ExecutionOutcome::Unviable));
         assert_eq!(
-            telemetry.deferred_expiry_scans(),
+            telemetry.deferred_scans(ExpiryDeferralKind::Provider),
             1,
             "one failing group surfaces one deferral"
         );
@@ -1326,15 +1447,17 @@ mod tests {
         solidity_nowblock_mock(&mut server);
         let (id, _, _) =
             pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
-        server
+        let absent_block10 = server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 10 })))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 10 })))
             .with_header("content-type", "application/json")
             .with_body("{}")
+            .expect(2)
             .create();
         solid_block_ladder(&mut server, &[(10, id.0)]);
 
-        let mut run = spawn_watcher(config, state, NoopChainTelemetry);
+        let telemetry = CountingTelemetry::default();
+        let mut run = spawn_watcher(config, state, telemetry.clone());
         first_is_catchup_completed(&mut run).await;
         let events = until_blocks(&mut run, 2).await;
         assert!(
@@ -1343,8 +1466,48 @@ mod tests {
                 .all(|event| matches!(event, ChainEvent::Block(_))),
             "an absent span block must defer, not attest: {events:?}"
         );
+        assert_eq!(
+            telemetry.deferred_scans(ExpiryDeferralKind::History),
+            2,
+            "one absent-block deferral per tick"
+        );
+        assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::Provider), 0);
+        absent_block10.assert_async().await;
 
         run.stop().await;
+    }
+
+    /// An announced head the provider cannot serve defers as `History`, not `Provider`.
+    #[tokio::test]
+    async fn an_unservable_announced_head_defers_as_history() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        pending_expiry_entry(&state, 1, Chain::Midnight, ladder_ts(41) as u64).await;
+        let unserved = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 41 })))
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let telemetry = CountingTelemetry::default();
+        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
+
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(
+            telemetry.deferred_scans(ExpiryDeferralKind::History),
+            1,
+            "the announced-but-unserved head defers as history"
+        );
+        assert_eq!(
+            telemetry.deferred_scans(ExpiryDeferralKind::Provider),
+            0,
+            "the unserved head is not a provider fetch failure"
+        );
+        assert_eq!(telemetry.all_deferrals(), 1);
+        unserved.assert_async().await;
     }
 
     #[tokio::test]
@@ -1354,7 +1517,7 @@ mod tests {
         solidity_nowblock_mock(&mut server);
         let boundary_once = server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 32 })))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 32 })))
             .with_header("content-type", "application/json")
             .with_body(format!(
                 r#"{{ "blockID": "{:0>64}",
@@ -1400,7 +1563,7 @@ mod tests {
         solidity_nowblock_mock(&mut server);
         let absent_candidate = server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 3 })))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 3 })))
             .with_header("content-type", "application/json")
             .with_body("{}")
             .expect(1)
@@ -1408,13 +1571,20 @@ mod tests {
         solid_block_ladder(&mut server, &[]);
         let (id, _, _) =
             pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
-        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let telemetry = CountingTelemetry::default();
+        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
 
         let deferred: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
         assert!(
             deferred.is_empty(),
             "the candidate read fails, so nothing attests: {deferred:?}"
         );
+        assert_eq!(
+            telemetry.deferred_scans(ExpiryDeferralKind::History),
+            1,
+            "the failed candidate read defers as history"
+        );
+        assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::Provider), 0);
 
         // Mockito falls through to the ladder's block-3 stub once the
         // absent stub's expectation is met.
@@ -1432,6 +1602,11 @@ mod tests {
                 }
             ),
             "{event:?}"
+        );
+        assert_eq!(
+            telemetry.all_deferrals(),
+            1,
+            "the attesting pass adds no deferral"
         );
         absent_candidate.assert_async().await;
         assert_eq!(
@@ -1589,7 +1764,7 @@ mod tests {
             "{event:?}"
         );
         assert_eq!(
-            telemetry.deferred_expiry_scans(),
+            telemetry.deferred_scans(ExpiryDeferralKind::Provider),
             2,
             "one deferral per covering walk"
         );
@@ -1709,7 +1884,7 @@ mod tests {
             ),
             "{event:?}"
         );
-        assert_eq!(telemetry.deferred_expiry_scans(), 1);
+        assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::Provider), 1);
         failed_block.assert_async().await;
     }
 

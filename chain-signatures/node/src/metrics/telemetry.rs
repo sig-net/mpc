@@ -1,5 +1,5 @@
 use mpc_chain_integration_core::{
-    ChainTelemetry, ExtractionFailureKind, PublishAction, PublisherTelemetry,
+    ChainTelemetry, ExpiryDeferralKind, ExtractionFailureKind, PublishAction, PublisherTelemetry,
 };
 use mpc_primitives::{Chain, RequestKind};
 
@@ -93,9 +93,9 @@ impl ChainTelemetry for NodeTelemetry {
             .inc();
     }
 
-    fn expiry_scan_deferred(&self) {
+    fn expiry_scan_deferred(&self, kind: ExpiryDeferralKind) {
         TRON_EXPIRY_SCAN_DEFERRED
-            .with_label_values(&[] as &[&str])
+            .with_label_values(&[kind.as_str()])
             .inc();
     }
 }
@@ -123,6 +123,43 @@ mod tests {
                 .get(),
             2.0
         );
+    }
+
+    #[test]
+    fn expiry_deferrals_are_labelled_by_kind() {
+        assert_eq!(
+            ExpiryDeferralKind::ALL.map(|kind| kind.as_str()),
+            ["provider", "history", "refused"],
+            "the metric's label values, and no others"
+        );
+
+        let telemetry = NodeTelemetry::new(Chain::Tron);
+
+        for kind in ExpiryDeferralKind::ALL {
+            telemetry.expiry_scan_deferred(kind);
+
+            assert_eq!(
+                TRON_EXPIRY_SCAN_DEFERRED
+                    .with_label_values(&[kind.as_str()])
+                    .get(),
+                1.0
+            );
+        }
+    }
+
+    #[test]
+    fn the_expiry_deferral_metric_help_renders_each_kinds_help() {
+        use prometheus::core::Collector;
+
+        for kind in ExpiryDeferralKind::ALL {
+            let counter = TRON_EXPIRY_SCAN_DEFERRED.with_label_values(&[kind.as_str()]);
+            let help = &counter.desc()[0].help;
+
+            assert!(
+                help.contains(&format!("{} - {}", kind.as_str(), kind.help())),
+                "{help}"
+            );
+        }
     }
 
     #[test]
