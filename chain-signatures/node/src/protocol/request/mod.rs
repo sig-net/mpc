@@ -1018,9 +1018,33 @@ mod tests {
             Chain::Solana,
             mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
         );
+        spawner.handle_posit(sign_id, RequestKind::SignBidirectional, propose(0));
+        spawner.handle_posit(sign_id, RequestKind::RespondBidirectional, propose(0));
         spawner.request(backlog::SignEntry::generating(req, &spawner.backlog));
         assert!(!spawner.test_requests_contains(&sign_id));
         assert!(!spawner.test_tasks_contains(sign_id, RequestKind::SignBidirectional));
+        for kind in [
+            RequestKind::Sign,
+            RequestKind::SignBidirectional,
+            RequestKind::RespondBidirectional,
+        ] {
+            spawner.handle_posit(sign_id, kind, propose(0));
+            assert!(
+                !spawner.test_early_proposes_contains(&sign_id, kind),
+                "posits for a refused id must not be kept"
+            );
+        }
+
+        // A refusal sharing a tracked request's id must not retire that request.
+        let tracked_id = SignId::new([14u8; 32]);
+        spawner.request_bidi(tracked_id, Chain::Solana);
+        let req = crate::backlog::mock::mock_bidi_request_at_key_version(
+            tracked_id,
+            Chain::Solana,
+            mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+        );
+        spawner.request(backlog::SignEntry::generating(req, &spawner.backlog));
+        assert!(spawner.test_tasks_contains(tracked_id, RequestKind::SignBidirectional));
     }
 
     /// The duplicate guard admits a next leg over the leg it supersedes, while
