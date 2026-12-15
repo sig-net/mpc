@@ -26,7 +26,9 @@ pub trait ChainConfig {
     fn expected_finality_time_secs(&self) -> u64;
     /// From publishing a response until it is final on chain.
     fn expected_observe_latency_secs(&self) -> u64;
-    fn expected_response_time_secs(&self) -> u64;
+    /// Per-leg SLI deadline from local indexing to observation of a verified response.
+    /// Bidirectional legs use the source chain, where their responses are published.
+    fn sli_response_budget_secs(&self) -> u64;
     fn respond_serialization_format(&self) -> SerDeserFormat;
     /// Whether bidirectional requests can target this chain.
     fn supports_bidirectional_signing(&self) -> bool;
@@ -97,10 +99,17 @@ impl ChainConfig for Chain {
         }
     }
 
-    fn expected_response_time_secs(&self) -> u64 {
-        // Finality of the request event + observe latency of the response
-        self.expected_finality_time_secs() + self.expected_observe_latency_secs() + 5
-        // + Buffer time
+    fn sli_response_budget_secs(&self) -> u64 {
+        // Preserve the existing deadlines until testnet has measurements from the
+        // per-node response SLI. Tune these independently of stall and failover.
+        match self {
+            Chain::NEAR => 11,
+            Chain::Ethereum => 3605,
+            Chain::Solana | Chain::Canton => 35,
+            Chain::Bitcoin => 9605,
+            Chain::Hydration => 29,
+            Chain::Midnight | Chain::Tron => 125,
+        }
     }
 
     fn respond_serialization_format(&self) -> SerDeserFormat {

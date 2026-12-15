@@ -147,7 +147,7 @@ impl DelayMonitor {
         let indexed = request
             .unix_timestamp_indexed
             .unwrap_or_else(current_unix_timestamp);
-        let expected = Duration::from_secs(request.chain.expected_response_time_secs());
+        let expected = Duration::from_secs(request.chain.sli_response_budget_secs());
         if let Some(deadline) = deadline(indexed, expected) {
             self.register(
                 (request.chain, request.id, request.request_kind()),
@@ -347,7 +347,7 @@ impl DelayMonitor {
                 None => {}
             }
             let now = Instant::now();
-            let expected = Duration::from_secs(chain.expected_response_time_secs());
+            let expected = Duration::from_secs(chain.sli_response_budget_secs());
             // Overdue already, as a watch would have counted it, unless before this process.
             let overdue = indexed.filter(|&indexed| {
                 deadline(indexed, expected)
@@ -653,7 +653,7 @@ mod tests {
         let deadline = monitor.deadline_of(chain, request.id, RequestKind::Sign);
         let left = deadline.expect("watched") - Instant::now();
         // Whole-second timestamps can put the deadline up to a second early.
-        let budget = Duration::from_secs(chain.expected_response_time_secs());
+        let budget = Duration::from_secs(chain.sli_response_budget_secs());
         assert!(
             left <= budget && left + Duration::from_secs(1) >= budget,
             "{left:?}"
@@ -993,7 +993,7 @@ mod tests {
         let monitor = DelayMonitor::spawn();
         // Deadlines fall after this monitor started.
         settle(3_000).await;
-        let budget = chain.expected_response_time_secs();
+        let budget = chain.sli_response_budget_secs();
         let now = current_unix_timestamp();
 
         monitor.superseded(chain, sign_id(24), Some(now - (budget + 1)));
