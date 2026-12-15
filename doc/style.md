@@ -62,7 +62,7 @@ async fn dispatch(rx: &mut Receiver<Option<Event>>, state: &State) -> anyhow::Re
 - **Borrow at function boundaries.** Take `&str`, `&[T]`, `&Url`, or `&AccountId` unless the function needs ownership. Do not `.clone()` values just to satisfy the borrow checker when reordering borrows or passing references works cleanly.
 - **Keep iterator chains readable.** Standard combinators (`filter_map`, `then_some`, `map_or`, `Entry`, `get_or_insert_with`) are great when concise. When a chain needs nested `?`, async `.await`, or multi-statement closures, write a `for` loop with `continue` and `?` instead.
 - **Derive standard traits deliberately.** Derive `Debug`, `Clone`, `Copy`, `PartialEq`, and `Eq` where they make sense, except on secret-bearing types (see [secret-management.md](secret-management.md)).
-- **Stay clean under `rustfmt` and Clippy.** Code must pass `just fmt` (or `just fmt-check`) and `just lint` (CI runs with `RUSTFLAGS=-Dwarnings`). Any `#[allow(...)]` attribute requires a brief inline comment explaining why the lint does not apply.
+- **Stay clean under `rustfmt` and Clippy.** Code must pass `just fmt` (or `just fmt-check`) and `just lint` (CI runs with `RUSTFLAGS=-Dwarnings`). Any `#[allow(...)]` or `#[expect(...)]` attribute requires a `reason = "..."` explaining why the lint does not apply, enforced by clippy's `allow_attributes_without_reason` (denied in `[workspace.lints]`). Prefer `#[expect(...)]`: it warns when the lint stops firing, so stale suppressions surface instead of rotting. Use `#[allow(...)]` only where whether the lint fires depends on the feature configuration.
 
 ## Comments and documentation
 

@@ -366,6 +366,42 @@ impl Backlog {
             .collect()
     }
 
+    /// Legs whose source-chain response is still outstanding at catch-up, including
+    /// signatures already waiting to be published by another participant.
+    pub(crate) async fn unanswered_legs(&self, chain: Chain) -> Vec<Arc<IndexedSignRequest>> {
+        self.pending(&chain)
+            .read()
+            .await
+            .requests
+            .values()
+            .filter(|entry| entry.awaits_response())
+            .map(|entry| Arc::clone(entry.request()))
+            .collect()
+    }
+
+    /// Runs `f` with a check of whether a request id is pending on `chain`, under the chain's
+    /// read guard so no request arrives or leaves while `f` runs.
+    pub(crate) async fn with_pending_ids<R>(
+        &self,
+        chain: Chain,
+        f: impl FnOnce(&dyn Fn(&SignId) -> bool) -> R,
+    ) -> R {
+        let pending = self.pending(&chain).read().await;
+        f(&|id| pending.get(id).is_some())
+    }
+
+    /// Runs `f` on the pending entry of `id` on `chain`, if any, under the chain's read guard,
+    /// so the entry neither leaves nor records a signature while `f` runs.
+    pub(crate) async fn with_entry<R>(
+        &self,
+        chain: Chain,
+        id: &SignId,
+        f: impl FnOnce(Option<&BacklogEntry>) -> R,
+    ) -> R {
+        let pending = self.pending(&chain).read().await;
+        f(pending.get(id))
+    }
+
     /// Returns backlog requests for a chain that are still eligible to be
     /// enqueued for processing after catchup completes.
     pub async fn requeueable_requests(&self, chain: Chain) -> Vec<SignEntry<Generating>> {
@@ -513,14 +549,23 @@ impl Backlog {
 
     /// Record that a Response at `height` reports `taker` included, on every request of `chain`
     /// it leaves unexecutable. A source-chain fact, so set whatever this node's progress.
-    pub(crate) async fn mark_unviable(&self, chain: Chain, taker: &BidirectionalTx, height: u64) {
+    /// Returns the requests it marked.
+    pub(crate) async fn mark_unviable(
+        &self,
+        chain: Chain,
+        taker: &BidirectionalTx,
+        height: u64,
+    ) -> Vec<SignId> {
         let mut pending = self.pending(&chain).write().await;
+        let mut marked = Vec::new();
         for entry in pending.requests.values_mut() {
             if entry.unviable_at.is_none() && entry.is_nonce_sibling(taker) {
                 tracing::info!(sign_id = ?entry.sign_id(), height, "nonce used up by a Response");
                 entry.unviable_at = Some(height);
+                marked.push(entry.sign_id());
             }
         }
+        marked
     }
 
     /// Unwatch and return the entries of `chain` a Response left unexecutable that this node has
