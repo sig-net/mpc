@@ -50,17 +50,17 @@ type WatcherReceipt = (
 
 /// Result of a `backfill_execution_confirmation`. `Observed` carries the confirmation
 /// for a mined tx. `NotObserved` covers "no receipt yet" (pending or replaced).
-#[allow(clippy::large_enum_variant)] // value is consumed in one match arm; never stored.
 enum BackfillOutcome {
     NotObserved,
-    Observed { confirmation: ConfirmationOutcome },
+    Observed {
+        confirmation: Box<ConfirmationOutcome>,
+    },
 }
 
 /// Result of resolving a mined transaction into an execution confirmation.
-#[allow(clippy::large_enum_variant)] // value is consumed in one match arm; never stored.
 enum ConfirmationOutcome {
     /// The execution resolved to a definite outcome.
-    Confirmed(ChainEvent),
+    Confirmed(Box<ChainEvent>),
     /// Output extraction failed for a node-local reason. No event is emitted;
     /// the watcher is re-attempted on the next block.
     RetryExtraction,
@@ -353,13 +353,13 @@ impl<'a, S: StateManager, T: ChainTelemetry> ExecutionWatcher<'a, S, T> {
             ExecutionOutcome::Failed
         };
 
-        ConfirmationOutcome::Confirmed(ChainEvent::ExecutionConfirmed {
+        ConfirmationOutcome::Confirmed(Box::new(ChainEvent::ExecutionConfirmed {
             tx_id,
             sign_id,
             source_chain: pending_tx.source_chain,
             block_height: block_number,
             result,
-        })
+        }))
     }
 
     async fn backfill_execution_confirmation(
@@ -406,7 +406,9 @@ impl<'a, S: StateManager, T: ChainTelemetry> ExecutionWatcher<'a, S, T> {
         let confirmation = self
             .execution_confirmed_event(tx_id, sign_id, pending_tx, mined_block_number, &receipt)
             .await;
-        Ok(BackfillOutcome::Observed { confirmation })
+        Ok(BackfillOutcome::Observed {
+            confirmation: Box::new(confirmation),
+        })
     }
 
     /// Fetches receipts for a batch of watchers with bounded concurrency,
@@ -475,8 +477,8 @@ impl<'a, S: StateManager, T: ChainTelemetry> ExecutionWatcher<'a, S, T> {
 
         for (tx_id, sign_id, _, result) in self.fetch_watcher_receipts(mined, block_number).await {
             match result {
-                Ok(BackfillOutcome::Observed { confirmation }) => match confirmation {
-                    ConfirmationOutcome::Confirmed(event) => events.push(event),
+                Ok(BackfillOutcome::Observed { confirmation }) => match *confirmation {
+                    ConfirmationOutcome::Confirmed(event) => events.push(*event),
                     ConfirmationOutcome::RetryExtraction => {
                         failed.insert(tx_id);
                     }
@@ -576,8 +578,8 @@ impl<'a, S: StateManager, T: ChainTelemetry> ExecutionWatcher<'a, S, T> {
                         (Address::from(pending_tx.from_address), pending_tx.nonce),
                         Arc::clone(&pending_tx),
                     );
-                    match confirmation {
-                        ConfirmationOutcome::Confirmed(event) => events.push(event), // Late watcher pickup
+                    match *confirmation {
+                        ConfirmationOutcome::Confirmed(event) => events.push(*event), // Late watcher pickup
                         ConfirmationOutcome::RetryExtraction => {
                             failed.insert(tx_id);
                         }
