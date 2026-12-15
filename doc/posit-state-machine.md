@@ -73,7 +73,7 @@ Four things are held per node rather than kept per request: (i) the mesh's activ
 ```mermaid
 stateDiagram-v2
     state "<b>Waiting for participants</b><br/>1. round timeout starts ticking<br/>2. wait for t active peers<br/>3. determine role" as WaitingForParticipants
-    state "<b>Reserving</b><br/>1. take one of the chain's 4 permits<br/>2. reserve a presignature with at least t active holders<br/>3. send PROPOSE to those active holders" as Reserving
+    state "<b>Reserving</b><br/>1. take one of the chain's MAX_CONCURRENT_PROPOSERS permits<br/>2. reserve a presignature with at least t active holders<br/>3. send PROPOSE to those active holders" as Reserving
     state "<b>Sitting out</b><br/>1. release the permit<br/>2. wait for the round to end" as SittingOut
     state "Posit" as PositOut
 
@@ -207,7 +207,7 @@ ignored, as in [§9](#9-triple-and-presignature-posits).
 No message carries the outcome of a round, so an excluded member cannot tell
 "round `r` succeeded without me" from "round `r` still running". It keeps
 rotating: it burns the round for every peer still waiting, and in the rounds
-where it is elected proposer it takes one of the `MAX_CONCURRENT_PROPOSERS` (4)
+where it is elected proposer it takes one of the `MAX_CONCURRENT_PROPOSERS`
 permits, per chain and proposer-only, so a deliberator holds none, and reserves a
 presignature that it returns to the pool on timeout. The permit is therefore
 held intermittently rather than for the whole wait, and the steady cost is the
@@ -317,12 +317,14 @@ which is why agreeing on `r` is all the nodes need:
 
 `round_timeout(r)` starts when the round begins: at the round bump
 (`bump_round`), or at task spawn. A respawn at carried round `r` gets
-`max(round_timeout(r), 20s)`, because the skew a respawn injects does not shrink
-with the round. The clock starts before `t` participants are known, and every
-state shares whatever is left of it.
+`max(round_timeout(r), ORGANIZE_POSIT_TIMEOUT)`, because the skew a respawn
+injects does not shrink with the round. The clock starts before `t` participants
+are known, and every state shares whatever is left of it.
 
-Round 0 gets 20s. Round 1 starts at a 2s floor (`ROUND_TIMEOUT_FLOOR`) and each later round grows 1.15x,
-up to a 600s ceiling. Short early rounds rotate quickly past dead proposers;
+Round 0 gets `ORGANIZE_POSIT_TIMEOUT`. Round 1 lasts `ROUND_TIMEOUT_FLOOR`,
+and each later round grows by a factor of
+`ROUND_TIMEOUT_GROWTH_NUM`/`ROUND_TIMEOUT_GROWTH_DEN`, up to
+`ROUND_TIMEOUT_CEILING`. Short early rounds rotate quickly past dead proposers;
 long later rounds outlast the skew between nodes that indexed the request at
 different times.
 
@@ -362,7 +364,7 @@ because the round timeout ran out.
 ## 8. Observations the model surfaces
 
 1. **No way to leave the state machine except by generating.** No round cap, no
-   cross-round deadline, and `round_timeout` saturates at 600s. The one failure
+   cross-round deadline, and `round_timeout` saturates at `ROUND_TIMEOUT_CEILING`. The one failure
    terminal (`Complete(Err(Aborted))`) needs a closed proposer semaphore, which
    nothing closes, so no request ever fails from inside the machine. This is
    the desired behavior.
