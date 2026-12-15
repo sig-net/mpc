@@ -3,7 +3,7 @@
 //! Target-only, so [`ChainIndexer`](mpc_chain_integration_core::ChainIndexer)
 //! is the supervision vehicle alone: no block scanning, no catchup — restart
 //! rebuilds the map from the backlog.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use alloy::primitives::B256;
@@ -66,7 +66,7 @@ struct ExpiryPassAccounting {
     included: usize,
     absented: usize,
     deferred: usize,
-    pending: Vec<BidirectionalTxId>,
+    pending: HashSet<BidirectionalTxId>,
 }
 
 /// How a forwarding pass ended.
@@ -120,7 +120,7 @@ impl ExpiryPassAccounting {
             included: 0,
             absented: 0,
             deferred: 0,
-            pending: ids,
+            pending: ids.into_iter().collect(),
         }
     }
 
@@ -137,13 +137,7 @@ impl ExpiryPassAccounting {
     }
 
     fn tally(&mut self, id: BidirectionalTxId, arm: TallyArm) {
-        let before = self.pending.len();
-        self.pending.retain(|pending| *pending != id);
-        debug_assert_eq!(
-            before - 1,
-            self.pending.len(),
-            "each offered id settles once"
-        );
+        debug_assert!(self.pending.remove(&id), "each offered id settles once");
         *self.slot(arm) += 1;
     }
 
@@ -545,7 +539,6 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
