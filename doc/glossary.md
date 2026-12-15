@@ -346,6 +346,12 @@ is local to the proposer and kept only in memory, so a restart drops it
 `storage/protocol_storage.rs`). See
 [posit-state-machine.md](posit-state-machine.md).
 
+## Response SLI
+
+The fraction of timed request legs answered within the source chain's
+response budget (`DelayMonitor`, `stream/delay_monitor/mod.rs`). See
+[response-sli.md](response-sli.md).
+
 ## Round
 
 One attempt within a [request](#request)'s sign task, numbered from 0. The
