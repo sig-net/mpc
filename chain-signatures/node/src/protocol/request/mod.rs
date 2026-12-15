@@ -425,13 +425,16 @@ impl SignatureSpawner {
     }
 
     /// Drop early Proposes of senders that left. A new epoch drops all of them,
-    /// since they name presignatures of the old epoch.
+    /// since they name presignatures of the old epoch. A pause drops every mailbox.
     fn prune_early_proposes(&mut self, old_epoch: u64, governance: &GovernanceInfo) {
         if governance.epoch == old_epoch {
             self.early_proposes
                 .retain(|from, _| governance.participants.contains(from));
         } else {
             self.early_proposes.clear();
+        }
+        if !governance.is_running {
+            self.posit_mailboxes.clear();
         }
     }
 
@@ -1612,5 +1615,29 @@ mod tests {
         governance.epoch += 1;
         spawner.prune_early_proposes(old_epoch, &governance);
         assert!(!spawner.test_early_proposes_contains(&stays, RequestKind::Sign));
+    }
+
+    /// A respawn keeps mailboxes; a pause drops them, so a held request only keeps Proposes.
+    #[tokio::test]
+    async fn test_governance_pause_drops_mailboxes() {
+        let mut spawner = setup();
+        let sign_id = SignId::new([35u8; 32]);
+        spawner.request_sign(sign_id, Chain::Solana);
+        let mut governance = spawner.governance.clone();
+        spawner.prune_early_proposes(governance.epoch, &governance);
+        assert!(spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::Sign));
+
+        governance.is_running = false;
+        spawner.prune_early_proposes(governance.epoch, &governance);
+        assert!(!spawner.test_posit_mailboxes_contains(&sign_id, RequestKind::Sign));
+
+        let accept = SignPositMessage {
+            action: PositAction::Accept,
+            ..propose(0)
+        };
+        spawner.handle_posit(sign_id, RequestKind::Sign, accept);
+        assert!(!spawner.test_early_proposes_contains(&sign_id, RequestKind::Sign));
+        spawner.handle_posit(sign_id, RequestKind::Sign, propose(4));
+        assert!(spawner.test_early_proposes_contains(&sign_id, RequestKind::Sign));
     }
 }
