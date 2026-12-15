@@ -553,9 +553,7 @@ mod tests {
         // Recorded 2026-10-31 off api.nileex.io
         server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(
-                serde_json::json!({ "num": 71_896_096 }),
-            ))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 71_896_096 })))
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(include_str!(
@@ -618,7 +616,7 @@ mod tests {
         let (mut server, client) = test_client(fast_retry()).await;
         server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 0 })))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(

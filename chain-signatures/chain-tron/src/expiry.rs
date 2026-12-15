@@ -846,7 +846,7 @@ mod tests {
         let (mut server, config, _) = expiry_stack().await;
         let below_reference = server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 1 })))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 1 })))
             .expect(0)
             .create();
         solid_block_ladder(&mut server, &[]);
@@ -911,7 +911,7 @@ mod tests {
     /// An absent TaPoS candidate defers, naming the block and the
     /// scan head it sits at or below.
     #[tokio::test]
-    async fn an_unreadable_candidate_header_defers() {
+    async fn an_absent_candidate_header_defers_naming_block_and_head() {
         let (mut server, config, _) = expiry_stack().await;
         for number in 0..=LADDER_TOP {
             if number != 3 {

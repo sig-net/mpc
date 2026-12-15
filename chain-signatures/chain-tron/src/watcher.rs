@@ -1432,7 +1432,7 @@ mod tests {
         assert_eq!(
             telemetry.deferred_scans(ExpiryDeferralKind::History),
             2,
-            "one absent-block deferral per tick, like the head-failure test"
+            "one absent-block deferral per tick"
         );
         assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::Provider), 0);
         absent_block10.assert_async().await;
@@ -1480,7 +1480,7 @@ mod tests {
         solidity_nowblock_mock(&mut server);
         let boundary_once = server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(serde_json::json!({ "num": 32 })))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 32 })))
             .with_header("content-type", "application/json")
             .with_body(format!(
                 r#"{{ "blockID": "{:0>64}",
