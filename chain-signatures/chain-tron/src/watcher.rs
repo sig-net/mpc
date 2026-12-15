@@ -3,6 +3,7 @@
 //! Target-only, so [`ChainIndexer`](mpc_chain_integration_core::ChainIndexer)
 //! is the supervision vehicle alone: no block scanning, no catchup — restart
 //! rebuilds the map from the backlog.
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use alloy::primitives::B256;
@@ -18,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::client::TronHttp;
 use crate::config::TronConfig;
 use crate::expiry::{
-    ExpiryVerdict, Group, MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityCache, SolidityView,
+    ExpiryVerdict, Group, MAX_CONCURRENT_PROVIDER_REQUESTS, SolidityCache, SolidityView, TxWindow,
     closed_groups, expired_event,
 };
 use crate::types::{SolidifiedBlock, TronReceipt};
@@ -152,18 +153,37 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
     }
 
     /// M6 attestations per flat id, each at the boundary every node
-    /// derives identically. A pass outlasting the stall budget loses
-    /// only the unsent tail.
+    /// derives identically. One multi-target pass drives the scan —
+    /// each group rejoins its id's streamed verdict — and a pass
+    /// outlasting the stall budget loses only the unsent tail.
     async fn expiry_scan(&self) -> futures_util::stream::BoxStream<'_, ChainEvent> {
         let Some((head, groups)) = self.closed_window_groups().await else {
             return futures_util::stream::empty().boxed();
         };
-        let ids: Vec<_> = groups.iter().map(|group| group[0].1.id).collect();
+        let targets: Vec<(BidirectionalTxId, TxWindow)> = groups
+            .iter()
+            .map(|group| (group[0].1.id, group[0].2))
+            .collect();
+        let ids: Vec<_> = targets.iter().map(|(tx_id, _)| *tx_id).collect();
         self.cache.prune(head.number, &ids).await;
         let view = SolidityView::new(&self.client, head.number, self.cache.clone());
-        iter(groups)
-            .map(move |group| self.resolve_group(group, view.clone()))
-            .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)
+        let mut by_id: HashMap<_, _> = groups
+            .into_iter()
+            .map(|group| (group[0].1.id, group))
+            .collect();
+        view.verdicts(targets)
+            .then(move |(tx_id, verdict)| {
+                let group = by_id.remove(&tx_id);
+                async move {
+                    match group {
+                        Some(group) => self.resolve_group(group, verdict).await,
+                        None => {
+                            tracing::warn!(?tx_id, "verdict for unknown or duplicate id; skipped");
+                            Vec::new()
+                        }
+                    }
+                }
+            })
             .map(futures_util::stream::iter)
             .flatten()
             .boxed()
@@ -195,9 +215,17 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             .ok()
     }
 
-    async fn resolve_group(&self, group: Group, view: SolidityView<'_>) -> Vec<ChainEvent> {
-        let (sign_id, tx, window) = &group[0];
-        match view.verdict(tx.id, window).await {
+    /// Settles one flat id's group against its already-derived
+    /// verdict: `Included` re-registers every member for the receipt
+    /// arm, `Absent` attests unexecutable at the boundary, an error
+    /// defers the whole group to the next tick.
+    async fn resolve_group(
+        &self,
+        group: Group,
+        verdict: anyhow::Result<ExpiryVerdict>,
+    ) -> Vec<ChainEvent> {
+        let (sign_id, tx, _) = &group[0];
+        match verdict {
             Ok(ExpiryVerdict::Included) => {
                 for (sign_id, tx, _) in &group {
                     tracing::info!(?sign_id, ?tx.id,
@@ -1411,6 +1439,319 @@ mod tests {
             Some(3),
             "a provisional floor-span would have written keys below the candidate"
         );
+    }
+
+    /// Overlapping spans share block reads within and across passes,
+    /// attesting at their own boundaries.
+    #[tokio::test]
+    async fn overlapping_absent_walks_fetch_shared_blocks_once() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        const SHARED: [u64; 3] = [4, 10, 17];
+        let shared_once: Vec<mockito::Mock> = SHARED
+            .iter()
+            .map(|&number| {
+                solid_block_mock_at(&mut server, number, ladder_ts(number), &[[0xeeu8; 32]])
+                    .expect(1)
+                    .create()
+            })
+            .collect();
+        let id1_boundary_reads = solid_block_mock_at(&mut server, 32, ladder_ts(32), &[])
+            .expect(2)
+            .create();
+        for number in 0..=LADDER_TOP {
+            if SHARED.contains(&number) || number == 32 {
+                continue;
+            }
+            solid_block_mock(&mut server, number, &[]);
+        }
+        // One slot apart: id1's span is 3..=32, id2's 3..=31.
+        let (id1, _, _) =
+            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let (id2, _, _) =
+            pending_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 43_000).await;
+
+        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        for pass in 0..2 {
+            let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+            let [event2, event1] = events.as_slice() else {
+                panic!("pass {pass}, two attestations: {events:?}")
+            };
+            // Walks stream earliest boundary first: id2 at 31, then id1 at 32.
+            for (event, (id, height)) in [(event2, (&id2, 31)), (event1, (&id1, 32))] {
+                let ChainEvent::ExecutionConfirmed {
+                    tx_id,
+                    block_height,
+                    result: ExecutionOutcome::Unviable,
+                    ..
+                } = event
+                else {
+                    panic!("pass {pass}, expected an Unviable: {event:?}")
+                };
+                assert_eq!(tx_id, id, "pass {pass}: {event:?}");
+                assert_eq!(*block_height, height, "pass {pass}: {event:?}");
+            }
+        }
+        for block in shared_once {
+            block.assert_async().await;
+        }
+        id1_boundary_reads.assert_async().await;
+    }
+
+    /// A shared inclusion re-registers both ids.
+    #[tokio::test]
+    async fn shared_inclusion_fans_true_bits_to_both_watchers() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        let (id1, _, _) =
+            pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let (id2, _, _) =
+            pending_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 43_000).await;
+        let shared = solid_block_mock_at(&mut server, 10, ladder_ts(10), &[id1.0, id2.0])
+            .expect(1)
+            .create();
+        for number in 0..=LADDER_TOP {
+            if number == 10 {
+                continue;
+            }
+            solid_block_mock(&mut server, number, &[]);
+        }
+
+        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+        assert!(
+            events.is_empty(),
+            "shared inclusion re-registers, it never attests: {events:?}"
+        );
+        let watchers = watcher
+            .state_manager
+            .get_execution_watchers(Chain::Tron)
+            .await;
+        for id in [&id1, &id2] {
+            assert!(
+                watchers.contains_key(id),
+                "the inclusion must re-register {id:?}: {:?}",
+                watchers.keys().collect::<Vec<_>>()
+            );
+        }
+        shared.assert_async().await;
+    }
+
+    /// A failed shared block defers its covering walks but not other spans.
+    #[tokio::test]
+    async fn a_failed_shared_block_costs_one_request_per_covering_walk() {
+        let (mut server, config, state) = expiry_stack().await;
+        let config = TronConfig {
+            retry: RetryConfig {
+                max_times: 0,
+                ..RETRY
+            },
+            ..config
+        };
+        solidity_nowblock_mock(&mut server);
+        // Both walks cover 15; id3's walk stops at 9.
+        const FAILED: u64 = 15;
+        let failed_block = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": FAILED })))
+            .with_header("content-type", "application/json")
+            .with_status(500)
+            .with_body("upstream error")
+            .expect(2)
+            .create();
+        for number in 0..=LADDER_TOP {
+            if number == FAILED {
+                continue;
+            }
+            solid_block_mock(&mut server, number, &[]);
+        }
+        pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        pending_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 43_000).await;
+        let (id3, _, _) =
+            pending_expiry_entry(&state, 3, Chain::Midnight, SOLIDITY_TS - 110_000).await;
+
+        let telemetry = CountingTelemetry::default();
+        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+        let [event] = events.as_slice() else {
+            panic!("only the id below the failed block attests: {events:?}")
+        };
+        assert!(
+            matches!(
+                event,
+                ChainEvent::ExecutionConfirmed {
+                    tx_id,
+                    block_height: 9,
+                    result: ExecutionOutcome::Unviable,
+                    ..
+                } if *tx_id == id3
+            ),
+            "{event:?}"
+        );
+        assert_eq!(
+            telemetry.deferred_expiry_scans(),
+            2,
+            "one deferral per covering walk"
+        );
+        failed_block.assert_async().await;
+        assert_eq!(
+            watcher.cache.membership_blocks(id3).await,
+            (3..=9).collect::<Vec<_>>(),
+            "id3's walk stops at 9, so covering reads above it write nothing"
+        );
+    }
+
+    /// An early verdict streams while a later walk is stalled.
+    #[tokio::test]
+    async fn an_early_boundary_streams_while_a_later_walk_is_stalled() {
+        let (mut server, config, state) = expiry_stack().await;
+        // Fixed retries keep the later walk stalled past both timeouts.
+        let config = TronConfig {
+            retry: RetryConfig {
+                min_delay: Duration::from_millis(300),
+                max_delay: Duration::from_millis(300),
+                max_times: 5,
+                jitter: false,
+            },
+            ..config
+        };
+        solidity_nowblock_mock(&mut server);
+        // Only the later span covers block 15.
+        const STALLED: u64 = 15;
+        let stalled_block = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": STALLED })))
+            .with_status(429)
+            .expect_at_least(1)
+            .create();
+        for number in 0..=LADDER_TOP {
+            if number == STALLED {
+                continue;
+            }
+            solid_block_mock(&mut server, number, &[]);
+        }
+        let (id_early, _, _) =
+            pending_expiry_entry(&state, 3, Chain::Midnight, SOLIDITY_TS - 110_000).await;
+        pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+
+        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let mut scan = watcher.expiry_scan().await;
+        let first = tokio::time::timeout(Duration::from_millis(600), scan.next())
+            .await
+            .expect("the early boundary streams before the stalled walk finishes");
+        assert!(
+            matches!(
+                &first,
+                Some(ChainEvent::ExecutionConfirmed {
+                    tx_id,
+                    block_height: 9,
+                    result: ExecutionOutcome::Unviable,
+                    ..
+                }) if *tx_id == id_early
+            ),
+            "{first:?}"
+        );
+        let stalled = tokio::time::timeout(Duration::from_millis(400), scan.next()).await;
+        assert!(
+            stalled.is_err(),
+            "the stalled walk must not resolve: {stalled:?}"
+        );
+        drop(scan);
+        stalled_block.assert_async().await;
+    }
+
+    /// A failed span derivation defers only its own id.
+    #[tokio::test]
+    async fn a_derivation_failure_defers_only_its_own_id() {
+        let (mut server, config, state) = expiry_stack().await;
+        let config = TronConfig {
+            retry: RetryConfig {
+                max_times: 0,
+                ..RETRY
+            },
+            ..config
+        };
+        solidity_nowblock_mock(&mut server);
+        const FAILED: u64 = 36;
+        let failed_block = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": FAILED })))
+            .with_header("content-type", "application/json")
+            .with_status(500)
+            .with_body("internal service error")
+            .expect(1)
+            .create();
+        for number in 0..=LADDER_TOP {
+            if number == FAILED {
+                continue;
+            }
+            solid_block_mock(&mut server, number, &[]);
+        }
+        pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let (id2, _, _) =
+            pending_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 43_000).await;
+
+        let telemetry = CountingTelemetry::default();
+        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
+        let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
+        let [event] = events.as_slice() else {
+            panic!("the failed derivation must not defer its sibling: {events:?}")
+        };
+        assert!(
+            matches!(
+                event,
+                ChainEvent::ExecutionConfirmed {
+                    tx_id,
+                    block_height: 31,
+                    result: ExecutionOutcome::Unviable,
+                    ..
+                } if *tx_id == id2
+            ),
+            "{event:?}"
+        );
+        assert_eq!(telemetry.deferred_expiry_scans(), 1);
+        failed_block.assert_async().await;
+    }
+
+    /// Every walk waits for the slowest span derivation.
+    #[tokio::test]
+    async fn a_stalled_derivation_withholds_every_verdict() {
+        let (mut server, config, state) = expiry_stack().await;
+        let config = TronConfig {
+            retry: RetryConfig {
+                min_delay: Duration::from_millis(300),
+                max_delay: Duration::from_millis(300),
+                max_times: 5,
+                jitter: false,
+            },
+            ..config
+        };
+        solidity_nowblock_mock(&mut server);
+        const STALLED: u64 = 36;
+        let stalled_block = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": STALLED })))
+            .with_status(429)
+            .expect_at_least(1)
+            .create();
+        for number in 0..=LADDER_TOP {
+            if number == STALLED {
+                continue;
+            }
+            solid_block_mock(&mut server, number, &[]);
+        }
+        pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        pending_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 43_000).await;
+
+        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let mut scan = watcher.expiry_scan().await;
+        let withheld = tokio::time::timeout(Duration::from_millis(400), scan.next()).await;
+        assert!(
+            withheld.is_err(),
+            "id2's ready verdict waits for id1's stalled derivation: {withheld:?}"
+        );
+        drop(scan);
+        stalled_block.assert_async().await;
     }
 
     #[tokio::test]

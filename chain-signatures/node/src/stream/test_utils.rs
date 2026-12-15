@@ -148,6 +148,7 @@ pub fn make_test_stream_context(
     let node_client = NodeClient::new();
     let (rpc, rpc_rx) = test_rpc_channel(8);
     let mut ctx = StreamContext::builder()
+        .delay_monitor(crate::stream::DelayMonitor::spawn())
         .backlog(backlog)
         .sign_tx(sign_tx)
         .rpc(rpc)
@@ -174,6 +175,7 @@ pub fn make_test_stream_context_with_rpc(
     let node_client = NodeClient::new();
     let (rpc, rpc_rx) = test_rpc_channel(8);
     let mut ctx = StreamContext::builder()
+        .delay_monitor(crate::stream::DelayMonitor::spawn())
         .backlog(backlog)
         .sign_tx(sign_tx)
         .rpc(rpc)
@@ -250,6 +252,7 @@ pub async fn run_stream_with_two_node_mesh<I: ChainIndexer>(
     run_supervised(
         indexer,
         StreamContext::builder()
+            .delay_monitor(crate::stream::DelayMonitor::spawn())
             .backlog(backlog)
             .sign_tx(sign_tx)
             .rpc(rpc)
