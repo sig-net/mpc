@@ -100,7 +100,11 @@ impl ChainConfig for Chain {
     }
 
     fn sli_response_budget_secs(&self) -> u64 {
-        15 + self.expected_observe_latency_secs() + 5
+        let signing_secs = 15;
+        let observe_secs = self.expected_observe_latency_secs();
+        let margin_secs = 5;
+
+        signing_secs + observe_secs + margin_secs
     }
 
     fn respond_serialization_format(&self) -> SerDeserFormat {
