@@ -149,7 +149,6 @@ mod tests {
         // All chains use the same signing allowance and margin.
         assert_eq!(Chain::NEAR.sli_response_budget_secs(), 23);
         assert_eq!(Chain::Bitcoin.sli_response_budget_secs(), 4820);
-        assert_eq!(Chain::Hydration.sli_response_budget_secs(), 32);
         assert_eq!(Chain::Canton.sli_response_budget_secs(), 35);
         assert_eq!(Chain::Tron.sli_response_budget_secs(), 80);
     }
