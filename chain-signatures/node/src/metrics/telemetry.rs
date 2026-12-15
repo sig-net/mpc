@@ -112,6 +112,7 @@ impl ChainTelemetry for NodeTelemetry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use prometheus::core::Collector;
 
     #[test]
     fn funding_wallet_balance_and_publish_refusals_are_labelled_by_chain() {
@@ -158,8 +159,6 @@ mod tests {
 
     #[test]
     fn the_expiry_deferral_metric_help_renders_each_kinds_help() {
-        use prometheus::core::Collector;
-
         for kind in ExpiryDeferralKind::ALL {
             let counter = TRON_EXPIRY_SCAN_DEFERRED.with_label_values(&[kind.as_str()]);
             let help = &counter.desc()[0].help;
@@ -168,6 +167,24 @@ mod tests {
                 help.contains(&format!("{} - {}", kind.as_str(), kind.help())),
                 "{help}"
             );
+        }
+    }
+
+    #[test]
+    fn the_expiry_pass_dropped_help_states_what_a_cut_counts() {
+        let help = &TRON_EXPIRY_PASS_DROPPED.desc()[0].help;
+
+        let mut rest = help.as_str();
+        for fragment in [
+            "did not get fully accepted",
+            "re-derive the whole pass",
+            "counted once the read returns",
+            "outlasts the watchdog drain",
+        ] {
+            let at = rest
+                .find(fragment)
+                .unwrap_or_else(|| panic!("{fragment:?} missing or out of order in {help}"));
+            rest = &rest[at + fragment.len()..];
         }
     }
 
