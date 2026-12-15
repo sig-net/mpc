@@ -3,7 +3,7 @@
 //! Target-only, so [`ChainIndexer`](mpc_chain_integration_core::ChainIndexer)
 //! is the supervision vehicle alone: no block scanning, no catchup — restart
 //! rebuilds the map from the backlog.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use alloy::primitives::B256;
@@ -66,16 +66,26 @@ struct ExpiryPassAccounting {
     included: usize,
     absented: usize,
     deferred: usize,
-    pending: HashSet<BidirectionalTxId>,
+    pending: Vec<BidirectionalTxId>,
+}
+
+/// How a forwarding pass ended.
+enum PassEnd {
+    /// Every offered id is tallied, deferrals included.
+    Drained,
+    /// Cancelled mid-pass; the undelivered ids are re-derived by the
+    /// next run.
+    Cut,
+    ReceiverClosed,
 }
 
 impl ExpiryPassAccounting {
-    fn new(ids: impl IntoIterator<Item = BidirectionalTxId>) -> Self {
+    fn new(ids: Vec<BidirectionalTxId>) -> Self {
         Self {
             included: 0,
             absented: 0,
             deferred: 0,
-            pending: ids.into_iter().collect(),
+            pending: ids,
         }
     }
 
@@ -92,7 +102,13 @@ impl ExpiryPassAccounting {
     }
 
     fn tally(&mut self, id: BidirectionalTxId, arm: TallyArm) {
-        debug_assert!(self.pending.remove(&id), "each offered id settles once");
+        let before = self.pending.len();
+        self.pending.retain(|pending| *pending != id);
+        debug_assert_eq!(
+            before - 1,
+            self.pending.len(),
+            "each offered id settles once"
+        );
         *self.slot(arm) += 1;
     }
 
@@ -100,31 +116,52 @@ impl ExpiryPassAccounting {
         self.pending.len()
     }
 
-    /// A cut warns, since the undelivered tail retries next pass; an
-    /// empty pass logs nothing.
-    fn log(&self, cut: bool) {
-        if self.offered() == 0 {
+    /// Bounded so the cut log line stays one line however long the tail.
+    fn un_tallied(&self) -> impl Iterator<Item = &BidirectionalTxId> {
+        self.pending.iter().take(8)
+    }
+
+    fn log(&self, end: &PassEnd) {
+        let (offered, included, absented, deferred) =
+            (self.offered(), self.included, self.absented, self.deferred);
+        let dropped = self.dropped();
+        if offered == 0 {
             return;
         }
-        let dropped = self.dropped();
-        if cut {
-            tracing::warn!(
-                offered = self.offered(),
-                included = self.included,
-                absented = self.absented,
-                deferred = self.deferred,
+        match end {
+            PassEnd::Cut if dropped > 0 => tracing::warn!(
+                offered,
+                included,
+                absented,
+                deferred,
                 dropped,
-                "expiry pass cut; unresolved ids retry next pass"
-            );
-        } else {
-            tracing::debug!(
-                offered = self.offered(),
-                included = self.included,
-                absented = self.absented,
-                deferred = self.deferred,
+                un_tallied = ?self.un_tallied().collect::<Vec<_>>(),
+                "expiry pass cut; the next run re-derives the undelivered ids"
+            ),
+            PassEnd::Cut => tracing::debug!(
+                offered,
+                included,
+                absented,
+                deferred,
                 dropped,
-                "expiry pass resolved every offered id"
-            );
+                "expiry pass cut after every verdict was delivered"
+            ),
+            PassEnd::Drained => tracing::debug!(
+                offered,
+                included,
+                absented,
+                deferred,
+                dropped,
+                "expiry pass reached a verdict for every offered id"
+            ),
+            PassEnd::ReceiverClosed => tracing::info!(
+                offered,
+                included,
+                absented,
+                deferred,
+                dropped,
+                "expiry pass ended by the closed events channel; undelivered ids count as dropped"
+            ),
         }
     }
 }
@@ -140,49 +177,45 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
         })
     }
 
-    /// Forwards one pass's events as they resolve; `true` ends the run
-    /// (cancelled or the channel closed), `false` when the pass drained.
     async fn forward_events<St: Stream<Item = ChainEvent> + Unpin>(
         &self,
         mut events: St,
         events_tx: &mpsc::Sender<ChainEvent>,
         cancel: &CancellationToken,
-    ) -> bool {
+    ) -> PassEnd {
         loop {
             let event = tokio::select! {
-                _ = cancel.cancelled() => return true,
+                _ = cancel.cancelled() => return PassEnd::Cut,
                 event = events.next() => match event {
                     Some(event) => event,
-                    None => return false,
+                    None => return PassEnd::Drained,
                 },
             };
             if events_tx.send(event).await.is_err() {
-                return true;
+                return PassEnd::ReceiverClosed;
             }
         }
     }
 
-    /// `true` ends the run (cancelled or the channel closed), `false`
-    /// when the pass drained.
     async fn forward_ids<St: Stream<Item = SettledId> + Unpin>(
         &self,
         mut ids: St,
         events_tx: &mpsc::Sender<ChainEvent>,
         cancel: &CancellationToken,
         accounting: &mut ExpiryPassAccounting,
-    ) -> bool {
+    ) -> PassEnd {
         loop {
             let settled = tokio::select! {
-                _ = cancel.cancelled() => return true,
+                _ = cancel.cancelled() => return PassEnd::Cut,
                 settled = ids.next() => match settled {
                     Some(settled) => settled,
-                    None => return false,
+                    None => return PassEnd::Drained,
                 },
             };
             let SettledId { id, events, arm } = settled;
             for event in events {
                 if events_tx.send(event).await.is_err() {
-                    return true;
+                    return PassEnd::ReceiverClosed;
                 }
             }
             accounting.tally(id, arm);
@@ -435,17 +468,21 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
             // receipt found by either arm wins over the closed window.
             let polls = self.poll_watchers().await;
 
-            if self.forward_events(polls, &events_tx, &cancel).await {
+            // Forward the results of the polling watchers to the event channel.
+            if !matches!(
+                self.forward_events(polls, &events_tx, &cancel).await,
+                PassEnd::Drained
+            ) {
                 return Ok(());
             }
 
             let (scans, mut accounting) = self.expiry_scan().await;
-            let cut = self
+            let end = self
                 .forward_ids(scans, &events_tx, &cancel, &mut accounting)
                 .await;
-            accounting.log(cut);
+            accounting.log(&end);
 
-            if cut {
+            if let PassEnd::Cut | PassEnd::ReceiverClosed = end {
                 self.telemetry.expiry_pass_dropped(accounting.dropped());
                 return Ok(());
             }
@@ -1536,8 +1573,8 @@ mod tests {
         run.stop().await;
     }
 
-    /// A cancel mid-walk delivers the early id's attestation and drops
-    /// the late one; the next pass retries it.
+    /// A cancel mid-walk delivers the early id's attestation and drops the
+    /// late one, the next run re-derives it.
     #[tokio::test]
     async fn a_mid_pass_cut_drops_the_unresolved_tail() {
         let (mut server, mut config, state) = expiry_stack().await;
@@ -1569,7 +1606,11 @@ mod tests {
         assert!(matches!(result, ExecutionOutcome::Unviable));
         // The late walk is inside block 33's retry window.
         run.stop().await;
-        assert_eq!(telemetry.dropped_ids(), 1, "the cut tail retries next pass");
+        assert_eq!(
+            telemetry.dropped_ids(),
+            1,
+            "the cut tail is re-derived by the next run"
+        );
         assert_eq!(telemetry.all_deferrals(), 0, "the cut tail never resolved");
     }
 
