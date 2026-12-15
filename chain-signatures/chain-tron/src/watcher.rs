@@ -342,6 +342,7 @@ mod tests {
         terminal: Arc<AtomicUsize>,
         provider_deferrals: Arc<AtomicUsize>,
         history_deferrals: Arc<AtomicUsize>,
+        refused_deferrals: Arc<AtomicUsize>,
     }
 
     impl CountingTelemetry {
@@ -355,6 +356,7 @@ mod tests {
             match kind {
                 ExpiryDeferralKind::Provider => &self.provider_deferrals,
                 ExpiryDeferralKind::History => &self.history_deferrals,
+                ExpiryDeferralKind::Refused => &self.refused_deferrals,
             }
         }
         fn deferred_scans(&self, kind: ExpiryDeferralKind) -> usize {
@@ -904,6 +906,41 @@ mod tests {
         assert_eq!(counting.deferred_scans(ExpiryDeferralKind::Provider), 0);
         assert_eq!(counting.all_deferrals(), 2);
         unserved.assert_async().await;
+
+        run.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_solidity_head_defers_as_refused_without_a_ladder() {
+        let server = mockito::Server::new_async().await;
+        let config = test_config(server.url().parse().unwrap());
+        let mut server = server;
+        nowblock_mock(&mut server);
+        let refused = server
+            .mock("POST", "/walletsolidity/getnowblock")
+            .with_status(401)
+            .expect(2)
+            .create();
+
+        let state = MockStateManager::new();
+        pending_expiry_entry(&state, 7, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        let telemetry = CountingTelemetry::default();
+        let counting = telemetry.clone();
+
+        let mut run = spawn_watcher(config, state, telemetry);
+        first_is_catchup_completed(&mut run).await;
+        let events = until_blocks(&mut run, 2).await;
+
+        assert_eq!(
+            counting.deferred_scans(ExpiryDeferralKind::Refused),
+            2,
+            "one refused-head deferral per tick; events: {events:?}"
+        );
+        assert_eq!(counting.deferred_scans(ExpiryDeferralKind::Provider), 0);
+        assert_eq!(counting.deferred_scans(ExpiryDeferralKind::History), 0);
+        assert_eq!(counting.all_deferrals(), 2);
+
+        refused.assert_async().await;
 
         run.stop().await;
     }

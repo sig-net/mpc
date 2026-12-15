@@ -134,7 +134,7 @@ mod tests {
     fn expiry_deferrals_are_labelled_by_kind() {
         assert_eq!(
             ExpiryDeferralKind::ALL.map(|kind| kind.as_str()),
-            ["provider", "history"],
+            ["provider", "history", "refused"],
             "the metric's label values, and no others"
         );
 

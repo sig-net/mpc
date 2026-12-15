@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use mpc_chain_integration_core::ExtractionFailure;
-use mpc_chain_integration_core::utils::retry::{RetryConfig, SharedBackoff, retry_rpc};
+use mpc_chain_integration_core::utils::retry::{RetryConfig, RpcFailure, SharedBackoff, retry_rpc};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::config::TronConfig;
@@ -197,7 +197,11 @@ impl TronHttp {
         let text = response.text().await.context("reading tron response")?;
 
         if !status.is_success() {
-            return Err(anyhow!("tron http {path}: {status}: {text}"));
+            return Err(RpcFailure::read_status(
+                status,
+                format!("tron http {path}: {status}: {text}"),
+            )
+            .into());
         }
         Ok(text)
     }
@@ -461,6 +465,7 @@ mod tests {
 
     use alloy::primitives::{Address, address};
     use mockito::Matcher;
+    use mpc_chain_integration_core::utils::retry::is_retryable_typed;
 
     use super::*;
 
@@ -609,6 +614,23 @@ mod tests {
 
         assert!(client.get_now_block_solidity().await.unwrap().is_none());
         unserved.assert_async().await;
+    }
+
+    /// A read the provider refuses with a terminal 4xx is attempted once,
+    /// its typed verdict terminal on the chain.
+    #[tokio::test]
+    async fn a_refused_read_is_attempted_once() {
+        let (mut server, client) = test_client(fast_retry()).await;
+        let refused = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .with_status(401)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let err = client.get_block_solidity(99).await.unwrap_err();
+        assert!(!is_retryable_typed(&err), "{err:#}");
+        refused.assert_async().await;
     }
 
     #[tokio::test]

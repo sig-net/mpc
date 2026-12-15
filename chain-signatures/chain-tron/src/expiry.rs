@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use futures_util::TryStreamExt;
 use futures_util::stream::{Stream, StreamExt, iter};
+use mpc_chain_integration_core::utils::retry::is_retryable_typed;
 use mpc_chain_integration_core::{ExpiryDeferralKind, WatchedExecution, unexecutable_outcome};
 use mpc_primitives::{BidirectionalTx, BidirectionalTxId, ChainEvent, SignId};
 use mpc_tron_wire::{MAX_EXPIRATION_SPAN_MS, pb::RawTransaction};
@@ -265,8 +266,19 @@ impl Deferral {
             Self::Absent { .. } | Self::NothingSolidified { .. } | Self::HeadUnserved => {
                 ExpiryDeferralKind::History
             }
-            Self::HeadReadFailed { .. } | Self::Provider { .. } => ExpiryDeferralKind::Provider,
+            Self::HeadReadFailed { cause } | Self::Provider { cause, .. } => read_kind(cause),
         }
+    }
+}
+
+/// Reads the same typed verdict `retry_rpc!` retried by
+/// (`is_retryable_typed`), so the kind cannot disagree with whether the
+/// request was re-sent.
+fn read_kind(cause: &anyhow::Error) -> ExpiryDeferralKind {
+    if is_retryable_typed(cause) {
+        ExpiryDeferralKind::Provider
+    } else {
+        ExpiryDeferralKind::Refused
     }
 }
 
@@ -510,6 +522,7 @@ mod tests {
     use crate::config::TronConfig;
     use crate::test_utils::*;
     use mockito::Matcher;
+    use mpc_chain_integration_core::utils::retry::RpcFailure;
     use mpc_primitives::{Chain, ExecutionOutcome};
     use mpc_tron_wire::pb::{Message as _, RawTransaction};
 
@@ -685,11 +698,30 @@ mod tests {
             cause: anyhow::anyhow!("boom"),
         };
 
+        // Matches `post_text`'s refused-read cause so classification branches identically.
+        let refused_cause = || {
+            anyhow::Error::new(RpcFailure::read_status(
+                reqwest::StatusCode::UNAUTHORIZED,
+                "tron http walletsolidity/getblockbynum: 401 Unauthorized".to_owned(),
+            ))
+        };
+
+        let refused = Deferral::Provider {
+            number: 3,
+            cause: refused_cause(),
+        };
+
+        let head_refused = Deferral::HeadReadFailed {
+            cause: refused_cause(),
+        };
+
         assert_eq!(absent.kind(), ExpiryDeferralKind::History);
         assert_eq!(nothing.kind(), ExpiryDeferralKind::History);
         assert_eq!(provider.kind(), ExpiryDeferralKind::Provider);
         assert_eq!(head_unserved.kind(), ExpiryDeferralKind::History);
         assert_eq!(head_failed.kind(), ExpiryDeferralKind::Provider);
+        assert_eq!(refused.kind(), ExpiryDeferralKind::Refused);
+        assert_eq!(head_refused.kind(), ExpiryDeferralKind::Refused);
     }
 
     /// Eligibility over a live window; assembly refuses dead ones.
@@ -1006,6 +1038,37 @@ mod tests {
             "{err}"
         );
         failing_probe.assert_async().await;
+    }
+
+    /// A probe the provider refuses with a terminal 4xx defers as
+    /// `Refused`, read once: the ladder does not retry it.
+    #[tokio::test]
+    async fn a_refused_probe_read_defers_as_refused_without_a_ladder() {
+        let (mut server, config, _) = expiry_stack().await;
+        let refused = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 22 })))
+            .with_status(401)
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+        let client = TronHttp::new(&config).unwrap();
+        let view = SolidityView::new(&client, LADDER_TOP, SolidityCache::default());
+
+        let stream = view.verdicts(vec![(tx.id, tx_window(&tx).unwrap())]);
+        tokio::pin!(stream);
+        let (.., verdict) = stream.next().await.expect("one verdict per target");
+        let err = verdict.expect_err("a refused probe defers");
+
+        assert_eq!(err.kind(), ExpiryDeferralKind::Refused);
+        assert!(
+            format!("{:#}", anyhow::Error::new(err))
+                .contains("tron http walletsolidity/getblockbynum: 401"),
+            "the typed status renders"
+        );
+
+        refused.assert_async().await;
     }
 
     #[tokio::test]
