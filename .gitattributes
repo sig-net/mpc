@@ -1,1 +1,5 @@
 /**/Cargo.lock linguist-generated=true -diff
+**/package-lock.json linguist-generated=true
+chain-signatures/chain-solana/idls/*.json linguist-generated=true
+chain-signatures/chain-ethereum/fixtures/ChainSignatures.json linguist-generated=true
+integration-tests/fixtures/evm/*.json linguist-generated=true
