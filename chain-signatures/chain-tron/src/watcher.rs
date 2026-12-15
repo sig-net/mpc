@@ -3,9 +3,8 @@
 //! Target-only, so [`ChainIndexer`](mpc_chain_integration_core::ChainIndexer)
 //! is the supervision vehicle alone: no block scanning, no catchup — restart
 //! rebuilds the map from the backlog.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use alloy::primitives::B256;
 use anyhow::Context;
@@ -52,76 +51,77 @@ impl TallyArm {
     }
 }
 
-/// One scan item: an event to forward, or the marker that an id's
-/// events were all accepted.
+/// An id's verdict and events, tallied only once the channel has
+/// accepted the last event.
 #[derive(Debug)]
-enum Forwarded {
-    Event(Box<ChainEvent>),
-    Tally(TallyArm),
+struct SettledId {
+    id: BidirectionalTxId,
+    events: Vec<ChainEvent>,
+    arm: TallyArm,
 }
 
 /// Balances the ids a pass offered against the ones whose verdicts the
 /// channel accepted.
 struct ExpiryPassAccounting {
-    offered: usize,
-    included: AtomicUsize,
-    absented: AtomicUsize,
-    deferred: AtomicUsize,
+    included: usize,
+    absented: usize,
+    deferred: usize,
+    pending: HashSet<BidirectionalTxId>,
 }
 
 impl ExpiryPassAccounting {
-    fn new(offered: usize) -> Self {
+    fn new(ids: impl IntoIterator<Item = BidirectionalTxId>) -> Self {
         Self {
-            offered,
-            included: AtomicUsize::new(0),
-            absented: AtomicUsize::new(0),
-            deferred: AtomicUsize::new(0),
+            included: 0,
+            absented: 0,
+            deferred: 0,
+            pending: ids.into_iter().collect(),
         }
     }
 
-    fn tally(&self, arm: TallyArm) {
+    fn offered(&self) -> usize {
+        self.included + self.absented + self.deferred + self.pending.len()
+    }
+
+    fn slot(&mut self, arm: TallyArm) -> &mut usize {
         match arm {
-            TallyArm::Included => &self.included,
-            TallyArm::Absent => &self.absented,
-            TallyArm::Deferred => &self.deferred,
+            TallyArm::Included => &mut self.included,
+            TallyArm::Absent => &mut self.absented,
+            TallyArm::Deferred => &mut self.deferred,
         }
-        .fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn tally(&mut self, id: BidirectionalTxId, arm: TallyArm) {
+        debug_assert!(self.pending.remove(&id), "each offered id settles once");
+        *self.slot(arm) += 1;
     }
 
     fn dropped(&self) -> usize {
-        self.offered
-            - self.included.load(Ordering::Relaxed)
-            - self.absented.load(Ordering::Relaxed)
-            - self.deferred.load(Ordering::Relaxed)
+        self.pending.len()
     }
 
     /// A cut warns, since the undelivered tail retries next pass; an
     /// empty pass logs nothing.
     fn log(&self, cut: bool) {
-        if self.offered == 0 {
+        if self.offered() == 0 {
             return;
         }
-        let (included, absented, deferred) = (
-            self.included.load(Ordering::Relaxed),
-            self.absented.load(Ordering::Relaxed),
-            self.deferred.load(Ordering::Relaxed),
-        );
         let dropped = self.dropped();
         if cut {
             tracing::warn!(
-                offered = self.offered,
-                included,
-                absented,
-                deferred,
+                offered = self.offered(),
+                included = self.included,
+                absented = self.absented,
+                deferred = self.deferred,
                 dropped,
                 "expiry pass cut; unresolved ids retry next pass"
             );
         } else {
             tracing::debug!(
-                offered = self.offered,
-                included,
-                absented,
-                deferred,
+                offered = self.offered(),
+                included = self.included,
+                absented = self.absented,
+                deferred = self.deferred,
                 dropped,
                 "expiry pass resolved every offered id"
             );
@@ -140,37 +140,52 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
         })
     }
 
-    /// Forwards one pass's items as they resolve; `true` ends the run
+    /// Forwards one pass's events as they resolve; `true` ends the run
     /// (cancelled or the channel closed), `false` when the pass drained.
-    /// A tally marker counts only once reached, after its events were
-    /// accepted.
-    async fn forward_pass<St: futures_util::Stream<Item = Forwarded> + Unpin>(
+    async fn forward_events<St: Stream<Item = ChainEvent> + Unpin>(
         &self,
         mut events: St,
         events_tx: &mpsc::Sender<ChainEvent>,
         cancel: &CancellationToken,
-        accounting: Option<&ExpiryPassAccounting>,
     ) -> bool {
         loop {
-            let item = tokio::select! {
+            let event = tokio::select! {
                 _ = cancel.cancelled() => return true,
-                item = events.next() => match item {
-                    Some(item) => item,
+                event = events.next() => match event {
+                    Some(event) => event,
                     None => return false,
                 },
             };
-            match item {
-                Forwarded::Event(event) => {
-                    if events_tx.send(*event).await.is_err() {
-                        return true;
-                    }
-                }
-                Forwarded::Tally(arm) => {
-                    if let Some(accounting) = accounting {
-                        accounting.tally(arm);
-                    }
+            if events_tx.send(event).await.is_err() {
+                return true;
+            }
+        }
+    }
+
+    /// `true` ends the run (cancelled or the channel closed), `false`
+    /// when the pass drained.
+    async fn forward_ids<St: Stream<Item = SettledId> + Unpin>(
+        &self,
+        mut ids: St,
+        events_tx: &mpsc::Sender<ChainEvent>,
+        cancel: &CancellationToken,
+        accounting: &mut ExpiryPassAccounting,
+    ) -> bool {
+        loop {
+            let settled = tokio::select! {
+                _ = cancel.cancelled() => return true,
+                settled = ids.next() => match settled {
+                    Some(settled) => settled,
+                    None => return false,
+                },
+            };
+            let SettledId { id, events, arm } = settled;
+            for event in events {
+                if events_tx.send(event).await.is_err() {
+                    return true;
                 }
             }
+            accounting.tally(id, arm);
         }
     }
 
@@ -268,20 +283,19 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
     async fn expiry_scan(
         &self,
     ) -> (
-        futures_util::stream::BoxStream<'_, Forwarded>,
+        futures_util::stream::BoxStream<'_, SettledId>,
         ExpiryPassAccounting,
     ) {
         let Some((head, groups)) = self.closed_window_groups().await else {
             return (
                 futures_util::stream::empty().boxed(),
-                ExpiryPassAccounting::new(0),
+                ExpiryPassAccounting::new(Vec::new()),
             );
         };
         let targets: Vec<(BidirectionalTxId, TxWindow)> = groups
             .iter()
             .map(|group| (group[0].1.id, group[0].2))
             .collect();
-        let accounting = ExpiryPassAccounting::new(targets.len());
         let ids: Vec<_> = targets.iter().map(|(tx_id, _)| *tx_id).collect();
         self.cache.prune(head.number, &ids).await;
         let view = SolidityView::new(&self.client, head.number, self.cache.clone());
@@ -289,6 +303,7 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             .into_iter()
             .map(|group| (group[0].1.id, group))
             .collect();
+        let accounting = ExpiryPassAccounting::new(ids);
 
         let scans = view
             .verdicts(targets)
@@ -303,13 +318,12 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
                             Vec::new()
                         }
                     };
-                    (events, arm)
+                    SettledId {
+                        id: tx_id,
+                        events,
+                        arm,
+                    }
                 }
-            })
-            .flat_map(|(events, arm)| {
-                iter(events)
-                    .map(|event| Forwarded::Event(Box::new(event)))
-                    .chain(iter([Forwarded::Tally(arm)]))
             })
             .boxed();
         (scans, accounting)
@@ -421,21 +435,13 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
             // receipt found by either arm wins over the closed window.
             let polls = self.poll_watchers().await;
 
-            if self
-                .forward_pass(
-                    polls.map(|event| Forwarded::Event(Box::new(event))),
-                    &events_tx,
-                    &cancel,
-                    None,
-                )
-                .await
-            {
+            if self.forward_events(polls, &events_tx, &cancel).await {
                 return Ok(());
             }
 
-            let (scans, accounting) = self.expiry_scan().await;
+            let (scans, mut accounting) = self.expiry_scan().await;
             let cut = self
-                .forward_pass(scans, &events_tx, &cancel, Some(&accounting))
+                .forward_ids(scans, &events_tx, &cancel, &mut accounting)
                 .await;
             accounting.log(cut);
 
@@ -601,20 +607,14 @@ mod tests {
         );
     }
 
-    /// Strips tally markers, leaving the pass's events.
     fn events(
-        stream: impl futures_util::Stream<Item = Forwarded> + Unpin,
+        stream: impl futures_util::Stream<Item = SettledId> + Unpin,
     ) -> impl futures_util::Stream<Item = ChainEvent> + Unpin {
-        stream.filter_map(|item| {
-            std::future::ready(match item {
-                Forwarded::Event(event) => Some(*event),
-                Forwarded::Tally(_) => None,
-            })
-        })
+        stream.flat_map(|settled| futures_util::stream::iter(settled.events))
     }
 
     async fn scan_events(
-        stream: impl futures_util::Stream<Item = Forwarded> + Unpin,
+        stream: impl futures_util::Stream<Item = SettledId> + Unpin,
     ) -> Vec<ChainEvent> {
         events(stream).collect().await
     }
