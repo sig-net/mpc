@@ -100,27 +100,19 @@ impl ChainConfig for Chain {
     }
 
     fn sli_response_budget_secs(&self) -> u64 {
-        // Provisional SLI allowances from dev (#1943). The watch starts after
-        // request finality. Keep these independent of stall and failover timing.
         const SIGNING_SECS: u64 = 15;
-        const MARGIN_SECS: u64 = 5;
-        const ETHEREUM_RESPONSE_FINALITY_SECS: u64 = 30 * 60;
-        const SOLANA_RESPONSE_FINALITY_SECS: u64 = 15;
-        // Midnight also proves twice before submitting the response.
-        const MIDNIGHT_RESPONSE_SECS: u64 = 105;
-        const MIDNIGHT_MARGIN_SECS: u64 = 15;
+        const DEFAULT_MARGIN_SECS: u64 = 5;
 
-        let (response_secs, margin_secs) = match self {
-            Chain::Ethereum => (ETHEREUM_RESPONSE_FINALITY_SECS, MARGIN_SECS),
-            Chain::Solana => (SOLANA_RESPONSE_FINALITY_SECS, MARGIN_SECS),
-            Chain::Midnight => (MIDNIGHT_RESPONSE_SECS, MIDNIGHT_MARGIN_SECS),
-            // Preserve the previous deadlines until we have dev samples.
-            Chain::NEAR => return 11,
-            Chain::Bitcoin => return 9605,
-            Chain::Hydration => return 29,
-            Chain::Canton => return 35,
-            Chain::Tron => return 125,
+        let response_secs = self.expected_observe_latency_secs();
+        let margin_secs = match self {
+            Chain::Ethereum | Chain::Solana => DEFAULT_MARGIN_SECS,
+            Chain::Midnight => 15, // Extra headroom for the first leg's p99 on dev.
+            // Keep the previous formula until these chains have dev samples.
+            Chain::NEAR | Chain::Bitcoin | Chain::Hydration | Chain::Canton | Chain::Tron => {
+                return self.expected_finality_time_secs() + response_secs + DEFAULT_MARGIN_SECS;
+            }
         };
+        // Request finality has already elapsed when the watch starts at indexing.
         SIGNING_SECS + response_secs + margin_secs
     }
 
