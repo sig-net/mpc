@@ -90,7 +90,15 @@ impl SolanaSignEvent {
                         path: &ev.path,
                     },
                 )
-                .inspect_err(|err| tracing::info!(?sign_id, %err, "dropping sign request"))
+                .inspect_err(|err| {
+                    tracing::info!(
+                        ?sign_id,
+                        sender = %ev.sender,
+                        key_version = ev.key_version,
+                        %err,
+                        "dropping sign request"
+                    )
+                })
                 .ok()?;
                 Some(IndexedSignRequest::sign(
                     sign_id,

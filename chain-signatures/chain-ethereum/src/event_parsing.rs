@@ -116,15 +116,24 @@ fn sign_request_from_filtered_log(log: Log, block_hash: [u8; 32]) -> Option<Inde
         return None;
     }
 
+    let requester = format!("0x{}", event.requester.encode_hex());
     let epsilon = derive_epsilon(
         event.key_version,
         Chain::Ethereum,
         KeyPurpose::Plain {
-            sender: &format!("0x{}", event.requester.encode_hex()),
+            sender: &requester,
             path: &event.path,
         },
     )
-    .inspect_err(|err| tracing::info!(%err, "dropping sign request"))
+    .inspect_err(|err| {
+        tracing::info!(
+            %err,
+            %requester,
+            key_version = event.key_version,
+            tx_hash = ?log.transaction_hash,
+            "dropping sign request"
+        )
+    })
     .ok()?;
 
     let tx_hash = log.transaction_hash;
