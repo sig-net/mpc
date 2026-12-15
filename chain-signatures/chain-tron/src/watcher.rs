@@ -828,17 +828,18 @@ mod tests {
         );
     }
 
-    /// Solidity-only outage: no resolution, no shutdown, one deferral
-    /// per tick.
+    /// Solidity-only outage: no resolution, no shutdown, one ladder and
+    /// one deferral per tick.
     #[tokio::test]
     async fn solidity_head_failure_defers_the_scan_and_keeps_the_run_alive() {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
         nowblock_mock(&mut server);
-        server
+        let failing = server
             .mock("POST", "/walletsolidity/getnowblock")
             .with_status(500)
+            .expect(2 * (1 + RETRY.max_times))
             .create();
 
         let state = MockStateManager::new();
@@ -854,12 +855,14 @@ mod tests {
             2,
             "events: {events:?}"
         );
+        assert_eq!(counting.deferred_scans(ExpiryDeferralKind::History), 0);
         assert!(
             events
                 .iter()
                 .all(|event| matches!(event, ChainEvent::Block(_))),
             "a deferred scan resolves nothing: {events:?}"
         );
+        failing.assert_async().await;
 
         run.stop().await;
     }

@@ -990,7 +990,7 @@ mod tests {
             .mock("POST", "/walletsolidity/getblockbynum")
             .match_body(Matcher::Json(serde_json::json!({ "num": 22 })))
             .with_status(500)
-            .expect_at_least(1 + RETRY.max_times)
+            .expect(1 + RETRY.max_times)
             .create();
         solid_block_ladder(&mut server, &[]);
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
@@ -999,6 +999,10 @@ mod tests {
         assert!(err.contains("solidified block 22 read failed"), "{err}");
         assert!(
             err.contains("tron http walletsolidity/getblockbynum: 500"),
+            "{err}"
+        );
+        assert!(
+            err.contains(&format!("exhausted after {} attempts", 1 + RETRY.max_times)),
             "{err}"
         );
         failing_probe.assert_async().await;
