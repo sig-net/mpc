@@ -101,19 +101,17 @@ impl ChainConfig for Chain {
 
     fn sli_response_budget_secs(&self) -> u64 {
         const SIGNING_SECS: u64 = 15;
-        const DEFAULT_MARGIN_SECS: u64 = 5;
+        const MARGIN_SECS: u64 = 5;
 
-        let response_secs = self.expected_observe_latency_secs();
-        let margin_secs = match self {
-            Chain::Ethereum | Chain::Solana => DEFAULT_MARGIN_SECS,
-            Chain::Midnight => 15, // Extra headroom for the first leg's p99 on dev.
-            // Keep the previous formula until these chains have dev samples.
+        let processing_secs = match self {
+            // Request finality has elapsed by indexing.
+            Chain::Ethereum | Chain::Solana | Chain::Midnight => SIGNING_SECS,
+            // Keep the previous allowance until these chains have dev samples.
             Chain::NEAR | Chain::Bitcoin | Chain::Hydration | Chain::Canton | Chain::Tron => {
-                return self.expected_finality_time_secs() + response_secs + DEFAULT_MARGIN_SECS;
+                self.expected_finality_time_secs()
             }
         };
-        // Request finality has already elapsed when the watch starts at indexing.
-        SIGNING_SECS + response_secs + margin_secs
+        processing_secs + self.expected_observe_latency_secs() + MARGIN_SECS
     }
 
     fn respond_serialization_format(&self) -> SerDeserFormat {
@@ -153,7 +151,7 @@ mod tests {
     fn sli_deadlines_from_indexing() {
         assert_eq!(Chain::Ethereum.sli_response_budget_secs(), 1820);
         assert_eq!(Chain::Solana.sli_response_budget_secs(), 35);
-        assert_eq!(Chain::Midnight.sli_response_budget_secs(), 135);
+        assert_eq!(Chain::Midnight.sli_response_budget_secs(), 125);
 
         // Chains without samples retain their existing deadlines.
         assert_eq!(Chain::NEAR.sli_response_budget_secs(), 11);
