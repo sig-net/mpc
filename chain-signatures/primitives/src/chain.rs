@@ -100,11 +100,7 @@ impl ChainConfig for Chain {
     }
 
     fn sli_response_budget_secs(&self) -> u64 {
-        const SIGNING_SECS: u64 = 15;
-        const MARGIN_SECS: u64 = 5;
-
-        // Request finality has elapsed by indexing.
-        SIGNING_SECS + self.expected_observe_latency_secs() + MARGIN_SECS
+        15 + self.expected_observe_latency_secs() + 5
     }
 
     fn respond_serialization_format(&self) -> SerDeserFormat {
