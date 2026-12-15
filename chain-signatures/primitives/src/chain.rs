@@ -103,15 +103,8 @@ impl ChainConfig for Chain {
         const SIGNING_SECS: u64 = 15;
         const MARGIN_SECS: u64 = 5;
 
-        let processing_secs = match self {
-            // Request finality has elapsed by indexing.
-            Chain::Ethereum | Chain::Solana | Chain::Midnight => SIGNING_SECS,
-            // Keep the previous allowance until these chains have dev samples.
-            Chain::NEAR | Chain::Bitcoin | Chain::Hydration | Chain::Canton | Chain::Tron => {
-                self.expected_finality_time_secs()
-            }
-        };
-        processing_secs + self.expected_observe_latency_secs() + MARGIN_SECS
+        // Request finality has elapsed by indexing.
+        SIGNING_SECS + self.expected_observe_latency_secs() + MARGIN_SECS
     }
 
     fn respond_serialization_format(&self) -> SerDeserFormat {
@@ -153,12 +146,12 @@ mod tests {
         assert_eq!(Chain::Solana.sli_response_budget_secs(), 35);
         assert_eq!(Chain::Midnight.sli_response_budget_secs(), 125);
 
-        // Chains without samples retain their existing deadlines.
-        assert_eq!(Chain::NEAR.sli_response_budget_secs(), 11);
-        assert_eq!(Chain::Bitcoin.sli_response_budget_secs(), 9605);
-        assert_eq!(Chain::Hydration.sli_response_budget_secs(), 29);
+        // All chains use the same signing allowance and margin.
+        assert_eq!(Chain::NEAR.sli_response_budget_secs(), 23);
+        assert_eq!(Chain::Bitcoin.sli_response_budget_secs(), 4820);
+        assert_eq!(Chain::Hydration.sli_response_budget_secs(), 32);
         assert_eq!(Chain::Canton.sli_response_budget_secs(), 35);
-        assert_eq!(Chain::Tron.sli_response_budget_secs(), 125);
+        assert_eq!(Chain::Tron.sli_response_budget_secs(), 80);
     }
 
     /// Pins the cadence-derived defaults
