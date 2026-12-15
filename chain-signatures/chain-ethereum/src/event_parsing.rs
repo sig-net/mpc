@@ -303,6 +303,28 @@ mod tests {
     }
 
     #[test]
+    fn parse_filtered_logs_drops_key_versions_below_the_minimum() {
+        let mut refused = sample_requested_event();
+        refused.keyVersion = mpc_primitives::MIN_MPC_KEY_VERSION - 1;
+        let mut accepted = sample_requested_event();
+        accepted.keyVersion = mpc_primitives::MIN_MPC_KEY_VERSION;
+
+        let requests = parse_filtered_logs(
+            vec![
+                requested_log(refused.encode_data()),
+                requested_log(accepted.encode_data()),
+            ],
+            [0xab; 32],
+        );
+
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].args.key_version,
+            mpc_primitives::MIN_MPC_KEY_VERSION
+        );
+    }
+
+    #[test]
     fn parse_event_decodes_valid_log() {
         let event = sample_requested_event();
         let log = requested_log(event.encode_data());
