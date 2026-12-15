@@ -232,7 +232,8 @@ impl SolidityCache {
     }
 }
 
-/// Why an id got no verdict; [`Deferral::kind`] gives its metric class.
+/// Why a scan pass, or one of its ids, got no verdict;
+/// [`Deferral::kind`] gives its metric class.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Deferral {
     #[error(
@@ -244,6 +245,13 @@ pub(crate) enum Deferral {
         "the provider cannot serve the announced head {head}: nothing solidified at or past {ts}"
     )]
     NothingSolidified { ts: i64, head: u64 },
+    #[error("solidity head unserved: nothing solidified on the instance")]
+    HeadUnserved,
+    #[error("solidity head read failed")]
+    HeadReadFailed {
+        #[source]
+        cause: anyhow::Error,
+    },
     #[error("solidified block {number} read failed")]
     Provider {
         number: u64,
@@ -256,8 +264,10 @@ impl Deferral {
     /// The operator fix this deferral calls for.
     pub(crate) fn kind(&self) -> ExpiryDeferralKind {
         match self {
-            Self::Absent { .. } | Self::NothingSolidified { .. } => ExpiryDeferralKind::History,
-            Self::Provider { .. } => ExpiryDeferralKind::Provider,
+            Self::Absent { .. } | Self::NothingSolidified { .. } | Self::HeadUnserved => {
+                ExpiryDeferralKind::History
+            }
+            Self::HeadReadFailed { .. } | Self::Provider { .. } => ExpiryDeferralKind::Provider,
         }
     }
 }
@@ -672,10 +682,16 @@ mod tests {
             number: 3,
             cause: anyhow::anyhow!("boom"),
         };
+        let head_unserved = Deferral::HeadUnserved;
+        let head_failed = Deferral::HeadReadFailed {
+            cause: anyhow::anyhow!("boom"),
+        };
 
         assert_eq!(absent.kind(), ExpiryDeferralKind::History);
         assert_eq!(nothing.kind(), ExpiryDeferralKind::History);
         assert_eq!(provider.kind(), ExpiryDeferralKind::Provider);
+        assert_eq!(head_unserved.kind(), ExpiryDeferralKind::History);
+        assert_eq!(head_failed.kind(), ExpiryDeferralKind::Provider);
     }
 
     /// Eligibility over a live window; assembly refuses dead ones.

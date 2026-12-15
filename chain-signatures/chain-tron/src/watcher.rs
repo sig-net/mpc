@@ -10,8 +10,7 @@ use alloy::primitives::B256;
 use anyhow::Context;
 use futures_util::stream::{Stream, StreamExt, iter};
 use mpc_chain_integration_core::{
-    ChainIndexer, ChainTelemetry, ExpiryDeferralKind, ExtractionFailure, StateManager,
-    WatchedExecution,
+    ChainIndexer, ChainTelemetry, ExtractionFailure, StateManager, WatchedExecution,
 };
 use mpc_primitives::{BidirectionalTxId, Chain, ChainEvent, ExecutionOutcome};
 use tokio::sync::mpsc;
@@ -198,30 +197,29 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
         if pending.is_empty() {
             return None;
         }
-        let head = self.solidified_head().await?;
+        let head = self
+            .solidified_head()
+            .await
+            .inspect_err(|err| {
+                self.telemetry.expiry_scan_deferred(err.kind());
+                tracing::warn!(
+                    kind = err.kind().as_str(),
+                    ?err,
+                    "expiry scan deferred: {err}"
+                );
+            })
+            .ok()?;
         let groups = closed_groups(pending, &head);
         (!groups.is_empty()).then_some((head, groups))
     }
 
-    /// The scan head — a gate only, never part of an attestation; a
-    /// fetch failure defers as `Provider`, an empty instance as `History`.
-    async fn solidified_head(&self) -> Option<SolidifiedBlock> {
+    /// Fetches the solidity head that gates the expiry scan — never an
+    /// attestation height.
+    async fn solidified_head(&self) -> Result<SolidifiedBlock, Deferral> {
         match self.client.get_now_block_solidity().await {
-            Ok(Some(head)) => Some(head),
-            Ok(None) => {
-                tracing::warn!(
-                    "solidity head unserved: nothing solidified on the instance; expiry scan deferred"
-                );
-                self.telemetry
-                    .expiry_scan_deferred(ExpiryDeferralKind::History);
-                None
-            }
-            Err(err) => {
-                tracing::warn!(?err, "solidity head fetch failed; expiry scan deferred");
-                self.telemetry
-                    .expiry_scan_deferred(ExpiryDeferralKind::Provider);
-                None
-            }
+            Ok(Some(head)) => Ok(head),
+            Ok(None) => Err(Deferral::HeadUnserved),
+            Err(cause) => Err(Deferral::HeadReadFailed { cause }),
         }
     }
 
@@ -255,7 +253,13 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
                 .collect(),
             Err(err) => {
                 self.telemetry.expiry_scan_deferred(err.kind());
-                tracing::warn!(?tx.id, ?sign_id, "expiry walk failed; deferring: {:#}", anyhow::Error::new(err));
+                tracing::warn!(
+                    ?tx.id,
+                    ?sign_id,
+                    kind = err.kind().as_str(),
+                    ?err,
+                    "expiry walk failed; deferring: {err}"
+                );
                 Vec::new()
             }
         }
@@ -320,7 +324,8 @@ mod tests {
     use mockito::Matcher;
     use mpc_chain_integration_core::utils::retry::RetryConfig;
     use mpc_chain_integration_core::{
-        ExtractionFailureKind, MockStateManager, NoopChainTelemetry, StateManager, WatchKey,
+        ExpiryDeferralKind, ExtractionFailureKind, MockStateManager, NoopChainTelemetry,
+        StateManager, WatchKey,
     };
     use mpc_primitives::{
         BidirectionalTx, BidirectionalTxId, ExecutionOutcome, RequestKind, SignId,
