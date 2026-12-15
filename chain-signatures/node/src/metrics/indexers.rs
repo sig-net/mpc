@@ -56,6 +56,8 @@ pub static TRON_EXPIRY_SCAN_DEFERRED: LazyLock<CounterVec> = LazyLock::new(|| {
 });
 
 /// Counts the ids a begun Tron expiry scan pass did not deliver.
+// TODO: a dropped rate needs a denominator — `multichain_tron_expiry_pass_offered`
+// or a pass-duration histogram.
 pub static TRON_EXPIRY_PASS_DROPPED: LazyLock<CounterVec> = LazyLock::new(|| {
     try_create_counter_vec_with_node_account_id(
         "multichain_tron_expiry_pass_dropped",

@@ -476,6 +476,8 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
                 return Ok(());
             }
 
+            // TODO: a cut during the head fetch inside `expiry_scan` is
+            // untraced — select it against `cancel.cancelled()` like `run`'s loop-head select.
             let (scans, mut accounting) = self.expiry_scan().await;
             let end = self
                 .forward_ids(scans, &events_tx, &cancel, &mut accounting)
