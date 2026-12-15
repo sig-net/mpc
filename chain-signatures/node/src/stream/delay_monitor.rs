@@ -15,7 +15,7 @@ use crate::metrics::requests::{
 };
 
 type Leg = (Chain, SignId, RequestKind);
-/// A leg within its chain's late records.
+/// A leg within its chain's remembered legs.
 type ChainLeg = (SignId, RequestKind);
 
 /// Every leg a request can have, for releasing all of a departed request's legs.
@@ -29,9 +29,24 @@ const LEG_KINDS: [RequestKind; 3] = [
 struct Watched {
     deadline: Instant,
     indexed: u64,
-    /// Whether to keep the leg in `late` once it counts delayed. Cleared when its request
-    /// leaves the backlog: it still counts at its deadline, but nothing will watch it again.
+    /// Whether to remember the leg once it counts delayed. Cleared when its request leaves the
+    /// backlog: it still counts at its deadline, but nothing will watch it again.
     retain_if_late: bool,
+}
+
+/// A leg no longer watched, remembered while its request is pending so that a catch-up or a
+/// rebuilt leg does not watch it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Remembered {
+    /// Counted delayed and not yet answered: its response records `expired` from this time.
+    Delayed { indexed: u64 },
+    /// Its nonce was taken before any signature of it was recorded, so it is owed no response,
+    /// and a later response counts nothing.
+    Superseded {
+        /// When it was superseded, if this monitor had not yet watched or counted it: the first
+        /// registration afterwards counts it delayed, once, if its deadline had passed by then.
+        unwatched_at: Option<Instant>,
+    },
 }
 
 /// How a watched leg ended.
@@ -45,37 +60,33 @@ pub(crate) enum Outcome {
     DelayedAnswered,
     /// Answered after it was counted as delayed.
     Expired,
+    /// Superseded before its deadline: counted nowhere.
+    Superseded,
 }
 
 #[derive(Debug)]
 struct State {
     watched: HashMap<Leg, Watched>,
     deadlines: BTreeSet<(Instant, Leg)>,
-    /// Legs counted delayed and not yet answered, with their indexing time, by chain. Kept
-    /// while their request is pending, so a catch-up or rebuilt leg does not count them again
-    /// and their eventual response records its latency.
-    late: EnumMap<Chain, HashMap<ChainLeg, u64>>,
+    /// Legs no longer watched, by chain, kept while their request is pending.
+    remembered: EnumMap<Chain, HashMap<ChainLeg, Remembered>>,
     #[cfg(test)]
     outcomes: Vec<(Leg, Outcome)>,
 }
 
 impl State {
-    fn is_late(&self, (chain, id, kind): &Leg) -> bool {
-        self.late[*chain].contains_key(&(*id, *kind))
+    fn remember(&mut self, (chain, id, kind): Leg, remembered: Remembered) {
+        self.remembered[chain].insert((id, kind), remembered);
     }
 
-    fn mark_late(&mut self, (chain, id, kind): Leg, indexed: u64) {
-        self.late[chain].insert((id, kind), indexed);
+    fn forget(&mut self, (chain, id, kind): &Leg) -> Option<Remembered> {
+        self.remembered[*chain].remove(&(*id, *kind))
     }
 
-    fn take_late(&mut self, (chain, id, kind): &Leg) -> Option<u64> {
-        self.late[*chain].remove(&(*id, *kind))
-    }
-
-    /// The leg's request left the backlog: forget it if already late, or let it count at its
-    /// deadline without keeping it afterwards.
+    /// The leg's request left the backlog: forget it if remembered, or let it count at its
+    /// deadline without remembering it afterwards.
     fn release(&mut self, leg: &Leg) {
-        self.take_late(leg);
+        self.forget(leg);
         if let Some(watch) = self.watched.get_mut(leg) {
             watch.retain_if_late = false;
         }
@@ -114,7 +125,7 @@ impl DelayMonitor {
         let state = Arc::new(Mutex::new(State {
             watched: HashMap::new(),
             deadlines: BTreeSet::new(),
-            late: EnumMap::default(),
+            remembered: EnumMap::default(),
             #[cfg(test)]
             outcomes: Vec::new(),
         }));
@@ -173,15 +184,29 @@ impl DelayMonitor {
         state.watched.contains_key(&(chain, id, kind))
     }
 
-    /// How many late legs of `chain` this monitor keeps.
+    /// How many legs of `chain` this monitor remembers.
     #[cfg(test)]
-    pub(crate) fn late_legs(&self, chain: Chain) -> usize {
-        self.state.lock().unwrap().late[chain].len()
+    pub(crate) fn remembered_legs(&self, chain: Chain) -> usize {
+        self.state.lock().unwrap().remembered[chain].len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remembered(
+        &self,
+        chain: Chain,
+        id: SignId,
+        kind: RequestKind,
+    ) -> Option<Remembered> {
+        let state = self.state.lock().unwrap();
+        state.remembered[chain].get(&(id, kind)).copied()
     }
 
     #[cfg(test)]
     pub(crate) fn is_late(&self, chain: Chain, id: SignId, kind: RequestKind) -> bool {
-        self.state.lock().unwrap().is_late(&(chain, id, kind))
+        matches!(
+            self.remembered(chain, id, kind),
+            Some(Remembered::Delayed { .. })
+        )
     }
 
     /// The outcomes this monitor recorded for the leg, in order.
@@ -222,15 +247,21 @@ impl DelayMonitor {
     // second leg is either registered before the abort or skipped after the flag clears.
     fn register(&self, leg: Leg, indexed: u64, deadline: Instant, enabled: impl FnOnce() -> bool) {
         let mut state = self.state.lock().unwrap();
-        if !enabled()
-            || deadline < self.started
-            || state.is_late(&leg)
-            || state.watched.contains_key(&leg)
-        {
+        if !enabled() || deadline < self.started || state.watched.contains_key(&leg) {
+            return;
+        }
+        if let Some(remembered) = state.remembered[leg.0].get_mut(&(leg.1, leg.2)) {
+            // Superseded before any watch: overdue by then, it counts delayed, once.
+            if let Remembered::Superseded { unwatched_at } = remembered
+                && let Some(at) = unwatched_at.take()
+                && deadline <= at
+            {
+                return finish(state, leg, indexed, Outcome::Delayed);
+            }
             return;
         }
         if deadline <= Instant::now() {
-            state.mark_late(leg, indexed);
+            state.remember(leg, Remembered::Delayed { indexed });
             return finish(state, leg, indexed, Outcome::Delayed);
         }
         let wake = state
@@ -265,9 +296,13 @@ impl DelayMonitor {
             } else {
                 (watch.indexed, Outcome::DelayedAnswered)
             }
-        } else if let Some(indexed) = state.take_late(&leg) {
+        } else if let Some(&Remembered::Delayed { indexed }) =
+            state.remembered[chain].get(&(id, kind))
+        {
+            state.forget(&leg);
             (indexed, Outcome::Expired)
         } else {
+            // Not watched, or superseded: the response counts nothing.
             return;
         };
         finish(state, leg, indexed, outcome);
@@ -282,12 +317,59 @@ impl DelayMonitor {
         }
     }
 
-    /// Forget the late legs of `chain` whose request is no longer pending, whatever its leg: a
-    /// rebuilt leg of a pending request is the one already counted. Call it with the chain's
-    /// backlog held, so no request arrives or leaves meanwhile.
-    pub(crate) fn prune_late(&self, chain: Chain, is_pending: &dyn Fn(&SignId) -> bool) {
+    /// Forget the remembered legs of `chain` whose request is no longer pending, whatever its
+    /// leg: a rebuilt leg of a pending request is the one already counted or superseded. Call it
+    /// with the chain's backlog held, so no request arrives or leaves meanwhile.
+    pub(crate) fn prune_remembered(&self, chain: Chain, is_pending: &dyn Fn(&SignId) -> bool) {
         let mut state = self.state.lock().unwrap();
-        state.late[chain].retain(|(id, _), _| is_pending(id));
+        state.remembered[chain].retain(|(id, _), _| is_pending(id));
+    }
+
+    /// The first leg's nonce was taken before any signature of it was recorded, so it gets no
+    /// response. Remembered, so a registration from an older view of the backlog does not
+    /// watch it again. A leg whose deadline passed before supersession counts delayed once,
+    /// without a latency; a later response counts nothing. An unwatched leg is judged by
+    /// `indexed`, its indexing time when its source is caught up and so would have watched it,
+    /// or else by the first registration that follows. Call it with the chain's backlog held,
+    /// having checked the request is pending and unsigned: a departed request must not be
+    /// remembered.
+    pub(crate) fn superseded(&self, chain: Chain, id: SignId, indexed: Option<u64>) {
+        let kind = RequestKind::SignBidirectional;
+        let leg = (chain, id, kind);
+        let mut state = self.state.lock().unwrap();
+        let Some(watch) = state.watched.remove(&leg) else {
+            match state.remembered[chain].get(&(id, kind)).copied() {
+                Some(Remembered::Superseded { .. }) => return,
+                // Already counted delayed: neither its response nor a registration counts now.
+                Some(Remembered::Delayed { .. }) => {
+                    return state.remember(leg, Remembered::Superseded { unwatched_at: None });
+                }
+                None => {}
+            }
+            let now = Instant::now();
+            let expected = Duration::from_secs(chain.expected_response_time_secs());
+            // Overdue already, as a watch would have counted it, unless before this process.
+            let overdue = indexed.filter(|&indexed| {
+                deadline(indexed, expected)
+                    .is_some_and(|deadline| self.started <= deadline && deadline <= now)
+            });
+            if let Some(indexed) = overdue {
+                state.remember(leg, Remembered::Superseded { unwatched_at: None });
+                return finish(state, leg, indexed, Outcome::Delayed);
+            }
+            let unwatched_at = Some(now);
+            return state.remember(leg, Remembered::Superseded { unwatched_at });
+        };
+        state.deadlines.remove(&(watch.deadline, leg));
+        if watch.retain_if_late {
+            state.remember(leg, Remembered::Superseded { unwatched_at: None });
+        }
+        let outcome = if watch.deadline <= Instant::now() {
+            Outcome::Delayed
+        } else {
+            Outcome::Superseded
+        };
+        finish(state, leg, watch.indexed, outcome);
     }
 
     pub(crate) fn abort_chain(&self, chain: Chain) {
@@ -320,7 +402,12 @@ impl DelayMonitor {
                         .remove(&leg)
                         .expect("queued deadline has a watch");
                     if watched.retain_if_late {
-                        state.mark_late(leg, watched.indexed);
+                        state.remember(
+                            leg,
+                            Remembered::Delayed {
+                                indexed: watched.indexed,
+                            },
+                        );
                     }
                     finish(state, leg, watched.indexed, Outcome::Delayed);
                     continue;
@@ -365,7 +452,7 @@ fn finish(state: MutexGuard<'_, State>, leg: Leg, indexed: u64, outcome: Outcome
     let status = match outcome {
         Outcome::InTime => "in_time",
         Outcome::DelayedAnswered | Outcome::Expired => "expired",
-        Outcome::Delayed => return,
+        Outcome::Delayed | Outcome::Superseded => return,
     };
     record_request_latency_since(chain, SignRequestStep::Total, status, kind, indexed);
 }
@@ -665,7 +752,7 @@ mod tests {
         assert_eq!(monitor.recorded(chain, Outcome::Delayed), BURST as usize);
 
         for _ in 0..2 {
-            monitor.prune_late(chain, &|_| true);
+            monitor.prune_remembered(chain, &|_| true);
             for index in 0..BURST {
                 monitor.watch_until(burst_id(index), kind, chain, 0, after(0));
             }
@@ -679,7 +766,7 @@ mod tests {
             monitor.outcomes(chain, burst_id(0), kind),
             [Outcome::Delayed, Outcome::Expired]
         );
-        assert_eq!(monitor.late_legs(chain), BURST as usize - 1);
+        assert_eq!(monitor.remembered_legs(chain), BURST as usize - 1);
     }
 
     #[tokio::test(start_paused = true)]
@@ -692,8 +779,14 @@ mod tests {
         }
         settle(20).await;
 
-        monitor.prune_late(pruned, &|_| false);
-        assert_eq!((monitor.late_legs(pruned), monitor.late_legs(kept)), (0, 1));
+        monitor.prune_remembered(pruned, &|_| false);
+        assert_eq!(
+            (
+                monitor.remembered_legs(pruned),
+                monitor.remembered_legs(kept)
+            ),
+            (0, 1)
+        );
 
         // Watched again, only the pruned leg counts a second time.
         for chain in [pruned, kept] {
@@ -714,7 +807,7 @@ mod tests {
         settle(20).await;
 
         monitor.abort_chain(chain);
-        monitor.prune_late(chain, &|id| *id == sign_id(31));
+        monitor.prune_remembered(chain, &|id| *id == sign_id(31));
         // The rebuilt leg two.
         monitor.watch_until(sign_id(31), kind, chain, 0, after(10));
         settle(20).await;
@@ -724,7 +817,7 @@ mod tests {
             monitor.outcomes(chain, sign_id(31), kind),
             [Outcome::Delayed, Outcome::Expired]
         );
-        assert_eq!(monitor.late_legs(chain), 0);
+        assert_eq!(monitor.remembered_legs(chain), 0);
     }
 
     /// A final response before its first leg's deadline: the first leg still counts at its
@@ -746,13 +839,13 @@ mod tests {
             monitor.outcomes(chain, sign_id(32), first),
             [Outcome::Delayed]
         );
-        assert_eq!(monitor.late_legs(chain), 0);
+        assert_eq!(monitor.remembered_legs(chain), 0);
     }
 
     /// A final settlement or a quarantine after the deadline already counted a leg drops its late
     /// record without counting it again.
     #[tokio::test(start_paused = true)]
-    async fn leaving_the_backlog_after_the_deadline_drops_the_late_legs() {
+    async fn leaving_the_backlog_after_the_deadline_drops_the_remembered_legs() {
         let chain = Chain::Bitcoin;
         let (first, second) = (
             RequestKind::SignBidirectional,
@@ -764,7 +857,7 @@ mod tests {
             monitor.watch_until(sign_id(34), kind, chain, 0, after(10));
         }
         settle(20).await;
-        assert_eq!(monitor.late_legs(chain), 3);
+        assert_eq!(monitor.remembered_legs(chain), 3);
 
         // Settled by its final response, which this node never watched.
         monitor.responded(chain, sign_id(33), second);
@@ -772,7 +865,7 @@ mod tests {
         monitor.departed(chain, sign_id(34));
         settle(1).await;
 
-        assert_eq!(monitor.late_legs(chain), 0);
+        assert_eq!(monitor.remembered_legs(chain), 0);
         assert_eq!(
             monitor.outcomes(chain, sign_id(33), first),
             [Outcome::Delayed]
@@ -798,7 +891,172 @@ mod tests {
             monitor.outcomes(chain, sign_id(35), kind),
             [Outcome::Delayed]
         );
-        assert_eq!(monitor.late_legs(chain), 0);
+        assert_eq!(monitor.remembered_legs(chain), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_superseded_leg_is_not_counted() {
+        let (chain, kind) = (Chain::Tron, RequestKind::SignBidirectional);
+        let monitor = DelayMonitor::spawn();
+
+        monitor.watch_until(sign_id(16), kind, chain, 0, after(20));
+        settle(5).await;
+        monitor.superseded(chain, sign_id(16), None);
+        settle(30).await;
+
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(16), kind),
+            [Outcome::Superseded]
+        );
+        // The deadline task survived the superseded deadline: it still counts a later leg.
+        monitor.watch_until(sign_id(18), kind, chain, 0, after(10));
+        settle(20).await;
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(18), kind),
+            [Outcome::Delayed]
+        );
+    }
+
+    /// Without the deadline task, superseding at the deadline still counts the leg.
+    #[tokio::test(start_paused = true)]
+    async fn superseding_at_deadline_before_timer_runs_counts_as_delayed() {
+        let (chain, kind) = (Chain::Bitcoin, RequestKind::SignBidirectional);
+        let (monitor, _changed) = DelayMonitor::new();
+        let id = sign_id(17);
+        monitor.watch_until(id, kind, chain, 0, after(20));
+
+        tokio::time::advance(Duration::from_millis(20)).await;
+        monitor.superseded(chain, id, None);
+        // Counted once: the leg is no longer watched.
+        monitor.superseded(chain, id, None);
+        // Remembered as superseded: a catch-up does not recount it, and a signature that lands
+        // later records no latency.
+        monitor.watch_until(id, kind, chain, 0, after(0));
+        monitor.responded(chain, id, kind);
+
+        assert_eq!(monitor.outcomes(chain, id, kind), [Outcome::Delayed]);
+        assert_eq!(
+            monitor.remembered(chain, id, kind),
+            Some(Remembered::Superseded { unwatched_at: None })
+        );
+    }
+
+    /// Superseded before any watch, as when the nonce is taken between a catch-up's snapshot
+    /// and its registration: the stale registration does not watch it.
+    #[tokio::test(start_paused = true)]
+    async fn a_leg_superseded_before_it_is_watched_is_not_watched_later() {
+        let (chain, kind) = (Chain::Hydration, RequestKind::SignBidirectional);
+        let monitor = DelayMonitor::spawn();
+
+        monitor.superseded(chain, sign_id(20), None);
+        monitor.watch_until(sign_id(20), kind, chain, 0, after(10));
+        settle(20).await;
+
+        assert!(!monitor.is_watched(chain, sign_id(20), kind));
+        assert!(monitor.outcomes(chain, sign_id(20), kind).is_empty());
+    }
+
+    /// Superseded before any watch, then registered with a deadline that had passed by the
+    /// supersession: it counts delayed once, as a watched leg would. One still in time when
+    /// superseded counts nothing, even if registered after its deadline.
+    #[tokio::test(start_paused = true)]
+    async fn a_leg_overdue_when_superseded_before_its_watch_counts_once() {
+        let (chain, kind) = (Chain::Midnight, RequestKind::SignBidirectional);
+        let monitor = DelayMonitor::spawn();
+        settle(50).await;
+
+        let overdue = Instant::now() - Duration::from_millis(10);
+        monitor.superseded(chain, sign_id(22), None);
+        monitor.watch_until(sign_id(22), kind, chain, 0, overdue);
+        monitor.watch_until(sign_id(22), kind, chain, 0, overdue);
+        monitor.superseded(chain, sign_id(22), None);
+        monitor.responded(chain, sign_id(22), kind);
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(22), kind),
+            [Outcome::Delayed]
+        );
+
+        let in_time_then = after(10);
+        monitor.superseded(chain, sign_id(23), None);
+        settle(20).await;
+        monitor.watch_until(sign_id(23), kind, chain, 0, in_time_then);
+        assert!(!monitor.is_watched(chain, sign_id(23), kind));
+        assert!(monitor.outcomes(chain, sign_id(23), kind).is_empty());
+    }
+
+    /// An unwatched leg superseded with its indexing time counts delayed at once if overdue, and
+    /// no registration counts it again. One whose deadline passed before this process started,
+    /// or that is still in time, is not counted.
+    #[tokio::test(start_paused = true)]
+    async fn an_unwatched_leg_superseded_with_its_indexing_time_counts_if_overdue() {
+        let (chain, kind) = (Chain::Canton, RequestKind::SignBidirectional);
+        let monitor = DelayMonitor::spawn();
+        // Deadlines fall after this monitor started.
+        settle(3_000).await;
+        let budget = chain.expected_response_time_secs();
+        let now = current_unix_timestamp();
+
+        monitor.superseded(chain, sign_id(24), Some(now - (budget + 1)));
+        monitor.superseded(chain, sign_id(24), Some(now - (budget + 1)));
+        monitor.watch_until(
+            sign_id(24),
+            kind,
+            chain,
+            0,
+            Instant::now() - Duration::from_secs(1),
+        );
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(24), kind),
+            [Outcome::Delayed]
+        );
+
+        // Before this process: the previous one was responsible for it.
+        monitor.superseded(chain, sign_id(25), Some(now - (budget + 3_600)));
+        // Still in time.
+        monitor.superseded(chain, sign_id(26), Some(now));
+        for id in [25, 26] {
+            assert!(
+                monitor.outcomes(chain, sign_id(id), kind).is_empty(),
+                "{id}"
+            );
+        }
+    }
+
+    /// A leg the deadline task already counted, then superseded: its later signature records no
+    /// latency, and its request leaving forgets it.
+    #[tokio::test(start_paused = true)]
+    async fn a_delayed_leg_superseded_later_records_no_latency() {
+        let (chain, kind) = (Chain::Ethereum, RequestKind::SignBidirectional);
+        let monitor = DelayMonitor::spawn();
+        monitor.watch_until(sign_id(21), kind, chain, 0, after(10));
+        settle(20).await;
+
+        monitor.superseded(chain, sign_id(21), None);
+        monitor.watch_until(sign_id(21), kind, chain, 0, after(0));
+        monitor.responded(chain, sign_id(21), kind);
+        assert_eq!(
+            monitor.outcomes(chain, sign_id(21), kind),
+            [Outcome::Delayed]
+        );
+
+        monitor.responded(chain, sign_id(21), RequestKind::RespondBidirectional);
+        assert_eq!(monitor.remembered_legs(chain), 0);
+    }
+
+    /// A late leg superseded after its request left the backlog counts once and is not kept.
+    #[tokio::test(start_paused = true)]
+    async fn superseding_a_released_leg_at_its_deadline_does_not_keep_it() {
+        let (chain, kind) = (Chain::Canton, RequestKind::SignBidirectional);
+        let (monitor, _changed) = DelayMonitor::new();
+        let id = sign_id(19);
+        monitor.watch_until(id, kind, chain, 0, after(20));
+        monitor.departed(chain, id);
+
+        tokio::time::advance(Duration::from_millis(20)).await;
+        monitor.superseded(chain, id, None);
+
+        assert_eq!(monitor.outcomes(chain, id, kind), [Outcome::Delayed]);
+        assert_eq!(monitor.remembered_legs(chain), 0);
     }
 
     #[tokio::test(start_paused = true)]

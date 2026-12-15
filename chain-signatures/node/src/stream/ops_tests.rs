@@ -3933,6 +3933,139 @@ async fn node_watching_a_sibling(
     (ctx, sign_rx, taker_tx, sibling)
 }
 
+/// Answering a nonce sibling with no signature of it published supersedes its first leg: not
+/// counted, and a signature of it published later counts nothing either.
+#[tokio::test(start_paused = true)]
+async fn answering_a_nonce_sibling_supersedes_its_unsigned_first_leg() {
+    use mpc_primitives::ChainConfig as _;
+    let root_sk = k256::SecretKey::from_slice(&[1; 32]).unwrap();
+    for chain in [Chain::Solana, Chain::Midnight] {
+        let leg = RequestKind::SignBidirectional;
+        let (ctx, _sign_rx, taker_tx, sibling) = node_watching_a_sibling(chain).await;
+        confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
+            .await
+            .unwrap();
+        assert!(
+            !ctx.delay_monitor.is_watched(chain, sibling.id, leg),
+            "{chain}"
+        );
+
+        let event = SignatureRespondedEvent {
+            request_id: sibling.id.request_id,
+            signature: mpc_crypto::generate_signature(&root_sk, &sibling.args),
+            chain,
+        };
+        process_respond_event(event, &ctx, test_root_pk())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+        assert_eq!(
+            ctx.delay_monitor.outcomes(chain, sibling.id, leg),
+            [Outcome::Superseded],
+            "{chain}"
+        );
+    }
+}
+
+/// A verified Midnight Response marking a nonce sibling supersedes the sibling's unsigned first
+/// leg, though this node never saw the execution.
+#[tokio::test]
+async fn a_response_marking_a_sibling_supersedes_its_unsigned_first_leg() {
+    let (chain, leg) = (Chain::Midnight, RequestKind::SignBidirectional);
+    let (ctx, _sign_rx, taker_tx, sibling) = node_watching_a_sibling(chain).await;
+    let taker = ctx.backlog.get(chain, &taker_tx.sign_id()).await.unwrap();
+    let response = midnight_response(taker.request(), AttestationOutcomeKind::Executed, 123);
+    process_respond_bidirectional_event(response, &ctx, test_root_pk())
+        .await
+        .unwrap();
+
+    assert!(
+        ctx.backlog
+            .entry(chain, &sibling.id)
+            .await
+            .unwrap()
+            .unviable_at
+            .is_some()
+    );
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, sibling.id, leg),
+        [Outcome::Superseded]
+    );
+}
+
+/// A sibling whose signature is recorded, though not yet reported, keeps its first leg watched
+/// when answered: that signature is the leg's response.
+#[tokio::test]
+async fn answering_a_signed_sibling_keeps_its_first_leg_watched() {
+    let (chain, leg) = (Chain::Solana, RequestKind::SignBidirectional);
+    let (ctx, _sign_rx, taker_tx, sibling) = node_watching_a_sibling(chain).await;
+    let root_sk = k256::SecretKey::from_slice(&[1; 32]).unwrap();
+    let event = SignatureRespondedEvent {
+        request_id: sibling.id.request_id,
+        signature: mpc_crypto::generate_signature(&root_sk, &sibling.args),
+        chain,
+    };
+    let entry = ctx
+        .backlog
+        .get(chain, &sibling.id)
+        .await
+        .unwrap()
+        .cast::<Bidirectional<Initial<AnyProgress>>>()
+        .unwrap();
+    advance_bidirectional_to_execution(entry, event, test_root_pk())
+        .await
+        .unwrap();
+
+    confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
+        .await
+        .unwrap();
+    assert!(ctx.delay_monitor.is_watched(chain, sibling.id, leg));
+    assert!(
+        ctx.delay_monitor
+            .outcomes(chain, sibling.id, leg)
+            .is_empty()
+    );
+}
+
+/// After a restart, catching up on a request answered unsigned as a nonce sibling watches and
+/// signs only its response.
+#[tokio::test]
+async fn a_restart_watches_only_the_response_of_an_unsigned_sibling() {
+    let chain = Chain::Solana;
+    let (ctx, _sign_rx, taker_tx, sibling) = node_watching_a_sibling(chain).await;
+    confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
+        .await
+        .unwrap();
+    ctx.backlog.checkpoint(chain).await.unwrap();
+
+    let restarted = Backlog::persisted(ctx.backlog.checkpoints().storage().clone());
+    restarted.hydrate(chain, test_root_pk()).await.unwrap();
+    let (sign_tx, mut sign_rx) = mpsc::channel(8);
+    let mut ctx = make_test_stream_context_with_generator_pk(restarted, sign_tx, false);
+    crate::stream::handle_chain_event(
+        mpc_primitives::ChainEvent::CatchupCompleted,
+        &mut ctx,
+        &NoopChainTelemetry,
+        test_root_pk(),
+        chain,
+    )
+    .await
+    .unwrap();
+
+    let watched = |leg| ctx.delay_monitor.is_watched(chain, sibling.id, leg);
+    assert!(!watched(RequestKind::SignBidirectional));
+    assert!(watched(RequestKind::RespondBidirectional));
+    let mut signed = Vec::new();
+    while let Ok(command) = sign_rx.try_recv() {
+        if let SignCommand::Request(entry) = command
+            && entry.sign_id() == sibling.id
+        {
+            signed.push(entry.request().request_kind());
+        }
+    }
+    assert_eq!(signed, [RequestKind::RespondBidirectional]);
+}
+
 /// A second leg created while its source chain is behind is not watched then; that chain's
 /// catch-up watches it.
 #[tokio::test]
@@ -4052,7 +4185,7 @@ async fn a_late_leg_two_rebuilt_from_an_unviable_mark_counts_once() {
         ctx.delay_monitor.outcomes(chain, sibling.id, leg),
         [Outcome::Delayed, Outcome::Expired]
     );
-    assert_eq!(ctx.delay_monitor.late_legs(chain), 0);
+    assert_eq!(ctx.delay_monitor.remembered_legs(chain), 0);
 }
 
 /// A late leg two of a request with a published signature, after a rebase rebuilds it as
@@ -4100,7 +4233,7 @@ async fn a_late_leg_two_rebuilt_from_executing_counts_once() {
         ctx.delay_monitor.outcomes(chain, request.id, leg),
         [Outcome::Delayed, Outcome::Expired]
     );
-    assert_eq!(ctx.delay_monitor.late_legs(chain), 0);
+    assert_eq!(ctx.delay_monitor.remembered_legs(chain), 0);
 }
 
 /// A first leg quarantined after its deadline counted it leaves no late record behind.
@@ -4116,7 +4249,7 @@ async fn quarantining_a_late_first_leg_drops_its_late_record() {
     let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
     watch_as_indexed_now(&ctx, &request);
     tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
-    assert_eq!(ctx.delay_monitor.late_legs(chain), 1);
+    assert_eq!(ctx.delay_monitor.remembered_legs(chain), 1);
 
     let root_sk = k256::SecretKey::from_slice(&[1; 32]).unwrap();
     let event = SignatureRespondedEvent {
@@ -4129,7 +4262,7 @@ async fn quarantining_a_late_first_leg_drops_its_late_record() {
         .unwrap();
 
     assert!(ctx.backlog.get(chain, &sign_id).await.is_none());
-    assert_eq!(ctx.delay_monitor.late_legs(chain), 0);
+    assert_eq!(ctx.delay_monitor.remembered_legs(chain), 0);
     assert_eq!(
         ctx.delay_monitor
             .outcomes(chain, sign_id, RequestKind::SignBidirectional),
@@ -4164,17 +4297,18 @@ async fn quarantining_on_a_late_signature_drops_both_late_legs() {
     watch_as_indexed_now(&ctx, &poison);
     let budget = Duration::from_secs(chain.expected_response_time_secs() + 1);
     tokio::time::sleep(budget).await;
-    // Answered late as the taker's nonce sibling, which watches its leg two.
+    // Answered late as the taker's nonce sibling, which supersedes its unsigned first leg, already
+    // counted delayed, and watches its leg two.
     confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
         .await
         .unwrap();
     tokio::time::sleep(budget).await;
-    for kind in [first, second] {
-        assert!(
-            ctx.delay_monitor.is_late(chain, poison.id, kind),
-            "{kind:?}"
-        );
-    }
+    let remembered = |kind| ctx.delay_monitor.remembered(chain, poison.id, kind);
+    assert_eq!(
+        remembered(first),
+        Some(crate::stream::delay_monitor::Remembered::Superseded { unwatched_at: None })
+    );
+    assert!(ctx.delay_monitor.is_late(chain, poison.id, second));
 
     let root_sk = k256::SecretKey::from_slice(&[1; 32]).unwrap();
     let event = SignatureRespondedEvent {
@@ -4188,14 +4322,192 @@ async fn quarantining_on_a_late_signature_drops_both_late_legs() {
 
     assert!(ctx.backlog.get(chain, &poison.id).await.is_none());
     for kind in [first, second] {
-        assert!(
-            !ctx.delay_monitor.is_late(chain, poison.id, kind),
-            "{kind:?}"
-        );
+        assert_eq!(remembered(kind), None, "{kind:?}");
         assert_eq!(
             ctx.delay_monitor.outcomes(chain, poison.id, kind),
             [Outcome::Delayed],
             "{kind:?}"
         );
     }
+}
+
+/// The nonce is taken before this node watches the sibling's first leg, as between a catch-up's
+/// snapshot and its registration: registering from that snapshot does not watch it.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_superseded_before_its_watch_is_not_watched_from_a_stale_view() {
+    use mpc_primitives::ChainConfig as _;
+    let (chain, leg) = (Chain::Solana, RequestKind::SignBidirectional);
+    let backlog = Backlog::new();
+    let taker = nonce_request(1, chain, "p", 7, 1);
+    let taker_tx = signed_tx(&taker, 7);
+    seed_executing_entry(&backlog, taker, Arc::clone(&taker_tx)).await;
+    let mut sibling = nonce_request(2, chain, "p", 7, 2);
+    Arc::make_mut(&mut sibling).unix_timestamp_indexed = Some(current_unix_timestamp());
+    backlog.insert_bidirectional(Arc::clone(&sibling)).await;
+    let (sign_tx, _sign_rx) = mpsc::channel(8);
+    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+
+    // Catch-up's snapshot lists the sibling's first leg; the execution lands before it registers.
+    let snapshot = ctx.backlog.unanswered_legs(chain).await;
+    assert!(snapshot.iter().any(|request| request.id == sibling.id));
+    confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
+        .await
+        .unwrap();
+    for request in &snapshot {
+        ctx.delay_monitor.watch(request);
+    }
+
+    assert!(!ctx.delay_monitor.is_watched(chain, sibling.id, leg));
+    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    assert!(
+        ctx.delay_monitor
+            .outcomes(chain, sibling.id, leg)
+            .is_empty()
+    );
+}
+
+/// Supersession is decided against the backlog as it stands: a request the source stream settled
+/// first leaves nothing remembered, one with a first signature recorded keeps its first leg, and
+/// a pending unsigned one is remembered until its final response.
+#[tokio::test]
+async fn supersession_skips_a_departed_or_signed_request() {
+    let (chain, leg) = (Chain::Solana, RequestKind::SignBidirectional);
+    let backlog = Backlog::new();
+    let departed = nonce_request(2, chain, "p", 7, 2);
+    backlog.insert_bidirectional(Arc::clone(&departed)).await;
+    let signed = nonce_request(3, chain, "p", 7, 3);
+    seed_executing_entry(&backlog, Arc::clone(&signed), signed_tx(&signed, 7)).await;
+    let unsigned = nonce_request(4, chain, "p", 7, 4);
+    backlog.insert_bidirectional(Arc::clone(&unsigned)).await;
+    let (sign_tx, _sign_rx) = mpsc::channel(8);
+    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+
+    // The source stream settles it before the target stream decides.
+    ctx.backlog.remove(chain, &departed.id).await;
+    for request in [&departed, &signed, &unsigned] {
+        supersede_unsigned_first_leg(&ctx, chain, request.id).await;
+    }
+
+    assert_eq!(ctx.delay_monitor.remembered_legs(chain), 1);
+    assert!(matches!(
+        ctx.delay_monitor.remembered(chain, unsigned.id, leg),
+        Some(crate::stream::delay_monitor::Remembered::Superseded { .. })
+    ));
+    ctx.delay_monitor
+        .responded(chain, unsigned.id, RequestKind::RespondBidirectional);
+    assert_eq!(ctx.delay_monitor.remembered_legs(chain), 0);
+}
+
+/// Answering a sibling can block on a full signing queue; every sibling is superseded first, so
+/// none waits behind it and counts delayed.
+#[tokio::test(start_paused = true)]
+async fn a_blocked_sibling_answer_does_not_delay_superseding_the_others() {
+    use mpc_primitives::ChainConfig as _;
+    let (chain, leg) = (Chain::Solana, RequestKind::SignBidirectional);
+    let backlog = Backlog::new();
+    let taker = nonce_request(1, chain, "p", 7, 1);
+    let taker_tx = signed_tx(&taker, 7);
+    seed_executing_entry(&backlog, taker, Arc::clone(&taker_tx)).await;
+    let mut siblings = Vec::new();
+    for id in [2, 3] {
+        let mut sibling = nonce_request(id, chain, "p", 7, u64::from(id));
+        Arc::make_mut(&mut sibling).unix_timestamp_indexed = Some(current_unix_timestamp());
+        backlog.insert_bidirectional(Arc::clone(&sibling)).await;
+        siblings.push(sibling);
+    }
+    let (sign_tx, _sign_rx) = mpsc::channel(1);
+    sign_tx
+        .try_send(SignCommand::Completion(SignId::from_u8(9)))
+        .unwrap();
+    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+    for sibling in &siblings {
+        ctx.delay_monitor.watch(sibling);
+    }
+
+    let mut confirming = Box::pin(confirm_execution(
+        &taker_tx,
+        123,
+        ExecutionOutcome::Failed,
+        &ctx,
+    ));
+    assert!(futures_util::poll!(&mut confirming).is_pending());
+    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+
+    for sibling in &siblings {
+        assert_eq!(
+            ctx.delay_monitor.outcomes(chain, sibling.id, leg),
+            [Outcome::Superseded],
+            "{:?}",
+            sibling.id
+        );
+    }
+}
+
+/// A sibling buffered past its deadline, whose nonce is taken between admission's insert and its
+/// watch: admission's registration still counts it delayed, once.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_overdue_when_superseded_before_admission_registers_counts_delayed() {
+    use mpc_primitives::ChainConfig as _;
+    let (chain, leg) = (Chain::Solana, RequestKind::SignBidirectional);
+    let backlog = Backlog::new();
+    let taker = nonce_request(1, chain, "p", 7, 1);
+    let taker_tx = signed_tx(&taker, 7);
+    seed_executing_entry(&backlog, taker, Arc::clone(&taker_tx)).await;
+    let (sign_tx, _sign_rx) = mpsc::channel(8);
+    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+    // Its deadline falls after this monitor started, and before it is admitted.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut sibling = (*nonce_request(2, chain, "p", 7, 2)).clone();
+    sibling.unix_timestamp_indexed =
+        Some(current_unix_timestamp() - (chain.expected_response_time_secs() + 1));
+    let sibling = Arc::new(sibling);
+
+    let (entry, is_new) = ctx.backlog.insert(Arc::clone(&sibling)).await;
+    assert!(is_new);
+    confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
+        .await
+        .unwrap();
+    ctx.try_enqueue(entry).await.unwrap();
+
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, sibling.id, leg),
+        [Outcome::Delayed]
+    );
+}
+
+/// An overdue first leg on a caught-up source, superseded before catch-up scans the backlog:
+/// the scan finds only the answer, so supersession counts the first leg itself, once.
+#[tokio::test(start_paused = true)]
+async fn an_overdue_sibling_superseded_before_the_catch_up_scan_counts_delayed() {
+    use mpc_primitives::ChainConfig as _;
+    let (chain, leg) = (Chain::Solana, RequestKind::SignBidirectional);
+    let backlog = Backlog::new();
+    let taker = nonce_request(1, chain, "p", 7, 1);
+    let taker_tx = signed_tx(&taker, 7);
+    seed_executing_entry(&backlog, taker, Arc::clone(&taker_tx)).await;
+    let (sign_tx, _sign_rx) = mpsc::channel(8);
+    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+    // Its deadline falls after this monitor started, and before catch-up completes.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut sibling = (*nonce_request(2, chain, "p", 7, 2)).clone();
+    sibling.unix_timestamp_indexed =
+        Some(current_unix_timestamp() - (chain.expected_response_time_secs() + 1));
+    let sibling = Arc::new(sibling);
+    ctx.backlog.insert(Arc::clone(&sibling)).await;
+
+    // Catch-up has set the flag; the execution lands before it scans the backlog.
+    ctx.backlog.set_caught_up(chain, true);
+    confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
+        .await
+        .unwrap();
+    requeue_pending_sign_requests(&ctx, chain).await.unwrap();
+
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, sibling.id, leg),
+        [Outcome::Delayed]
+    );
+    assert!(
+        ctx.delay_monitor
+            .is_watched(chain, sibling.id, RequestKind::RespondBidirectional)
+    );
 }

@@ -145,11 +145,11 @@ pub(crate) async fn requeue_pending_sign_requests(
     ctx: &StreamContext,
     source_chain: Chain,
 ) -> anyhow::Result<()> {
-    // Keep the late records of requests still pending, whatever their leg: a leg rebuilt after
-    // a rebase is the one already counted.
+    // Keep the remembered legs of requests still pending, whatever their leg: a leg rebuilt
+    // after a rebase is the one already counted, and a superseded one stays superseded.
     ctx.backlog
         .with_pending_ids(source_chain, |is_pending| {
-            ctx.delay_monitor.prune_late(source_chain, is_pending);
+            ctx.delay_monitor.prune_remembered(source_chain, is_pending);
         })
         .await;
     // Register the whole batch before the first enqueue can block, including signed legs.
@@ -611,6 +611,11 @@ pub async fn process_execution_confirmed(
         .backlog
         .unwatch_nonce_siblings(source_chain, entry.execution_tx(), root_pk)
         .await;
+    // Supersede every unsigned sibling before answering any: an answer can block on the
+    // signing queue, and a sibling still watched meanwhile could count delayed.
+    for sibling in &siblings {
+        supersede_unsigned_first_leg(ctx, sibling.chain, sibling.sign_id()).await;
+    }
     for sibling in siblings {
         let sibling_id = sibling.execution_tx().id;
         tracing::info!(
@@ -671,13 +676,40 @@ async fn mark_nonce_siblings(
         tracing::warn!(?sign_id, "cannot derive the nonce a Response used");
         return;
     };
-    ctx.backlog
+    let marked = ctx
+        .backlog
         .mark_unviable(event.chain, &taker, published.block_height)
         .await;
+    for sibling in marked {
+        supersede_unsigned_first_leg(ctx, event.chain, sibling).await;
+    }
     // A node that is behind or was rebased answers from the entry at catchup.
     if ctx.caught_up {
         answer_unviable(event.chain, ctx, root_pk).await;
     }
+}
+
+/// Stop watching the first leg of a nonce sibling (M4) with no signature of it recorded: the
+/// request is answered instead, so that leg gets no response. Counted only if already late.
+/// Decided under the backlog's read guard, so a request settled or signed meanwhile is left
+/// alone, and a departed one is never remembered.
+async fn supersede_unsigned_first_leg(ctx: &StreamContext, chain: Chain, sign_id: SignId) {
+    ctx.backlog
+        .with_entry(chain, &sign_id, |stored| {
+            if let Some(entry) = stored
+                && entry.tx_ids.is_empty()
+            {
+                // A caught-up source registers its legs from the backlog, which lists only the
+                // answer from now on: judge an unwatched first leg by its own indexing time.
+                let indexed = ctx
+                    .backlog
+                    .is_caught_up(chain)
+                    .then_some(entry.request.unix_timestamp_indexed)
+                    .flatten();
+                ctx.delay_monitor.superseded(chain, sign_id, indexed);
+            }
+        })
+        .await;
 }
 
 /// Answers `entry`, whose transaction `tx_id` ended with `result` at `block_height`.
