@@ -4,7 +4,10 @@
 //! The recorded-response replay runs in CI; live legs are opt-in via
 //! env vars (see README).
 
-#![allow(clippy::disallowed_methods)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test code may read the environment (see clippy.toml)."
+)]
 
 use anyhow::{Context, bail};
 use k256::ecdsa::SigningKey;
@@ -1029,7 +1032,7 @@ async fn expiry_leg_runs_against_recorded_nile_responses() -> anyhow::Result<()>
 }
 
 /// `contractResult` order, replayed from the TRE-recorded probe
-/// receipt (§7.5.2.2): the field carries the top call's return data
+/// receipt (bidirectional-tron §5): the field carries the top call's return data
 /// alone — element 0, here 43. The probe's internal call (42) never
 /// appears; `internal_transactions` reports it instead.
 #[tokio::test]
@@ -1094,7 +1097,7 @@ async fn live_gate_expiry() -> anyhow::Result<()> {
     Gate::from_env().await?.expiry().await
 }
 
-/// `contractResult` element order, live-pinned (§7.5.2.2): element 0
+/// `contractResult` element order, live-pinned (bidirectional-tron §5): element 0
 /// is the top call's return data. The probe contract's `f()` returns 43
 /// over an internal call returning 42; the recorded receipt pins the
 /// replay test.
