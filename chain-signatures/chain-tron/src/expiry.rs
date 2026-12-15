@@ -241,9 +241,7 @@ pub(crate) enum Deferral {
          pruned history or a lagging instance"
     )]
     Absent { number: u64, head: u64 },
-    #[error(
-        "the provider cannot serve the announced head {head}: nothing solidified at or past {ts}"
-    )]
+    #[error("announced head {head} unserved by number, or nothing solidified at or past {ts}")]
     NothingSolidified { ts: i64, head: u64 },
     #[error("solidity head unserved: nothing solidified on the instance")]
     HeadUnserved,
@@ -949,11 +947,38 @@ mod tests {
         let err = format!("{:#}", verdict_of(&config, &tx).await.unwrap_err());
         assert!(
             err.contains(
-                "the provider cannot serve the announced head 45: \
-                 nothing solidified at or past 1728000103000"
+                "announced head 45 unserved by number, \
+                 or nothing solidified at or past 1728000103000"
             ),
             "{err}"
         );
+    }
+
+    /// A head announced but unserved by number defers, naming the head.
+    #[tokio::test]
+    async fn an_announced_head_unserved_by_number_defers_naming_it() {
+        let (mut server, config, _) = expiry_stack().await;
+        let unserved = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 41 })))
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, ladder_ts(41) as u64);
+        let client = TronHttp::new(&config).unwrap();
+        let view = SolidityView::new(&client, 41, SolidityCache::default());
+
+        let err = format!("{:#}", single_verdict(view, &tx).await.unwrap_err());
+        assert!(
+            err.contains(&format!(
+                "announced head 41 unserved by number, or nothing solidified at or past {}",
+                ladder_ts(41)
+            )),
+            "{err}"
+        );
+        unserved.assert_async().await;
     }
 
     /// A boundary-search probe failing on every retry defers with the
