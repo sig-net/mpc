@@ -148,17 +148,17 @@ Described for one node, one source chain; `backlog` is the node's backlog.
 
 * The node indexes finalized blocks in order.
   At every boundary it passes, not only the next one above its base, it creates a checkpoint at the height it reached, stores it beside any other digests stored at that height, and votes for it.
-  When another digest is already stored at that height it alerts (a bug, or a release that changed the digest); when `MAX_BODIES_PER_HEIGHT` other digests are, it also neither stores nor votes for the new one.
+  When another digest is already stored at that height it alerts (a bug, a release that changed the digest, or a reset); when `MAX_BODIES_PER_HEIGHT` other digests are, it also neither stores nor votes for the new one.
   `MAX_BODIES_PER_HEIGHT` is more than one, so that a release fixing a digest bug can still vote where the buggy digest is stored.
 * It polls the contract, and a newly settled checkpoint becomes the base, from its own store or, while indexing stops, from a peer.
-* On a process start the node re-indexes from its base, voting again at every boundary it passes.
+* On a process start the node handles a first poll, then re-indexes from its base, voting again at every boundary it passes.
   An indexer that restarts inside the process, after a provider error or a stall, keeps the backlog and processed height and resumes at the next block.
 * A node *at the cap* (`at_cap` below) processes no block, so it is not caught up, and waits for a settlement; this bounds how far the network signs from state nobody has agreed to.
 * It starts to act only while it is caught up; a step it has already started or queued, such as a signing round, may finish or be aborted.
   This holds for everything acting covers, between blocks too.
 
 `persist` writes `stored` durably in one step and is retried until it succeeds.
-`vote(c)` calls `vote_checkpoint` with c's chain, height and digest, and is retried until the contract has recorded the vote or has settled that height or a later one.
+`vote(c)` calls `vote_checkpoint` with c's chain, height and digest, and is retried until the contract has recorded the vote or has settled that height or a later one, or the node re-indexes.
 
 ### Per-chain node state
 
@@ -210,13 +210,15 @@ on the next finalized block b above processed_height:
 Polling the governance contract
 ```
 on settlement poll period expiry:
-  h, d = contract.latest_checkpoint(chain), or the genesis checkpoint
-  if h <= base.height:               // nothing new; another digest at
-    return                           // base.height is a bug to alert on
-  if want is set and h < want.height:// older than an earlier read: a
-    return                           // stale RPC read
+  h, d = contract.latest_checkpoint(chain), or the genesis checkpoint,
+         no older than any read already handled   // drop lagging RPC replicas
+  if (h, d) is the base's:           // nothing new
+    want = none ; return
   if stored[h] holds c with digest d:// node created it and holds
     rebase(c)
+  else if d is the digest of an empty backlog at h:
+    rebase(the empty checkpoint at h)   // built locally; after a reset
+                                        // nobody holds it
   else:
     want = (h, d)                    // S3(i): indexing stops until the node
                                      // holds it (Asking peers, below)
@@ -241,17 +243,18 @@ If the node takes a stale head for the real head, it deletes the record of a req
 ### Rebase and re-index
 
 ```
-rebase(c):                                        // c settled, above base
+rebase(c):                                        // c settled
   aligned = (built[c.height] == c's digest)       // backlog descends from c
   stored[c.height] = {c}                          // c becomes the base
   drop stored and built below c.height
   persist
   want = none
   if not aligned: re_index()
+  else if c is empty:                             // a reset may have dropped
+    vote again for what built names above c.height  // these votes
 
 at_cap(b):
-  stored holds at least MAX_PENDING heights above base.height
-  and height(b) is above the highest of them
+  built holds at least MAX_PENDING heights above base.height
 
 re_index():                                       // start over from base
   backlog, processed_height = base.backlog, base.height
@@ -402,8 +405,6 @@ The interval is `checkpoint_interval`, a per-chain constant with no per-node ove
    Design: the contract holds each chain's start height, and a node with nothing stored builds the genesis checkpoint there and indexes from it.
 2. Resetting checkpoints (§2).
    Now: the contract account can call `reset_checkpoints`, which settles an empty checkpoint without votes, at any height, and drops every vote for the chain.
-   A node cannot tell a reset from an ordinary empty settlement; it builds the settled empty checkpoint locally, since nobody may hold it, and rebases onto it, backward too, so a stale read of an earlier empty settlement also moves it back.
-   Votes cast before a reset and recorded after it still count.
    Design: no reset option.
 
 ### Node: backlog and digest
@@ -424,6 +425,6 @@ The interval is `checkpoint_interval`, a per-chain constant with no per-node ove
 
 9. Store (§4).
    Now: `latest` holds the base and `pending` one checkpoint per height, which the cap counts; a restart resumes from `pending`, and a rebase onto a checkpoint the node did not build drops all of it.
-   A restart only votes again for `pending`, and a settled empty checkpoint is taken for a reset.
-   Design: the checkpoints the node voted for, by height and digest, and a cap on heights; in memory, the digest built at each height since the last re-index; a process start re-indexes from the base.
+   A restart only votes again for `pending`, and a stale read can move the node back.
+   Design: the checkpoints the node voted for, by height and digest, and a cap on heights; in memory, the digest built at each height since the last re-index; a process start polls once, then re-indexes from the base; stale reads are dropped.
    After the wait at the cap the indexer reads again from the next block, which a restart of the indexer does.
