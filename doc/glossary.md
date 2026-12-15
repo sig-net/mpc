@@ -208,7 +208,7 @@ id](#request-id), the same 32 bytes.
 Which MPC root key and derivation format a key uses. See
 [account-derivation.md](account-derivation.md#derivation-path-structure).
 Every request names its key version. The network signs only from the lowest
-key version, 2, up to the latest (`MIN_MPC_KEY_VERSION` and
+key version it supports up to the latest (`MIN_MPC_KEY_VERSION` and
 `LATEST_MPC_KEY_VERSION`, `signet-primitives/src/lib.rs`).
 
 ## Mesh
@@ -313,7 +313,8 @@ What a key signs: [plain sign requests](#plain-sign-request),
 [bidirectional requests](#bidirectional-request),
 [attestations](#attestation) or a [system account](#system-account)'s
 transactions. The signing API a request comes on sets it, never the
-request's fields. The derivation path names the purpose, so keys of different purposes differ. See
+request's fields. The derivation path names the purpose, so keys of
+different purposes differ. See
 [account-derivation.md](account-derivation.md#derivation-path-structure).
 
 ## Request
@@ -396,8 +397,7 @@ It runs whenever a node connects or reconnects to a peer, and when a sign
 ## System account
 
 An account the MPC network itself controls on a chain, rather than one a
-[request](#request)'s sender controls: the admin of the Ethereum contract
-(`ChainSignatures.sol`), for instance. See
+[request](#request)'s sender controls. See
 [account-derivation.md](account-derivation.md#derivation-path-structure).
 
 ## Take

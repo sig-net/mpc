@@ -67,7 +67,7 @@ stay out.
 
 | field | type | in rid | meaning |
 |---|---|---|---|
-| `keyVersion` | `u8` | yes | MPC key version, at least 2 |
+| `keyVersion` | `u8` | yes | MPC key version, at least `MIN_MPC_KEY_VERSION` |
 | `sender` | `address` | yes | the requesting contract |
 | `path` | `bytes(32)` | yes | key derivation path |
 | `algo` | `enum MPCSignatureAlgorithm` | yes | [signing scheme](glossary.md#signing-scheme) |
