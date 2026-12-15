@@ -10,8 +10,8 @@ use crate::metrics::requests::{
 };
 use crate::protocol::publish_failover::{observe_lag, publish_deadline};
 use crate::respond_bidirectional::{
-    claims_attestation_key, published_failure, published_midnight_payload,
-    published_midnight_signing_args, published_output_payload, published_output_signing_args,
+    published_failure, published_midnight_payload, published_midnight_signing_args,
+    published_output_payload, published_output_signing_args,
 };
 use crate::sign_bidirectional::{
     BidirectionalProgress, BidirectionalTxId, SignBidirectionalEventExt, SignStatus,
@@ -46,7 +46,12 @@ fn validate_midnight_signing_request(request: &IndexedSignRequest) -> anyhow::Re
 
 /// Whether the node signs `request`. One it refuses gets no response, so it is not watched.
 pub(crate) fn signs(request: &IndexedSignRequest) -> bool {
-    !claims_attestation_key(request) && validate_midnight_signing_request(request).is_ok()
+    if let SignKind::SignBidirectional(event) = &request.kind
+        && event.validate().is_err()
+    {
+        return false;
+    }
+    validate_midnight_signing_request(request).is_ok()
 }
 
 pub(crate) async fn process_sign_request(

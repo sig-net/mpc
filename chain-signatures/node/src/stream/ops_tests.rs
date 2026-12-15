@@ -1545,6 +1545,36 @@ async fn process_sign_request_rejects_a_legacy_bidirectional_key_version() {
     assert!(backlog.get(Chain::Solana, &sign_id).await.is_none());
 }
 
+/// A first leg below the bidirectional floor that comes back through checkpoint recovery
+/// skipped admission. The spawner refuses it, so no stream watches it.
+#[tokio::test]
+async fn a_recovered_legacy_bidirectional_first_leg_is_not_watched() {
+    let chain = Chain::Solana;
+    let backlog = Backlog::new();
+    let sign_id = SignId::new([14u8; 32]);
+    let mut request = (*mock_bidi_request_at_key_version(
+        sign_id,
+        chain,
+        mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+    ))
+    .clone();
+    request.unix_timestamp_indexed = Some(current_unix_timestamp());
+    backlog.insert(Arc::new(request)).await;
+
+    let (sign_tx, mut sign_rx) = mpsc::channel(4);
+    let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, false);
+    requeue_pending_sign_requests(&ctx, chain).await.unwrap();
+
+    assert!(
+        !ctx.delay_monitor
+            .is_watched(chain, sign_id, RequestKind::SignBidirectional)
+    );
+    assert!(matches!(
+        sign_rx.try_recv(),
+        Ok(SignCommand::Request(entry)) if entry.sign_id() == sign_id
+    ));
+}
+
 /// Admission cannot be the only gate: checkpoint recovery restores backlog entries
 /// wholesale, so a poison entry can exist without ever passing admission. The
 /// respond path must then quarantine it (deterministically, on every node), or it
@@ -4101,45 +4131,6 @@ async fn second_leg_is_watched_once_its_source_is_caught_up() {
     ctx.backlog.set_caught_up(chain, true);
     requeue_pending_sign_requests(&ctx, chain).await.unwrap();
     assert!(ctx.delay_monitor.is_watched(chain, taker, leg));
-}
-
-/// The signing loop refuses a request on the reserved attestation path, so it gets no
-/// response and no stream watches it, live or at catch-up. It still reaches the loop.
-#[tokio::test]
-async fn a_request_the_node_refuses_to_sign_is_not_watched() {
-    let chain = Chain::Solana;
-    for (id, caught_up) in [(201, true), (202, false)] {
-        let mut request = (*mock_sign_request(SignId::new([id; 32]), chain)).clone();
-        request.unix_timestamp_indexed = Some(current_unix_timestamp());
-        request.args.key_version = mpc_primitives::LEGACY_MPC_KEY_VERSION_1;
-        request.args.path = mpc_crypto::kdf::reserved_path(request.args.key_version, chain)
-            .unwrap()
-            .to_string();
-        let request = Arc::new(request);
-        let (sign_tx, mut sign_rx) = mpsc::channel(8);
-        let ctx = make_test_stream_context_with_generator_pk(Backlog::new(), sign_tx, caught_up);
-
-        process_sign_request(Arc::clone(&request), &ctx, test_root_pk())
-            .await
-            .unwrap();
-        if !caught_up {
-            requeue_pending_sign_requests(&ctx, chain).await.unwrap();
-        }
-
-        let case = format!("caught up at indexing: {caught_up}");
-        assert!(
-            !ctx.delay_monitor
-                .is_watched(chain, request.id, RequestKind::Sign),
-            "{case}"
-        );
-        assert!(
-            matches!(
-                sign_rx.try_recv(),
-                Ok(SignCommand::Request(entry)) if entry.sign_id() == request.id
-            ),
-            "{case}"
-        );
-    }
 }
 
 /// Rebase `chain` onto a peer's copy of this node's checkpoint, as recovery does on a
