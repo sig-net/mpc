@@ -26,7 +26,9 @@ pub trait ChainConfig {
     fn expected_finality_time_secs(&self) -> u64;
     /// From publishing a response until it is final on chain.
     fn expected_observe_latency_secs(&self) -> u64;
-    fn expected_response_time_secs(&self) -> u64;
+    /// Per-leg SLI deadline from local indexing to observation of a verified response.
+    /// Bidirectional legs use the source chain, where their responses are published.
+    fn sli_response_budget_secs(&self) -> u64;
     fn respond_serialization_format(&self) -> SerDeserFormat;
     /// Whether bidirectional requests can target this chain.
     fn supports_bidirectional_signing(&self) -> bool;
@@ -97,10 +99,12 @@ impl ChainConfig for Chain {
         }
     }
 
-    fn expected_response_time_secs(&self) -> u64 {
-        // Finality of the request event + observe latency of the response
-        self.expected_finality_time_secs() + self.expected_observe_latency_secs() + 5
-        // + Buffer time
+    fn sli_response_budget_secs(&self) -> u64 {
+        let signing_secs = 15;
+        let observe_secs = self.expected_observe_latency_secs();
+        let margin_secs = 5;
+
+        signing_secs + observe_secs + margin_secs
     }
 
     fn respond_serialization_format(&self) -> SerDeserFormat {
@@ -135,6 +139,19 @@ impl ChainConfig for Chain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sli_deadlines_from_indexing() {
+        assert_eq!(Chain::Ethereum.sli_response_budget_secs(), 1820);
+        assert_eq!(Chain::Solana.sli_response_budget_secs(), 35);
+        assert_eq!(Chain::Midnight.sli_response_budget_secs(), 125);
+
+        // All chains use the same signing allowance and margin.
+        assert_eq!(Chain::NEAR.sli_response_budget_secs(), 23);
+        assert_eq!(Chain::Bitcoin.sli_response_budget_secs(), 4820);
+        assert_eq!(Chain::Canton.sli_response_budget_secs(), 35);
+        assert_eq!(Chain::Tron.sli_response_budget_secs(), 80);
+    }
 
     /// Pins the cadence-derived defaults
     #[test]

@@ -33,10 +33,10 @@ pub enum SignRequestStep {
     /// Bidirectional only: time across both legs, from indexing the initial
     /// request to the final response landing (Status: ok, execution_failed)
     BidirectionalTotal,
-    /// Time from indexing until this node observes the verified response
-    /// Status:
-    ///     - in_time: response observed before the deadline (expected finality delay + margin)
-    ///     - expired: response observed after the deadline (expected finality delay + margin)
+    /// Time from local indexing of a request leg until this node verifies and
+    /// applies the response. A leg without an indexing timestamp is timed from
+    /// watch registration. The status is `in_time` before the chain's SLI deadline
+    /// and `expired` at or after it.
     Total,
 }
 

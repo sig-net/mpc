@@ -3757,7 +3757,7 @@ async fn catchup_watches_an_adopted_request_from_then() {
     let deadline = ctx.delay_monitor.deadline_of(chain, request.id, leg);
     let left = deadline.expect("watched") - tokio::time::Instant::now();
     // Whole-second timestamps can put the deadline up to a second early.
-    let budget = Duration::from_secs(chain.expected_response_time_secs());
+    let budget = Duration::from_secs(chain.sli_response_budget_secs());
     assert!(
         left <= budget && left + Duration::from_secs(1) >= budget,
         "{left:?}"
@@ -3776,7 +3776,7 @@ async fn indexed_leg_counts_delayed_while_sign_queue_is_full() {
     Arc::make_mut(&mut req).unix_timestamp_indexed = Some(current_unix_timestamp());
     let mut indexing = Box::pin(process_sign_request(req, &ctx, test_root_pk()));
     assert!(futures_util::poll!(&mut indexing).is_pending());
-    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
     assert_eq!(
         ctx.delay_monitor.outcomes(chain, id, RequestKind::Sign),
         [Outcome::Delayed]
@@ -3843,7 +3843,7 @@ async fn catchup_watches_all_pending_legs_before_requeue_blocks() {
     ctx.backlog.set_caught_up(chain, true);
     let mut replay = Box::pin(requeue_pending_sign_requests(&ctx, chain));
     assert!(futures_util::poll!(&mut replay).is_pending());
-    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
     let recorded = |outcome| ctx.delay_monitor.recorded(chain, outcome);
     assert_eq!(
         (recorded(Outcome::InTime), recorded(Outcome::Delayed)),
@@ -3958,7 +3958,7 @@ async fn answering_a_nonce_sibling_supersedes_its_unsigned_first_leg() {
         process_respond_event(event, &ctx, test_root_pk())
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+        tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
         assert_eq!(
             ctx.delay_monitor.outcomes(chain, sibling.id, leg),
             [Outcome::Superseded],
@@ -4164,7 +4164,7 @@ async fn a_late_leg_two_rebuilt_from_an_unviable_mark_counts_once() {
         .await
         .unwrap();
     assert!(ctx.delay_monitor.is_watched(chain, sibling.id, leg));
-    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
     assert_eq!(
         ctx.delay_monitor.outcomes(chain, sibling.id, leg),
         [Outcome::Delayed]
@@ -4206,7 +4206,7 @@ async fn a_late_leg_two_rebuilt_from_executing_counts_once() {
         .await
         .unwrap();
     assert!(ctx.delay_monitor.is_watched(chain, request.id, leg));
-    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
     assert_eq!(
         ctx.delay_monitor.outcomes(chain, request.id, leg),
         [Outcome::Delayed]
@@ -4248,7 +4248,7 @@ async fn quarantining_a_late_first_leg_drops_its_late_record() {
     let (sign_tx, _sign_rx) = mpsc::channel(8);
     let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
     watch_as_indexed_now(&ctx, &request);
-    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
     assert_eq!(ctx.delay_monitor.remembered_legs(chain), 1);
 
     let root_sk = k256::SecretKey::from_slice(&[1; 32]).unwrap();
@@ -4295,7 +4295,7 @@ async fn quarantining_on_a_late_signature_drops_both_late_legs() {
     let (sign_tx, _sign_rx) = mpsc::channel(32);
     let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
     watch_as_indexed_now(&ctx, &poison);
-    let budget = Duration::from_secs(chain.expected_response_time_secs() + 1);
+    let budget = Duration::from_secs(chain.sli_response_budget_secs() + 1);
     tokio::time::sleep(budget).await;
     // Answered late as the taker's nonce sibling, which supersedes its unsigned first leg, already
     // counted delayed, and watches its leg two.
@@ -4358,7 +4358,7 @@ async fn a_sibling_superseded_before_its_watch_is_not_watched_from_a_stale_view(
     }
 
     assert!(!ctx.delay_monitor.is_watched(chain, sibling.id, leg));
-    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
     assert!(
         ctx.delay_monitor
             .outcomes(chain, sibling.id, leg)
@@ -4431,7 +4431,7 @@ async fn a_blocked_sibling_answer_does_not_delay_superseding_the_others() {
         &ctx,
     ));
     assert!(futures_util::poll!(&mut confirming).is_pending());
-    tokio::time::sleep(Duration::from_secs(chain.expected_response_time_secs() + 1)).await;
+    tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
 
     for sibling in &siblings {
         assert_eq!(
@@ -4459,7 +4459,7 @@ async fn a_sibling_overdue_when_superseded_before_admission_registers_counts_del
     tokio::time::sleep(Duration::from_secs(3)).await;
     let mut sibling = (*nonce_request(2, chain, "p", 7, 2)).clone();
     sibling.unix_timestamp_indexed =
-        Some(current_unix_timestamp() - (chain.expected_response_time_secs() + 1));
+        Some(current_unix_timestamp() - (chain.sli_response_budget_secs() + 1));
     let sibling = Arc::new(sibling);
 
     let (entry, is_new) = ctx.backlog.insert(Arc::clone(&sibling)).await;
@@ -4491,7 +4491,7 @@ async fn an_overdue_sibling_superseded_before_the_catch_up_scan_counts_delayed()
     tokio::time::sleep(Duration::from_secs(3)).await;
     let mut sibling = (*nonce_request(2, chain, "p", 7, 2)).clone();
     sibling.unix_timestamp_indexed =
-        Some(current_unix_timestamp() - (chain.expected_response_time_secs() + 1));
+        Some(current_unix_timestamp() - (chain.sli_response_budget_secs() + 1));
     let sibling = Arc::new(sibling);
     ctx.backlog.insert(Arc::clone(&sibling)).await;
 
