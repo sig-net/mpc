@@ -112,7 +112,7 @@ fn compute_evm_type2_tx_params_digest_v1(tx: &EvmType2TxParams) -> anyhow::Resul
     Ok(upgrade_from_transient(hash).0)
 }
 
-/// Mirror `calculateTronTriggerSmartContractTxParamsDigestV1` (§7.4): one header
+/// Mirror `calculateTronTriggerSmartContractTxParamsDigestV1` (bidirectional-tron §3): one header
 /// fold, then one fold per used calldata word, the evmType2 shape over the
 /// TriggerSmartContract fields.
 /// There is no access list, so the fold chain ends with the words.
