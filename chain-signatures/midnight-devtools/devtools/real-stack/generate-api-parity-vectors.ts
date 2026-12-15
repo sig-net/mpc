@@ -1,14 +1,21 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import assert from "node:assert/strict";
 import { createCircuitContext, createConstructorContext } from "@midnight-ntwrk/compact-runtime";
 import { SigningKey, decodeRlp, encodeRlp, getBytes, toBeArray } from "ethers";
 import {
+  buildTronRawTransaction,
   calculateAttestedOutputHash,
-  calculateRequestId,
   calculateEvmType2TxParamsDigest,
+  calculateRequestId,
+  calculateTronTriggerSmartContractTxParamsDigest,
   decodeSignetLogEvents,
   decodeRespondBidirectionalEventPayload,
   signBidirectionalEventToUnsignedEvmTransaction,
+  tronAddressFromEvm,
+  tronTransactionId,
+  TxParamType,
 } from "@sig-net/midnight";
 import { calculateSignetAttestationDigest } from "@sig-net/midnight/testing";
 import { Contract as SignetResponder } from "@sig-net/midnight-responder";
@@ -133,6 +140,46 @@ function unsignedTransaction(request: Records[number]) {
     transactionOracle: "SDK field assembly with ethers RLP full-width nonce",
   };
 }
+const tronOwner = tronAddressFromEvm(new Uint8Array(20).fill(0xab));
+
+type TronRecords = [
+  Parameters<typeof pureCircuits.tronRequestId1>[0],
+  Parameters<typeof pureCircuits.tronRequestId2>[0],
+];
+
+function tronRequest(words: Uint8Array[], noWords: bigint): TronRecords[number] {
+  return {
+    keyVersion: 2n,
+    sender: { bytes: new Uint8Array(32).fill(0xab) },
+    path: padded("caller-path", 32),
+    algo: 0,
+    txParamType: TxParamType.tronTriggerSmartContract,
+    txParams: {
+      refBlockBytes: Uint8Array.of(0x5b, 0x8f),
+      refBlockHash: new Uint8Array(8).fill(0x2c),
+      timestamp: 1_700_000_000_000n,
+      expiration: 1_700_000_060_000n,
+      feeLimit: 1_000_000_000n,
+      contractAddress: tronAddressFromEvm(new Uint8Array(20).fill(0xcd)),
+      callValue: 5n,
+      calldata: {
+        is_some: true,
+        value: { selector: Uint8Array.of(0xca, 0x11, 0xab, 0x1e), noWords, words },
+      },
+    },
+    executionDest: padded("tron:728126428", 64),
+    signatureDest: 0,
+    params: new Uint8Array(64),
+    outputDeserializationSchema: padded("uint256", 34),
+    respondSerializationSchema: new Uint8Array(0),
+  };
+}
+
+const tronDefaults: TronRecords = [
+  tronRequest([new Uint8Array(32).fill(0x11)], 1n),
+  tronRequest([new Uint8Array(32).fill(0x11), new Uint8Array(32).fill(0x22)], 2n),
+];
+
 async function requestVector(name: string, index: 0 | 1 | 2 | 3, records = defaults) {
   const ids = [
     pureCircuits.requestId34(records[0]),
@@ -151,6 +198,7 @@ async function requestVector(name: string, index: 0 | 1 | 2 | 3, records = defau
   const { currentContractState } = await new Contract({}).initialState(
     createConstructorContext({}, "44".repeat(32)),
     ...records,
+    ...tronDefaults,
   );
   const cell = currentContractState.data.state.asArray()?.[index]?.asCell();
   assert.ok(cell);
@@ -222,6 +270,95 @@ for (const [name, modify] of [
   requestVectors.push(await requestVector(name, 3, records));
 }
 assert.equal(requestVectors[0]!.requestId, requestVectors[2]!.requestId);
+
+async function tronRequestVector(name: string, index: 0 | 1, records: TronRecords = tronDefaults) {
+  const ids = [pureCircuits.tronRequestId1(records[0]), pureCircuits.tronRequestId2(records[1])];
+  const digests = [
+    pureCircuits.tronTxParamsDigest1(records[0].txParams),
+    pureCircuits.tronTxParamsDigest2(records[1].txParams),
+  ];
+
+  assert.deepEqual(ids[index], calculateRequestId(records[index]));
+  assert.deepEqual(
+    digests[index],
+    calculateTronTriggerSmartContractTxParamsDigest(records[index].txParams),
+  );
+
+  const { currentContractState } = await new Contract({}).initialState(
+    createConstructorContext({}, "44".repeat(32)),
+    ...defaults,
+    ...records,
+  );
+  const cell = currentContractState.data.state.asArray()?.[4 + index]?.asCell();
+
+  assert.ok(cell);
+
+  const raw = buildTronRawTransaction(records[index].txParams, tronOwner);
+
+  return {
+    name,
+    requestId: hex(ids[index]!),
+    txParamsDigest: hex(digests[index]!),
+    ownerAddress: hex(tronOwner),
+    rawTransaction: hex(raw),
+    txId: hex(tronTransactionId(raw)),
+    atoms: cell.value.map(hex),
+    widths: cell.alignment.map((segment) => {
+      assert.ok(segment.tag === "atom" && segment.value.tag === "bytes");
+      return segment.value.length;
+    }),
+  };
+}
+
+const tronVectors = [await tronRequestVector("sample", 0)];
+
+for (const [name, modify] of [
+  [
+    "unused-slots",
+    (value: TronRecords[1]) => {
+      value.txParams.calldata.value.noWords = 1n;
+      value.txParams.calldata.value.words[1]!.fill(0xfa);
+    },
+  ],
+  [
+    "absent-calldata",
+    (value: TronRecords[1]) => {
+      value.txParams.calldata.is_some = false;
+    },
+  ],
+  [
+    "empty-calldata",
+    (value: TronRecords[1]) => {
+      value.txParams.calldata.value.noWords = 0n;
+    },
+  ],
+  [
+    "zero-values",
+    (value: TronRecords[1]) => {
+      value.txParams.callValue = 0n;
+      value.txParams.feeLimit = 0n;
+    },
+  ],
+  [
+    "integer-boundaries",
+    (value: TronRecords[1]) => {
+      value.keyVersion = 255n;
+      // Tron's int64 wire fields (timestamp, expiration, fee_limit, call_value) top out here.
+      value.txParams.timestamp = 0x7fffffffffffffffn;
+      value.txParams.expiration = 0x7fffffffffffffffn;
+      value.txParams.feeLimit = 0x7fffffffffffffffn;
+      value.txParams.callValue = 0x7fffffffffffffffn;
+    },
+  ],
+] satisfies [string, (value: TronRecords[1]) => void][]) {
+  const records = structuredClone(tronDefaults);
+
+  modify(records[1]);
+
+  tronVectors.push(await tronRequestVector(name, 1, records));
+}
+
+assert.equal(tronVectors[0]!.requestId, tronVectors[1]!.requestId);
 
 const rid = new Uint8Array(32).fill(0x2f);
 const data = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
@@ -369,14 +506,23 @@ const responseEvent = {
   },
 };
 
+// The exports map hides ./package.json, so read it relative to the resolved entry.
+const { resolve } = createRequire(import.meta.url);
+const midnightPkg = JSON.parse(
+  readFileSync(join(dirname(resolve("@sig-net/midnight")), "..", "package.json"), "utf8"),
+) as { version: string };
+
 const fixture = {
   responseEvent,
   compiler: "0.36.0",
   runtime: "0.21.0",
-  reference: "@sig-net/midnight@0.26.0-rc.7/src/Signet.compact",
-  referenceCommit: "242965d9535c602374a7b772ceb94a97012f5ebd",
+  reference: `@sig-net/midnight@${midnightPkg.version}/src/Signet.compact`,
+  // Pinned by hand: the package.json has no gitHead/commit field and the lockfile
+  // resolves a registry tarball, which records no commit.
+  referenceCommit: "336e65fe4e9cfe80a5e7278059cbc73e9b535089",
   request: requestVectors[0],
   requestVectors,
+  tronRequestVectors: tronVectors,
   attestations: vectors.map((vector) => ({
     requestId: hex(rid),
     keyVersion: Number(vector.keyVersion),
@@ -393,5 +539,5 @@ writeFileSync(
   `${JSON.stringify(fixture, null, 2)}\n`,
 );
 console.log(
-  `generated ${requestVectors.length} request and ${vectors.length} Compact attestation vectors`,
+  `generated ${requestVectors.length} EVM request, ${tronVectors.length} Tron request, and ${vectors.length} Compact attestation vectors`,
 );

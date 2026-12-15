@@ -648,7 +648,7 @@ impl<G: Governance> ConsensusProtocol<G> for ResharingState {
                 tracing::info!(
                     "resharing(initializing): continue reshare, wait for contract finalization"
                 );
-                NodeState::Resharing(self)
+                NodeState::Resharing(Box::new(self))
             }
             ProtocolState::Running(contract_state) => {
                 match contract_state.epoch.cmp(&(self.contract.old_epoch + 1)) {
@@ -711,7 +711,7 @@ impl<G: Governance> ConsensusProtocol<G> for ResharingState {
                                 public_key: contract_state.public_key,
                             });
                         }
-                        NodeState::Resharing(self)
+                        NodeState::Resharing(Box::new(self))
                     }
                 }
             }
@@ -785,7 +785,7 @@ impl<G: Governance> ConsensusProtocol<G> for ResharingState {
                                 public_key: contract_state.public_key,
                             });
                         }
-                        NodeState::Resharing(self)
+                        NodeState::Resharing(Box::new(self))
                     }
                 }
             }
@@ -914,13 +914,13 @@ async fn resharing(
             public_key: contract_state.public_key,
         });
     };
-    NodeState::Resharing(ResharingState {
+    NodeState::Resharing(Box::new(ResharingState {
         me,
         contract: contract_state,
         local_private_share: private_share,
         phase: ResharingPhase::awaiting(me),
         ready_nonce: random(),
-    })
+    }))
 }
 
 #[cfg(test)]
