@@ -1,10 +1,10 @@
-//! The `txParams` structures of `SignBidirectionalEventV1` (bidirectional-calls
-//! §7.3, §7.4): source-chain neutral protocol types, the transaction a request
-//! names. Each source chain decodes them from its own record container and binds
-//! its own `H`/`E` when hashing the digest; each target chain assembles its wire
-//! transaction from them.
+//! The `txParams` structures of `SignBidirectionalEventV1` (bidirectional-evm
+//! §2, bidirectional-tron §3): source-chain neutral protocol types, the
+//! transaction a request names. Each source chain decodes them from its own
+//! record container and binds its own `H`/`E` when hashing the digest; each
+//! target chain assembles its wire transaction from them.
 
-/// `txParamType` (§7.1): the discriminant a record's `txParams` is filed under.
+/// `txParamType` (bidirectional-wire §1): the discriminant a record's `txParams` is filed under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum TxParamType {
@@ -60,7 +60,7 @@ impl TryFrom<u8> for TxParamType {
     }
 }
 
-/// `txParamType` with `txParams` (§7.1)
+/// `txParamType` with `txParams` (bidirectional-wire §1)
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TxParams {
     EvmType2(EvmType2TxParams),
@@ -101,8 +101,8 @@ pub struct CompactMaybe<T> {
     pub value: T,
 }
 
-/// Calldata as both targets define it (§7.3, §7.4): a 4-byte selector plus its
-/// canonical ABI word arguments.
+/// Calldata as both targets define it (bidirectional-evm §2, bidirectional-tron
+/// §3): a 4-byte selector plus its canonical ABI word arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Calldata {
     pub selector: [u8; 4],
@@ -144,7 +144,7 @@ pub struct EvmAccessListEntry {
     pub storage_keys: Vec<[u8; 32]>,
 }
 
-/// `txParams` for `txParamType = tronTriggerSmartContract` (§7.4), a
+/// `txParams` for `txParamType = tronTriggerSmartContract` (bidirectional-tron §3), a
 /// `TriggerSmartContract` call.
 /// `owner_address` is derived from the request's key and the contract type is
 /// fixed, so neither is a record field.
