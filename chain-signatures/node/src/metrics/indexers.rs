@@ -1,3 +1,4 @@
+use mpc_chain_integration_core::ExpiryDeferralKind;
 use prometheus::{CounterVec, IntGaugeVec};
 use std::sync::LazyLock;
 
@@ -37,17 +38,19 @@ pub static BIDIRECTIONAL_EXTRACTION_FAILURES: LazyLock<CounterVec> = LazyLock::n
     .unwrap()
 });
 
-/// Distinguishes "nothing expires" from "oracle down" when `/wallet`
-/// paths stay green, labelled by the deferral's kind:
-///     - "provider" - a solidity head or walk block fetch failed upstream;
-///       wait for the provider to recover
-///     - "history" - the provider lacks a block it should have: absent
-///       below the head, or an announced head it cannot serve; persistent
-///       climbs point at the provider
+/// Records which [`ExpiryDeferralKind`] deferred the Tron expiry scan:
+/// "nothing expires" versus a down oracle while `/wallet` still succeeds.
 pub static TRON_EXPIRY_SCAN_DEFERRED: LazyLock<CounterVec> = LazyLock::new(|| {
+    let kinds = [ExpiryDeferralKind::Provider, ExpiryDeferralKind::History];
+    let help = format!(
+        "Tron expiry scans deferred, by kind: {}",
+        kinds
+            .map(|kind| format!("{} - {}", kind.as_str(), kind.help()))
+            .join("; ")
+    );
     try_create_counter_vec_with_node_account_id(
         "multichain_tron_expiry_scan_deferred",
-        "Tron expiry scans deferred, once per failing group per tick, by kind: provider - a head-fetch failure defers the whole scan once per tick and a walk-read failure defers once per covering id; wait for the provider to recover; history - the provider lacks a block it should have: absent below the head, or an announced head it cannot serve; persistent climbs point at the provider",
+        &help,
         &["kind"],
     )
     .unwrap()

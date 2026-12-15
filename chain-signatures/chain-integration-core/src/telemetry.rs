@@ -55,13 +55,10 @@ impl ExtractionFailureKind {
 }
 
 /// What a deferred Tron expiry scan asks of the operator: wait out the
-/// provider, or resync history.
+/// provider, or repoint it at one serving the history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpiryDeferralKind {
-    /// A solidity head or walk block fetch failed upstream.
     Provider,
-    /// The provider lacks a block it should have: absent below the
-    /// head, or an announced head it cannot serve.
     History,
 }
 
@@ -70,6 +67,18 @@ impl ExpiryDeferralKind {
         match self {
             Self::Provider => "provider",
             Self::History => "history",
+        }
+    }
+
+    /// The metric's help: every producer, its frequency and fix.
+    pub fn help(&self) -> &'static str {
+        match self {
+            Self::Provider => {
+                "the provider failed a read: the head fetch (whole scan, once per tick) or a walk or probe block (once per covering id per tick) — 5xx/429 after the ladder, a transport fault, an undecodable body, or a terminal 4xx (bad key or path; waiting will not fix it)"
+            }
+            Self::History => {
+                "the provider answered but lacks a block it should have: a {} solidity head (an empty or starting instance; whole scan, once per tick), a block absent at or below the head (pruned or lagging; once per covering id), or an announced head unserved by number or not yet solidified past the expiration (once per id); persistent climbs point at the provider"
+            }
         }
     }
 }

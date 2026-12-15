@@ -147,6 +147,21 @@ mod tests {
     }
 
     #[test]
+    fn the_expiry_deferral_metric_help_renders_each_kinds_help() {
+        use prometheus::core::Collector;
+
+        for kind in [ExpiryDeferralKind::Provider, ExpiryDeferralKind::History] {
+            let counter = TRON_EXPIRY_SCAN_DEFERRED.with_label_values(&[kind.as_str()]);
+            let help = &counter.desc()[0].help;
+
+            assert!(
+                help.contains(&format!("{} - {}", kind.as_str(), kind.help())),
+                "{help}"
+            );
+        }
+    }
+
+    #[test]
     fn replay_restarts_are_labelled_by_chain_and_cause() {
         let telemetry = NodeTelemetry::new(Chain::Midnight);
         let chain = Chain::Midnight.as_str();
