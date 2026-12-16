@@ -580,8 +580,11 @@ pub struct TronSandbox {
 
 impl TronSandbox {
     const HTTP_PORT: u16 = 9090;
-    /// Tag-pinned only: the vendor publishes no digest. Same image as `just test-tron-tre`.
-    const IMAGE: (&'static str, &'static str) = ("tronbox/tre", "2.0.0");
+    /// Same image as `just test-tron-tre`.
+    const IMAGE: (&'static str, &'static str) = (
+        "tronbox/tre",
+        "2.0.0@sha256:f4332e11df12a9f360639a4546fd046593909630fda48af00b30410c144342f0",
+    );
     const FUNDER_PRIVATE_KEY: &'static str =
         "0000000000000000000000000000000000000000000000000000000000000001";
 
