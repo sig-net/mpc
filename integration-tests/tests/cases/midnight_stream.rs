@@ -1083,11 +1083,11 @@ async fn expect_settled_by_cluster(
 /// The Tron vault's deposit and withdraw with the real MPC and a TRE chain. A deposit signed
 /// with the user's Tron account funds a vault coin; a withdraw signed with the vault's own Tron
 /// account then pays a fresh recipient.
-#[ignore = "starts a real Midnight node, indexer, proof server, Anvil, TRE, and MPC cluster"]
+#[ignore = "starts a real Midnight node, indexer, proof server, TRE, and MPC cluster"]
 #[serial]
 #[test(tokio::test)]
 async fn midnight_vault_tron_withdraw_with_real_mpc() -> anyhow::Result<()> {
-    let cluster = cluster::spawn().ethereum().midnight().tron().await?;
+    let cluster = cluster::spawn().midnight().tron().await?;
     cluster.wait().signable().await?;
     let midnight = cluster
         .midnight
