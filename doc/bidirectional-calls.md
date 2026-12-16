@@ -585,7 +585,8 @@ Properties:
   was included in a final block: a node finds that execution itself, or
   reads a `Response` saying Executed or Failed. It attests at that block's
   height. Transparent Zcash's [conflict rule](#762-replay-protection)
-  uses the spent outpoint.
+  uses the spent outpoint and compares the whole `req.tx`, so a
+  same-txid retry with a different `input.amount` still conflicts.
 * M5 An attestation binds rid, height, kind and data, with data's length
   in the hash, and describes only target chain state final at that height.
 * M6 Where the transaction ID does not depend on the signature, the MPC
