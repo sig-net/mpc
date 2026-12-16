@@ -300,7 +300,10 @@ impl DelayMonitor {
             // The final response removed the request, so its first leg gets no response now.
             self.release(&mut state, (chain, id, RequestKind::SignBidirectional));
         }
-        let (indexed, outcome) = if let Some(watch) = state.remove_watch(&leg) {
+        let watch = state
+            .remove_watch(&leg)
+            .or_else(|| state.suspended[chain].remove(&(id, kind)));
+        let (indexed, outcome) = if let Some(watch) = watch {
             if Instant::now() < watch.deadline {
                 (watch.indexed, Outcome::InTime)
             } else {
@@ -315,7 +318,6 @@ impl DelayMonitor {
             }
             (indexed, Outcome::Expired)
         } else {
-            state.suspended[chain].remove(&(id, kind));
             return;
         };
         finish(state, leg, indexed, outcome);

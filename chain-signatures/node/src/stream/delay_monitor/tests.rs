@@ -340,6 +340,29 @@ async fn a_late_leg_is_not_recounted_after_rebase() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn responses_during_rebase_use_the_original_deadline() {
+    let monitor = DelayMonitor::spawn();
+    let (chain, kind) = (Chain::Solana, RequestKind::Sign);
+    let (on_time, late) = (sign_id(12), sign_id(13));
+    monitor.watch_until(on_time, kind, chain, 0, after(100));
+    monitor.watch_until(late, kind, chain, 0, after(100));
+    monitor.suspend_chain(chain);
+
+    monitor.responded(chain, on_time, kind);
+    settle(200).await;
+    monitor.responded(chain, late, kind);
+    monitor.responded(chain, late, kind);
+
+    assert_eq!(monitor.outcomes(chain, on_time, kind), [Outcome::InTime]);
+    assert_eq!(
+        monitor.outcomes(chain, late, kind),
+        [Outcome::DelayedAnswered]
+    );
+    assert_eq!(monitor.suspended_legs(chain), 0);
+    assert_eq!(monitor.remembered_legs(chain), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_duplicate_watch_keeps_the_first_deadline() {
     let (chain, kind) = (Chain::Solana, RequestKind::RespondBidirectional);
     let monitor = DelayMonitor::spawn();

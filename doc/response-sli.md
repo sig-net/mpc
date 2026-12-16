@@ -62,6 +62,7 @@ During startup replay, a response can clear a saved delay without recording late
 When the running node [rebases](checkpoints.md), it suspends watches for pending requests on that source chain.
 At catch-up it discards suspended watches for requests absent from the replacement backlog.
 Watches that resume keep their original deadlines.
+A response verified and applied during replay resolves a suspended watch against its original deadline.
 A second-leg watch can resume while the target chain is still replaying the execution that recreates the leg.
 
 A quarantine or final settlement can remove a request while a leg is still unanswered.
@@ -72,4 +73,5 @@ If it expires, the node counts the delay once and discards the watch.
 
 - A process restart loses active timers. A local indexing time preserves the remaining budget for a leg rebuilt at catch-up. Re-indexing a request, rebuilding a second leg or adopting a peer checkpoint without local timing can give the leg a fresh budget.
 - The monitor skips deadlines before process start, including those crossed during downtime. A request that already left the backlog has no timer to rebuild. See [#1732](https://github.com/sig-net/mpc/issues/1732) for the restart cases.
-- Shutdown attempts a bounded final flush. A crash or failed write can lose a decision because Redis writes and Prometheus observations are independent.
+- Shutdown attempts a bounded final flush after loading saved decisions. If shutdown occurs before a successful read, it preserves the existing Redis records and can lose supersessions observed while waiting for recovery.
+- A crash or failed write can lose a decision because Redis writes and Prometheus observations are independent.
