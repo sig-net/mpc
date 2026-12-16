@@ -519,7 +519,7 @@ const fixture = {
   reference: `@sig-net/midnight@${midnightPkg.version}/src/Signet.compact`,
   // Pinned by hand: the package.json has no gitHead/commit field and the lockfile
   // resolves a registry tarball, which records no commit.
-  referenceCommit: "336e65fe4e9cfe80a5e7278059cbc73e9b535089",
+  referenceCommit: "1a6f3a7a6c46fe901b342583ebe0bcd5c5a003ef",
   request: requestVectors[0],
   requestVectors,
   tronRequestVectors: tronVectors,
