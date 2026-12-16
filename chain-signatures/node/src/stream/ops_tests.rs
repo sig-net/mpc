@@ -4077,10 +4077,11 @@ async fn a_saved_supersession_prevents_delay_before_destination_replay() {
         let storage = CheckpointStorage::in_memory();
         let configured = || enum_map::EnumMap::from_fn(|_| true);
         let backlog = Backlog::persisted(storage.clone());
-        let taker = nonce_request(1, chain, "p", 7, 1);
-        let taker_tx = signed_tx(&taker, 7);
+        let nonce = rand::random::<u64>();
+        let taker = nonce_request(1, chain, "p", nonce, 1);
+        let taker_tx = signed_tx(&taker, nonce);
         seed_executing_entry(&backlog, taker, Arc::clone(&taker_tx)).await;
-        let mut sibling = nonce_request(2, chain, "p", 7, 2);
+        let mut sibling = nonce_request(2, chain, "p", nonce, 2);
         Arc::make_mut(&mut sibling).unix_timestamp_indexed = Some(current_unix_timestamp());
         backlog.insert_bidirectional(Arc::clone(&sibling)).await;
         let checkpoint = backlog.checkpoint(chain).await.unwrap();
