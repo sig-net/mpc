@@ -122,24 +122,30 @@ sequenceDiagram
 
 Each side signs its message, the request or the reply, and encrypts it to
 the other side. The owner accepts a reply only if the peer it asked signed it
-(`open_reply`).
+(`open_reply`). A reply is marked as one inside the signed payload, and a peer
+rejects a request so marked, so a reply from a node on this version can't be
+passed off as a request.
 
 The owner lists the ids it owns when it builds the request: stored,
-`Generating` or `Using` (`fetch_owned_with_reserved`). A `Pending` id is
-still stored, so it is listed too. The owner sends the same list to every
-peer in the batch and applies the replies once all of them have answered or
-timed out (`SYNC_TIMEOUT`).
+`Generating` or `Using` (`fetch_owned_snapshot`). It reads its reservations
+before and after Redis, so an artifact moving between the two is listed. A
+`Pending` id is still stored, so it is listed too. The owner sends the same
+list to every peer in the batch and applies the replies once all of them have
+answered or timed out (`SYNC_TIMEOUT`).
 
 The peer handles the request in one script (`remove_outdated`). It deletes
 its stored shares of the sender's artifacts that are not listed, and its
-incomplete records of listed ids. It answers with the listed ids it has no
-complete stored share of, leaving out ids it holds as `Generating` or
-`Using`.
+incomplete records of listed ids, keeping a share that another owner's set
+holds. It answers with the listed ids it has no complete stored share of,
+leaving out ids it holds as `Generating` or `Using` before or after the
+script.
 
-The owner handles each id in a reply only if the id is still in its owned set
-(`remove_holder_and_prune`). If the artifact has no holder set, the owner
-deletes it. Otherwise it removes the peer from the holder set and deletes the
-artifact once fewer than t holders remain.
+The owner handles each id in a reply only if it was not `Generating` when the
+owner built the request and is still in its owned set
+(`remove_holder_and_prune`). A peer may report such an id missing before it
+starts that generation, then store its share. If the artifact has no holder
+set, the owner deletes it. Otherwise it removes the peer from the holder set
+and deletes the artifact once fewer than t holders remain.
 
 ## 4. Assumptions
 
@@ -170,8 +176,9 @@ counts honest: breaking one costs artifacts or rounds, never a second use.
 - **SY5.** The owner invites a peer it sees as `Syncing` (section 2) to no
   posit until it has applied a reply from that peer in full, both the triple
   and the presignature part. Applying the reply removes the peer from the
-  holder set of each listed id the owner still owns and the peer had no
-  complete stored share of when it handled the request.
+  holder set of each listed id the owner still owns, was not `Generating`
+  when it built the request, and the peer had no complete stored share of when
+  it handled the request.
 - **SY6.** When an owner's request arrives, the peer deletes its stored shares
   of that owner's artifacts that the request does not list. This frees the
   shares of artifacts the owner deleted or lost, which would otherwise count
@@ -187,13 +194,13 @@ the artifact afterwards. `Pending` at the owner behaves as stored.
 | Owner / Peer | Stored | `Generating` | `Using` | Absent |
 | -- | -- | -- | -- | -- |
 | Stored | nothing | nothing | nothing | reported missing; owner removes the peer (SY5) |
-| `Generating` | nothing | nothing | nothing | reported missing; ignored while still generating (section 7) |
+| `Generating` | nothing | nothing | nothing | reported missing; ignored, the owner was still generating it |
 | `Using` | nothing | nothing | nothing | reported missing; ignored, no longer in the owned set |
 | Absent (not listed) | peer deletes its share (SY6) | nothing | nothing | nothing |
 
 SY1 holds because every write in `remove_outdated` and
 `remove_holder_and_prune` is a delete. SY2 holds because the owner builds its
-list with `fetch_owned_with_reserved` and the peer filters reserved ids out of
+list with `fetch_owned_snapshot` and the peer filters reserved ids out of
 its reply (`contains_reserved`). SY3 holds because of the signer check in
 `open_reply` and the owned-set check in `remove_holder_and_prune`. SY4 holds
 because that script deletes the artifact in the same step that leaves it
@@ -205,16 +212,12 @@ both scripts succeeded. SY6 is the outdated branch of `remove_outdated`.
 
 None of these lets an artifact be consumed twice; each can cost an artifact.
 
-- The owner's list can miss ids. It reads Redis and its reservations in two
-  steps, so an artifact stored between the two reads is in neither, and a
-  generation that starts after the request was built is not listed. The peer
-  then deletes its share while the owner keeps it as a holder.
-- A reply is applied late, once the whole batch has answered. A peer that
-  reported an id missing before it processed the START can store the share
-  meanwhile, and the owner then removes it from the holder set anyway, and
-  may delete the artifact. The same happens when the peer stores the share
-  between its script and the check of its reservations that filters the
-  reply.
+- A generation that starts after the owner built its request is not listed.
+  If the peer stores its share before the request arrives, it deletes it
+  while the owner keeps it as a holder.
+- An id the owner was still generating when it built the request is ignored
+  in the reply even if the peer's own generation failed, so the owner keeps
+  the peer as a holder until a trigger in section 2 repairs it.
 - An owner `Pending` artifact is handled as stored, so a reply can delete it
   below t; committing the reservation then fails and the round is lost.
 - A wrong holder entry is repaired only by the two triggers in section 2. A
