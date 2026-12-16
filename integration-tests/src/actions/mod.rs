@@ -192,6 +192,7 @@ mod tests {
     use k256::elliptic_curve::point::AffineCoordinates;
     use k256::{AffinePoint, EncodedPoint, Scalar};
     use mpc_crypto::{ScalarExt as _, derive_key};
+    use sha3::{Digest, Sha3_256};
 
     use super::{public_key_to_address, recover_eth_address};
     use mpc_crypto::x_coordinate;
@@ -216,14 +217,10 @@ mod tests {
         let mpc_pk = EncodedPoint::from_bytes(mpc_pk).unwrap();
         let mpc_pk = AffinePoint::from_encoded_point(&mpc_pk).unwrap();
 
-        // Epsilon of the key the golden was recorded for.
-        let derivation_epsilon = k256::Scalar::from_bytes(
-            hex::decode("00c3438926c4fa84496e3299b1768bdb37338e666f206b4c422d89ba5127e5fa")
-                .unwrap()
-                .try_into()
-                .unwrap(),
-        )
-        .unwrap();
+        // The golden predates key version 2, so its key version 0 path is spelled out here.
+        let derivation_path = "sig.network v1.0.0 epsilon derivation,0x18d,dev-20250212213501-93636560094065.test.near,test";
+        let derivation_epsilon =
+            k256::Scalar::from_non_biased(Sha3_256::digest(derivation_path).into());
         let user_pk: AffinePoint = derive_key(mpc_pk, derivation_epsilon);
         let user_address_from_pk = public_key_to_address(&user_pk.to_encoded_point(false));
 
