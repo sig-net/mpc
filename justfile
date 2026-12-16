@@ -114,7 +114,7 @@ build target="":
     elif [ "{{target}}" = "test-node" ]; then \
       cargo build -p mpc-node --release --features test-feature,debug-page; \
     elif [ "{{target}}" = "midnight" ]; then \
-      cd chain-signatures/midnight-devtools && npm ci && npm run compile:real-stack-caller && npm run compile:real-stack-vault && npm run typecheck:real-stack; \
+      cd chain-signatures/midnight-devtools && npm ci && npm run compile:real-stack-caller && npm run compile:real-stack-vault && npm run compile:real-stack-tron-vault && npm run typecheck:real-stack; \
     elif [ "{{target}}" = "tests" ]; then \
       cargo build -p integration-tests --tests; \
     elif [ "{{target}}" = "compat" ]; then \
@@ -180,7 +180,7 @@ test-tron-tre:
 test-midnight test="": (setup "")
     cargo nextest run -p integration-tests --test lib --run-ignored only --no-capture -E '{{ if test == "" { "test(/^cases::midnight_stream::/)" } else { "test(=cases::midnight_stream::" + test + ")" } }}'
 
-# Midnight real-stack vault test of a Tron withdraw beside an ETH withdraw (ignored by default);
+# Midnight real-stack test of the Tron vault's deposit and withdraw (ignored by default);
 # the cluster also starts a TRE chain (tronbox/tre:2.0.0) and points every MPC node at it.
 # Usage: just test-midnight-tron
 test-midnight-tron: (test-midnight "midnight_vault_tron_withdraw_with_real_mpc")

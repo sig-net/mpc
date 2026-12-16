@@ -81,10 +81,6 @@ export struct AllowedTokenConfig {
 // Keyed by every ERC20 a vault coin can exist for.
 export ledger allowedTokens: Map<Bytes<20>, AllowedTokenConfig>;
 
-export ledger allowedTronTokens: Map<Bytes<20>, AllowedTokenConfig>;
-
-export ledger tronUsdtAddress: Bytes<20>;
-
 // Details of the fee recipient, used in fee coin minting.
 // The encryption key is for clients to attach the ciphertext that lets
 // the recipient's wallet find the coin.
@@ -101,10 +97,6 @@ circuit requireDeployer(): [] {
 
 circuit requireTokenAllowed(erc20Address: Bytes<20>): [] {
   assert(allowedTokens.member(disclose(erc20Address)), "ERC20 not allowed");
-}
-
-circuit requireTronTokenAllowed(tokenAddress: Bytes<20>): [] {
-  assert(allowedTronTokens.member(disclose(tokenAddress)), "TRC-20 not allowed");
 }
 
 circuit tokenFees(erc20Address: Bytes<20>): TokenFees {
@@ -125,13 +117,12 @@ export pure circuit feeMintNonce(coinNonce: Bytes<32>): Bytes<32> {
 
 // Burns the surrendered coin whole and mints the fee of the same colour to the fee
 // recipient, so principal + fee leaves the caller and only the fee leaves the burn.
-// coinDomainSeparator is the domain separator of the coin's colour.
-circuit takeFee(coinDomainSeparator: Bytes<32>, coin: ShieldedCoinInfo, fee: Uint<64>): [] {
+circuit takeFee(erc20Address: Bytes<20>, coin: ShieldedCoinInfo, fee: Uint<64>): [] {
   receiveShielded(disclose(coin));
   sendImmediateShielded(disclose(coin), shieldedBurnAddress(), disclose(coin).value);
   if (fee > 0 as Uint<64>) {
     mintShieldedToken(
-      disclose(coinDomainSeparator),
+      vaultTokenDomainSeparator(disclose(erc20Address)),
       fee,
       feeMintNonce(disclose(coin).nonce),
       left<ZswapCoinPublicKey, ContractAddress>(feeRecipientCoinPublicKey)
@@ -162,28 +153,14 @@ export pure circuit vaultTokenDomainSeparator(erc20Address: Bytes<20>): Bytes<32
   ]));
 }
 
-export pure circuit vaultTronTokenDomainSeparator(tokenAddress: Bytes<20>): Bytes<32> {
-  return upgradeFromTransient(transientHash<Vector<2, Bytes<32>>>([
-    pad(32, "vault:token:tron:"),
-    tokenAddress as Field as Bytes<32>
-  ]));
-}
-
 witness callerSecretKey(): Bytes<32>;
 
-// Identity commitment, doubling as the MPC key-derivation path of Ethereum deposit requests. A
+// Identity commitment, doubling as the MPC key-derivation path of deposit requests. A
 // transientHash change at a fork re-indexes derived accounts and orphans pinned commitments.
 export pure circuit userCommitment(sk: Bytes<32>): Bytes<32> {
   return upgradeFromTransient(transientHash<Vector<2, Bytes<32>>>([
     sk,
     pad(32, "vault:user:")
-  ]));
-}
-
-export pure circuit tronUserCommitment(sk: Bytes<32>): Bytes<32> {
-  return upgradeFromTransient(transientHash<Vector<2, Bytes<32>>>([
-    sk,
-    pad(32, "vault:tron:user:")
   ]));
 }
 
@@ -214,16 +191,14 @@ export circuit initialise(
   responseKey: Secp256k1Point,
   responseKeyVersion: Uint<8>,
   evmHeight: Uint<64>,
-  tronHeight: Uint<64>,
-  tronUsdt: Bytes<20>,
   stataUnderlyingFees: TokenFees,
   stataTokenFees: TokenFees,
   feeRecipientCoinKey: ZswapCoinPublicKey,
   feeRecipientEncryptionKey: Bytes<32>
 ): [] {
   assert(!initialised, "Already initialised");
-  assert(responseKeyVersion >= 2, "keyVersion must be >= 2");
-  assert(userCommitment(callerSecretKey()) == deployer, "Not the deployer");
+  assert(responseKeyVersion == 2, "keyVersion must be 2");
+  requireDeployer();
   assert(chainId > 0 as Uint<64>, "Chain ID must be positive");
   assert(swapRouter as Field != 0 as Field, "Router cannot be zero");
   assert(stataUnderlyingAddr as Field != 0 as Field, "stataUnderlying cannot be zero");
@@ -245,8 +220,6 @@ export circuit initialise(
   mpcResponseKey = disclose(responseKey);
   mpcKeyVersion = disclose(responseKeyVersion);
   globalLastSeen = disclose(evmHeight);
-  tronLastSeen = disclose(tronHeight);
-  tronUsdtAddress = disclose(tronUsdt);
 
   vaultMaxFeePerGas = 150000000000 as Uint<128>;
   vaultMaxPriorityFeePerGas = 1000000000 as Uint<128>;
@@ -258,13 +231,11 @@ export circuit initialise(
     supply: 500000 as Uint<64>,
     redeem: 500000 as Uint<64>
   };
-  // 100 TRX, in sun.
-  vaultTronFeeLimit = 100000000 as Uint<64>;
 }
 
 // ==== Gas settings ===================================================================
-// The deployer resets the vault account's fee envelope and per-action gas limits, and the
-// fee limit of its Tron transactions. A request keeps the values it was started with.
+// The deployer resets the vault account's fee envelope and per-action gas limits. A
+// request keeps the values it was started with.
 
 export circuit setGasParams(
   newMaxFeePerGas: Uint<128>,
@@ -273,8 +244,7 @@ export circuit setGasParams(
   newApproveGasLimit: Uint<64>,
   newSwapGasLimit: Uint<64>,
   newSupplyGasLimit: Uint<64>,
-  newRedeemGasLimit: Uint<64>,
-  newTronFeeLimit: Uint<64>
+  newRedeemGasLimit: Uint<64>
 ): [] {
   requireInitialised();
   requireDeployer();
@@ -289,8 +259,6 @@ export circuit setGasParams(
   assert(newSwapGasLimit > 0 as Uint<64>, "Gas limit must be positive");
   assert(newSupplyGasLimit > 0 as Uint<64>, "Gas limit must be positive");
   assert(newRedeemGasLimit > 0 as Uint<64>, "Gas limit must be positive");
-  assert(newTronFeeLimit > 0 as Uint<64>, "Tron fee limit must be positive");
-  assert(newTronFeeLimit <= tronInt64Max(), "Tron fee limit exceeds int64");
 
   vaultMaxFeePerGas = disclose(newMaxFeePerGas);
   vaultMaxPriorityFeePerGas = disclose(newMaxPriorityFeePerGas);
@@ -301,7 +269,6 @@ export circuit setGasParams(
     supply: disclose(newSupplyGasLimit),
     redeem: disclose(newRedeemGasLimit)
   };
-  vaultTronFeeLimit = disclose(newTronFeeLimit);
 }
 
 // ==== Allowed tokens and fees ========================================================
@@ -323,13 +290,6 @@ export circuit setTokenFees(erc20Address: Bytes<20>, fees: TokenFees): [] {
   allowedTokens.insert(disclose(erc20Address), disclose(AllowedTokenConfig { fees: fees }));
 }
 
-export circuit addAllowedTronToken(tokenAddress: Bytes<20>, fees: TokenFees): [] {
-  requireInitialised();
-  requireDeployer();
-  assert(tokenAddress as Field != 0 as Field, "TRC-20 address cannot be zero");
-  allowedTronTokens.insert(disclose(tokenAddress), disclose(AllowedTokenConfig { fees: fees }));
-}
-
 export circuit setFeeRecipient(coinPublicKey: ZswapCoinPublicKey, encryptionPublicKey: Bytes<32>): [] {
   requireInitialised();
   requireDeployer();
@@ -345,9 +305,7 @@ export circuit setFeeRecipient(coinPublicKey: ZswapCoinPublicKey, encryptionPubl
 // Keep at least two variants: a one-variant enum in a hashed struct compiles to a
 // field element the ledger parses as zero bytes, and proofs then fail the proof
 // server's alignment check.
-export enum Action { deposit, withdraw, swap, supply, redeem, approve, replaceNonce, tronDeposit, tronWithdraw }
-
-export enum Chain { ethereum, tron }
+export enum Action { deposit, withdraw, swap, supply, redeem, approve, replaceNonce }
 
 // The EIP-1559 fee envelope of a request's EVM transaction, fixed at start.
 export struct GasParams {
@@ -360,7 +318,6 @@ export struct GasParams {
 // own arguments live in its args map under inIndex, and argsHash commits to them.
 export struct RequestBufferEntry {
   action: Action;
-  chain: Chain;
   // false: evmNonce is set at start and taken verbatim (a deposit's caller-named nonce,
   // or the vault nonce a nonce replacement reads from the request it replaces). true: the
   // vault's account signs, and the flush overwrites evmNonce with the vault's next nonce.
@@ -376,8 +333,8 @@ export struct RequestBufferEntry {
 
 export struct OutputRequestEntry {
   entry: RequestBufferEntry;
-  // The last seen height of the entry's chain when the flush moved it: an attestation
-  // from a block at or below it is stale (see queueAttestation).
+  // globalLastSeen when the flush moved the entry: every attestation settling it
+  // must come from a strictly higher block.
   lastSeen: Uint<64>;
 }
 
@@ -387,7 +344,6 @@ export struct OutputRequestEntry {
 // output and checks it against them with verifyAttestedOutputV1 (a nonce replacement checks
 // the empty output on every verdict).
 export struct AttestationRecord {
-  chain: Chain;
   blockHeight: Uint<64>;
   outputKind: OutputKind;
   serializedOutputLength: Uint<64>;
@@ -403,10 +359,8 @@ export struct FlushSlot {
 }
 
 // The EVM height initialise() set, raised to the highest block height of any
-// Ethereum attestation the flush has folded.
+// attestation the flush has folded.
 export ledger globalLastSeen: Uint<64>;
-
-export ledger tronLastSeen: Uint<64>;
 
 // The vault EVM account's next nonce. Starts at 0: each deployment derives a fresh
 // account from its own contract address.
@@ -437,9 +391,7 @@ export pure circuit ownershipCommitment(inIndex: Uint<64>, sk: Bytes<32>): Bytes
 // action, which fixes useNextVaultAccountNonce, so every args hash circuit must keep a
 // tag no other action uses. Identical requests therefore share an index, so the second
 // cannot be flushed until the first is settled, by which point the first one's
-// attestation height is folded into its chain's last seen height and bounds the second
-// one's lastSeen. A vault-signed Tron twin is refused earlier, at its start, while the
-// first is in flight (see openTronRequestIds).
+// attestation height is folded into globalLastSeen and bounds the second one's lastSeen.
 // A fork that changes transientHash re-indexes twins across it: drain open requests first.
 export pure circuit requestIndex(entry: RequestBufferEntry): Bytes<32> {
   return upgradeFromTransient(transientHash<[Bytes<32>, Uint<64>, Bytes<32>]>([
@@ -482,7 +434,7 @@ circuit flushRequest(inIndex: Uint<64>): [] {
   inputRequestBuffer.remove(inIndex);
   outputRequestBuffer.insert(outIndex, OutputRequestEntry {
     entry: entry,
-    lastSeen: queued.chain == Chain.tron ? tronLastSeen : globalLastSeen,
+    lastSeen: globalLastSeen,
   });
 }
 
@@ -491,13 +443,9 @@ circuit flushAttestation(requestId: RequestId): [] {
   assert(inputAttestationBuffer.member(requestId), "Attestation not queued");
   const record = inputAttestationBuffer.lookup(requestId);
   inputAttestationBuffer.remove(requestId);
-  if (record.chain == Chain.tron) {
-    tronLastSeen = record.blockHeight > tronLastSeen ? record.blockHeight : tronLastSeen;
-  } else {
-    globalLastSeen = record.blockHeight > globalLastSeen
-      ? record.blockHeight
-      : globalLastSeen;
-  }
+  globalLastSeen = record.blockHeight > globalLastSeen
+    ? record.blockHeight
+    : globalLastSeen;
   outputAttestationBuffer.insert(requestId, record);
 }
 
@@ -517,26 +465,13 @@ export circuit queueAttestation(respondBidirectionalEvent: RespondBidirectionalE
   const outIndex = evictionMap.lookup(requestId);
   assert(outputRequestBuffer.member(outIndex), "Request not open");
   const out = outputRequestBuffer.lookup(outIndex);
-  // A stale attestation, at or below the lastSeen the flush recorded, is refused for an
-  // Ethereum request and recorded unviable for a Tron one, whatever kind it was signed with.
-  // A second request for the same Tron transaction is not flushed before the first
-  // completes (openTronRequestIds refuses its start; a deposit's twin waits at the flush on
-  // its request index), and a request's transaction is signed only after its send, so it
-  // lands above the lastSeen recorded at its flush. A stale Tron answer can therefore
-  // only be an unviable boundary at or below lastSeen, from a send after the window closed,
-  // or the transaction an earlier identical request already settled: either way this
-  // request moved nothing, so settling it unviable refunds what its requester surrendered.
-  if (out.entry.chain != Chain.tron) {
-    assert(attestation.blockHeight > out.lastSeen, "Stale attestation");
-  }
+  // TODO for audit v2, make this trigger a refund arm, even though this should be unreachable
+  assert(attestation.blockHeight > out.lastSeen, "Stale attestation");
   assert(!inputAttestationBuffer.member(requestId), "Attestation already queued");
   assert(!outputAttestationBuffer.member(requestId), "Attestation already flushed");
   inputAttestationBuffer.insert(requestId, AttestationRecord {
-    chain: out.entry.chain,
     blockHeight: attestation.blockHeight,
-    outputKind: attestation.blockHeight > out.lastSeen
-      ? attestation.outputKind
-      : OutputKind.unviable,
+    outputKind: attestation.outputKind,
     serializedOutputLength: attestation.serializedOutputLength,
     outputHash: attestation.outputHash,
   });
@@ -544,9 +479,8 @@ export circuit queueAttestation(respondBidirectionalEvent: RespondBidirectionalE
 
 // Consumes the open request and the flushed attestation that settles it, for the
 // action's complete circuit, which removes the action's own event and args. The height
-// check is the absolute safety bound: an attestation from a block at or below every
-// height the vault had folded when it flushed the request is refused for an Ethereum
-// request and settles a Tron one as unviable, under the rule queueAttestation states.
+// check is the absolute safety bound: the attestation's block must be strictly above
+// every height the vault had folded when it flushed the request.
 circuit settleRequest(
   requestId: RequestId,
   action: Action
@@ -559,9 +493,7 @@ circuit settleRequest(
 
   assert(outputAttestationBuffer.member(requestId), "Attestation not flushed");
   const record = outputAttestationBuffer.lookup(requestId);
-  if (out.entry.chain != Chain.tron) {
-    assert(record.blockHeight > out.lastSeen, "Stale attestation");
-  }
+  assert(record.blockHeight > out.lastSeen, "Stale attestation");
 
   assert(
     out.entry.commitment == ownershipCommitment(out.entry.inIndex, callerSecretKey()),
@@ -571,12 +503,7 @@ circuit settleRequest(
   evictionMap.remove(requestId);
   outputAttestationBuffer.remove(requestId);
   outputRequestBuffer.remove(outIndex);
-  return [
-    out.entry,
-    record.blockHeight > out.lastSeen
-      ? record
-      : AttestationRecord { ...record, outputKind: OutputKind.unviable }
-  ];
+  return [out.entry, record];
 }
 
 // The outcomes after which the requested transaction moved nothing: it reverted
@@ -607,7 +534,7 @@ export pure circuit replaceNonceOutputSchema(): Bytes<2> {
 }
 
 // Nonce replacement requests (no calldata, 2-byte output schema).
-// Compiled path for MPC notification: [2, 10] (read from managed/erc20-vault/compiler/contract-info.json).
+// Compiled path for MPC notification: [2, 1] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalReplaceNonceMap: SignBidirectionalEventMapV1<EvmType2TxParams<2, 0, 0>, 2>;
 
 // inIndex -> the arguments of the replacement queued under it, from start to complete.
@@ -623,8 +550,7 @@ circuit replaceNonceArgsHash(args: ReplaceNonceArgs): Bytes<32> {
 // The vault account nonce a sent request holds, read from its event in the action's
 // map. A deposit signs with the caller's account, so it holds no vault nonce.
 circuit sentVaultNonce(requestId: RequestId, action: Action): Uint<64> {
-  assert(action != Action.deposit && action != Action.tronDeposit, "Deposit has no vault nonce");
-  assert(action != Action.tronWithdraw, "Tron request has no vault nonce");
+  assert(action != Action.deposit, "Deposit has no vault nonce");
   if (action == Action.withdraw) {
     assert(bidirectionalWithdrawMap.member(requestId), "Request not sent");
     return bidirectionalWithdrawMap.lookup(requestId).txParams.nonce;
@@ -663,7 +589,7 @@ export circuit startReplaceNonce(inIndex: Uint<64>, requestId: RequestId, action
   const evmNonce = sentVaultNonce(disclose(requestId), disclose(action));
   const disclosedIndex = disclose(inIndex);
   assert(
-    indexIsFree(disclosedIndex),
+    !inputRequestBuffer.member(disclosedIndex) && !replaceNonceArgsMap.member(disclosedIndex),
     "Index already in use"
   );
 
@@ -677,7 +603,6 @@ export circuit startReplaceNonce(inIndex: Uint<64>, requestId: RequestId, action
   replaceNonceArgsMap.insert(disclosedIndex, args);
   inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
     action: Action.replaceNonce,
-    chain: Chain.ethereum,
     useNextVaultAccountNonce: false,
     evmNonce: evmNonce,
     inIndex: inIndex,
@@ -718,11 +643,11 @@ export circuit sendReplaceNonce(outIndex: Bytes<32>): [] {
   bidirectionalReplaceNonceMap.insert(requestId, request);
   evictionMap.insert(requestId, disclosedIndex);
 
-  // Notify the MPC (bidirectionalReplaceNonceMap's compiled ledger path, [2, 10]).
+  // Notify the MPC (bidirectionalReplaceNonceMap's compiled ledger path, [2, 1]).
   signetSigner.signBidirectional(
     requestId,
     constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [2, 10, 0, 0] as Vector<4, Uint<8>>,
+      kernel.self(), 2 as Uint<8>, [2, 1, 0, 0] as Vector<4, Uint<8>>,
     ),
   );
 }
@@ -763,7 +688,7 @@ export struct ApproveArgs {
 }
 
 // Approve requests of both spenders (2-word ERC20 approve, 34-byte output schema).
-// Compiled path for MPC notification: [2, 12] (read from managed/erc20-vault/compiler/contract-info.json).
+// Compiled path for MPC notification: [2, 3] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalApproveMap: SignBidirectionalEventMapV1<EvmType2TxParams<2, 0, 0>, 34>;
 
 // inIndex -> the arguments of the approval queued under it, from start to complete.
@@ -790,7 +715,7 @@ circuit queueApprove(inIndex: Uint<64>, approveRequest: ApproveRequest): [] {
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    indexIsFree(disclosedIndex),
+    !inputRequestBuffer.member(disclosedIndex) && !approveArgsMap.member(disclosedIndex),
     "Index already in use"
   );
 
@@ -805,7 +730,6 @@ circuit queueApprove(inIndex: Uint<64>, approveRequest: ApproveRequest): [] {
   approveArgsMap.insert(disclosedIndex, args);
   inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
     action: Action.approve,
-    chain: Chain.ethereum,
     useNextVaultAccountNonce: true,
     evmNonce: 0 as Uint<64>,
     inIndex: inIndex,
@@ -877,11 +801,11 @@ export circuit sendApprove(outIndex: Bytes<32>): [] {
   bidirectionalApproveMap.insert(requestId, request);
   evictionMap.insert(requestId, disclosedIndex);
 
-  // Notify the MPC (bidirectionalApproveMap's compiled ledger path, [2, 12]).
+  // Notify the MPC (bidirectionalApproveMap's compiled ledger path, [2, 3]).
   signetSigner.signBidirectional(
     requestId,
     constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [2, 12, 0, 0] as Vector<4, Uint<8>>,
+      kernel.self(), 2 as Uint<8>, [2, 3, 0, 0] as Vector<4, Uint<8>>,
     ),
   );
 }
@@ -932,7 +856,7 @@ export struct DepositArgs {
 }
 
 // Deposit requests (2-word ERC20 transfer, 34-byte output schema).
-// Compiled path for MPC notification: [2, 14] (read from managed/erc20-vault/compiler/contract-info.json).
+// Compiled path for MPC notification: [2, 5] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalDepositMap: SignBidirectionalEventMapV1<EvmType2TxParams<2, 0, 0>, 34>;
 
 // inIndex -> the arguments of the deposit queued under it, from start to complete.
@@ -962,7 +886,7 @@ export circuit startDeposit(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    indexIsFree(disclosedIndex),
+    !inputRequestBuffer.member(disclosedIndex) && !depositArgsMap.member(disclosedIndex),
     "Index already in use"
   );
 
@@ -974,7 +898,6 @@ export circuit startDeposit(
   depositArgsMap.insert(disclosedIndex, args);
   inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
     action: Action.deposit,
-    chain: Chain.ethereum,
     useNextVaultAccountNonce: false,
     evmNonce: evmNonce,
     inIndex: inIndex,
@@ -1024,11 +947,11 @@ export circuit sendDeposit(outIndex: Bytes<32>): [] {
   bidirectionalDepositMap.insert(requestId, request);
   evictionMap.insert(requestId, disclosedIndex);
 
-  // Notify the MPC (bidirectionalDepositMap's compiled ledger path, [2, 14]).
+  // Notify the MPC (bidirectionalDepositMap's compiled ledger path, [2, 5]).
   signetSigner.signBidirectional(
     requestId,
     constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [2, 14, 0, 0] as Vector<4, Uint<8>>,
+      kernel.self(), 2 as Uint<8>, [2, 5, 0, 0] as Vector<4, Uint<8>>,
     ),
   );
 }
@@ -1078,157 +1001,6 @@ export circuit completeDeposit(
   }
 }
 
-export struct TronDepositRequest {
-  tokenAddress: Bytes<20>;
-  amount: Uint<128>;
-}
-
-export struct TronTxFields {
-  refBlockBytes: Bytes<2>;
-  refBlockHash: Bytes<8>;
-  timestamp: Uint<64>;
-  expiration: Uint<64>;
-  feeLimit: Uint<64>;
-}
-
-export struct TronDepositArgs {
-  request: TronDepositRequest;
-  path: Bytes<32>;
-  tx: TronTxFields;
-}
-
-export ledger bidirectionalTronDepositMap: SignBidirectionalEventMapV1<TronTriggerSmartContractTxParams<2>, 34>;
-
-export ledger tronDepositArgsMap: Map<Uint<64>, TronDepositArgs>;
-
-circuit tronDepositArgsHash(args: TronDepositArgs): Bytes<32> {
-  return upgradeFromTransient(transientHash<[Bytes<32>, TronDepositArgs]>([
-    pad(32, "vault:tronDeposit:args"),
-    args
-  ]));
-}
-
-export circuit startTronDeposit(
-  inIndex: Uint<64>,
-  tronTx: TronTxFields,
-  tronDepositRequest: TronDepositRequest
-): [] {
-  requireInitialised();
-  requireTronTokenAllowed(tronDepositRequest.tokenAddress);
-  assert(tronDepositRequest.amount > 0 as Uint<128>, "Amount must be positive");
-  assert(
-    tronDepositRequest.amount <= 18446744073709551615 as Uint<128>,
-    "Amount exceeds Uint<64> max"
-  );
-  assert(tronTx.feeLimit > 0 as Uint<64>, "Fee limit must be positive");
-  assert(tronTx.feeLimit <= tronInt64Max(), "Fee limit exceeds int64");
-  assert(tronTx.expiration > tronTx.timestamp, "Expiration must follow timestamp");
-  assert(tronTx.expiration <= tronInt64Max(), "Expiration exceeds int64");
-
-  const disclosedIndex = disclose(inIndex);
-  assert(
-    indexIsFree(disclosedIndex),
-    "Index already in use"
-  );
-
-  const args = disclose(TronDepositArgs {
-    request: tronDepositRequest,
-    path: tronUserCommitment(callerSecretKey()),
-    tx: tronTx,
-  });
-  tronDepositArgsMap.insert(disclosedIndex, args);
-  inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
-    action: Action.tronDeposit,
-    chain: Chain.tron,
-    useNextVaultAccountNonce: false,
-    evmNonce: 0 as Uint<64>,
-    inIndex: inIndex,
-    commitment: ownershipCommitment(inIndex, callerSecretKey()),
-    argsHash: tronDepositArgsHash(args),
-  }));
-}
-
-export circuit sendTronDeposit(outIndex: Bytes<32>): [] {
-  requireInitialised();
-  const disclosedIndex = disclose(outIndex);
-  assert(outputRequestBuffer.member(disclosedIndex), "Request not flushed");
-  const entry = outputRequestBuffer.lookup(disclosedIndex).entry;
-  assert(entry.action == Action.tronDeposit, "Wrong action");
-  const args = tronDepositArgsMap.lookup(entry.inIndex);
-  const calldata = EvmCalldata<2> {
-    selector: Bytes [0xa9, 0x05, 0x9c, 0xbb],
-    noWords: 2 as Uint<16>,
-    words: [
-      evmAddressAbiWord(vaultEvmAddress),
-      numericAbiWord(args.request.amount),
-    ]
-  };
-  const txParams = TronTriggerSmartContractTxParams<2> {
-    refBlockBytes: args.tx.refBlockBytes,
-    refBlockHash: args.tx.refBlockHash,
-    timestamp: args.tx.timestamp,
-    expiration: args.tx.expiration,
-    feeLimit: args.tx.feeLimit,
-    contractAddress: tronAddress(args.request.tokenAddress),
-    callValue: 0 as Uint<64>,
-    calldata: some<EvmCalldata<2>>(calldata)
-  };
-  const request = constructSignBidirectionalEventV1<TronTriggerSmartContractTxParams<2>, 34>(
-    mpcKeyVersion, kernel.self(), args.path,
-    MPCSignatureAlgorithm.ecdsa, TxParamType.tronTriggerSmartContract, txParams, tronCaip2Id(),
-    MPCDestination.unused, pad(64, ""), vaultOutputSchema()
-  );
-  const requestId = calculateTronTriggerSmartContractRequestIdV1<2, 34>(request);
-  assert(!bidirectionalTronDepositMap.member(requestId), "Request already sent");
-  bidirectionalTronDepositMap.insert(requestId, request);
-  evictionMap.insert(requestId, disclosedIndex);
-
-  signetSigner.signBidirectional(
-    requestId,
-    constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [3, 1, 0, 0] as Vector<4, Uint<8>>,
-    ),
-  );
-}
-
-export circuit completeTronDeposit(
-  requestId: RequestId,
-  serializedOutput: Bytes<1>,
-  mintNonce: Bytes<32>,
-  recipient: Maybe<Either<ZswapCoinPublicKey, ContractAddress>>,
-): [] {
-  requireInitialised();
-  const disclosedId = disclose(requestId);
-  const settled = settleRequest(disclosedId, Action.tronDeposit);
-  const entry = settled[0];
-  const record = settled[1];
-  const args = tronDepositArgsMap.lookup(entry.inIndex);
-  tronDepositArgsMap.remove(entry.inIndex);
-  assert(bidirectionalTronDepositMap.member(disclosedId), "Request event missing");
-  bidirectionalTronDepositMap.remove(disclosedId);
-
-  const executed = record.outputKind == OutputKind.executed;
-  const output = disclose(serializedOutput);
-  const transferred = deserialize<VaultResponse, 1>(executed ? output : default<Bytes<1>>).success;
-  if (executed) {
-    assert(
-      verifyAttestedOutputV1<1>(output, record.serializedOutputLength, record.outputHash),
-      "Output does not match the attestation"
-    );
-    if (transferred == (args.request.tokenAddress != tronUsdtAddress)) {
-      const claimRecipient = disclose(recipient).is_some
-        ? disclose(recipient).value
-        : left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey());
-      mintShieldedToken(
-        vaultTronTokenDomainSeparator(args.request.tokenAddress),
-        args.request.amount as Uint<64>,
-        disclose(mintNonce),
-        claimRecipient
-      );
-    }
-  }
-}
-
 // ==== Withdraw =======================================================================
 // transfer(destEvmAddress, amount) on the ERC20, signed by the MPC with the vault's own
 // account at a nonce the flush assigns, under the vault's gas settings.
@@ -1246,7 +1018,7 @@ export struct WithdrawArgs {
 }
 
 // Withdraw requests (2-word ERC20 transfer, 34-byte output schema).
-// Compiled path for MPC notification: [3, 3] (read from managed/erc20-vault/compiler/contract-info.json).
+// Compiled path for MPC notification: [2, 7] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalWithdrawMap: SignBidirectionalEventMapV1<EvmType2TxParams<2, 0, 0>, 34>;
 
 // inIndex -> the arguments of the withdrawal queued under it, from start to complete.
@@ -1277,7 +1049,7 @@ export circuit startWithdraw(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    indexIsFree(disclosedIndex),
+    !inputRequestBuffer.member(disclosedIndex) && !withdrawArgsMap.member(disclosedIndex),
     "Index already in use"
   );
 
@@ -1290,7 +1062,7 @@ export circuit startWithdraw(
     coin.value == (withdrawRequest.amount + fee) as Uint<128>,
     "Coin value must equal the withdraw amount plus fee"
   );
-  takeFee(vaultTokenDomainSeparator(withdrawRequest.erc20Address), coin, fee);
+  takeFee(withdrawRequest.erc20Address, coin, fee);
 
   const args = disclose(WithdrawArgs {
     request: withdrawRequest,
@@ -1304,7 +1076,6 @@ export circuit startWithdraw(
   withdrawArgsMap.insert(disclosedIndex, args);
   inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
     action: Action.withdraw,
-    chain: Chain.ethereum,
     useNextVaultAccountNonce: true,
     evmNonce: 0 as Uint<64>,
     inIndex: inIndex,
@@ -1353,11 +1124,11 @@ export circuit sendWithdraw(outIndex: Bytes<32>): [] {
   bidirectionalWithdrawMap.insert(requestId, request);
   evictionMap.insert(requestId, disclosedIndex);
 
-  // Notify the MPC (bidirectionalWithdrawMap's compiled ledger path, [3, 3]).
+  // Notify the MPC (bidirectionalWithdrawMap's compiled ledger path, [2, 7]).
   signetSigner.signBidirectional(
     requestId,
     constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [3, 3, 0, 0] as Vector<4, Uint<8>>,
+      kernel.self(), 2 as Uint<8>, [2, 7, 0, 0] as Vector<4, Uint<8>>,
     ),
   );
 }
@@ -1432,7 +1203,7 @@ export pure circuit swapOutputSchema(): Bytes<38> {
 }
 
 // Swap requests (7-word exactOutputSingle, 38-byte output schema).
-// Compiled path for MPC notification: [3, 5] (read from managed/erc20-vault/compiler/contract-info.json).
+// Compiled path for MPC notification: [2, 9] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalSwapMap: SignBidirectionalEventMapV1<EvmType2TxParams<7, 0, 0>, 38>;
 
 // inIndex -> the arguments of the swap queued under it, from start to complete.
@@ -1470,7 +1241,7 @@ export circuit startSwap(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    indexIsFree(disclosedIndex),
+    !inputRequestBuffer.member(disclosedIndex) && !swapArgsMap.member(disclosedIndex),
     "Index already in use"
   );
 
@@ -1483,7 +1254,7 @@ export circuit startSwap(
     coin.value == (swapRequest.amountInMaximum + fee) as Uint<128>,
     "Coin value must equal amountInMaximum plus fee"
   );
-  takeFee(vaultTokenDomainSeparator(swapRequest.erc20AddressIn), coin, fee);
+  takeFee(swapRequest.erc20AddressIn, coin, fee);
 
   const args = disclose(SwapArgs {
     request: swapRequest,
@@ -1497,7 +1268,6 @@ export circuit startSwap(
   swapArgsMap.insert(disclosedIndex, args);
   inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
     action: Action.swap,
-    chain: Chain.ethereum,
     useNextVaultAccountNonce: true,
     evmNonce: 0 as Uint<64>,
     inIndex: inIndex,
@@ -1554,11 +1324,11 @@ export circuit sendSwap(outIndex: Bytes<32>): [] {
   bidirectionalSwapMap.insert(requestId, request);
   evictionMap.insert(requestId, disclosedIndex);
 
-  // Notify the MPC (bidirectionalSwapMap's compiled ledger path, [3, 5]).
+  // Notify the MPC (bidirectionalSwapMap's compiled ledger path, [2, 9]).
   signetSigner.signBidirectional(
     requestId,
     constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [3, 5, 0, 0] as Vector<4, Uint<8>>,
+      kernel.self(), 2 as Uint<8>, [2, 9, 0, 0] as Vector<4, Uint<8>>,
     ),
   );
 }
@@ -1654,7 +1424,7 @@ export struct SupplyArgs {
 }
 
 // Supply requests (2-word ERC-4626 deposit, 36-byte output schema).
-// Compiled path for MPC notification: [3, 7] (read from managed/erc20-vault/compiler/contract-info.json).
+// Compiled path for MPC notification: [2, 11] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalSupplyMap: SignBidirectionalEventMapV1<EvmType2TxParams<2, 0, 0>, 36>;
 
 // inIndex -> the arguments of the supply queued under it, from start to complete.
@@ -1683,7 +1453,7 @@ export circuit startSupply(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    indexIsFree(disclosedIndex),
+    !inputRequestBuffer.member(disclosedIndex) && !supplyArgsMap.member(disclosedIndex),
     "Index already in use"
   );
 
@@ -1696,7 +1466,7 @@ export circuit startSupply(
     coin.value == (supplyRequest.amount + fee) as Uint<128>,
     "Coin value must equal the supply amount plus fee"
   );
-  takeFee(vaultTokenDomainSeparator(stataUnderlying), coin, fee);
+  takeFee(stataUnderlying, coin, fee);
 
   const args = disclose(SupplyArgs {
     request: supplyRequest,
@@ -1710,7 +1480,6 @@ export circuit startSupply(
   supplyArgsMap.insert(disclosedIndex, args);
   inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
     action: Action.supply,
-    chain: Chain.ethereum,
     useNextVaultAccountNonce: true,
     evmNonce: 0 as Uint<64>,
     inIndex: inIndex,
@@ -1760,11 +1529,11 @@ export circuit sendSupply(outIndex: Bytes<32>): [] {
   bidirectionalSupplyMap.insert(requestId, request);
   evictionMap.insert(requestId, disclosedIndex);
 
-  // Notify the MPC (bidirectionalSupplyMap's compiled ledger path, [3, 7]).
+  // Notify the MPC (bidirectionalSupplyMap's compiled ledger path, [2, 11]).
   signetSigner.signBidirectional(
     requestId,
     constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [3, 7, 0, 0] as Vector<4, Uint<8>>,
+      kernel.self(), 2 as Uint<8>, [2, 11, 0, 0] as Vector<4, Uint<8>>,
     ),
   );
 }
@@ -1844,24 +1613,11 @@ export struct RedeemArgs {
 }
 
 // Redeem requests (3-word ERC-4626 redeem, 36-byte output schema).
-// Compiled path for MPC notification: [3, 9] (read from managed/erc20-vault/compiler/contract-info.json).
+// Compiled path for MPC notification: [2, 13] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalRedeemMap: SignBidirectionalEventMapV1<EvmType2TxParams<3, 0, 0>, 36>;
 
 // inIndex -> the arguments of the redeem queued under it, from start to complete.
 export ledger redeemArgsMap: Map<Uint<64>, RedeemArgs>;
-
-circuit indexIsFree(inIndex: Uint<64>): Boolean {
-  return !inputRequestBuffer.member(inIndex)
-    && !replaceNonceArgsMap.member(inIndex)
-    && !approveArgsMap.member(inIndex)
-    && !depositArgsMap.member(inIndex)
-    && !tronDepositArgsMap.member(inIndex)
-    && !withdrawArgsMap.member(inIndex)
-    && !swapArgsMap.member(inIndex)
-    && !supplyArgsMap.member(inIndex)
-    && !redeemArgsMap.member(inIndex)
-    && !tronWithdrawArgsMap.member(inIndex);
-}
 
 circuit redeemArgsHash(args: RedeemArgs): Bytes<32> {
   return upgradeFromTransient(transientHash<[Bytes<32>, RedeemArgs]>([
@@ -1886,7 +1642,7 @@ export circuit startRedeem(
 
   const disclosedIndex = disclose(inIndex);
   assert(
-    indexIsFree(disclosedIndex),
+    !inputRequestBuffer.member(disclosedIndex) && !redeemArgsMap.member(disclosedIndex),
     "Index already in use"
   );
 
@@ -1899,7 +1655,7 @@ export circuit startRedeem(
     coin.value == (redeemRequest.shares + fee) as Uint<128>,
     "Coin value must equal shares plus fee"
   );
-  takeFee(vaultTokenDomainSeparator(stataToken), coin, fee);
+  takeFee(stataToken, coin, fee);
 
   const args = disclose(RedeemArgs {
     request: redeemRequest,
@@ -1913,7 +1669,6 @@ export circuit startRedeem(
   redeemArgsMap.insert(disclosedIndex, args);
   inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
     action: Action.redeem,
-    chain: Chain.ethereum,
     useNextVaultAccountNonce: true,
     evmNonce: 0 as Uint<64>,
     inIndex: inIndex,
@@ -1965,11 +1720,11 @@ export circuit sendRedeem(outIndex: Bytes<32>): [] {
   bidirectionalRedeemMap.insert(requestId, request);
   evictionMap.insert(requestId, disclosedIndex);
 
-  // Notify the MPC (bidirectionalRedeemMap's compiled ledger path, [3, 9]).
+  // Notify the MPC (bidirectionalRedeemMap's compiled ledger path, [2, 13]).
   signetSigner.signBidirectional(
     requestId,
     constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [3, 9, 0, 0] as Vector<4, Uint<8>>,
+      kernel.self(), 2 as Uint<8>, [2, 13, 0, 0] as Vector<4, Uint<8>>,
     ),
   );
 }
@@ -2021,239 +1776,6 @@ export circuit completeRedeem(
       args.request.shares as Uint<64>,
       disclose(mintNonce),
       caller
-    );
-  }
-}
-
-// ==== Tron withdraw ==================================================================
-// transfer(destTronAddress, amount) on the TRC-20, signed by the MPC with the vault's own
-// account (path "vault": its Tron address is 0x41 ‖ vaultEvmAddress) under the vault's fee
-// limit. Tron has no nonce: the withdrawer names the reference block and the validity
-// window, and a transaction that never lands expires, which the MPC attests unviable, so
-// the withdrawal is refunded. The vault never compares the window with the block time: a
-// withdrawal can be sent at any time, and completeTronWithdraw settles it on whatever the
-// MPC attests. The vault's Tron account pays the energy and bandwidth, in staked resources
-// or burned TRX up to the fee limit.
-
-export struct TronWithdrawRequest {
-  tokenAddress: Bytes<20>;
-  amount: Uint<128>;
-  // The recipient's Tron address without its 0x41 prefix: the 20 bytes the TRC-20
-  // transfer's ABI address argument carries.
-  destTronAddress: Bytes<20>;
-}
-
-// The withdrawer's TaPoS reference and validity window, in Tron's milliseconds.
-export struct TronTxWindow {
-  refBlockBytes: Bytes<2>;
-  refBlockHash: Bytes<8>;
-  timestamp: Uint<64>;
-  expiration: Uint<64>;
-}
-
-export struct TronWithdrawArgs {
-  request: TronWithdrawRequest;
-  // The withdrawer's window and the vault's fee limit at start.
-  tx: TronTxFields;
-  fee: Uint<64>;
-}
-
-// The fee limit, in sun, of the vault's Tron transactions: set by initialise() and
-// setGasParams(), read at start.
-export ledger vaultTronFeeLimit: Uint<64>;
-
-// Tron withdraw requests (2-word TRC-20 transfer, 34-byte output schema).
-// Compiled path for MPC notification: [3, 12] (read from managed/erc20-vault/compiler/contract-info.json).
-export ledger bidirectionalTronWithdrawMap: SignBidirectionalEventMapV1<TronTriggerSmartContractTxParams<2>, 34>;
-
-// inIndex -> the arguments of the Tron withdrawal queued under it, from start to complete.
-export ledger tronWithdrawArgsMap: Map<Uint<64>, TronWithdrawArgs>;
-
-// The request id of every vault-signed Tron request in flight: inserted at start, removed
-// at complete. A Tron transaction has no nonce, so its fields alone fix it and its request
-// id is known at start: a start naming an id in flight is refused, so a copy of a public
-// start can neither hold the original at the flush nor share its request id.
-export ledger openTronRequestIds: Set<RequestId>;
-
-circuit tronWithdrawArgsHash(args: TronWithdrawArgs): Bytes<32> {
-  return upgradeFromTransient(transientHash<[Bytes<32>, TronWithdrawArgs]>([
-    pad(32, "vault:tronWithdraw:args"),
-    args
-  ]));
-}
-
-circuit tronTokenFees(tokenAddress: Bytes<20>): TokenFees {
-  requireTronTokenAllowed(tokenAddress);
-  return allowedTronTokens.lookup(disclose(tokenAddress)).fees;
-}
-
-// The withdrawal's SignBidirectionalEvent. Its args fix every field, so the start knows
-// the request id the send will record.
-circuit tronWithdrawEvent(
-  args: TronWithdrawArgs
-): SignBidirectionalEventV1<TronTriggerSmartContractTxParams<2>, 34, 0> {
-  const calldata = EvmCalldata<2> {
-    selector: Bytes [0xa9, 0x05, 0x9c, 0xbb], // transfer(address,uint256)
-    noWords: 2 as Uint<16>,
-    words: [
-      evmAddressAbiWord(args.request.destTronAddress),
-      numericAbiWord(args.request.amount),
-    ]
-  };
-  const txParams = TronTriggerSmartContractTxParams<2> {
-    refBlockBytes: args.tx.refBlockBytes,
-    refBlockHash: args.tx.refBlockHash,
-    timestamp: args.tx.timestamp,
-    expiration: args.tx.expiration,
-    feeLimit: args.tx.feeLimit,
-    contractAddress: tronAddress(args.request.tokenAddress),
-    callValue: 0 as Uint<64>,
-    calldata: some<EvmCalldata<2>>(calldata)
-  };
-  return constructSignBidirectionalEventV1<TronTriggerSmartContractTxParams<2>, 34>(
-    mpcKeyVersion, kernel.self(), pad(32, "vault"),
-    MPCSignatureAlgorithm.ecdsa, TxParamType.tronTriggerSmartContract, txParams, tronCaip2Id(),
-    MPCDestination.unused, pad(64, ""), vaultOutputSchema()
-  );
-}
-
-// Queues the Tron withdrawal under inIndex, a caller-chosen random index (must be fresh,
-// else no unlinkability is guaranteed), burns the surrendered vault coin and takes the
-// withdraw fee: the coin spend is the authorisation. The vault's account signs and pays, so
-// the fee limit is the vault's own setting at start. The checks refuse fields Tron cannot
-// encode and nothing else: any window is accepted, and one that has closed by the time the
-// transaction could land is attested unviable and refunded. A start whose Tron request (the
-// same token, amount, destination, window and fee limit) is already in flight is refused
-// before the coin is touched, and the client retries with a fresh timestamp. Once that
-// request has completed, an identical start is accepted: Tron took its transaction once
-// already, so its only answer is stale and it settles as unviable, refunded.
-export circuit startTronWithdraw(
-  inIndex: Uint<64>,
-  withdrawRequest: TronWithdrawRequest,
-  tronTx: TronTxWindow,
-  coin: ShieldedCoinInfo
-): [] {
-  requireInitialised();
-  assert(withdrawRequest.destTronAddress as Field != 0 as Field, "Destination address cannot be zero");
-  assert(withdrawRequest.amount > 0 as Uint<128>, "Amount must be positive");
-  // completeTronWithdraw re-mints via a Uint<64> API, so reject unrefundable amounts.
-  assert(withdrawRequest.amount <= 18446744073709551615 as Uint<128>, "Amount exceeds Uint<64> max");
-
-  const disclosedIndex = disclose(inIndex);
-  assert(
-    indexIsFree(disclosedIndex),
-    "Index already in use"
-  );
-
-  const fee = tronTokenFees(withdrawRequest.tokenAddress).withdraw;
-  const args = disclose(TronWithdrawArgs {
-    request: withdrawRequest,
-    tx: TronTxFields {
-      refBlockBytes: tronTx.refBlockBytes,
-      refBlockHash: tronTx.refBlockHash,
-      timestamp: tronTx.timestamp,
-      expiration: tronTx.expiration,
-      feeLimit: vaultTronFeeLimit,
-    },
-    fee: fee,
-  });
-  const request = tronWithdrawEvent(args);
-  assertTronTriggerSmartContractTxParamsV1<2>(request.txParams);
-  const requestId = calculateTronTriggerSmartContractRequestIdV1<2, 34>(request);
-  assert(!openTronRequestIds.member(requestId), "Identical request in flight");
-  openTronRequestIds.insert(requestId);
-
-  assert(
-    coin.color == tokenType(vaultTronTokenDomainSeparator(withdrawRequest.tokenAddress), kernel.self()),
-    "Coin is not the vault token for this TRC-20"
-  );
-  assert(
-    coin.value == (withdrawRequest.amount + fee) as Uint<128>,
-    "Coin value must equal the withdraw amount plus fee"
-  );
-  takeFee(vaultTronTokenDomainSeparator(withdrawRequest.tokenAddress), coin, fee);
-
-  tronWithdrawArgsMap.insert(disclosedIndex, args);
-  inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
-    action: Action.tronWithdraw,
-    chain: Chain.tron,
-    useNextVaultAccountNonce: false,
-    evmNonce: 0 as Uint<64>,
-    inIndex: inIndex,
-    commitment: ownershipCommitment(inIndex, callerSecretKey()),
-    argsHash: tronWithdrawArgsHash(args),
-  }));
-}
-
-// Records the flushed Tron withdrawal's SignBidirectionalEvent and notifies the MPC, at any
-// block time: a send after the window closed is attested unviable and refunded.
-// Permissionless: the entry and its args fix every byte of the Tron transaction, so a second
-// send of the same entry names the same request id and is refused.
-export circuit sendTronWithdraw(outIndex: Bytes<32>): [] {
-  requireInitialised();
-  const disclosedIndex = disclose(outIndex);
-  assert(outputRequestBuffer.member(disclosedIndex), "Request not flushed");
-  const entry = outputRequestBuffer.lookup(disclosedIndex).entry;
-  assert(entry.action == Action.tronWithdraw, "Wrong action");
-  const args = tronWithdrawArgsMap.lookup(entry.inIndex);
-  const request = tronWithdrawEvent(args);
-  const requestId = calculateTronTriggerSmartContractRequestIdV1<2, 34>(request);
-  assert(!bidirectionalTronWithdrawMap.member(requestId), "Request already sent");
-  bidirectionalTronWithdrawMap.insert(requestId, request);
-  evictionMap.insert(requestId, disclosedIndex);
-
-  // Notify the MPC (bidirectionalTronWithdrawMap's compiled ledger path, [3, 12]).
-  signetSigner.signBidirectional(
-    requestId,
-    constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [3, 12, 0, 0] as Vector<4, Uint<8>>,
-    ),
-  );
-}
-
-// Settles a Tron withdrawal on any verdict. Executed: checks the output against the
-// attestation. A transfer that returned true moved the tokens, so the burn stands; so did
-// one of tronUsdtAddress that returned false, which is how that token reports success. Any
-// other false return, or a failed or unviable transaction, moved nothing, so the
-// surrendered amount is re-minted to the caller, and on a failure serializedOutput is
-// ignored. Withdrawer-gated, one settle per request. mintNonce is caller-chosen and must be
-// random, else no hiding property is guaranteed.
-export circuit completeTronWithdraw(
-  requestId: RequestId,
-  serializedOutput: Bytes<1>,
-  mintNonce: Bytes<32>,
-): [] {
-  requireInitialised();
-  const disclosedId = disclose(requestId);
-  const settled = settleRequest(disclosedId, Action.tronWithdraw);
-  const entry = settled[0];
-  const record = settled[1];
-  const args = tronWithdrawArgsMap.lookup(entry.inIndex);
-  tronWithdrawArgsMap.remove(entry.inIndex);
-  assert(bidirectionalTronWithdrawMap.member(disclosedId), "Request event missing");
-  bidirectionalTronWithdrawMap.remove(disclosedId);
-  openTronRequestIds.remove(disclosedId);
-
-  const executed = record.outputKind == OutputKind.executed;
-  const output = disclose(serializedOutput);
-  if (executed) {
-    assert(
-      verifyAttestedOutputV1<1>(output, record.serializedOutputLength, record.outputHash),
-      "Output does not match the attestation"
-    );
-  }
-  // compactc 0.36 fails with an internal error on a deserialize under a branch, so it runs
-  // unguarded, over a zero byte unless the request executed.
-  const transferred = deserialize<VaultResponse, 1>(executed ? output : default<Bytes<1>>).success;
-  if (
-    outcomeRefunds(record.outputKind) ||
-      (!transferred && args.request.tokenAddress != tronUsdtAddress)
-  ) {
-    mintShieldedToken(
-      vaultTronTokenDomainSeparator(args.request.tokenAddress),
-      args.request.amount as Uint<64>,
-      disclose(mintNonce),
-      left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey())
     );
   }
 }

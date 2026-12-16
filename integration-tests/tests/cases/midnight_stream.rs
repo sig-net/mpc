@@ -1080,11 +1080,11 @@ async fn expect_settled_by_cluster(
     Ok(())
 }
 
-/// The vault's Tron withdraw with the real MPC and a TRE chain, beside an ETH withdraw on the
-/// same vault. An ETH and a Tron deposit fund a vault coin of each colour; then the two
-/// withdraws run side by side, each attestation flushed while the other request is open, so
-/// each must fold only into its own chain's last-seen height, and each is offered to the
-/// other chain's complete circuit before the real completes.
+/// The Tron vault's deposit and withdraw with the real MPC and a TRE chain. A deposit signed
+/// with the user's Tron account funds a vault coin; a withdraw signed with the vault's own Tron
+/// account then pays a fresh recipient. The withdraw's attestation must raise the vault's
+/// last-seen height to its block, and its request is offered to the deposit's complete circuit
+/// before its own.
 #[ignore = "starts a real Midnight node, indexer, proof server, Anvil, TRE, and MPC cluster"]
 #[serial]
 #[test(tokio::test)]
@@ -1095,12 +1095,6 @@ async fn midnight_vault_tron_withdraw_with_real_mpc() -> anyhow::Result<()> {
         .midnight
         .as_ref()
         .context("Midnight context was not started")?;
-    let ethereum = cluster
-        .nodes
-        .ctx()
-        .ethereum
-        .as_ref()
-        .context("Ethereum context was not started")?;
     let tron = cluster
         .nodes
         .ctx()
@@ -1125,8 +1119,6 @@ async fn midnight_vault_tron_withdraw_with_real_mpc() -> anyhow::Result<()> {
     let mut observed = Observed::default();
     let run = midnight.run_vault_tron(
         &mpc_public_key,
-        &ethereum.sandbox.external_http_endpoint,
-        &ethereum.sandbox.secret_key,
         &tron.external_http_endpoint,
         &tron.funder_private_key,
     );
@@ -1152,41 +1144,33 @@ async fn midnight_vault_tron_withdraw_with_real_mpc() -> anyhow::Result<()> {
     anyhow::ensure!(
         operations
             == BTreeMap::from([
-                ("deposit", TargetChain::Ethereum),
-                ("tronDeposit", TargetChain::Tron),
-                ("withdraw", TargetChain::Ethereum),
-                ("tronWithdraw", TargetChain::Tron),
+                ("deposit", TargetChain::Tron),
+                ("withdraw", TargetChain::Tron),
             ])
             && result.operations.len() == operations.len(),
         "unexpected vault operations {operations:?}"
     );
     expect_settled_by_cluster(&cluster, &mut events, &mut observed, &result.operations).await?;
 
-    let height_of = |name: &str| {
-        result
-            .operations
-            .iter()
-            .find(|operation| operation.operation == name)
-            .map(|operation| operation.block_height)
-            .with_context(|| format!("no {name} operation"))
-    };
-    let withdraw = height_of("withdraw")?;
-    let tron_withdraw = height_of("tronWithdraw")?;
-    let last_seen = &result.last_seen;
+    let withdraw = result
+        .operations
+        .iter()
+        .find(|operation| operation.operation == "withdraw")
+        .map(|operation| operation.block_height)
+        .context("no withdraw operation")?;
+    let last_seen = result.last_seen;
     anyhow::ensure!(
-        tron_withdraw > last_seen.before.tron
-            && last_seen.after_ethereum.ethereum == last_seen.before.ethereum.max(withdraw)
-            && last_seen.after_ethereum.tron == last_seen.before.tron
-            && last_seen.after_tron.tron == tron_withdraw
-            && last_seen.after_tron.ethereum == last_seen.after_ethereum.ethereum,
-        "an attestation moved the other chain's last-seen height: {last_seen:?}"
+        withdraw > last_seen.before && last_seen.after == withdraw,
+        "the withdraw at {withdraw} did not raise the last-seen height: {last_seen:?}"
     );
-    let refusals = &result.cross_chain_refusals;
-    tracing::info!(?refusals, "cross-chain completes refused");
+    tracing::info!(
+        refusal = result.wrong_action_refusal,
+        "completeDeposit refused the withdraw's request"
+    );
     anyhow::ensure!(
-        refusals.tron_complete_of_ethereum.contains("Wrong action")
-            && refusals.ethereum_complete_of_tron.contains("Wrong action"),
-        "a complete was refused for another reason: {refusals:?}"
+        result.wrong_action_refusal.contains("Wrong action"),
+        "completeDeposit refused the withdraw's request for another reason: {}",
+        result.wrong_action_refusal
     );
     anyhow::ensure!(
         result.recipient.after.checked_sub(result.recipient.before) == Some(100_000),

@@ -1,0 +1,1417 @@
+//                                        ⚠️ CAUTION ⚠️
+// This is an example application for educational and experimental purposes.
+// Use at your own risk and expect rapid iteration.
+//
+// Tron Vault: a Signet client contract that moves TRC-20 value between Tron and shielded
+// tokens on Midnight, with the Signet Distributed MPC network executing the Tron side.
+//
+// Contention: apart from initialise, flushQueue is the ONLY circuit that reads or writes
+// lastSeen. Every user circuit writes only entries keyed by its own request id and reads
+// configuration only the deployer changes, so user calls never conflict with each other or
+// with a flush.
+//
+// Layout: configuration, the admin circuits (initialisation, fee limits, allowed tokens and
+// fees, the lend pair, the swap router and the approvals), the request queue every action
+// shares, then the application's actions. Each action's section holds its request types, its
+// ledger fields and its circuits, because the order of ledger declarations fixes their paths:
+// the lend pair's fields sit in the Lend section, the swap router's in the Swap section, and
+// the approvals' event map, which serves both, in the Approvals sub-section.
+
+pragma language_version >= 0.25;
+
+import CompactStandardLibrary;
+
+// Resolved through node_modules via COMPACT_PATH (see the compile scripts in package.json).
+import "@sig-net/midnight/src/Signet";
+
+// ==== Configuration ==================================================================
+
+// The Signet signer the send circuits cross-contract call to notify the MPC.
+sealed ledger signetSigner: SignetSigner;
+
+// Identity commitment of the deployer. Only they may call initialise() and configure.
+sealed ledger deployer: Bytes<32>;
+
+// Set once initialise() has run.
+export ledger initialised: Boolean;
+
+// Verifies every attestation (the signet responder emits MPC posts unverified).
+export ledger mpcResponseKey: Secp256k1Point;
+export ledger mpcKeyVersion: Uint<8>;
+
+// The vault's own Tron account (derivation path "vault") in its 20-byte form: the enforced
+// deposit recipient, and the account that signs and pays for every vault-signed request.
+export ledger vaultTronAddress: Bytes<20>;
+
+// vaultTronAddress as an ABI address word, stored so that no start circuit computes it.
+export ledger vaultAddressWord: Bytes<32>;
+
+// The one token whose executed transfer transferSucceeded reads as a success, whatever it
+// returned.
+export ledger usdtAddress: Bytes<20>;
+
+// The Tron height initialise() set, raised to the highest block height of any attestation
+// the flush has folded.
+export ledger lastSeen: Uint<64>;
+
+// The flat fee, in the token's coin units, a start circuit takes on top of the surrendered
+// principal for each action the vault's own account pays for. Zero disables charging for
+// that action.
+export struct TokenFees {
+  withdraw: Uint<64>;
+  swap: Uint<64>;
+  supply: Uint<64>;
+  redeem: Uint<64>;
+}
+
+// A token's coins count in units of `factor` base units (10^s, 1 for an unshifted token), so
+// a coin's Uint<64> reaches (2^64 - 1)·factor base units. The factor is fixed at listing:
+// changing it would reprice every coin already minted. colour is coinColour(token, factor),
+// stored so that no minting circuit hashes it. abiWord is the token's address as an ABI
+// address word, stored so that no start circuit computes it.
+export struct AllowedTokenConfig {
+  fees: TokenFees;
+  factor: Uint<64>;
+  colour: Bytes<32>;
+  abiWord: Bytes<32>;
+}
+
+export ledger allowedTokens: Map<Bytes<20>, AllowedTokenConfig>;
+
+// The recipient of every fee coin. The encryption key is for clients to attach the
+// ciphertext that lets the recipient's wallet find the coin.
+export ledger feeRecipientCoinPublicKey: ZswapCoinPublicKey;
+export ledger feeRecipientEncryptionPublicKey: Bytes<32>;
+
+// The fee limit, in sun, of each kind of Tron transaction the vault's own account signs.
+export struct VaultFeeLimits {
+  withdraw: Uint<64>;
+  approve: Uint<64>;
+  swap: Uint<64>;
+  supply: Uint<64>;
+  redeem: Uint<64>;
+}
+
+// Set by initialise() and setFeeLimits(), read at start: a request keeps the fee limit it
+// was started with.
+export ledger vaultFeeLimits: VaultFeeLimits;
+
+circuit requireInitialised(): [] {
+  assert(initialised, "Not initialised");
+}
+
+circuit requireDeployer(): [] {
+  assert(deployerCommitment(callerSecretKey()) == deployer, "Not the deployer");
+}
+
+circuit tokenConfig(tokenAddress: Bytes<20>): AllowedTokenConfig {
+  assert(allowedTokens.member(disclose(tokenAddress)), "Token not allowed");
+  return allowedTokens.lookup(disclose(tokenAddress));
+}
+
+// Exported pure circuits exist so off-chain code reads these values from the compiled
+// circuit, never a TS re-declaration.
+
+// transfer(address,uint256), the selector of a deposit's and a withdraw's calldata.
+export pure circuit transferSelector(): Bytes<4> {
+  return Bytes [0xa9, 0x05, 0x9c, 0xbb];
+}
+
+// The ABI output schema of a TRC-20 transfer or approve, its bool return. The MPC attests
+// the decoded bool Borsh-serialised: one byte, which VaultResponse mirrors.
+export pure circuit vaultOutputSchema(): Bytes<34> {
+  return "[{\"name\":\"success\",\"type\":\"bool\"}]" as Bytes<34>;
+}
+
+// The Compact mirror of vaultOutputSchema(): one field per schema field, in order.
+struct VaultResponse {
+  success: Boolean;
+}
+
+// The domain separator of a token's vault coins, which its listing stores: two coins share a
+// colour only if they share the token and the factor. transientHash is pinned by the chain's
+// ledger era: coins minted before a fork that changes it need a migration.
+export pure circuit coinColour(tokenAddress: Bytes<20>, factor: Uint<64>): Bytes<32> {
+  return upgradeFromTransient(transientHash<Vector<3, Bytes<32>>>([
+    pad(32, "tron-vault:token:"),
+    tokenAddress as Field as Bytes<32>,
+    factor as Field as Bytes<32>
+  ]));
+}
+
+// An amount in coin units as the token's base units, which calldata carries.
+export pure circuit baseOfUnits(units: Uint<64>, factor: Uint<64>): Uint<128> {
+  return (units * factor) as Uint<128>;
+}
+
+// floor(base / factor) given the caller's quotient q, which this checks: Compact cannot
+// divide. A base whose quotient exceeds Uint<64> has no q to pass.
+export pure circuit unitsOfBaseFloor(base: Uint<128>, factor: Uint<64>, q: Uint<64>): Uint<64> {
+  const low = baseOfUnits(q, factor);
+  assert(low <= base, "Quotient too large");
+  assert(((base - low) as Uint<128>) < (factor as Uint<128>), "Quotient too small");
+  return q;
+}
+
+// floor(base / factor), which unitsOfBaseFloor checks.
+witness unitsOfBase(base: Uint<128>, factor: Uint<64>): Uint<64>;
+
+witness callerSecretKey(): Bytes<32>;
+
+// The deployer's identity, sealed at deploy, when the vault has no address yet. A
+// transientHash change at a fork orphans the sealed commitment.
+export pure circuit deployerCommitment(sk: Bytes<32>): Bytes<32> {
+  return upgradeFromTransient(transientHash<Vector<2, Bytes<32>>>([
+    sk,
+    pad(32, "tron-vault:deployer:")
+  ]));
+}
+
+// A depositor's identity in the vault at `vault`, and the MPC key-derivation path of its
+// deposit requests: one secret key gives a different commitment in every vault. A
+// transientHash change at a fork re-indexes derived accounts.
+export pure circuit userCommitment(sk: Bytes<32>, vault: ContractAddress): Bytes<32> {
+  return upgradeFromTransient(transientHash<Vector<3, Bytes<32>>>([
+    sk,
+    vault.bytes,
+    pad(32, "tron-vault:user:")
+  ]));
+}
+
+// Pins WHO may configure. Everything needing the contract's own address waits for
+// initialise().
+constructor(
+  sealedDeployer: Bytes<32>,
+  initialSignetSigner: SignetSigner,
+) {
+  deployer = disclose(sealedDeployer);
+  signetSigner = disclose(initialSignetSigner);
+}
+
+// #####################################################################################
+// Admin
+// #####################################################################################
+
+// ==== Initialisation =================================================================
+
+// One-shot, deployer-gated post-deploy configuration: the derived values need the
+// contract's own address, and the gate stops front-running the configuration.
+export circuit initialise(
+  vaultAddress: Bytes<20>,
+  responseKey: Secp256k1Point,
+  responseKeyVersion: Uint<8>,
+  tronHeight: Uint<64>,
+  usdt: Bytes<20>,
+  feeRecipientCoinKey: ZswapCoinPublicKey,
+  feeRecipientEncryptionKey: Bytes<32>
+): [] {
+  assert(!initialised, "Already initialised");
+  assert(responseKeyVersion == 2, "keyVersion must be 2");
+  requireDeployer();
+  initialised = true;
+  vaultTronAddress = disclose(vaultAddress);
+  vaultAddressWord = disclose(evmAddressAbiWord(vaultAddress));
+  mpcResponseKey = disclose(responseKey);
+  mpcKeyVersion = disclose(responseKeyVersion);
+  lastSeen = disclose(tronHeight);
+  usdtAddress = disclose(usdt);
+  feeRecipientCoinPublicKey = disclose(feeRecipientCoinKey);
+  feeRecipientEncryptionPublicKey = disclose(feeRecipientEncryptionKey);
+  // In sun (100 per unit of energy on mainnet). Mainnet simulations of JustLend V2's USDT
+  // vault used ~397k energy for a deposit and ~395k for a redeem, a USDT approve ~34k: the
+  // limits leave room for Tron's dynamic energy penalty to rise.
+  vaultFeeLimits = VaultFeeLimits {
+    withdraw: 100000000 as Uint<64>,
+    approve: 50000000 as Uint<64>,
+    swap: 300000000 as Uint<64>,
+    supply: 150000000 as Uint<64>,
+    redeem: 150000000 as Uint<64>
+  };
+}
+
+// ==== Fee limits =====================================================================
+
+circuit assertFeeLimit(feeLimit: Uint<64>): [] {
+  assert(feeLimit > 0 as Uint<64>, "Fee limit must be positive");
+  assert(feeLimit <= tronInt64Max(), "Fee limit exceeds int64");
+}
+
+export circuit setFeeLimits(newFeeLimits: VaultFeeLimits): [] {
+  requireInitialised();
+  requireDeployer();
+  assertFeeLimit(newFeeLimits.withdraw);
+  assertFeeLimit(newFeeLimits.approve);
+  assertFeeLimit(newFeeLimits.swap);
+  assertFeeLimit(newFeeLimits.supply);
+  assertFeeLimit(newFeeLimits.redeem);
+  vaultFeeLimits = disclose(newFeeLimits);
+}
+
+// ==== Allowed tokens and fees ========================================================
+
+// Lists a token once, with its fees and its fixed factor (see AllowedTokenConfig). The map
+// only grows: no circuit removes a token.
+export circuit addAllowedToken(tokenAddress: Bytes<20>, fees: TokenFees, factor: Uint<64>): [] {
+  requireInitialised();
+  requireDeployer();
+  assert(tokenAddress as Field != 0 as Field, "Token address cannot be zero");
+  assert(factor > 0 as Uint<64>, "Factor must be positive");
+  assert(!allowedTokens.member(disclose(tokenAddress)), "Token already allowed");
+  allowedTokens.insert(
+    disclose(tokenAddress),
+    disclose(AllowedTokenConfig {
+      fees: fees,
+      factor: factor,
+      colour: coinColour(tokenAddress, factor),
+      abiWord: evmAddressAbiWord(tokenAddress),
+    })
+  );
+}
+
+// Reprices a listed token and keeps its factor and colour. A request keeps the fee it was
+// started with.
+export circuit setTokenFees(tokenAddress: Bytes<20>, fees: TokenFees): [] {
+  requireInitialised();
+  requireDeployer();
+  const config = tokenConfig(tokenAddress);
+  allowedTokens.insert(
+    disclose(tokenAddress),
+    disclose(AllowedTokenConfig { ...config, fees: fees })
+  );
+}
+
+export circuit setFeeRecipient(coinPublicKey: ZswapCoinPublicKey, encryptionPublicKey: Bytes<32>): [] {
+  requireInitialised();
+  requireDeployer();
+  feeRecipientCoinPublicKey = disclose(coinPublicKey);
+  feeRecipientEncryptionPublicKey = disclose(encryptionPublicKey);
+}
+
+// ==== Lend pair ======================================================================
+
+// One-shot and deployer-gated: pairs a listed underlying with its listed ERC-4626 share
+// token. Fees and factors come from each token's listing.
+export circuit setLendPair(underlying: Bytes<20>, shareToken: Bytes<20>, minSupply: Uint<64>): [] {
+  requireInitialised();
+  requireDeployer();
+  assert(lendShareToken as Field == 0 as Field, "Lend pair already set");
+  assert(underlying as Field != 0 as Field, "Underlying cannot be zero");
+  assert(shareToken as Field != 0 as Field, "Share token cannot be zero");
+  assert(underlying != shareToken, "Underlying and share token must differ");
+  tokenConfig(underlying);
+  tokenConfig(shareToken);
+  assert(minSupply > 0 as Uint<64>, "Minimum supply must be positive");
+  lendUnderlying = disclose(underlying);
+  lendShareToken = disclose(shareToken);
+  lendMinSupply = disclose(minSupply);
+}
+
+// ==== Swap router ====================================================================
+
+// One-shot and deployer-gated: pins the SunSwap V3 router every swap calls and the router
+// approval names as spender.
+export circuit setSwapRouter(router: Bytes<20>): [] {
+  requireInitialised();
+  requireDeployer();
+  assert(swapRouter as Field == 0 as Field, "Swap router already set");
+  assert(router as Field != 0 as Field, "Router cannot be zero");
+  swapRouter = disclose(router);
+  swapRouterAddressWord = disclose(evmAddressAbiWord(router));
+}
+
+// ==== Approvals ======================================================================
+// approve(spender, unlimitedAllowance()) on a token, signed by the vault's own Tron account,
+// which holds the tokens that back users' coins: the spender is one of the two the contract
+// pins.
+
+// approve(address,uint256).
+export pure circuit approveSelector(): Bytes<4> {
+  return Bytes [0x09, 0x5e, 0xa7, 0xb3];
+}
+
+// The allowance every approval grants: 2^128-1, so one approval lasts until 2^128-1 base
+// units have moved through it.
+export pure circuit unlimitedAllowance(): Uint<128> {
+  return 340282366920938463463374607431768211455;
+}
+
+// lendShareToken may spend lendUnderlying, which a supply needs, and swapRouter any listed
+// token, which a swap selling it needs. Keep both variants (see FlushChannel).
+export enum ApproveSpender { lendShareToken, swapRouter }
+
+export ledger bidirectionalApproveMap: SignBidirectionalEventMapV1<TronTriggerSmartContractTxParams<2>, 34>;
+
+// Deployer-gated, in the deployer's window. Refused while an approval with the same token,
+// spender, window and fee limit is in flight: the deployer picks a fresh timestamp.
+export circuit startApprove(window: TxWindow, tokenAddress: Bytes<20>, spender: ApproveSpender): RequestId {
+  requireInitialised();
+  requireDeployer();
+  const token = disclose(tokenAddress);
+  const toLend = disclose(spender) == ApproveSpender.lendShareToken;
+  tokenConfig(token);
+  if (toLend) {
+    requireLendPair();
+    assert(token == lendUnderlying, "The share token may spend only the underlying");
+  } else {
+    requireSwapRouter();
+  }
+
+  const [signEvent, requestId] = vaultSignedRequest<2, 34>(
+    disclose(window),
+    vaultFeeLimits.approve,
+    token,
+    EvmCalldata<2> {
+      selector: approveSelector(),
+      noWords: 2 as Uint<16>,
+      words: [
+        toLend ? tokenConfig(lendShareToken).abiWord : swapRouterAddressWord,
+        numericAbiWord(unlimitedAllowance()),
+      ]
+    },
+    vaultOutputSchema()
+  );
+  assert(!bidirectionalApproveMap.member(requestId), "Identical request in flight");
+
+  bidirectionalApproveMap.insert(requestId, signEvent);
+  queueRequest(requestId);
+  return requestId;
+}
+
+// Permissionless: notifies the MPC of the event startApprove stored, at any block time.
+export circuit sendApprove(requestId: RequestId): [] {
+  requireInitialised();
+  const disclosedId = disclose(requestId);
+  assert(bidirectionalApproveMap.member(disclosedId), "Wrong action");
+  markSent(disclosedId);
+  // The path of bidirectionalApproveMap in compiler/contract-info.json, which
+  // VAULT_APPROVE_REQUESTS_PATH and tests/ledger-paths.test.ts pin.
+  signetSigner.signBidirectional(
+    disclosedId,
+    constructSignBidirectionalEventNotificationV1(
+      kernel.self(), 2 as Uint<8>, [1, 10, 0, 0] as Vector<4, Uint<8>>,
+    ),
+  );
+}
+
+// Settles an approval on any verdict: it surrendered nothing, so every verdict only closes
+// the request. Requester-gated (the deployer who started it).
+// Refuses, as the wrong action, a request id that is not a pending approve.
+export circuit completeApprove(requestId: RequestId, serializedOutput: Bytes<1>): [] {
+  requireInitialised();
+  const disclosedId = disclose(requestId);
+  assert(bidirectionalApproveMap.member(disclosedId), "Wrong action");
+  const record = settleRequest(disclosedId);
+  bidirectionalApproveMap.remove(disclosedId);
+
+  if (record.outputKind == OutputKind.executed) {
+    assert(
+      verifyAttestedOutputV1<1>(
+        disclose(serializedOutput), record.serializedOutputLength, record.outputHash
+      ),
+      "Output does not match the attestation"
+    );
+  }
+}
+
+// ==== Request queue ==================================================================
+// Every action runs the same six steps: start, flush the request, send, queue the
+// attestation, flush the attestation, complete. Each request is keyed by the request id its
+// start circuit computes. This section holds the machinery the steps share. Each action's
+// own section holds its start, send and complete circuits.
+
+export struct OutputRequestEntry {
+  // ownershipCommitment(requestId, callerSecretKey()), proven at complete.
+  commitment: Bytes<32>;
+  // lastSeen when the flush moved the request: an attestation from a block at or below it
+  // is stale (see queueAttestation).
+  lastSeen: Uint<64>;
+  sent: Boolean;
+}
+
+// A verified attestation, stored under its request id. The signature covers the output's
+// width and hash, so the record keeps those and no output: on an executed verdict the
+// complete circuit re-supplies the serialised output and checks it against them with
+// verifyAttestedOutputV1.
+export struct AttestationRecord {
+  blockHeight: Uint<64>;
+  outputKind: OutputKind;
+  serializedOutputLength: Uint<64>;
+  outputHash: Bytes<32>;
+}
+
+// Keep at least two variants: a one-variant enum in a hashed struct compiles to a field
+// element the ledger parses as zero bytes, and proofs then fail the proof server's alignment
+// check.
+export enum FlushChannel { empty, request, attestation }
+
+export struct FlushSlot {
+  channel: FlushChannel;
+  requestId: RequestId;
+}
+
+export ledger inputRequestBuffer: Map<RequestId, Bytes<32>>;
+export ledger outputRequestBuffer: Map<RequestId, OutputRequestEntry>;
+export ledger inputAttestationBuffer: Map<RequestId, AttestationRecord>;
+export ledger outputAttestationBuffer: Map<RequestId, AttestationRecord>;
+
+// Pinned into every queued request and proven at complete. Deliberately NOT userCommitment:
+// reuse would link a request's ownership to its depositor identity. Before a fork that
+// changes transientHash, every open request must be settled.
+export pure circuit ownershipCommitment(requestId: RequestId, sk: Bytes<32>): Bytes<32> {
+  return upgradeFromTransient(transientHash<[Bytes<32>, RequestId, Bytes<32>]>([
+    sk,
+    requestId,
+    pad(32, "vault:request:")
+  ]));
+}
+
+// Permissionless. Slots run in order: a request slot sees the heights of the attestation
+// slots before it.
+export circuit flushQueue(slots: Vector<10, FlushSlot>): [] {
+  requireInitialised();
+  for (const slot of slots) {
+    const disclosedSlot = disclose(slot);
+    if (disclosedSlot.channel == FlushChannel.request) {
+      flushRequest(disclosedSlot.requestId);
+    } else if (disclosedSlot.channel == FlushChannel.attestation) {
+      flushAttestation(disclosedSlot.requestId);
+    }
+  }
+}
+
+// A slot naming a request id that is not queued fails the flush.
+circuit flushRequest(requestId: RequestId): [] {
+  assert(inputRequestBuffer.member(requestId), "Request not queued");
+  const commitment = inputRequestBuffer.lookup(requestId);
+  inputRequestBuffer.remove(requestId);
+  outputRequestBuffer.insert(requestId, OutputRequestEntry {
+    commitment: commitment,
+    lastSeen: lastSeen,
+    sent: false,
+  });
+}
+
+// A slot naming a request id with no queued attestation fails the flush.
+circuit flushAttestation(requestId: RequestId): [] {
+  assert(inputAttestationBuffer.member(requestId), "Attestation not queued");
+  const record = inputAttestationBuffer.lookup(requestId);
+  inputAttestationBuffer.remove(requestId);
+  lastSeen = record.blockHeight > lastSeen ? record.blockHeight : lastSeen;
+  outputAttestationBuffer.insert(requestId, record);
+}
+
+// Marks a flushed request sent, once: a send circuit notifies the MPC only after this.
+circuit markSent(requestId: RequestId): [] {
+  assert(outputRequestBuffer.member(requestId), "Request not flushed");
+  const out = outputRequestBuffer.lookup(requestId);
+  assert(!out.sent, "Request already sent");
+  outputRequestBuffer.insert(requestId, OutputRequestEntry { ...out, sent: true });
+}
+
+// Queues a started request for the flush under the caller's ownership commitment.
+circuit queueRequest(requestId: RequestId): [] {
+  inputRequestBuffer.insert(
+    requestId,
+    disclose(ownershipCommitment(requestId, callerSecretKey()))
+  );
+}
+
+// Queues an attestation for the flush once its signature verifies against the MPC response
+// key. The signed digest covers the request id, the height the flush folds, the output kind
+// and the output's width and hash, so the output itself is not needed here and one circuit
+// serves every output width. Anyone may submit one.
+export circuit queueAttestation(respondBidirectionalEvent: RespondBidirectionalEventV1): [] {
+  requireInitialised();
+  const attestation = disclose(respondBidirectionalEvent);
+  assert(
+    verifyRespondBidirectionalAttestationV1(attestation, mpcResponseKey),
+    "Invalid attestation signature"
+  );
+  const requestId = attestation.requestId;
+  assert(outputRequestBuffer.member(requestId), "Request not sent");
+  const out = outputRequestBuffer.lookup(requestId);
+  assert(out.sent, "Request not sent");
+  assert(!inputAttestationBuffer.member(requestId), "Attestation already queued");
+  assert(!outputAttestationBuffer.member(requestId), "Attestation already flushed");
+  // A stale attestation, at or below the lastSeen the flush recorded, is recorded unviable
+  // whatever kind it was signed with. A request's transaction is signed only after its send,
+  // so it lands above that lastSeen, and a stale answer can only be an unviable boundary from
+  // a send after the window closed or a transaction an earlier identical request already
+  // settled: either way this request moved nothing.
+  inputAttestationBuffer.insert(requestId, AttestationRecord {
+    blockHeight: attestation.blockHeight,
+    outputKind: attestation.blockHeight > out.lastSeen
+      ? attestation.outputKind
+      : OutputKind.unviable,
+    serializedOutputLength: attestation.serializedOutputLength,
+    outputHash: attestation.outputHash,
+  });
+}
+
+// Consumes the sent request and the flushed attestation that settles it, for the action's
+// complete circuit, which removes the action's own event and settle view.
+circuit settleRequest(requestId: RequestId): AttestationRecord {
+  assert(outputRequestBuffer.member(requestId), "Request not sent");
+  const out = outputRequestBuffer.lookup(requestId);
+  assert(outputAttestationBuffer.member(requestId), "Attestation not flushed");
+  const record = outputAttestationBuffer.lookup(requestId);
+  assert(
+    out.commitment == ownershipCommitment(requestId, callerSecretKey()),
+    "Not the requester"
+  );
+  outputAttestationBuffer.remove(requestId);
+  outputRequestBuffer.remove(requestId);
+  return record;
+}
+
+// The outcomes after which the requested transaction moved nothing: it reverted (failed) or
+// can never be included (unviable), so the requester is refunded what they surrendered at
+// start.
+pure circuit outcomeRefunds(outputKind: OutputKind): Boolean {
+  return outputKind == OutputKind.failed || outputKind == OutputKind.unviable;
+}
+
+// Whether the settled transfer of tokenAddress moved the tokens: Tron executed it, the output
+// matches the attestation, and it returned true or the token is usdtAddress.
+circuit transferSucceeded(
+  record: AttestationRecord,
+  serializedOutput: Bytes<1>,
+  tokenAddress: Bytes<20>,
+): Boolean {
+  const executed = record.outputKind == OutputKind.executed;
+  const returned = deserialize<VaultResponse, 1>(
+    executed ? serializedOutput : default<Bytes<1>>
+  ).success;
+  if (executed) {
+    assert(
+      verifyAttestedOutputV1<1>(
+        serializedOutput, record.serializedOutputLength, record.outputHash
+      ),
+      "Output does not match the attestation"
+    );
+  }
+  return executed && (returned || tokenAddress == usdtAddress);
+}
+
+// #####################################################################################
+// Actions
+// #####################################################################################
+
+// ==== Deposit ========================================================================
+// transfer(vaultTronAddress, amount·factor) on the token, signed by the MPC with the
+// depositor's own account (path userCommitment), minting `amount` vault coins once Tron
+// executed it.
+
+export struct DepositRequest {
+  tokenAddress: Bytes<20>;
+  // In the token's coin units: the transfer moves amount·factor base units.
+  amount: Uint<128>;
+}
+
+export struct TxFields {
+  refBlockBytes: Bytes<2>;
+  refBlockHash: Bytes<8>;
+  timestamp: Uint<64>;
+  expiration: Uint<64>;
+  feeLimit: Uint<64>;
+}
+
+export ledger bidirectionalDepositMap: SignBidirectionalEventMapV1<TronTriggerSmartContractTxParams<2>, 34>;
+
+// What completeDeposit mints from, in the request's own units: the stored event carries
+// the same two values in Tron's encoding, the amount multiplied by the token's factor.
+export struct DepositSettleView {
+  tokenAddress: Bytes<20>;
+  amount: Uint<128>;
+}
+
+export ledger depositSettleViews: Map<RequestId, DepositSettleView>;
+
+// Builds the deposit's event and stores it under its request id, which is a function of
+// the event alone. An identical request (same token, amount, transaction fields and caller) is
+// refused while the first is in flight, and the client retries with a fresh timestamp.
+export circuit startDeposit(tronTx: TxFields, depositRequest: DepositRequest): RequestId {
+  requireInitialised();
+  const factor = tokenConfig(depositRequest.tokenAddress).factor;
+  assert(depositRequest.amount > 0 as Uint<128>, "Amount must be positive");
+  // completeDeposit mints through a Uint<64> API.
+  assert(
+    depositRequest.amount <= 18446744073709551615 as Uint<128>,
+    "Amount exceeds Uint<64> max"
+  );
+  assert(tronTx.feeLimit > 0 as Uint<64>, "Fee limit must be positive");
+  assert(tronTx.feeLimit <= tronInt64Max(), "Fee limit exceeds int64");
+  assert(tronTx.expiration > tronTx.timestamp, "Expiration must follow timestamp");
+  assert(tronTx.expiration <= tronInt64Max(), "Expiration exceeds int64");
+
+  const request = disclose(depositRequest);
+  const tx = disclose(tronTx);
+  const calldata = EvmCalldata<2> {
+    selector: transferSelector(),
+    noWords: 2 as Uint<16>,
+    words: [
+      vaultAddressWord,
+      numericAbiWord(baseOfUnits(request.amount as Uint<64>, factor)),
+    ]
+  };
+  const txParams = TronTriggerSmartContractTxParams<2> {
+    refBlockBytes: tx.refBlockBytes,
+    refBlockHash: tx.refBlockHash,
+    timestamp: tx.timestamp,
+    expiration: tx.expiration,
+    feeLimit: tx.feeLimit,
+    contractAddress: tronAddress(request.tokenAddress),
+    callValue: 0 as Uint<64>,
+    calldata: some<EvmCalldata<2>>(calldata)
+  };
+  const signEvent = constructSignBidirectionalEventV1<TronTriggerSmartContractTxParams<2>, 34>(
+    mpcKeyVersion, kernel.self(), disclose(userCommitment(callerSecretKey(), kernel.self())),
+    MPCSignatureAlgorithm.ecdsa, TxParamType.tronTriggerSmartContract, txParams, tronCaip2Id(),
+    MPCDestination.unused, pad(64, ""), vaultOutputSchema()
+  );
+  const requestId = calculateTronTriggerSmartContractRequestIdV1<2, 34>(signEvent);
+  assert(!bidirectionalDepositMap.member(requestId), "Identical request in flight");
+  bidirectionalDepositMap.insert(requestId, signEvent);
+  depositSettleViews.insert(requestId, DepositSettleView {
+    tokenAddress: request.tokenAddress,
+    amount: request.amount,
+  });
+  queueRequest(requestId);
+  return requestId;
+}
+
+// Permissionless: notifies the MPC of the event startDeposit stored, at any block time. A
+// send after the window closed is attested unviable.
+export circuit sendDeposit(requestId: RequestId): [] {
+  requireInitialised();
+  const disclosedId = disclose(requestId);
+  assert(bidirectionalDepositMap.member(disclosedId), "Wrong action");
+  markSent(disclosedId);
+  // The path of bidirectionalDepositMap in compiler/contract-info.json, which
+  // VAULT_DEPOSIT_REQUESTS_PATH and tests/ledger-paths.test.ts pin.
+  signetSigner.signBidirectional(
+    disclosedId,
+    constructSignBidirectionalEventNotificationV1(
+      kernel.self(), 2 as Uint<8>, [2, 0, 0, 0] as Vector<4, Uint<8>>,
+    ),
+  );
+}
+
+// Mints the deposit's coins when transferSucceeded holds, to `recipient` or, when none is
+// given, the caller.
+// Refuses, as the wrong action, a request id that is not a pending deposit.
+export circuit completeDeposit(
+  requestId: RequestId,
+  serializedOutput: Bytes<1>,
+  mintNonce: Bytes<32>,
+  recipient: Maybe<Either<ZswapCoinPublicKey, ContractAddress>>,
+): [] {
+  requireInitialised();
+  const disclosedId = disclose(requestId);
+  assert(bidirectionalDepositMap.member(disclosedId), "Wrong action");
+  const record = settleRequest(disclosedId);
+  const view = depositSettleViews.lookup(disclosedId);
+  depositSettleViews.remove(disclosedId);
+  bidirectionalDepositMap.remove(disclosedId);
+
+  if (transferSucceeded(record, disclose(serializedOutput), view.tokenAddress)) {
+    const claimRecipient = disclose(recipient).is_some
+      ? disclose(recipient).value
+      : left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey());
+    mintShieldedToken(
+      tokenConfig(view.tokenAddress).colour,
+      view.amount as Uint<64>,
+      disclose(mintNonce),
+      claimRecipient
+    );
+  }
+}
+
+// ==== Vault-signed transactions ======================================================
+// What every request the vault's own Tron account signs shares (path "vault"). Tron has no
+// nonce: the requester names the reference block and the validity window, and a transaction
+// that never lands expires, which the MPC attests unviable, so the request is refunded. The
+// vault never compares the window with the block time: a request can be sent at any time,
+// and the action's complete circuit settles it on whatever the MPC attests. The vault's Tron
+// account pays the energy and bandwidth, in staked resources or burned TRX up to the
+// action's fee limit.
+
+// The requester's TaPoS reference and validity window, in Tron's milliseconds.
+export struct TxWindow {
+  refBlockBytes: Bytes<2>;
+  refBlockHash: Bytes<8>;
+  timestamp: Uint<64>;
+  expiration: Uint<64>;
+}
+
+// The checked event of a call on `calledContract` signed with the vault's own account, paired
+// with its request id.
+circuit vaultSignedRequest<#N, #S>(
+  window: TxWindow,
+  feeLimit: Uint<64>,
+  calledContract: Bytes<20>,
+  calldata: EvmCalldata<N>,
+  outputSchema: Bytes<S>
+): [SignBidirectionalEventV1<TronTriggerSmartContractTxParams<N>, S, 0>, RequestId] {
+  const txParams = TronTriggerSmartContractTxParams<N> {
+    refBlockBytes: window.refBlockBytes,
+    refBlockHash: window.refBlockHash,
+    timestamp: window.timestamp,
+    expiration: window.expiration,
+    feeLimit: feeLimit,
+    contractAddress: tronAddress(calledContract),
+    callValue: 0 as Uint<64>,
+    calldata: some<EvmCalldata<N>>(calldata)
+  };
+  const signEvent = constructSignBidirectionalEventV1<TronTriggerSmartContractTxParams<N>, S>(
+    mpcKeyVersion, kernel.self(), pad(32, "vault"),
+    MPCSignatureAlgorithm.ecdsa, TxParamType.tronTriggerSmartContract, txParams, tronCaip2Id(),
+    MPCDestination.unused, pad(64, ""), outputSchema
+  );
+  assertTronTriggerSmartContractTxParamsV1<N>(signEvent.txParams);
+  return [signEvent, calculateTronTriggerSmartContractRequestIdV1<N, S>(signEvent)];
+}
+
+// The fee coin's nonce, public and fresh per surrendered coin: the start discloses the
+// coin's nonce, an honest wallet draws one at random per coin, and the ledger refuses a
+// start whose fee coin repeats an earlier commitment, so a chosen repeat fails only its
+// own start. A fork that changes transientHash renames only fee coins minted after it.
+export pure circuit feeMintNonce(coinNonce: Bytes<32>): Bytes<32> {
+  return upgradeFromTransient(transientHash<Vector<2, Bytes<32>>>([
+    pad(32, "vault:fee:"),
+    coinNonce
+  ]));
+}
+
+// Burns the surrendered coin whole and mints the fee of the same colour to the fee
+// recipient, so principal + fee leaves the caller and only the fee leaves the burn.
+circuit takeFee(colour: Bytes<32>, coin: ShieldedCoinInfo, fee: Uint<64>): [] {
+  receiveShielded(disclose(coin));
+  sendImmediateShielded(disclose(coin), shieldedBurnAddress(), disclose(coin).value);
+  if (fee > 0 as Uint<64>) {
+    mintShieldedToken(
+      disclose(colour),
+      fee,
+      feeMintNonce(disclose(coin).nonce),
+      left<ZswapCoinPublicKey, ContractAddress>(feeRecipientCoinPublicKey)
+    );
+  }
+}
+
+// ==== Withdraw =======================================================================
+// transfer(destAddress, amount·factor) on the token, signed by the MPC with the vault's own
+// Tron account under the vault's withdraw fee limit.
+
+export struct WithdrawRequest {
+  tokenAddress: Bytes<20>;
+  // In the token's coin units: the transfer moves amount·factor base units.
+  amount: Uint<128>;
+  // The recipient's Tron address without its 0x41 prefix: the 20 bytes the transfer's ABI
+  // address argument carries.
+  destAddress: Bytes<20>;
+}
+
+export ledger bidirectionalWithdrawMap: SignBidirectionalEventMapV1<TronTriggerSmartContractTxParams<2>, 34>;
+
+// What completeWithdraw re-mints from on a refund, in the request's own units.
+export struct WithdrawSettleView {
+  tokenAddress: Bytes<20>;
+  amount: Uint<128>;
+}
+
+export ledger withdrawSettleViews: Map<RequestId, WithdrawSettleView>;
+
+// Burns the surrendered vault coin and takes the withdraw fee: the coin spend is the
+// authorisation. A start whose request (the same token, amount, destination, window and
+// fee limit) is in flight is refused before the coin is touched, and the client retries
+// with a fresh timestamp. Once that request has completed, an identical start is accepted:
+// Tron took its transaction once already, so its only answer is stale and it settles as
+// unviable, refunded.
+export circuit startWithdraw(
+  withdrawRequest: WithdrawRequest,
+  window: TxWindow,
+  coin: ShieldedCoinInfo
+): RequestId {
+  requireInitialised();
+  assert(withdrawRequest.destAddress as Field != 0 as Field, "Destination address cannot be zero");
+  assert(withdrawRequest.amount > 0 as Uint<128>, "Amount must be positive");
+  // completeWithdraw re-mints via a Uint<64> API, so reject unrefundable amounts.
+  assert(withdrawRequest.amount <= 18446744073709551615 as Uint<128>, "Amount exceeds Uint<64> max");
+
+  const request = disclose(withdrawRequest);
+  const config = tokenConfig(request.tokenAddress);
+  const [signEvent, requestId] = vaultSignedRequest<2, 34>(
+    disclose(window),
+    vaultFeeLimits.withdraw,
+    request.tokenAddress,
+    EvmCalldata<2> {
+      selector: transferSelector(),
+      noWords: 2 as Uint<16>,
+      words: [
+        evmAddressAbiWord(request.destAddress),
+        numericAbiWord(baseOfUnits(request.amount as Uint<64>, config.factor)),
+      ]
+    },
+    vaultOutputSchema()
+  );
+  assert(!bidirectionalWithdrawMap.member(requestId), "Identical request in flight");
+
+  const fee = config.fees.withdraw;
+  assert(
+    coin.color == tokenType(config.colour, kernel.self()),
+    "Coin is not the vault token for this token"
+  );
+  assert(
+    coin.value == (request.amount + fee) as Uint<128>,
+    "Coin value must equal the withdraw amount plus fee"
+  );
+  takeFee(config.colour, coin, fee);
+
+  bidirectionalWithdrawMap.insert(requestId, signEvent);
+  withdrawSettleViews.insert(requestId, WithdrawSettleView {
+    tokenAddress: request.tokenAddress,
+    amount: request.amount,
+  });
+  queueRequest(requestId);
+  return requestId;
+}
+
+// Permissionless: notifies the MPC of the event startWithdraw stored, at any block time. A
+// send after the window closed is attested unviable and refunded.
+export circuit sendWithdraw(requestId: RequestId): [] {
+  requireInitialised();
+  const disclosedId = disclose(requestId);
+  assert(bidirectionalWithdrawMap.member(disclosedId), "Wrong action");
+  markSent(disclosedId);
+  // The path of bidirectionalWithdrawMap in compiler/contract-info.json, which
+  // VAULT_WITHDRAW_REQUESTS_PATH and tests/ledger-paths.test.ts pin.
+  signetSigner.signBidirectional(
+    disclosedId,
+    constructSignBidirectionalEventNotificationV1(
+      kernel.self(), 2 as Uint<8>, [2, 2, 0, 0] as Vector<4, Uint<8>>,
+    ),
+  );
+}
+
+// Settles a withdraw on any verdict: the burn stands when transferSucceeded, and otherwise
+// the surrendered amount is re-minted to the caller. mintNonce is caller-chosen and must be
+// random, else no hiding property is guaranteed.
+// Refuses, as the wrong action, a request id that is not a pending withdraw.
+export circuit completeWithdraw(
+  requestId: RequestId,
+  serializedOutput: Bytes<1>,
+  mintNonce: Bytes<32>,
+): [] {
+  requireInitialised();
+  const disclosedId = disclose(requestId);
+  assert(bidirectionalWithdrawMap.member(disclosedId), "Wrong action");
+  const record = settleRequest(disclosedId);
+  const view = withdrawSettleViews.lookup(disclosedId);
+  withdrawSettleViews.remove(disclosedId);
+  bidirectionalWithdrawMap.remove(disclosedId);
+
+  if (!transferSucceeded(record, disclose(serializedOutput), view.tokenAddress)) {
+    mintShieldedToken(
+      tokenConfig(view.tokenAddress).colour,
+      view.amount as Uint<64>,
+      disclose(mintNonce),
+      left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey())
+    );
+  }
+}
+
+// ==== Swap ===========================================================================
+// exactOutputSingle on swapRouter, buying exactly amountOut of tokenOut for at most
+// amountInMaximum of tokenIn into the vault's own Tron account, signed by the MPC with that
+// account under the vault's swap fee limit. The router spends tokenIn from the account's
+// allowance (see Approvals). Requests carry coin units, calldata carries units·factor, and the
+// change, amountInMaximum·factor less the attested amount spent, comes back floored to coin
+// units: the remainder, under one coin unit per swap, stays in the vault's Tron account.
+
+// The router setSwapRouter pins, and its address as an ABI address word.
+export ledger swapRouter: Bytes<20>;
+export ledger swapRouterAddressWord: Bytes<32>;
+
+circuit requireSwapRouter(): [] {
+  assert(swapRouter as Field != 0 as Field, "Swap router not set");
+}
+
+// exactOutputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160)) of
+// SunSwap V3's SwapRouter, whose parameters carry a deadline.
+export pure circuit exactOutputSingleSelector(): Bytes<4> {
+  return Bytes [0xdb, 0x3e, 0x21, 0x98];
+}
+
+// exactOutputSingle returns the input amount it spent as a uint256, which the MPC attests
+// whole, as 32 little-endian bytes.
+export pure circuit swapOutputSchema(): Bytes<38> {
+  return "[{\"name\":\"amountIn\",\"type\":\"uint256\"}]" as Bytes<38>;
+}
+
+export struct SwapRequest {
+  // The token sold, whose coin the start surrenders.
+  tokenIn: Bytes<20>;
+  // The token bought, whose coin the complete mints.
+  tokenOut: Bytes<20>;
+  // The pool's fee tier, in hundredths of a basis point (500, 3000, 10000).
+  poolFee: Uint<24>;
+  // In tokenOut coin units.
+  amountOut: Uint<128>;
+  // In tokenIn coin units: the slippage cap, above which the router reverts.
+  amountInMaximum: Uint<128>;
+}
+
+export ledger bidirectionalSwapMap: SignBidirectionalEventMapV1<TronTriggerSmartContractTxParams<8>, 38>;
+
+// What completeSwap mints from, in the request's own units.
+export struct SwapSettleView {
+  tokenIn: Bytes<20>;
+  tokenOut: Bytes<20>;
+  amountOut: Uint<128>;
+  amountInMaximum: Uint<128>;
+}
+
+export ledger swapSettleViews: Map<RequestId, SwapSettleView>;
+
+// Burns the surrendered tokenIn coin and takes tokenIn's swap fee: the coin spend is the
+// authorisation. Refuses a swap whose request is in flight.
+export circuit startSwap(
+  swapRequest: SwapRequest,
+  window: TxWindow,
+  coin: ShieldedCoinInfo
+): RequestId {
+  requireInitialised();
+  requireSwapRouter();
+  assert(swapRequest.tokenIn != swapRequest.tokenOut, "Input and output tokens must differ");
+  assert(swapRequest.amountOut > 0 as Uint<128>, "amountOut must be positive");
+  assert(swapRequest.amountInMaximum > 0 as Uint<128>, "amountInMaximum must be positive");
+  // completeSwap mints both amounts via a Uint<64> API, so reject unmintable amounts.
+  assert(swapRequest.amountOut <= 18446744073709551615 as Uint<128>, "amountOut exceeds Uint<64> max");
+  assert(
+    swapRequest.amountInMaximum <= 18446744073709551615 as Uint<128>,
+    "amountInMaximum exceeds Uint<64> max"
+  );
+
+  const request = disclose(swapRequest);
+  const configIn = tokenConfig(request.tokenIn);
+  const configOut = tokenConfig(request.tokenOut);
+  // The pinned recipient keeps the bought tokens in the vault's Tron account, which backs the
+  // minted coins.
+  const [signEvent, requestId] = vaultSignedRequest<8, 38>(
+    disclose(window),
+    vaultFeeLimits.swap,
+    swapRouter,
+    EvmCalldata<8> {
+      selector: exactOutputSingleSelector(),
+      noWords: 8 as Uint<16>,
+      words: [
+        configIn.abiWord,
+        configOut.abiWord,
+        numericAbiWord(request.poolFee as Uint<128>),
+        vaultAddressWord,
+        numericAbiWord(tronInt64Max() as Uint<128>),
+        numericAbiWord(baseOfUnits(request.amountOut as Uint<64>, configOut.factor)),
+        numericAbiWord(baseOfUnits(request.amountInMaximum as Uint<64>, configIn.factor)),
+        numericAbiWord(0 as Uint<128>),
+      ]
+    },
+    swapOutputSchema()
+  );
+  assert(!bidirectionalSwapMap.member(requestId), "Identical request in flight");
+
+  const fee = configIn.fees.swap;
+  assert(
+    coin.color == tokenType(configIn.colour, kernel.self()),
+    "Coin is not the vault token for tokenIn"
+  );
+  assert(
+    coin.value == (request.amountInMaximum + fee) as Uint<128>,
+    "Coin value must equal amountInMaximum plus fee"
+  );
+  takeFee(configIn.colour, coin, fee);
+
+  bidirectionalSwapMap.insert(requestId, signEvent);
+  swapSettleViews.insert(requestId, SwapSettleView {
+    tokenIn: request.tokenIn,
+    tokenOut: request.tokenOut,
+    amountOut: request.amountOut,
+    amountInMaximum: request.amountInMaximum,
+  });
+  queueRequest(requestId);
+  return requestId;
+}
+
+// Permissionless: notifies the MPC of the event startSwap stored, at any block time.
+export circuit sendSwap(requestId: RequestId): [] {
+  requireInitialised();
+  const disclosedId = disclose(requestId);
+  assert(bidirectionalSwapMap.member(disclosedId), "Wrong action");
+  markSent(disclosedId);
+  // The path of bidirectionalSwapMap in compiler/contract-info.json, which
+  // VAULT_SWAP_REQUESTS_PATH and tests/ledger-paths.test.ts pin.
+  signetSigner.signBidirectional(
+    disclosedId,
+    constructSignBidirectionalEventNotificationV1(
+      kernel.self(), 2 as Uint<8>, [2, 6, 0, 0] as Vector<4, Uint<8>>,
+    ),
+  );
+}
+
+// Settles a swap on any verdict. Executed: mints amountOut of tokenOut under mintNonce, and
+// the unspent input floored to tokenIn coin units as change under changeNonce, a zero-value
+// coin on an exact spend. Failed or unviable: the router spent nothing, so amountInMaximum of
+// tokenIn is re-minted under mintNonce. The fee is kept either way, and every mint goes to the
+// caller. Both nonces are caller-chosen and must be random, else no hiding property is
+// guaranteed.
+// Refuses, as the wrong action, a request id that is not a pending swap.
+export circuit completeSwap(
+  requestId: RequestId,
+  serializedOutput: Bytes<32>,
+  mintNonce: Bytes<32>,
+  changeNonce: Bytes<32>,
+): [] {
+  requireInitialised();
+  const disclosedId = disclose(requestId);
+  assert(bidirectionalSwapMap.member(disclosedId), "Wrong action");
+  const record = settleRequest(disclosedId);
+  const view = swapSettleViews.lookup(disclosedId);
+  swapSettleViews.remove(disclosedId);
+  bidirectionalSwapMap.remove(disclosedId);
+
+  const caller = left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey());
+  const configIn = tokenConfig(view.tokenIn);
+  if (record.outputKind == OutputKind.executed) {
+    const output = disclose(serializedOutput);
+    assert(
+      verifyAttestedOutputV1<32>(output, record.serializedOutputLength, record.outputHash),
+      "Output does not match the attestation"
+    );
+    assert(disclose(changeNonce) != disclose(mintNonce), "changeNonce must differ from mintNonce");
+    mintShieldedToken(
+      tokenConfig(view.tokenOut).colour,
+      view.amountOut as Uint<64>,
+      disclose(mintNonce),
+      caller
+    );
+    const spent = checkedTruncationU128(output);
+    const maximum = baseOfUnits(view.amountInMaximum as Uint<64>, configIn.factor);
+    assert(spent <= maximum, "Amount spent exceeds amountInMaximum");
+    const unspent = (maximum - spent) as Uint<128>;
+    mintShieldedToken(
+      configIn.colour,
+      unitsOfBaseFloor(unspent, configIn.factor, disclose(unitsOfBase(unspent, configIn.factor))),
+      disclose(changeNonce),
+      caller
+    );
+  }
+  if (outcomeRefunds(record.outputKind)) {
+    mintShieldedToken(
+      configIn.colour,
+      view.amountInMaximum as Uint<64>,
+      disclose(mintNonce),
+      caller
+    );
+  }
+}
+
+// ==== Lend ===========================================================================
+// Deposit and redeem on an ERC-4626 share token over an underlying, both listed tokens the
+// deployer pairs once, signed by the MPC with the vault's own Tron account under the vault's
+// per-action fee limits. Requests carry coin units, calldata carries units·factor. The
+// attested shares or assets come back floored to coin units, so the vault never mints more
+// than its Tron account holds: the remainder, under one coin unit per request, stays in that
+// account. The share token's code is trusted: no cap bounds what the vault holds in it.
+
+// The pair setLendPair records, and the smallest supply, in underlying coin units, it
+// admits: a supply too small to return one share coin unit would mint nothing.
+export ledger lendUnderlying: Bytes<20>;
+export ledger lendShareToken: Bytes<20>;
+export ledger lendMinSupply: Uint<64>;
+
+circuit requireLendPair(): [] {
+  assert(lendShareToken as Field != 0 as Field, "Lend pair not set");
+}
+
+// -- Supply ---------------------------------------------------------------------------
+// deposit(amount·underlyingFactor, vaultTronAddress) on lendShareToken, which pulls the
+// underlying from the vault's Tron account under the approval and returns the shares it
+// minted. Exact-input, so there is no change.
+
+// deposit(uint256,address).
+export pure circuit depositSelector(): Bytes<4> {
+  return Bytes [0x6e, 0x55, 0x3f, 0x65];
+}
+
+// The share token's deposit returns the shares it minted as a uint256, which the MPC
+// attests whole, as 32 little-endian bytes.
+export pure circuit supplyOutputSchema(): Bytes<36> {
+  return "[{\"name\":\"shares\",\"type\":\"uint256\"}]" as Bytes<36>;
+}
+
+export struct SupplyRequest {
+  // In lendUnderlying coin units.
+  amount: Uint<128>;
+}
+
+export ledger bidirectionalSupplyMap: SignBidirectionalEventMapV1<TronTriggerSmartContractTxParams<2>, 36>;
+
+// What completeSupply re-mints from on a refund, in underlying coin units.
+export struct SupplySettleView {
+  amount: Uint<128>;
+}
+
+export ledger supplySettleViews: Map<RequestId, SupplySettleView>;
+
+// Burns the surrendered underlying coin and takes the supply fee: the coin spend is the
+// authorisation. Refuses an amount below lendMinSupply, and a supply whose request is in
+// flight.
+export circuit startSupply(
+  supplyRequest: SupplyRequest,
+  window: TxWindow,
+  coin: ShieldedCoinInfo
+): RequestId {
+  requireInitialised();
+  requireLendPair();
+  assert(supplyRequest.amount >= lendMinSupply as Uint<128>, "Amount below the minimum supply");
+  // completeSupply re-mints via a Uint<64> API, so reject unrefundable amounts.
+  assert(supplyRequest.amount <= 18446744073709551615 as Uint<128>, "Amount exceeds Uint<64> max");
+
+  const request = disclose(supplyRequest);
+  const config = tokenConfig(lendUnderlying);
+  // The pinned receiver keeps the shares in the vault's Tron account, which backs the
+  // minted coins.
+  const [signEvent, requestId] = vaultSignedRequest<2, 36>(
+    disclose(window),
+    vaultFeeLimits.supply,
+    lendShareToken,
+    EvmCalldata<2> {
+      selector: depositSelector(),
+      noWords: 2 as Uint<16>,
+      words: [
+        numericAbiWord(baseOfUnits(request.amount as Uint<64>, config.factor)),
+        vaultAddressWord,
+      ]
+    },
+    supplyOutputSchema()
+  );
+  assert(!bidirectionalSupplyMap.member(requestId), "Identical request in flight");
+
+  const fee = config.fees.supply;
+  assert(
+    coin.color == tokenType(config.colour, kernel.self()),
+    "Coin is not the vault token for the underlying"
+  );
+  assert(
+    coin.value == (request.amount + fee) as Uint<128>,
+    "Coin value must equal the supply amount plus fee"
+  );
+  takeFee(config.colour, coin, fee);
+
+  bidirectionalSupplyMap.insert(requestId, signEvent);
+  supplySettleViews.insert(requestId, SupplySettleView { amount: request.amount });
+  queueRequest(requestId);
+  return requestId;
+}
+
+// Permissionless: notifies the MPC of the event startSupply stored, at any block time.
+export circuit sendSupply(requestId: RequestId): [] {
+  requireInitialised();
+  const disclosedId = disclose(requestId);
+  assert(bidirectionalSupplyMap.member(disclosedId), "Wrong action");
+  markSent(disclosedId);
+  // The path of bidirectionalSupplyMap in compiler/contract-info.json, which
+  // VAULT_SUPPLY_REQUESTS_PATH and tests/ledger-paths.test.ts pin.
+  signetSigner.signBidirectional(
+    disclosedId,
+    constructSignBidirectionalEventNotificationV1(
+      kernel.self(), 2 as Uint<8>, [2, 11, 0, 0] as Vector<4, Uint<8>>,
+    ),
+  );
+}
+
+// Settles a supply on any verdict. Executed: mints the attested shares floored to share
+// coin units. Failed or unviable: the share token took nothing, so the surrendered
+// underlying amount is re-minted. The fee is kept either way, and either mint goes to the
+// caller. mintNonce is caller-chosen and must be random, else no hiding property is
+// guaranteed.
+// Refuses, as the wrong action, a request id that is not a pending supply.
+export circuit completeSupply(
+  requestId: RequestId,
+  serializedOutput: Bytes<32>,
+  mintNonce: Bytes<32>,
+): [] {
+  requireInitialised();
+  const disclosedId = disclose(requestId);
+  assert(bidirectionalSupplyMap.member(disclosedId), "Wrong action");
+  const record = settleRequest(disclosedId);
+  const view = supplySettleViews.lookup(disclosedId);
+  supplySettleViews.remove(disclosedId);
+  bidirectionalSupplyMap.remove(disclosedId);
+
+  const caller = left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey());
+  if (record.outputKind == OutputKind.executed) {
+    const output = disclose(serializedOutput);
+    assert(
+      verifyAttestedOutputV1<32>(output, record.serializedOutputLength, record.outputHash),
+      "Output does not match the attestation"
+    );
+    const share = tokenConfig(lendShareToken);
+    const shares = checkedTruncationU128(output);
+    mintShieldedToken(
+      share.colour,
+      unitsOfBaseFloor(shares, share.factor, disclose(unitsOfBase(shares, share.factor))),
+      disclose(mintNonce),
+      caller
+    );
+  }
+  if (outcomeRefunds(record.outputKind)) {
+    mintShieldedToken(
+      tokenConfig(lendUnderlying).colour,
+      view.amount as Uint<64>,
+      disclose(mintNonce),
+      caller
+    );
+  }
+}
+
+// -- Redeem ---------------------------------------------------------------------------
+// redeem(shares·shareFactor, vaultTronAddress, vaultTronAddress) on lendShareToken, which
+// burns shares the vault's Tron account owns, so no allowance is involved, and pays that
+// account the underlying they are worth. Exact-input, so there is no change.
+
+// redeem(uint256,address,address).
+export pure circuit redeemSelector(): Bytes<4> {
+  return Bytes [0xba, 0x08, 0x76, 0x52];
+}
+
+// The share token's redeem returns the underlying assets it paid out as a uint256, which
+// the MPC attests whole, as 32 little-endian bytes.
+export pure circuit redeemOutputSchema(): Bytes<36> {
+  return "[{\"name\":\"assets\",\"type\":\"uint256\"}]" as Bytes<36>;
+}
+
+export struct RedeemRequest {
+  // In lendShareToken coin units.
+  shares: Uint<128>;
+}
+
+export ledger bidirectionalRedeemMap: SignBidirectionalEventMapV1<TronTriggerSmartContractTxParams<3>, 36>;
+
+// What completeRedeem re-mints from on a refund, in share coin units.
+export struct RedeemSettleView {
+  shares: Uint<128>;
+}
+
+export ledger redeemSettleViews: Map<RequestId, RedeemSettleView>;
+
+// Burns the surrendered share coin and takes the redeem fee: the coin spend is the
+// authorisation. Refuses a redeem whose request is in flight.
+export circuit startRedeem(
+  redeemRequest: RedeemRequest,
+  window: TxWindow,
+  coin: ShieldedCoinInfo
+): RequestId {
+  requireInitialised();
+  requireLendPair();
+  assert(redeemRequest.shares > 0 as Uint<128>, "shares must be positive");
+  // completeRedeem re-mints via a Uint<64> API, so reject unrefundable shares.
+  assert(redeemRequest.shares <= 18446744073709551615 as Uint<128>, "shares exceeds Uint<64> max");
+
+  const request = disclose(redeemRequest);
+  const config = tokenConfig(lendShareToken);
+  // The pinned receiver and owner keep the assets in, and burn the shares from, the vault's
+  // Tron account, which backs the minted coins.
+  const [signEvent, requestId] = vaultSignedRequest<3, 36>(
+    disclose(window),
+    vaultFeeLimits.redeem,
+    lendShareToken,
+    EvmCalldata<3> {
+      selector: redeemSelector(),
+      noWords: 3 as Uint<16>,
+      words: [
+        numericAbiWord(baseOfUnits(request.shares as Uint<64>, config.factor)),
+        vaultAddressWord,
+        vaultAddressWord,
+      ]
+    },
+    redeemOutputSchema()
+  );
+  assert(!bidirectionalRedeemMap.member(requestId), "Identical request in flight");
+
+  const fee = config.fees.redeem;
+  assert(
+    coin.color == tokenType(config.colour, kernel.self()),
+    "Coin is not the vault token for the share token"
+  );
+  assert(
+    coin.value == (request.shares + fee) as Uint<128>,
+    "Coin value must equal shares plus fee"
+  );
+  takeFee(config.colour, coin, fee);
+
+  bidirectionalRedeemMap.insert(requestId, signEvent);
+  redeemSettleViews.insert(requestId, RedeemSettleView { shares: request.shares });
+  queueRequest(requestId);
+  return requestId;
+}
+
+// Permissionless: notifies the MPC of the event startRedeem stored, at any block time.
+export circuit sendRedeem(requestId: RequestId): [] {
+  requireInitialised();
+  const disclosedId = disclose(requestId);
+  assert(bidirectionalRedeemMap.member(disclosedId), "Wrong action");
+  markSent(disclosedId);
+  // The path of bidirectionalRedeemMap in compiler/contract-info.json, which
+  // VAULT_REDEEM_REQUESTS_PATH and tests/ledger-paths.test.ts pin.
+  signetSigner.signBidirectional(
+    disclosedId,
+    constructSignBidirectionalEventNotificationV1(
+      kernel.self(), 2 as Uint<8>, [2, 13, 0, 0] as Vector<4, Uint<8>>,
+    ),
+  );
+}
+
+// Settles a redeem on any verdict. Executed: mints the attested assets floored to
+// underlying coin units. Failed or unviable: the share token burned nothing, so the
+// surrendered shares are re-minted. The fee is kept either way, and either mint goes to the
+// caller. mintNonce is caller-chosen and must be random, else no hiding property is
+// guaranteed.
+// Refuses, as the wrong action, a request id that is not a pending redeem.
+export circuit completeRedeem(
+  requestId: RequestId,
+  serializedOutput: Bytes<32>,
+  mintNonce: Bytes<32>,
+): [] {
+  requireInitialised();
+  const disclosedId = disclose(requestId);
+  assert(bidirectionalRedeemMap.member(disclosedId), "Wrong action");
+  const record = settleRequest(disclosedId);
+  const view = redeemSettleViews.lookup(disclosedId);
+  redeemSettleViews.remove(disclosedId);
+  bidirectionalRedeemMap.remove(disclosedId);
+
+  const caller = left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey());
+  if (record.outputKind == OutputKind.executed) {
+    const output = disclose(serializedOutput);
+    assert(
+      verifyAttestedOutputV1<32>(output, record.serializedOutputLength, record.outputHash),
+      "Output does not match the attestation"
+    );
+    const underlying = tokenConfig(lendUnderlying);
+    const assets = checkedTruncationU128(output);
+    mintShieldedToken(
+      underlying.colour,
+      unitsOfBaseFloor(assets, underlying.factor, disclose(unitsOfBase(assets, underlying.factor))),
+      disclose(mintNonce),
+      caller
+    );
+  }
+  if (outcomeRefunds(record.outputKind)) {
+    mintShieldedToken(
+      tokenConfig(lendShareToken).colour,
+      view.shares as Uint<64>,
+      disclose(mintNonce),
+      caller
+    );
+  }
+}

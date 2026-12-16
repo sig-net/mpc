@@ -264,32 +264,12 @@ pub struct VaultRunResult {
     pub operations: Vec<VaultOperation>,
 }
 
-/// The vault's `globalLastSeen` and `tronLastSeen` at one point of the Tron run.
+/// The Tron vault's `lastSeen` height around the flush of the withdraw's attestation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LastSeen {
-    pub ethereum: u64,
-    pub tron: u64,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LastSeenSteps {
-    /// Before the withdraw attestations are queued.
-    pub before: LastSeen,
-    /// After the ETH withdraw's attestation alone is flushed.
-    pub after_ethereum: LastSeen,
-    /// After the Tron withdraw's attestation is flushed too.
-    pub after_tron: LastSeen,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CrossChainRefusals {
-    /// `completeTronWithdraw` given the ETH withdraw's request and output.
-    pub tron_complete_of_ethereum: String,
-    /// `completeWithdraw` given the Tron withdraw's request and output.
-    pub ethereum_complete_of_tron: String,
+pub struct TronLastSeen {
+    pub before: u64,
+    pub after: u64,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -306,8 +286,9 @@ pub struct VaultTronRunResult {
     pub vault_address: String,
     pub tron_token: String,
     pub operations: Vec<VaultOperation>,
-    pub last_seen: LastSeenSteps,
-    pub cross_chain_refusals: CrossChainRefusals,
+    pub last_seen: TronLastSeen,
+    /// The refusal of `completeDeposit` given the withdraw's request and output.
+    pub wrong_action_refusal: String,
     pub recipient: TronRecipient,
 }
 
@@ -575,13 +556,11 @@ impl MidnightContext {
         Ok(result)
     }
 
-    /// Deploy the ERC20 vault, its local EVM targets and a TRC-20 on `tron_rpc_url`, then run
-    /// an ETH and a Tron deposit and withdraw through the MPC side by side and settle each.
+    /// Deploy the Tron vault and a TRC-20 on `tron_rpc_url`, then run a deposit and a withdraw
+    /// through the MPC and settle each.
     pub async fn run_vault_tron(
         &self,
         mpc_public_key: &str,
-        evm_rpc_url: &str,
-        evm_funder_key: &str,
         tron_rpc_url: &str,
         tron_funder_key: &str,
     ) -> anyhow::Result<VaultTronRunResult> {
@@ -592,8 +571,6 @@ impl MidnightContext {
             .request(&serde_json::json!({
                 "op": "runVaultTron",
                 "mpcPublicKey": mpc_public_key,
-                "evmRpcUrl": evm_rpc_url,
-                "evmFunderKey": evm_funder_key,
                 "tronRpcUrl": tron_rpc_url,
                 "tronFunderKey": tron_funder_key,
                 "tronTokenArtifact": token_artifact,

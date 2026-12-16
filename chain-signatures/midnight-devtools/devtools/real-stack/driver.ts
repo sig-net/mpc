@@ -58,6 +58,7 @@ import {
   type CallerContract,
   type CallerProviders,
 } from "./providers.js";
+import { runVaultTron } from "./tron-vault.js";
 import { runVault, runVaultPartialSend } from "./vault.js";
 import { walletCacheEnv } from "./wallet-cache.js";
 import { createCallerPrivateState } from "./witnesses.js";
@@ -191,8 +192,9 @@ interface RunVaultPartialSendRequest extends Omit<RunVaultRequest, "op"> {
   op: "runVaultPartialSend";
 }
 
-interface RunVaultTronRequest extends Omit<RunVaultRequest, "op"> {
+interface RunVaultTronRequest {
   op: "runVaultTron";
+  mpcPublicKey: string;
   tronRpcUrl: string;
   tronFunderKey: string;
   tronTokenArtifact: string;
@@ -731,16 +733,12 @@ async function dispatch(request: Request): Promise<unknown> {
       centralAddress: active.centralAddress,
       responderAddress: active.responderAddress,
       mpcPublicKey: request.mpcPublicKey,
-      evmRpcUrl: request.evmRpcUrl,
-      evmFunderKey: request.evmFunderKey,
       deployerSeed: active.roleSeeds.deployer,
       userSeed: active.roleSeeds.invoker,
       userFacade: active.facade,
-      tron: {
-        rpcUrl: request.tronRpcUrl,
-        funderKey: request.tronFunderKey,
-        tokenArtifact: request.tronTokenArtifact,
-      },
+      tronRpcUrl: request.tronRpcUrl,
+      tronFunderKey: request.tronFunderKey,
+      tronTokenArtifact: request.tronTokenArtifact,
     });
   }
   if (request.op === "submitPlacement") {

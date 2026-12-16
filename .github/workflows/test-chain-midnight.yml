@@ -116,6 +116,7 @@ jobs:
           path: |
             chain-signatures/midnight-devtools/devtools/real-stack/managed/caller
             chain-signatures/midnight-devtools/devtools/real-stack/managed/erc20-vault
+            chain-signatures/midnight-devtools/devtools/real-stack/managed/tron-vault
           key: real-stack-contracts-compactc0.36.0-${{ hashFiles('chain-signatures/midnight-devtools/devtools/real-stack/*.compact', 'chain-signatures/midnight-devtools/devtools/real-stack/compile.mjs', 'chain-signatures/midnight-devtools/package-lock.json') }}
 
       - name: Build real-stack TypeScript fixtures
@@ -137,6 +138,7 @@ jobs:
           path: |
             chain-signatures/midnight-devtools/devtools/real-stack/managed/caller
             chain-signatures/midnight-devtools/devtools/real-stack/managed/erc20-vault
+            chain-signatures/midnight-devtools/devtools/real-stack/managed/tron-vault
           key: ${{ steps.real-stack-contracts.outputs.cache-primary-key }}
 
       - name: Install Rust (1.100.0)

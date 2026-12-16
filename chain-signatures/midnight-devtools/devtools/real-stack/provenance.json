@@ -1,15 +1,19 @@
 {
   "repository": "https://github.com/sig-net/midnight-examples",
-  "pullRequest": "https://github.com/sig-net/midnight-examples/pull/134",
-  "commit": "132c131a956ac4a13ce72395020b2b1899dae7f3",
+  "commit": "88576800f2f4a9d3f7baeb7482fb2c72996723c8",
   "compiler": "0.36.0",
-  "signetLibrary": "@sig-net/midnight@0.27.0-rc.8",
+  "signetLibrary": "@sig-net/midnight@0.27.0",
   "license": "erc20-vault.LICENSE",
   "files": [
     {
       "source": "examples/erc20-vault/contract/src/erc20-vault.compact",
       "destination": "erc20-vault.compact",
-      "sha256": "d3d9d97bb8db1c47bc2d9bdef53cb1e5b8804cf82921f8dccc911838b8736bbd"
+      "sha256": "06f9df217142d5eeb665ccde74fa6f38414995f611b0f294fddd2df6e626225d"
+    },
+    {
+      "source": "examples/tron-vault/contract/src/tron-vault.compact",
+      "destination": "tron-vault.compact",
+      "sha256": "fa12f6ef3768aa6d281395dd5988b2b8ed17b08484e8d028e6041f2648c8b0d9"
     }
   ]
 }
