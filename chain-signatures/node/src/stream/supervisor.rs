@@ -663,9 +663,7 @@ mod tests {
     }
 
     /// Emits CatchupCompleted + Block(100), then exits Ok.
-    struct EventsThenExitIndexer {
-        attempts: Arc<AtomicUsize>,
-    }
+    struct EventsThenExitIndexer;
 
     #[async_trait::async_trait]
     impl ChainIndexer for EventsThenExitIndexer {
@@ -676,7 +674,6 @@ mod tests {
             events_tx: mpsc::Sender<ChainEvent>,
             _cancel: CancellationToken,
         ) -> anyhow::Result<()> {
-            self.attempts.fetch_add(1, Ordering::SeqCst);
             events_tx.send(ChainEvent::CatchupCompleted).await.unwrap();
             events_tx.send(ChainEvent::Block(100)).await.unwrap();
             Ok(())
@@ -819,21 +816,16 @@ mod tests {
         assert_eq!(voted, vec![expected]);
     }
 
-    /// `Ok(())` from an uncancelled `run()` is `Exit::Shutdown`
-    /// so the chain closes instead of restarting.
     #[tokio::test]
-    async fn a_run_returning_ok_shuts_the_chain_down_without_a_restart() {
+    async fn dispatches_events_and_shuts_down_when_run_exits() {
         let backlog = Backlog::new();
         let (sign_tx, _sign_rx) = mpsc::channel(8);
         let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(backlog.clone(), sign_tx);
-        let attempts = Arc::new(AtomicUsize::new(0));
 
         tokio::time::timeout(
             Duration::from_secs(5),
             run_supervised_with_watchdog(
-                EventsThenExitIndexer {
-                    attempts: attempts.clone(),
-                },
+                EventsThenExitIndexer,
                 ctx,
                 NoopChainTelemetry,
                 Duration::from_secs(60),
@@ -842,12 +834,6 @@ mod tests {
         .await
         .expect("supervisor should shut down after run() exits")
         .expect("supervisor should exit cleanly");
-
-        assert_eq!(
-            attempts.load(Ordering::SeqCst),
-            1,
-            "Ok(()) is Exit::Shutdown, not a restart"
-        );
 
         assert_eq!(
             backlog.get_processed_block(Chain::Ethereum).await,

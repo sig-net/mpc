@@ -4,10 +4,7 @@ use mpc_chain_integration_core::{
 use mpc_primitives::{Chain, RequestKind};
 
 use super::{
-    indexers::{
-        BIDIRECTIONAL_EXTRACTION_FAILURES, LATEST_BLOCK_NUMBER, TRON_EXPIRY_SCAN_DEFERRED,
-        TRON_EXPIRY_SCAN_DROPPED_IDS,
-    },
+    indexers::{BIDIRECTIONAL_EXTRACTION_FAILURES, LATEST_BLOCK_NUMBER, TRON_EXPIRY_SCAN_DEFERRED},
     publishers::{FUNDING_WALLET_BALANCE, FUNDING_WALLET_REPLAY_RESTARTS, PUBLISH_REFUSALS},
     requests::{SignRequestStep, record_indexing_step_reached, record_request_latency_since},
 };
@@ -101,18 +98,11 @@ impl ChainTelemetry for NodeTelemetry {
             .with_label_values(&[kind.as_str()])
             .inc();
     }
-
-    fn expiry_scan_dropped_ids(&self, dropped: usize) {
-        TRON_EXPIRY_SCAN_DROPPED_IDS
-            .with_label_values(&[] as &[&str])
-            .inc_by(dropped as f64);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prometheus::core::Collector;
 
     #[test]
     fn funding_wallet_balance_and_publish_refusals_are_labelled_by_chain() {
@@ -159,6 +149,8 @@ mod tests {
 
     #[test]
     fn the_expiry_deferral_metric_help_renders_each_kinds_help() {
+        use prometheus::core::Collector;
+
         for kind in ExpiryDeferralKind::ALL {
             let counter = TRON_EXPIRY_SCAN_DEFERRED.with_label_values(&[kind.as_str()]);
             let help = &counter.desc()[0].help;
@@ -168,42 +160,6 @@ mod tests {
                 "{help}"
             );
         }
-    }
-
-    #[test]
-    fn the_expiry_scan_dropped_ids_help_states_what_a_cut_counts() {
-        let help = &TRON_EXPIRY_SCAN_DROPPED_IDS.desc()[0].help;
-
-        let mut rest = help.as_str();
-        for fragment in [
-            "did not get fully accepted",
-            "supervisor restart",
-            "re-derive the whole pass",
-            "closed receiver (node shutdown)",
-            "ends the run",
-            "counted once the read returns",
-            "did not drain after cancellation",
-        ] {
-            let at = rest
-                .find(fragment)
-                .unwrap_or_else(|| panic!("{fragment:?} missing or out of order in {help}"));
-            rest = &rest[at + fragment.len()..];
-        }
-    }
-
-    #[test]
-    fn expiry_scan_dropped_ids_sum_into_the_counter() {
-        let telemetry = NodeTelemetry::new(Chain::Tron);
-
-        telemetry.expiry_scan_dropped_ids(2);
-        telemetry.expiry_scan_dropped_ids(1);
-
-        assert_eq!(
-            TRON_EXPIRY_SCAN_DROPPED_IDS
-                .with_label_values(&[] as &[&str])
-                .get(),
-            3.0
-        );
     }
 
     #[test]
