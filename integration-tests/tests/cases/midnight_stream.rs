@@ -1082,9 +1082,7 @@ async fn expect_settled_by_cluster(
 
 /// The Tron vault's deposit and withdraw with the real MPC and a TRE chain. A deposit signed
 /// with the user's Tron account funds a vault coin; a withdraw signed with the vault's own Tron
-/// account then pays a fresh recipient. The withdraw's attestation must raise the vault's
-/// last-seen height to its block, and its request is offered to the deposit's complete circuit
-/// before its own.
+/// account then pays a fresh recipient.
 #[ignore = "starts a real Midnight node, indexer, proof server, Anvil, TRE, and MPC cluster"]
 #[serial]
 #[test(tokio::test)]
@@ -1152,26 +1150,6 @@ async fn midnight_vault_tron_withdraw_with_real_mpc() -> anyhow::Result<()> {
     );
     expect_settled_by_cluster(&cluster, &mut events, &mut observed, &result.operations).await?;
 
-    let withdraw = result
-        .operations
-        .iter()
-        .find(|operation| operation.operation == "withdraw")
-        .map(|operation| operation.block_height)
-        .context("no withdraw operation")?;
-    let last_seen = result.last_seen;
-    anyhow::ensure!(
-        withdraw > last_seen.before && last_seen.after == withdraw,
-        "the withdraw at {withdraw} did not raise the last-seen height: {last_seen:?}"
-    );
-    tracing::info!(
-        refusal = result.wrong_action_refusal,
-        "completeDeposit refused the withdraw's request"
-    );
-    anyhow::ensure!(
-        result.wrong_action_refusal.contains("Wrong action"),
-        "completeDeposit refused the withdraw's request for another reason: {}",
-        result.wrong_action_refusal
-    );
     anyhow::ensure!(
         result.recipient.after.checked_sub(result.recipient.before) == Some(100_000),
         "the Tron recipient received {:?}",

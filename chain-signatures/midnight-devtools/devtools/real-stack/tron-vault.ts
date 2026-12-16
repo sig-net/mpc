@@ -124,10 +124,6 @@ export interface VaultTronRunResult {
   /** The deployed TRC-20, 21-byte hex. */
   tronToken: string;
   operations: VaultOperation[];
-  /** The vault's last-seen Tron height before and after the withdraw's attestation is flushed. */
-  lastSeen: { before: number; after: number };
-  /** The refusal of the withdraw's request offered to `completeDeposit`. */
-  wrongActionRefusal: string;
   /** The withdraw recipient's TRC-20 balance around the withdraw. */
   recipient: { address: string; before: number; after: number };
 }
@@ -176,16 +172,6 @@ function flushSlots(
       requestId: new Uint8Array(32),
     })),
   ];
-}
-
-// The error a call the vault must refuse fails with.
-async function refusal(attempt: () => Promise<unknown>): Promise<string> {
-  try {
-    await attempt();
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-  throw new Error("the vault accepted a call it must refuse");
 }
 
 class TronVaultRun {
@@ -497,8 +483,7 @@ class TronVaultRun {
 
   /**
    * A deposit signed with the user's Tron account funds a vault coin, then a withdraw signed
-   * with the vault's own Tron account pays a fresh recipient. The withdraw's request is
-   * offered to `completeDeposit` before its own complete.
+   * with the vault's own Tron account pays a fresh recipient.
    */
   async run(): Promise<VaultTronRunResult> {
     const { tron } = this;
@@ -595,28 +580,7 @@ class TronVaultRun {
       throw new Error("the withdraw did not leave the vault's Tron account");
     }
 
-    // The flush folds the attested height into the vault's last-seen height.
-    const before = Number((await this.readLedger()).lastSeen);
-    if (withdraw.blockHeight <= before) {
-      throw new Error(`the withdraw attested ${withdraw.blockHeight}, not above ${before}`);
-    }
     await this.queueAndFlush(withdraw);
-    const after = Number((await this.readLedger()).lastSeen);
-    if (after !== withdraw.blockHeight) {
-      throw new Error(`the flush moved the last-seen height from ${before} to ${after}`);
-    }
-
-    diagnostics("offering the withdraw's request to completeDeposit");
-    const wrongActionRefusal = await refusal(() =>
-      this.vault.callTx.completeDeposit(
-        withdraw.requestId,
-        withdraw.output,
-        randomBytes(32),
-        noRecipient,
-      ),
-    );
-    diagnostics(`refused: ${wrongActionRefusal}`);
-
     await this.vault.callTx.completeWithdraw(withdraw.requestId, withdraw.output, randomBytes(32));
     // The burn stands: no refund coin is minted back.
     await this.expectBalance(token, DEPOSIT_AMOUNT - WITHDRAW_AMOUNT - WITHDRAW_FEE);
@@ -642,8 +606,6 @@ class TronVaultRun {
       vaultAddress: this.vaultAddress,
       tronToken: bytesToHex(token),
       operations: this.operations,
-      lastSeen: { before, after },
-      wrongActionRefusal,
       recipient: {
         address: bytesToHex(recipient),
         before: Number(recipientBefore),

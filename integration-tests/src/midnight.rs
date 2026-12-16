@@ -264,14 +264,6 @@ pub struct VaultRunResult {
     pub operations: Vec<VaultOperation>,
 }
 
-/// The Tron vault's `lastSeen` height around the flush of the withdraw's attestation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TronLastSeen {
-    pub before: u64,
-    pub after: u64,
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TronRecipient {
@@ -286,9 +278,6 @@ pub struct VaultTronRunResult {
     pub vault_address: String,
     pub tron_token: String,
     pub operations: Vec<VaultOperation>,
-    pub last_seen: TronLastSeen,
-    /// The refusal of `completeDeposit` given the withdraw's request and output.
-    pub wrong_action_refusal: String,
     pub recipient: TronRecipient,
 }
 
