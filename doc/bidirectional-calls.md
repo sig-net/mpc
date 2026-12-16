@@ -1297,8 +1297,9 @@ normally included only after activation.
 Consensus requires only `sum(outputs) <= input.amount`. Relay policy
 (ZIP-317) sets a conventional fee: at least 2000 zatoshi for this shape
 from `FEE_REDUCTION_HEIGHT` (3,590,000 on Mainnet) under Revision 2
-(Proposed, ZIP-2009), and 10,000 before it. Admission checks neither; an
-underpaying request may stay pending where no node relays it.
+(Proposed, ZIP-2009), and 10,000 before it. Admission checks the sum
+against `input.amount` (through D) but no fee; an underpaying request
+may stay pending where no node relays it.
 
 #### 7.6.1 Finality
 
