@@ -116,26 +116,6 @@ fn sign_request_from_filtered_log(log: Log, block_hash: [u8; 32]) -> Option<Inde
         return None;
     }
 
-    let requester = format!("0x{}", event.requester.encode_hex());
-    let epsilon = derive_epsilon(
-        event.key_version,
-        Chain::Ethereum,
-        KeyPurpose::Plain {
-            sender: &requester,
-            path: &event.path,
-        },
-    )
-    .inspect_err(|err| {
-        tracing::info!(
-            %err,
-            %requester,
-            key_version = event.key_version,
-            tx_hash = ?log.transaction_hash,
-            "dropping sign request"
-        )
-    })
-    .ok()?;
-
     let tx_hash = log.transaction_hash;
 
     let sign_id = SignId::new(generate_request_id(
@@ -148,6 +128,27 @@ fn sign_request_from_filtered_log(log: Log, block_hash: [u8; 32]) -> Option<Inde
         &event.dest,
         &event.params,
     ));
+
+    let requester = format!("0x{}", event.requester.encode_hex());
+    let epsilon = derive_epsilon(
+        event.key_version,
+        Chain::Ethereum,
+        KeyPurpose::Plain {
+            sender: &requester,
+            path: &event.path,
+        },
+    )
+    .inspect_err(|err| {
+        tracing::info!(
+            ?sign_id,
+            sender = %requester,
+            key_version = event.key_version,
+            ?tx_hash,
+            %err,
+            "dropping sign request"
+        )
+    })
+    .ok()?;
     let entropy = derive_request_entropy(block_hash, sign_id.request_id);
     tracing::info!(?tx_hash, ?sign_id, "eth signature requested");
 
