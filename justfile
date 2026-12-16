@@ -174,14 +174,15 @@ test-tron-tre:
     TRON_DEADLINE_SECS=60 \
     cargo test -p mpc-chain-tron --test live_gate -- --ignored --nocapture --test-threads 1
 
-# Midnight real-stack tests (ignored by default; each starts a Midnight node/indexer/proof-server,
-# Anvil and an MPC cluster). Runs one named test from cases::midnight_stream, or all of them.
+# Midnight real-stack tests (ignored by default; each starts a Midnight node/indexer/proof-server
+# and an MPC cluster, with Anvil or, for the Tron vault test, a TRE chain). Runs one named test
+# from cases::midnight_stream, or all of them.
 # Usage: just test-midnight [test]
 test-midnight test="": (setup "")
     cargo nextest run -p integration-tests --test lib --run-ignored only --no-capture -E '{{ if test == "" { "test(/^cases::midnight_stream::/)" } else { "test(=cases::midnight_stream::" + test + ")" } }}'
 
 # Midnight real-stack test of the Tron vault's deposit and withdraw (ignored by default);
-# the cluster also starts a TRE chain (tronbox/tre:2.0.0) and points every MPC node at it.
+# the cluster starts a TRE chain (tronbox/tre:2.0.0) in place of Anvil and points every MPC node at it.
 # Usage: just test-midnight-tron
 test-midnight-tron: (test-midnight "midnight_vault_tron_withdraw_with_real_mpc")
 
