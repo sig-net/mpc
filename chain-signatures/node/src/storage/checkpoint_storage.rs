@@ -12,13 +12,16 @@ use tokio::sync::RwLock;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+/// Opaque response SLI fields and values. These are local to one node.
+pub(crate) type DecisionRecords = HashMap<Vec<u8>, Vec<u8>>;
+
 #[derive(Clone, Debug)]
 pub enum CheckpointStorage {
     Redis(Pool, AccountId),
     InMemory {
         latest: Arc<RwLock<HashMap<Chain, Checkpoint>>>,
         pending: Arc<RwLock<HashMap<Chain, BTreeMap<u64, Checkpoint>>>>,
-        local: Arc<RwLock<HashMap<Chain, LocalRecords>>>,
+        local: Arc<InMemoryLocalStorage>,
         /// Upcoming calls to fail, for tests of transient errors.
         #[cfg(test)]
         injected_failures: Arc<InjectedFailures>,
@@ -48,6 +51,24 @@ impl CheckpointStorage {
     #[cfg(test)]
     pub fn failing() -> Self {
         Self::Failing
+    }
+
+    #[cfg(test)]
+    pub(crate) fn delay_writes(&self) -> usize {
+        let Self::InMemory { local, .. } = self else {
+            unreachable!()
+        };
+        local.delay_writes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn hold_delay_decisions(
+        &self,
+    ) -> tokio::sync::RwLockWriteGuard<'_, DecisionRecords> {
+        let Self::InMemory { local, .. } = self else {
+            unreachable!()
+        };
+        local.delay_decisions.write().await
     }
 
     /// Makes the next `times` calls to `load_pending` fail; in-memory storage only.
@@ -101,6 +122,58 @@ impl CheckpointStorage {
         }
     }
 
+    pub(crate) async fn load_delay_decisions(&self) -> anyhow::Result<DecisionRecords> {
+        match self {
+            Self::Redis(pool, account_id) => {
+                let mut conn = pool.get().await?;
+                Ok(conn.hgetall(delay_decisions_key(account_id)).await?)
+            }
+            Self::InMemory { local, .. } => Ok(local.delay_decisions.read().await.clone()),
+            #[cfg(test)]
+            Self::Failing => anyhow::bail!("failing storage"),
+        }
+    }
+
+    pub(crate) async fn update_delay_decisions(
+        &self,
+        updates: &[(Vec<u8>, Option<Vec<u8>>)],
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Redis(pool, account_id) => {
+                let mut conn = pool.get().await?;
+                let key = delay_decisions_key(account_id);
+                for batch in updates.chunks(1024) {
+                    let mut pipe = redis::pipe();
+                    for (field, value) in batch {
+                        match value {
+                            Some(value) => pipe.hset(&key, field, value),
+                            None => pipe.hdel(&key, field),
+                        }
+                        .ignore();
+                    }
+                    pipe.query_async::<()>(&mut *conn).await?;
+                }
+            }
+            Self::InMemory { local, .. } => {
+                #[cfg(test)]
+                local
+                    .delay_writes
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut records = local.delay_decisions.write().await;
+                for (field, value) in updates {
+                    if let Some(value) = value {
+                        records.insert(field.clone(), value.clone());
+                    } else {
+                        records.remove(field);
+                    }
+                }
+            }
+            #[cfg(test)]
+            Self::Failing => anyhow::bail!("failing storage"),
+        }
+        Ok(())
+    }
+
     fn checkpoint_key(&self, chain: Chain) -> String {
         self.key("latest", chain)
     }
@@ -138,6 +211,7 @@ impl CheckpointStorage {
             }
             CheckpointStorage::InMemory { local, .. } => {
                 local
+                    .signatures
                     .write()
                     .await
                     .entry(chain)
@@ -172,7 +246,7 @@ impl CheckpointStorage {
                 Ok(stored.into_iter().filter_map(decode).collect())
             }
             CheckpointStorage::InMemory { local, .. } => {
-                let local = local.read().await;
+                let local = local.signatures.read().await;
                 let records = local.get(&chain).into_iter().flatten();
                 Ok(records
                     .map(|((id, _), status)| (*id, status.clone()))
@@ -200,7 +274,7 @@ impl CheckpointStorage {
                     .context("failed to remove local records")?;
             }
             CheckpointStorage::InMemory { local, .. } => {
-                if let Some(records) = local.write().await.get_mut(&chain) {
+                if let Some(records) = local.signatures.write().await.get_mut(&chain) {
                     records.retain(|(id, _), _| !ids.contains(id));
                 }
             }
@@ -668,6 +742,14 @@ impl CheckpointStorage {
 }
 
 /// In-memory records, by request and leg.
+#[derive(Debug, Default)]
+pub struct InMemoryLocalStorage {
+    signatures: RwLock<HashMap<Chain, LocalRecords>>,
+    delay_decisions: RwLock<DecisionRecords>,
+    #[cfg(test)]
+    delay_writes: std::sync::atomic::AtomicUsize,
+}
+
 type LocalRecords = HashMap<(SignId, Leg), SignStatus>;
 
 /// The byte after the request id in a record's field, so the values are part of the format.
@@ -685,6 +767,10 @@ fn leg(status: &SignStatus) -> Leg {
         SignStatus::Bidirectional(BidirectionalProgress::Final { .. }) => Leg::Attestation,
         _ => Leg::First,
     }
+}
+
+fn delay_decisions_key(account_id: &AccountId) -> String {
+    format!("{account_id}:response-sli:v1")
 }
 
 fn local_field(id: SignId, leg: Leg) -> Vec<u8> {

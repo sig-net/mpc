@@ -20,8 +20,8 @@ pub const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
 /// carries at most two destinations. Widening it is a versioned protocol
 /// change (the request record and every consumer move together), not a
 /// parser tweak.
-// TODO: pin this bound in `doc/bidirectional-calls.md` when it covers
-// Zcash.
+// TODO: pin this bound in the Zcash target doc that sig-net/mpc#1837 adds
+// (`doc/bidirectional-calls.md` §3.4 lists what such a doc holds).
 pub const MAX_OUTPUTS: usize = 2;
 
 /// The trailer: `amount (u64 LE) ‖ script ([u8; 25])`.
@@ -62,8 +62,8 @@ impl OutPoint {
 /// An unsigned single-input transparent v5 transaction plus its signing
 /// trailer, constructed only by [`ZcashCarrier::parse`]: the fields are
 /// the checked admission shape, including a non-coinbase [`OutPoint`].
-// TODO: `doc/bidirectional-calls.md` does not cover Zcash yet, the
-// trailer shape is pinned only here until a spec section lands.
+// TODO: no target doc covers Zcash yet, so the trailer shape is pinned only
+// here until sig-net/mpc#1837 adds one (`doc/bidirectional-calls.md` §3.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZcashCarrier {
     consensus_branch_id: ConsensusBranchId,

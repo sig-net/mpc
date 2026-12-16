@@ -8,9 +8,11 @@ use super::*;
 /// loops back. Indexing/AwaitingGeneration/Responding/AwaitingExecution/
 /// BidirectionalTotal/Total are emitted elsewhere and ignored by `add`.
 ///
-/// Additivity caveat: without governance pauses, all five stages sum to
-/// Total. Resharing or other transitions out of `Running` mid-request show
-/// idle time only in Total, so the equality holds as `<=` in that case.
+/// Additivity caveat: the five stages end with Responding, while Total runs
+/// until this node observes the response on the source chain, so they fall
+/// short of Total by the response's inclusion and its observation. Resharing
+/// or other transitions out of `Running` mid-request also show idle time
+/// only in Total.
 /// Source-chain inclusion between Responding and AwaitingExecution is in no
 /// stage, so per-leg stages plus AwaitingExecution fall short of
 /// BidirectionalTotal.

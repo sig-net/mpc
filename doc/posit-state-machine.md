@@ -66,7 +66,7 @@ A **node restart** loses everything: the state lives only in memory and the
 request re-enters from the backlog at 0, so a node that restarts alone is
 behind its peers.
 
-Three things are held per node rather than kept per request: (i) the mesh's active set, used to select presignatures with shares held by reachable and up-to-date nodes, (ii) dead_ids, a bounded record of the 4096 most recently retired requests, and (iii) the proposer permits, `MAX_CONCURRENT_PROPOSERS` (4) per chain. A posit arriving for a dead id is dropped. Without it, a late message would create an inbox that no task will ever read.
+Four things are held per node rather than kept per request: (i) the mesh's active set, used to select presignatures with shares held by reachable and up-to-date nodes, (ii) dead_ids, a bounded record of the `MAX_DEAD_IDS` most recently retired requests, (iii) the proposer permits, `MAX_CONCURRENT_PROPOSERS` per chain, and (iv) the early Proposes, peers' Proposes for requests without a running task yet (untracked, or held for governance), per sender and bounded by `EARLY_PROPOSES_PER_SENDER`. A posit arriving for a dead id is dropped. Without it, a late Propose would be kept as an early Propose that no task will ever read.
 
 ## 2. Inside Organizing
 
