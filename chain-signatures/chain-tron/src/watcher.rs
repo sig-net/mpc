@@ -63,8 +63,8 @@ struct SettledId {
 /// Caps how many pending ids are listed; `dropped` carries the exact total.
 const MAX_UN_TALLIED: usize = 8;
 
-/// Balances the ids a pass offered against the ones whose verdicts the
-/// channel accepted.
+/// Balances the ids a pass offered against the ones the channel accepted: an id
+/// is tallied once its last event is accepted, or at once when it has none.
 struct ExpiryPassAccounting {
     included: usize,
     absented: usize,
@@ -78,12 +78,16 @@ enum PassEnd {
     Drained,
     /// Stops the current pass when cancelled; a restart re-derives the whole pass.
     Cut,
+    /// The receiver was dropped; under the supervisor that is only node shutdown
+    /// (`abort_all` in `node/src/cli/mod.rs`).
     ReceiverClosed,
 }
 
 /// Why a send stopped.
 enum SendEnd {
+    /// Cancelled while the send waited.
     Cut,
+    /// The receiver was dropped before the send completed.
     ReceiverClosed,
 }
 
@@ -519,7 +523,7 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
             accounting.log(&end);
 
             if let PassEnd::Cut | PassEnd::ReceiverClosed = end {
-                self.telemetry.expiry_pass_dropped(accounting.dropped());
+                self.telemetry.expiry_scan_dropped_ids(accounting.dropped());
                 return Ok(());
             }
 
@@ -557,8 +561,8 @@ mod tests {
     use super::*;
     use crate::test_utils::*;
 
-    /// Counts `bidirectional_extraction_failed` and `expiry_scan_deferred`
-    /// calls (the latter by kind), and sums `expiry_pass_dropped`.
+    /// Counts `bidirectional_extraction_failed` and `expiry_scan_deferred` calls (the
+    /// latter by kind), sums `expiry_scan_dropped_ids`, and counts `block_indexed`.
     #[derive(Clone, Default)]
     struct CountingTelemetry {
         retryable: Arc<AtomicUsize>,
@@ -619,7 +623,7 @@ mod tests {
         fn expiry_scan_deferred(&self, kind: ExpiryDeferralKind) {
             self.deferral_slot(kind).fetch_add(1, Ordering::Relaxed);
         }
-        fn expiry_pass_dropped(&self, dropped: usize) {
+        fn expiry_scan_dropped_ids(&self, dropped: usize) {
             self.dropped.fetch_add(dropped, Ordering::Relaxed);
         }
     }
@@ -1954,6 +1958,8 @@ mod tests {
         );
         assert!(!logs.contains("WARN"), "{}", logs.text());
     }
+
+    /// Builds a watcher whose single closed id resolves to two events.
     async fn two_event_pass<T: ChainTelemetry>(
         telemetry: T,
     ) -> (

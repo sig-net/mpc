@@ -5,8 +5,8 @@ use mpc_primitives::{Chain, RequestKind};
 
 use super::{
     indexers::{
-        BIDIRECTIONAL_EXTRACTION_FAILURES, LATEST_BLOCK_NUMBER, TRON_EXPIRY_PASS_DROPPED,
-        TRON_EXPIRY_SCAN_DEFERRED,
+        BIDIRECTIONAL_EXTRACTION_FAILURES, LATEST_BLOCK_NUMBER, TRON_EXPIRY_SCAN_DEFERRED,
+        TRON_EXPIRY_SCAN_DROPPED_IDS,
     },
     publishers::{FUNDING_WALLET_BALANCE, FUNDING_WALLET_REPLAY_RESTARTS, PUBLISH_REFUSALS},
     requests::{SignRequestStep, record_indexing_step_reached, record_request_latency_since},
@@ -102,8 +102,8 @@ impl ChainTelemetry for NodeTelemetry {
             .inc();
     }
 
-    fn expiry_pass_dropped(&self, dropped: usize) {
-        TRON_EXPIRY_PASS_DROPPED
+    fn expiry_scan_dropped_ids(&self, dropped: usize) {
+        TRON_EXPIRY_SCAN_DROPPED_IDS
             .with_label_values(&[] as &[&str])
             .inc_by(dropped as f64);
     }
@@ -171,8 +171,8 @@ mod tests {
     }
 
     #[test]
-    fn the_expiry_pass_dropped_help_states_what_a_cut_counts() {
-        let help = &TRON_EXPIRY_PASS_DROPPED.desc()[0].help;
+    fn the_expiry_scan_dropped_ids_help_states_what_a_cut_counts() {
+        let help = &TRON_EXPIRY_SCAN_DROPPED_IDS.desc()[0].help;
 
         let mut rest = help.as_str();
         for fragment in [
@@ -192,14 +192,14 @@ mod tests {
     }
 
     #[test]
-    fn expiry_pass_drops_sum_into_the_counter() {
+    fn expiry_scan_dropped_ids_sum_into_the_counter() {
         let telemetry = NodeTelemetry::new(Chain::Tron);
 
-        telemetry.expiry_pass_dropped(2);
-        telemetry.expiry_pass_dropped(1);
+        telemetry.expiry_scan_dropped_ids(2);
+        telemetry.expiry_scan_dropped_ids(1);
 
         assert_eq!(
-            TRON_EXPIRY_PASS_DROPPED
+            TRON_EXPIRY_SCAN_DROPPED_IDS
                 .with_label_values(&[] as &[&str])
                 .get(),
             3.0
