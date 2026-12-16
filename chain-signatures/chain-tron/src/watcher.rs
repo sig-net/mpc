@@ -32,6 +32,21 @@ pub struct TronWatcher<S: StateManager, T: ChainTelemetry> {
     telemetry: T,
 }
 
+/// A send outside a select cannot see cancellation: a stalled consumer
+/// would turn the watchdog's cut into an abort. `true` ends the run.
+async fn send_event(
+    events_tx: &mpsc::Sender<ChainEvent>,
+    event: ChainEvent,
+    cancel: &CancellationToken,
+) -> bool {
+    // Biased so a set cancel decides instead of racing the arm order.
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => true,
+        sent = events_tx.send(event) => sent.is_err(),
+    }
+}
+
 impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
     pub fn new(config: TronConfig, state_manager: S, telemetry: T) -> anyhow::Result<Self> {
         Ok(Self {
@@ -45,7 +60,7 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
 
     /// Forwards one pass's events as they resolve; `true` ends the run
     /// (cancelled or the channel closed), `false` when the pass drained.
-    async fn forward_pass<St: futures_util::Stream<Item = ChainEvent> + Unpin>(
+    async fn forward_pass<St: Stream<Item = ChainEvent> + Unpin>(
         &self,
         mut events: St,
         events_tx: &mpsc::Sender<ChainEvent>,
@@ -59,7 +74,7 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
                     None => return false,
                 },
             };
-            if events_tx.send(event).await.is_err() {
+            if send_event(events_tx, event, cancel).await {
                 return true;
             }
         }
@@ -279,7 +294,7 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
         // No catchup — txID lookups need none; recovery rebuilds the map.
         // The respond leg gates on the source chain's flag, so this event
         // only satisfies the indexer contract.
-        if events_tx.send(ChainEvent::CatchupCompleted).await.is_err() {
+        if send_event(&events_tx, ChainEvent::CatchupCompleted, &cancel).await {
             return Ok(());
         }
         loop {
@@ -305,7 +320,7 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
 
             // Provider head as a liveness gauge; Tron indexes no blocks.
             self.telemetry.block_indexed(head);
-            if events_tx.send(ChainEvent::Block(head)).await.is_err() {
+            if send_event(&events_tx, ChainEvent::Block(head), &cancel).await {
                 return Ok(());
             }
             tokio::select! {
@@ -334,8 +349,8 @@ mod tests {
     use super::*;
     use crate::test_utils::*;
 
-    /// Counts `bidirectional_extraction_failed` and
-    /// `expiry_scan_deferred` calls, the latter by kind.
+    /// Counts `bidirectional_extraction_failed` and `expiry_scan_deferred` calls
+    /// (the latter by kind) and `block_indexed`.
     #[derive(Clone, Default)]
     struct CountingTelemetry {
         retryable: Arc<AtomicUsize>,
@@ -343,6 +358,7 @@ mod tests {
         provider_deferrals: Arc<AtomicUsize>,
         history_deferrals: Arc<AtomicUsize>,
         refused_deferrals: Arc<AtomicUsize>,
+        blocks_indexed: Arc<AtomicUsize>,
     }
 
     impl CountingTelemetry {
@@ -368,10 +384,15 @@ mod tests {
                 .map(|kind| self.deferred_scans(kind))
                 .sum()
         }
+        fn blocks_indexed(&self) -> usize {
+            self.blocks_indexed.load(Ordering::Relaxed)
+        }
     }
 
     impl ChainTelemetry for CountingTelemetry {
-        fn block_indexed(&self, _: u64) {}
+        fn block_indexed(&self, _: u64) {
+            self.blocks_indexed.fetch_add(1, Ordering::Relaxed);
+        }
         fn block_finalized(&self, _: u64) {}
         fn checkpoint_created(&self, _: u64) {}
         fn request_indexed_at(&self, _: u64, _: RequestKind) {}
@@ -406,18 +427,38 @@ mod tests {
         state: MockStateManager,
         telemetry: impl ChainTelemetry + 'static,
     ) -> WatcherRun {
-        let (events_tx, events_rx) = mpsc::channel(64);
+        spawn_watcher_with_capacity(
+            Arc::new(TronWatcher::new(config, state, telemetry).expect("tron watcher")),
+            64,
+        )
+    }
+
+    /// A capacity smaller than the pass's event count leaves a send waiting
+    /// mid-pass, which some pins need.
+    fn spawn_watcher_with_capacity(
+        watcher: Arc<TronWatcher<MockStateManager, impl ChainTelemetry + 'static>>,
+        capacity: usize,
+    ) -> WatcherRun {
+        let (events_tx, events_rx) = mpsc::channel(capacity);
         let cancel = CancellationToken::new();
         let run_cancel = cancel.clone();
-        let done = tokio::spawn(async move {
-            let watcher = TronWatcher::new(config, state, telemetry)?;
-            watcher.run(events_tx, run_cancel).await
-        });
+        let done = tokio::spawn(async move { watcher.run(events_tx, run_cancel).await });
         WatcherRun {
             cancel,
             events: events_rx,
             done,
         }
+    }
+
+    /// Waits until `cond` is true; counters and stub hits change only while the test yields.
+    async fn until_true(what: &str, cond: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !cond() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what} never held within the deadline"));
     }
 
     /// Waits for `seed`'s `ExecutionConfirmed`, returning it with the
@@ -1363,6 +1404,67 @@ mod tests {
 
         failures.assert_async().await;
         run.stop().await;
+    }
+
+    /// Pins `send_event`'s cancel-first precedence on a parked send: freeing
+    /// its slot and cancelling still leaves the blocked event unsent.
+    #[tokio::test]
+    async fn a_blocked_send_observes_cancellation() {
+        let (_server, config, state) = expiry_stack().await;
+        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let stream = futures_util::stream::iter([ChainEvent::Block(1)])
+            .chain(futures_util::stream::pending::<ChainEvent>());
+        let (events_tx, mut rx) = mpsc::channel(1);
+        events_tx.send(ChainEvent::CatchupCompleted).await.unwrap();
+        let cancel = CancellationToken::new();
+        let mut first = None;
+        let ended = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                biased;
+                ended = watcher.forward_pass(stream, &events_tx, &cancel) => ended,
+                _ = async {
+                    first = rx.recv().await;
+                    cancel.cancel();
+                    std::future::pending::<()>().await
+                } => unreachable!("the control branch never completes"),
+            }
+        })
+        .await
+        .expect("a parked send must observe the cancel");
+        assert!(ended, "the cancel ends the pass");
+        assert!(
+            matches!(first, Some(ChainEvent::CatchupCompleted)),
+            "the first event was accepted"
+        );
+        assert_eq!(
+            events_tx.capacity(),
+            1,
+            "the dropped send returned its permit"
+        );
+        assert!(
+            matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "the second event was never sent"
+        );
+    }
+
+    /// With one slot already holding the unread attestation, the Block event
+    /// waits; the cancel must still end `run()` quickly.
+    #[tokio::test]
+    async fn a_cut_on_the_block_send_is_prompt() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        solid_block_ladder(&mut server, &[]);
+        let telemetry = CountingTelemetry::default();
+        let mut run = spawn_watcher_with_capacity(
+            Arc::new(TronWatcher::new(config, state, telemetry.clone()).unwrap()),
+            1,
+        );
+        first_is_catchup_completed(&mut run).await;
+        until_true("blocks_indexed == 1", || telemetry.blocks_indexed() == 1).await;
+        tokio::time::timeout(Duration::from_secs(5), run.stop())
+            .await
+            .expect("the parked Block send must observe the cut promptly");
     }
 
     /// The pass order is load-bearing: polls drain before the scan, so
