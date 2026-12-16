@@ -438,6 +438,55 @@ async fn test_sync_remove_outdated_orphan() {
     }
 }
 
+/// A sync request lists ids as the sender's; a share the receiver holds for
+/// another owner under one of those ids stays untouched.
+#[test(tokio::test(flavor = "multi_thread"))]
+async fn test_sync_keeps_other_owners_shares() {
+    let fixture = MpcFixtureBuilder::default()
+        .only_generate_signatures()
+        .build()
+        .await;
+
+    let node0 = &fixture.nodes[0];
+    let node1 = &fixture.nodes[1];
+    let node2 = &fixture.nodes[2];
+    let all_participants = fixture.sorted_participants();
+
+    insert_triples_for_owner(
+        &node1.triple_storage,
+        node2.me,
+        &all_participants,
+        505..=505,
+    )
+    .await;
+    insert_presignatures_for_owner(
+        &node1.presignature_storage,
+        node2.me,
+        &all_participants,
+        505..=505,
+    )
+    .await;
+
+    let response = node1.sync(node0, vec![505], vec![505]).await;
+    assert_eq!(
+        response.triples,
+        vec![505],
+        "node1 holds no triple 505 of node0"
+    );
+    assert_eq!(response.presignatures, vec![505]);
+
+    assert_triples_owned_state(&node1.triple_storage, node2.me, &[505], &[]).await;
+    assert_presig_owned_state(&node1.presignature_storage, node2.me, &[505], &[]).await;
+    assert_eq!(
+        node1.triple_storage.fetch_holders(505).await,
+        all_participants
+    );
+    assert_eq!(
+        node1.presignature_storage.fetch_holders(505).await,
+        all_participants
+    );
+}
+
 #[test(tokio::test(flavor = "multi_thread"))]
 async fn test_sync_matrix() {
     #[derive(Debug, Clone, Copy)]
@@ -728,6 +777,41 @@ async fn test_sync_rejects_impersonation() {
     assert_eq!(shares_by_owner(node1, &owners).await, before);
 }
 
+/// A signed sync reply can't be passed off as a request: forwarded to another
+/// node, it would make that node drop its shares of the replier's artifacts.
+#[test(tokio::test(flavor = "multi_thread"))]
+async fn test_sync_rejects_reply_as_request() {
+    let fixture = MpcFixtureBuilder::default()
+        .only_generate_signatures()
+        .build()
+        .await;
+
+    let node1 = &fixture.nodes[1];
+    let node2 = &fixture.nodes[2];
+    let owners = fixture.sorted_participants();
+    let before = shares_by_owner(node2, &owners).await;
+    assert!(
+        before.iter().all(|&(_, t, p)| t > 0 && p > 0),
+        "node2 should hold shares of every owner's artifacts: {before:?}"
+    );
+
+    // node1's reply to some other node lists nothing missing; sent to node2 as
+    // node1's request it would list none of node1's artifacts.
+    let result = node2
+        .try_sync(
+            node1.me,
+            &node1.network.sign_sk,
+            &SyncUpdate::reply(vec![], vec![]),
+        )
+        .await;
+    assert!(
+        result.is_err(),
+        "a reply should not be accepted as a request"
+    );
+
+    assert_eq!(shares_by_owner(node2, &owners).await, before);
+}
+
 /// A caller only accepts a reply signed by the node it asked. Otherwise a
 /// forged reply listing the caller's artifacts as missing would make it drop
 /// that node as a holder and prune them.
@@ -744,10 +828,7 @@ async fn test_sync_reply_rejects_forged_responder() {
     let node0_network = node0.network.clone();
     let node0_triples = node0.owned_triples().await;
     let node0_presigs = node0.owned_presignatures().await;
-    let update = SyncUpdate {
-        triples: node0_triples.clone(),
-        presignatures: node0_presigs.clone(),
-    };
+    let update = SyncUpdate::request(node0_triples.clone(), node0_presigs.clone());
 
     // Control: node1's genuine reply opens as node1's.
     let reply = node1
@@ -768,10 +849,7 @@ async fn test_sync_reply_rejects_forged_responder() {
     // A reply forged with a key the contract doesn't know, claiming to be
     // node1 and listing all of node0's artifacts as missing.
     let outsider_sk = near_crypto::SecretKey::from_random(near_crypto::KeyType::ED25519);
-    let forged = SyncUpdate {
-        triples: node0_triples,
-        presignatures: node0_presigs,
-    };
+    let forged = SyncUpdate::reply(node0_triples, node0_presigs);
     let forged = SignedMessage::encrypt(
         &forged,
         node1.me,
