@@ -3,7 +3,7 @@
   "commit": "88576800f2f4a9d3f7baeb7482fb2c72996723c8",
   "compiler": "0.36.0",
   "signetLibrary": "@sig-net/midnight@0.27.0",
-  "license": "erc20-vault.LICENSE",
+  "license": "midnight-examples.LICENSE",
   "files": [
     {
       "source": "examples/erc20-vault/contract/src/erc20-vault.compact",
