@@ -927,20 +927,46 @@ async fn replay_consumes_saved_delay_without_recording_latency() {
     let storage = CheckpointStorage::in_memory();
     let leg = (Chain::Solana, sign_id(1), RequestKind::Sign);
     let other = (Chain::Ethereum, sign_id(1), RequestKind::Sign);
-    let disabled = (Chain::NEAR, sign_id(1), RequestKind::Sign);
     let delayed = Remembered::Delayed { indexed: 17 };
-    for key in [leg, other, disabled] {
+    for key in [leg, other] {
         store(&storage, key, delayed).await;
     }
-    let (monitor, writer) = DelayMonitor::recover(
-        Backlog::persisted(storage.clone()),
-        EnumMap::from_fn(|c| c != disabled.0),
-    )
-    .await;
+    let (monitor, writer) = recover(storage.clone()).await;
     monitor.responded(leg.0, leg.1, leg.2);
     assert!(monitor.outcomes(leg.0, leg.1, leg.2).is_empty());
     writer.shutdown().await;
     assert_eq!(saved(&storage).await, HashMap::from([(other, delayed)]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unconfigured_chains_decision_survives_restart_and_rescan() {
+    let storage = CheckpointStorage::in_memory();
+    let leg @ (chain, id, kind) = (Chain::Solana, sign_id(1), RequestKind::Sign);
+    let delayed = Remembered::Delayed { indexed: 17 };
+    for force_rescan in [false, true] {
+        store(&storage, leg, delayed).await;
+        if force_rescan {
+            // A corrupt field forces the full rescan and must still be removed.
+            storage
+                .update_delay_decisions(&[(vec![], Some(vec![]))])
+                .await
+                .unwrap();
+        }
+        let (monitor, writer) = DelayMonitor::recover(
+            Backlog::persisted(storage.clone()),
+            EnumMap::from_fn(|candidate| candidate != chain),
+        )
+        .await;
+        assert_eq!(monitor.remembered(chain, id, kind), None);
+        writer.shutdown().await;
+        assert_eq!(saved(&storage).await, HashMap::from([(leg, delayed)]));
+
+        let (monitor, writer) = recover(storage.clone()).await;
+        assert_eq!(monitor.remembered(chain, id, kind), Some(delayed));
+        monitor.watch_until(id, kind, chain, 17, after(0));
+        assert!(!monitor.is_watched(chain, id, kind));
+        writer.shutdown().await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

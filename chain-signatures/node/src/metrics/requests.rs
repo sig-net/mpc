@@ -164,16 +164,6 @@ pub(crate) static EXECUTION_WAIT_UNMEASURED: LazyLock<CounterVec> = LazyLock::ne
     .unwrap()
 });
 
-pub(crate) static RESPONSE_SLI_RECOVERING: LazyLock<IntGauge> = LazyLock::new(|| {
-    super::try_create_int_gauge_vec_with_node_account_id(
-        "multichain_response_sli_recovering",
-        "1 while loading response SLI decisions or reconciling already caught-up chains, 0 otherwise",
-        &[],
-    )
-    .unwrap()
-    .with_label_values(&[] as &[&str])
-});
-
 pub(crate) static SIGN_QUEUE_SIZE: LazyLock<IntGauge> = LazyLock::new(|| {
     super::try_create_int_gauge_vec_with_node_account_id(
         "multichain_sign_queue_size",

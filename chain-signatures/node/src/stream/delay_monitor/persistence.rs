@@ -11,7 +11,6 @@ use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::backlog::Backlog;
-use crate::metrics::requests::RESPONSE_SLI_RECOVERING;
 use crate::storage::checkpoint_storage::{CheckpointStorage, DecisionRecords};
 
 use super::{DelayMonitor, Leg, Recovery, Remembered, State};
@@ -104,7 +103,6 @@ impl DelayMonitor {
             state.recovery = Recovery::WaitingForDecisions;
             state.replaying = EnumMap::from_fn(|_| true);
         }
-        RESPONSE_SLI_RECOVERING.set(1);
         let mut deadlines = tokio::spawn(Self::run(Arc::clone(&monitor.state), changed));
         let writer = monitor.clone();
         writer.load(&backlog, &configured).await;
@@ -133,7 +131,7 @@ impl DelayMonitor {
                         continue;
                     }
                 }
-                retry = !writer.flush(storage).await;
+                retry = !writer.flush(storage, &configured).await;
             }
             deadlines.abort();
             if let Err(error) = deadlines.await
@@ -141,7 +139,7 @@ impl DelayMonitor {
             {
                 tracing::error!(%error, "response deadline task failed");
             }
-            writer.flush(storage).await;
+            writer.flush(storage, &configured).await;
         });
         (monitor, MonitorWriter { stop, task })
     }
@@ -166,7 +164,7 @@ impl DelayMonitor {
             }
         }
         self.state.lock().unwrap().recovery = Recovery::Ready;
-        RESPONSE_SLI_RECOVERING.set(0);
+        tracing::info!("response SLI recovery completed");
     }
 
     fn restore(&self, records: DecisionRecords, configured: &EnumMap<Chain, bool>) {
@@ -185,21 +183,20 @@ impl DelayMonitor {
         if invalid > 0 {
             state.changes.rescan();
         }
-        for (leg @ (chain, id, kind), decision) in saved {
+        for ((chain, id, kind), decision) in saved {
             if configured[chain] {
                 // A nonce taken during the outage wins over a saved delay.
                 state.remembered[chain]
                     .entry((id, kind))
                     .or_insert(decision);
-            } else {
-                state.changes.mark(leg);
             }
         }
         state.recovery = Recovery::Reconciling;
     }
 
-    async fn flush(&self, storage: &CheckpointStorage) -> bool {
-        let result = tokio::time::timeout(STORAGE_TIMEOUT, self.write_changes(storage)).await;
+    async fn flush(&self, storage: &CheckpointStorage, configured: &EnumMap<Chain, bool>) -> bool {
+        let result =
+            tokio::time::timeout(STORAGE_TIMEOUT, self.write_changes(storage, configured)).await;
         if let Err(error) = result.map_err(anyhow::Error::from).and_then(|r| r) {
             // The server may have applied any subset of the commands.
             self.state.lock().unwrap().changes.rescan();
@@ -211,7 +208,11 @@ impl DelayMonitor {
         true
     }
 
-    async fn write_changes(&self, storage: &CheckpointStorage) -> anyhow::Result<()> {
+    async fn write_changes(
+        &self,
+        storage: &CheckpointStorage,
+        configured: &EnumMap<Chain, bool>,
+    ) -> anyhow::Result<()> {
         let changes = {
             let mut state = self.state.lock().unwrap();
             if state.recovery == Recovery::WaitingForDecisions {
@@ -247,7 +248,14 @@ impl DelayMonitor {
                 batch.push((field, value));
             }
         }
-        batch.extend(stored.into_keys().map(|field| (field, None)));
+        // An unconfigured chain has no reconciled backlog. Keep its valid decisions
+        // until a startup that can determine which requests are still pending.
+        batch.extend(stored.into_iter().filter_map(|(field, value)| {
+            match decode(&field, &value) {
+                Ok(((chain, _, _), _)) if !configured[chain] => None,
+                _ => Some((field, None)),
+            }
+        }));
         if !batch.is_empty() {
             storage.update_delay_decisions(&batch).await?;
         }
