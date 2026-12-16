@@ -22,17 +22,6 @@ IDs and complete transaction lists.
 
 ## 3. Tron transaction
 
-The request's `txParams` for Tron carries the transaction's fields: the
-reference block fields (`ref_block_bytes`, `ref_block_hash`),
-`timestamp`, `expiration` and `fee_limit`, the target contract, call
-value and call data, the way `evmType2` carries chain id and nonce.
-Nodes assemble the protobuf `raw` message from them, fixing the contract
-type to `TriggerSmartContract` and setting `owner_address` from the
-request's derived key. They neither fill nor refresh any field and read
-nothing from Tron. The signed digest is sha256 of those bytes, which is
-also the transaction ID
-([bidirectional-calls.md §2](bidirectional-calls.md#2-vocabulary)).
-
 The transaction for `txParamType = tronTriggerSmartContract`, a
 `TriggerSmartContract` call.
 
@@ -49,6 +38,13 @@ The transaction for `txParamType = tronTriggerSmartContract`, a
 
 The variable-length part is one capacity, `w` calldata words, plus a count
 of how many leading slots are used.
+
+Nodes assemble the protobuf `raw` message from these fields, fixing the
+contract type to `TriggerSmartContract` and setting `owner_address` from the
+request's derived key. They neither fill nor refresh any field and read
+nothing from Tron. The signed digest is sha256 of those bytes, which is
+also the transaction ID
+([bidirectional-calls.md §2](bidirectional-calls.md#2-vocabulary)).
 
 The digest `D_tron(txParams)`:
 
@@ -83,10 +79,7 @@ D = bytes32(acc)
 
 The request id of a Tron request is
 [bidirectional-wire.md §2](bidirectional-wire.md#2-request-id-requestidpreimagev1) with
-`txParamsDigest = D_tron(txParams)`. `txParamType` names the type of
-`txParams`, so a request whose `txParams` is a
-`TronTriggerSmartContractTxParams` must have
-`txParamType = tronTriggerSmartContract`, and is refused otherwise.
+`txParamsDigest = D_tron(txParams)`.
 
 ## 4. Tron expiry (M6)
 
@@ -112,12 +105,10 @@ always carries `expiry_block(tx)`.
 ## 5. Output recovery
 
 The MPC reads the executed transaction's receipt with
-`/walletsolidity/gettransactioninfobyid`. The receipt's `contractResult` field carries the top call's return
-data (the same bytes `callTracer`'s top frame yields on EVM). A client
-retrieves the receipt, decodes that data with the request's
-`outputDeserializationSchema` and re-serializes it in the source chain's
-encoding, reproducing the MPC's conversions. Events are not read: a
-contract that reports a result only through an event has no output, same as on EVM.
+`/walletsolidity/gettransactioninfobyid`. The receipt's `contractResult`
+field carries the top call's return data, the same bytes `callTracer`'s top
+frame yields on EVM. A client then follows
+[bidirectional-wire.md §3.2.2](bidirectional-wire.md#322-output-recovery).
 
 ## 6. Notes
 

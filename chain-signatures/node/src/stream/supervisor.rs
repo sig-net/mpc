@@ -215,8 +215,8 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
             if rebased {
                 // Every node rebasing brings back old stamps, so count again.
                 ctx.failover_floor = None;
-                // The adopted backlog replaced the watched requests.
-                ctx.delay_monitor.abort_chain(chain);
+                // Wait for the replacement backlog to catch up before resuming watches.
+                ctx.delay_monitor.suspend_chain(chain);
             }
             // Failing here retries: without its records the node would sign again.
             ctx.local_records = ctx
@@ -322,11 +322,11 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                 result = wait_detected_regression(&mut ctx.checkpoints_rx, &ctx.backlog, chain) => {
                     match result {
                         RegressionOutcome::Recovery => {
-                            // Before the abort, so a second leg queued after it can't
-                            // survive it. One sent just before the clear is still held
-                            // at publish until the source catches up.
+                            // Clear the flag before suspending watches and aborting work.
+                            // A second leg sent just before the clear still waits for
+                            // source catch-up at publish time.
                             ctx.backlog.set_caught_up(chain, false);
-                            ctx.delay_monitor.abort_chain(chain);
+                            ctx.delay_monitor.suspend_chain(chain);
                             ctx.rpc.abort_checkpoints(chain).await;
                             if let Err(err) =
                                 ctx.sign_tx.send(SignCommand::AbortChain(chain)).await
@@ -940,10 +940,9 @@ mod tests {
         );
     }
 
-    /// A watchdog restart keeps the watched requests. A rebase found by recovery replaces
-    /// them, like one found while the stream runs.
+    /// A watchdog restart keeps watches active unless recovery rebases the source.
     #[tokio::test]
-    async fn recovery_drops_the_watches_only_on_a_rebase() {
+    async fn recovery_suspends_watches_only_on_rebase() {
         /// First run catches up, indexes a request and stalls until cancelled; the rerun exits.
         struct IndexThenStallIndexer {
             attempts: Arc<AtomicUsize>,
@@ -1022,10 +1021,9 @@ mod tests {
             .expect("supervisor should exit cleanly");
 
             let case = format!("rebase: {rebase}");
-            // Watched by the stalled run, then kept across the restart unless it rebased.
             assert_eq!(watched_rx.await.unwrap(), 1, "{case}");
-            let kept = if rebase { 0 } else { 1 };
-            assert_eq!(monitor.watched_legs(chain), kept, "{case}");
+            assert_eq!(monitor.watched_legs(chain), usize::from(!rebase), "{case}");
+            assert_eq!(monitor.suspended_legs(chain), usize::from(rebase), "{case}");
         }
     }
 
@@ -1132,7 +1130,7 @@ mod tests {
                 .expect("regression should abort sign tasks immediately"),
             Some(SignCommand::AbortChain(Chain::Ethereum))
         ));
-        // The regression drops the chain's watches.
+        // The regression suspends the chain's pending watches.
         assert_eq!(monitor.watched_legs(chain), 0);
         first_cancel.notified().await;
         // Unblock the restart's consensus alignment (no peers serve the digest).

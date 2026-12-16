@@ -244,7 +244,6 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             // SignCommand channel: sign requests and completions from the
             // indexers/streams into the SignatureSpawner.
             let (sign_tx, sign_rx) = mpsc::channel(MAX_SIGN_COMMANDS);
-            let delay_monitor = crate::stream::DelayMonitor::spawn();
 
             let StorageHandles {
                 keystore,
@@ -384,31 +383,39 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
                     .call(),
             );
 
-            spawn_indexers()
-                .tasks(&mut tasks)
-                .stack(stack)
-                .delay_monitor(delay_monitor)
-                .sign_tx(sign_tx)
-                .rpc_channel(rpc_channel.clone())
-                .backlog(backlog.clone())
-                .contract_watcher(contract_watcher.clone())
-                .mesh_state(mesh_state.clone())
-                .node_client(node_client.clone())
-                .checkpoints_rx(checkpoints_rx)
-                .call()
-                .await?;
-            tracing::info!("node tasks spawned");
+            let (delay_monitor, monitor_writer) = crate::stream::DelayMonitor::recover(
+                backlog.clone(),
+                EnumMap::from_fn(|chain| stack.configs.has_response_stream(chain)),
+            )
+            .await;
+            let outcome = async {
+                spawn_indexers()
+                    .tasks(&mut tasks)
+                    .stack(stack)
+                    .delay_monitor(delay_monitor)
+                    .sign_tx(sign_tx)
+                    .rpc_channel(rpc_channel.clone())
+                    .backlog(backlog.clone())
+                    .contract_watcher(contract_watcher.clone())
+                    .mesh_state(mesh_state.clone())
+                    .node_client(node_client.clone())
+                    .checkpoints_rx(checkpoints_rx)
+                    .call()
+                    .await?;
+                tracing::info!("node tasks spawned");
 
-            // A core task never returns in normal operation, so the first to
-            // finish ends the node; a stop signal ends it cleanly.
-            let outcome = tokio::select! {
-                finished = tasks.join_next() => Err(match finished {
-                    Some(Ok(Err(err))) => err,
-                    Some(Err(join)) => anyhow::Error::from(join),
-                    _ => anyhow::anyhow!("core task exited"),
-                }),
-                _ = shutdown.cancelled() => Ok(()),
-            };
+                // A core task never returns in normal operation, so the first to
+                // finish ends the node; a stop signal ends it cleanly.
+                tokio::select! {
+                    finished = tasks.join_next() => Err(match finished {
+                        Some(Ok(Err(err))) => err,
+                        Some(Err(join)) => anyhow::Error::from(join),
+                        _ => anyhow::anyhow!("core task exited"),
+                    }),
+                    _ = shutdown.cancelled() => Ok(()),
+                }
+            }
+            .await;
             match &outcome {
                 Ok(()) => tracing::info!("shutdown requested, stopping"),
                 Err(err) => tracing::error!(?err, "core task ended, shutting down"),
@@ -423,6 +430,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
                     _ => {}
                 }
             }
+            monitor_writer.shutdown().await;
             outcome
         }
     }
@@ -484,6 +492,16 @@ struct ChainConfigs {
 }
 
 impl ChainConfigs {
+    fn has_response_stream(&self, chain: Chain) -> bool {
+        match chain {
+            Chain::Ethereum => self.eth.is_some(),
+            Chain::Solana => self.sol.is_some(),
+            Chain::Canton => self.canton.is_some(),
+            Chain::Midnight => self.midnight.is_some(),
+            Chain::NEAR | Chain::Hydration | Chain::Bitcoin | Chain::Tron => false,
+        }
+    }
+
     fn from_args(
         eth: EthArgs,
         sol: SolArgs,
