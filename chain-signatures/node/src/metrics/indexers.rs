@@ -61,7 +61,7 @@ pub static TRON_EXPIRY_SCAN_DEFERRED: LazyLock<CounterVec> = LazyLock::new(|| {
 pub static TRON_EXPIRY_PASS_DROPPED: LazyLock<CounterVec> = LazyLock::new(|| {
     try_create_counter_vec_with_node_account_id(
         "multichain_tron_expiry_pass_dropped",
-        "Tron request ids whose events a begun expiry scan pass did not get fully accepted - watchdog stall or closed receiver (node shutdown); a watchdog stall makes the next run re-derive the whole pass, a closed receiver ends the run; a cut during the solidity-head read is counted once the read returns, and only a read that outlasts the watchdog drain escapes",
+        "Tron request ids whose events a begun expiry scan pass did not get fully accepted - a supervisor restart (watchdog stall, regression, or the catch-up after a checkpoint-cap wait) makes the next run re-derive the whole pass; a shutdown drain or a closed receiver (node shutdown) ends the run; a cut during the solidity-head read is counted once the read returns, and only a head read that outlasts the 60 s drain after cancellation (log: did not drain after cancellation; aborting) escapes",
         &[],
     )
     .unwrap()

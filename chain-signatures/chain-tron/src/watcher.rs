@@ -73,7 +73,7 @@ struct ExpiryPassAccounting {
 enum PassEnd {
     /// Every offered id is tallied, deferrals included.
     Drained,
-    /// Cancelled mid-pass; the next run re-derives the whole pass.
+    /// Stops the current pass when cancelled; a restart re-derives the whole pass.
     Cut,
     ReceiverClosed,
 }
@@ -164,7 +164,7 @@ impl ExpiryPassAccounting {
                 deferred,
                 dropped,
                 un_tallied = ?self.un_tallied().collect::<Vec<_>>(),
-                "expiry pass cut; the next run re-derives the whole pass"
+                "expiry pass cut; a restart re-derives the whole pass"
             ),
             PassEnd::Cut => tracing::debug!(
                 offered,
@@ -172,7 +172,7 @@ impl ExpiryPassAccounting {
                 absented,
                 deferred,
                 dropped,
-                "expiry pass cut after every offered id was accepted; the next run re-derives the whole pass"
+                "expiry pass cut after every offered id was accepted; a restart re-derives the whole pass"
             ),
             PassEnd::Drained => tracing::debug!(
                 offered,
@@ -1753,7 +1753,7 @@ mod tests {
         run.stop().await;
     }
 
-    /// On cancel the late id is not attested; the next run re-derives it.
+    /// Skips attesting the late id when cancellation occurs; a restart re-derives it.
     #[tokio::test]
     async fn a_mid_pass_cut_drops_the_unresolved_tail() {
         let telemetry = CountingTelemetry::default();
@@ -1779,7 +1779,7 @@ mod tests {
             "{warn_line}"
         );
         assert!(
-            warn_line.contains("the next run re-derives the whole pass"),
+            warn_line.contains("a restart re-derives the whole pass"),
             "{warn_line}"
         );
         assert!(

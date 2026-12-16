@@ -177,9 +177,12 @@ mod tests {
         let mut rest = help.as_str();
         for fragment in [
             "did not get fully accepted",
+            "supervisor restart",
             "re-derive the whole pass",
+            "closed receiver (node shutdown)",
+            "ends the run",
             "counted once the read returns",
-            "outlasts the watchdog drain",
+            "did not drain after cancellation",
         ] {
             let at = rest
                 .find(fragment)
