@@ -58,7 +58,6 @@ import {
   type CallerContract,
   type CallerProviders,
 } from "./providers.js";
-import { runVaultTron } from "./tron-vault.js";
 import { runVault, runVaultPartialSend } from "./vault.js";
 import { walletCacheEnv } from "./wallet-cache.js";
 import { createCallerPrivateState } from "./witnesses.js";
@@ -727,6 +726,8 @@ async function dispatch(request: Request): Promise<unknown> {
     });
   }
   if (request.op === "runVaultTron") {
+    // Loaded on demand, so the other tests run without the Tron vault compiled.
+    const { runVaultTron } = await import("./tron-vault.js");
     return runVaultTron({
       config: active.config,
       artifactDir: active.artifactDir,
