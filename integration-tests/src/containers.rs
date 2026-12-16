@@ -606,7 +606,8 @@ impl TronSandbox {
             .await
             .context("TRE port mapping")?;
         let external_http_endpoint = format!("http://127.0.0.1:{external_port}");
-        wait_for_tre(&external_http_endpoint).await?;
+        let funder = tron_address_hex(Self::FUNDER_PRIVATE_KEY)?;
+        wait_for_tre(&external_http_endpoint, &funder).await?;
         Ok(Self {
             container,
             external_http_endpoint,
@@ -615,19 +616,50 @@ impl TronSandbox {
     }
 }
 
-/// TRE funds its accounts after its HTTP API is up, and lists them once funded.
-async fn wait_for_tre(endpoint: &str) -> anyhow::Result<()> {
+/// The 21-byte Tron address of `private_key` in hex: `0x41` then the key's EVM address.
+fn tron_address_hex(private_key: &str) -> anyhow::Result<String> {
+    let key = k256::ecdsa::SigningKey::from_slice(&hex::decode(private_key)?)?;
+    let public = key.verifying_key().to_encoded_point(false);
+    let hash = alloy::primitives::keccak256(&public.as_bytes()[1..]);
+    Ok(format!("41{}", hex::encode(&hash[12..])))
+}
+
+/// Whether a `/wallet/getaccount` answer shows TRX: an account the chain has never seen
+/// comes back without a balance.
+fn holds_trx(account: &serde_json::Value) -> bool {
+    account["balance"].as_u64().is_some_and(|sun| sun > 0)
+}
+
+/// Whether TRE lists its accounts and `funder` (21-byte hex) holds TRX.
+async fn tre_funded(client: &Client, endpoint: &str, funder: &str) -> anyhow::Result<bool> {
+    let listed = client
+        .get(format!("{endpoint}/admin/accounts"))
+        .send()
+        .await?
+        .text()
+        .await?;
+    if !listed.contains("Available Accounts") {
+        return Ok(false);
+    }
+    let account: serde_json::Value = client
+        .post(format!("{endpoint}/wallet/getaccount"))
+        .json(&json!({ "address": funder, "visible": false }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    Ok(holds_trx(&account))
+}
+
+/// TRE funds its accounts after its HTTP API is up, so this waits for the funder's balance.
+async fn wait_for_tre(endpoint: &str, funder: &str) -> anyhow::Result<()> {
     const MAX_ATTEMPTS: usize = 180;
     let client = Client::new();
-    let accounts = format!("{endpoint}/admin/accounts");
     let mut last_err = None;
     for _ in 0..MAX_ATTEMPTS {
-        match client.get(&accounts).send().await {
-            Ok(response) => match response.text().await {
-                Ok(body) if body.contains("Available Accounts") => return Ok(()),
-                Ok(body) => last_err = Some(format!("accounts not listed yet: {body:.80}")),
-                Err(err) => last_err = Some(err.to_string()),
-            },
+        match tre_funded(&client, endpoint, funder).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => last_err = Some("the funder holds no TRX yet".to_string()),
             Err(err) => last_err = Some(err.to_string()),
         }
         sleep(Duration::from_secs(1)).await;
@@ -1526,7 +1558,24 @@ impl Drop for Solana {
 
 #[cfg(test)]
 mod tests {
-    use super::derive_secret_key;
+    use super::{TronSandbox, derive_secret_key, holds_trx, tron_address_hex};
+    use serde_json::json;
+
+    #[test]
+    fn the_tre_funder_is_the_account_the_gate_token_funds() {
+        // `TRE_ACCOUNT` in chain-signatures/chain-tron/tests/fixtures/tre/GateToken.sol.
+        assert_eq!(
+            tron_address_hex(TronSandbox::FUNDER_PRIVATE_KEY).unwrap(),
+            "417e5f4552091a69125d5dfcb7b8c2659029395bdf"
+        );
+    }
+
+    #[test]
+    fn an_account_without_trx_is_not_funded() {
+        assert!(!holds_trx(&json!({})));
+        assert!(!holds_trx(&json!({ "balance": 0 })));
+        assert!(holds_trx(&json!({ "balance": 1 })));
+    }
 
     #[test]
     fn derive_secret_key_matches_hardhat_default_account() {
