@@ -1316,7 +1316,7 @@ transactions, future heights, and inconsistent observations stay pending.
 
 #### 7.6.2 Replay protection
 
-The spent outpoint is the replay-protection key (Section 3.3). An
+The spent outpoint is the replay protection (Section 3.3). An
 unanswered request conflicts only with a request on the same source and
 target CAIP-2, with the same derived key and outpoint, whose carrier
 differs. Same-source requests with an identical
