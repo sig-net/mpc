@@ -34,6 +34,7 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 
 ## Operations
 
+- [Response SLI](response-sli.md) explains how each node counts on-time and delayed responses and which decisions survive a restart.
 - [Node configuration](node-configuration.md): the principles and rules for the node's parameters: env variables and CLI flags, the contract, feature flags and constants.
 - [Secret management](secret-management.md): how secret material is represented, passed around, logged and stored in the node.
 - [Logging](logging.md): log level policy, what each level means and how to log retries.
