@@ -2008,8 +2008,8 @@ mod tests {
         assert!(!logs.contains("WARN"), "{}", logs.text());
     }
 
-    /// A send waiting on a full channel must still see the cancel, so the id stays
-    /// pending instead of the run being aborted.
+    /// Pins `send_event`'s cancel-first precedence: a cancel granted a free slot
+    /// still ends the run with the id pending.
     #[tokio::test]
     async fn a_blocked_send_observes_cancellation() {
         let (_server, config, state) = expiry_stack().await;
@@ -2025,6 +2025,7 @@ mod tests {
         .chain(futures_util::stream::pending::<SettledId>());
         let (events_tx, mut rx) = mpsc::channel(1);
         let cancel = CancellationToken::new();
+        let mut first = None;
         let end = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::select! {
                 end = watcher.forward_ids(stream, &events_tx, &cancel, &mut accounting) => end,
@@ -2034,6 +2035,9 @@ mod tests {
                     while events_tx.capacity() > 0 {
                         tokio::time::sleep(Duration::from_millis(1)).await;
                     }
+                    // Free the slot, then cancel before the parked send is polled again: with
+                    // its permit granted, only a cancel-first select keeps the id pending.
+                    first = rx.recv().await;
                     cancel.cancel();
                     std::future::pending::<()>().await
                 } => unreachable!("the control branch never completes"),
@@ -2048,10 +2052,18 @@ mod tests {
             "the partially sent id stays pending"
         );
         assert!(
-            matches!(rx.try_recv(), Ok(ChainEvent::CatchupCompleted)),
+            matches!(first, Some(ChainEvent::CatchupCompleted)),
             "the first event was accepted"
         );
-        assert!(rx.try_recv().is_err(), "the second event was never sent");
+        assert_eq!(
+            events_tx.capacity(),
+            1,
+            "the dropped send returned its permit"
+        );
+        assert!(
+            matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "the second event was never sent"
+        );
     }
 
     /// With one slot already holding the unread attestation, the Block event waits.
