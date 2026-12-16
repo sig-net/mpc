@@ -8,6 +8,12 @@
 - Large new features or behavior changes go behind a cargo feature of the node crate named `unstable-<name>`, off by default, until they are ready. Each unstable feature has its own flag so they can be enabled independently. Stabilizing means removing the flag.
 - A PR that adds or updates a dependency, a tool, an action or an image follows the [dependency policy](doc/dependencies.md).
 
+## Code
+
+- Follow [code style](doc/style.md) for readability, shallow nesting, early returns, and idiomatic Rust.
+- Follow [codebase conventions](doc/conventions.md) for crate layout, error handling, builders, concurrency, observability, and testing.
+- Run `just ci` (with `RUSTFLAGS=-Dwarnings` to match CI) before opening a PR.
+
 ## Documentation
 
 These rules apply to the pages under [`doc/`](doc/).
@@ -24,7 +30,7 @@ These rules apply to the pages under [`doc/`](doc/).
 
 There is no fixed template. Pick what suits the page; these docs are good models:
 
-- [checkpoints.md](doc/checkpoints.md) and [bidirectional-calls.md](doc/bidirectional-calls.md) for a new mechanism or anything with a safety argument: entities and vocabulary, interfaces, assumptions, properties, the design, why the properties hold, limits.
+- [checkpoints.md](doc/checkpoints.md) and [bidirectional-calls.md](doc/bidirectional-calls.md) with [bidirectional-design.md](doc/bidirectional-design.md) for a new mechanism or anything with a safety argument: entities and vocabulary, interfaces, assumptions, properties, the design, why the properties hold, limits.
 - [posit-state-machine.md](doc/posit-state-machine.md) for existing code that is a state machine: Mermaid diagrams state by state, then invariants.
 
 What helps:

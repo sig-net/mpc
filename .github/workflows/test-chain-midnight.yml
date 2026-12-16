@@ -15,6 +15,8 @@ on:
       # Inputs of the compiled real-stack contracts cache.
       - "chain-signatures/midnight-devtools/devtools/real-stack/*.compact"
       - chain-signatures/midnight-devtools/devtools/real-stack/compile.mjs
+      - chain-signatures/midnight-devtools/devtools/real-stack/generate-api-parity-vectors.ts
+      - chain-signatures/chain-midnight/fixtures/api-parity-vectors.json
       - chain-signatures/midnight-devtools/package-lock.json
   workflow_dispatch:
 
@@ -121,6 +123,12 @@ jobs:
         env:
           REAL_STACK_CONTRACTS_RESTORED: ${{ steps.real-stack-contracts.outputs.cache-hit }}
 
+      # Catches Compact ⇄ TS SDK drift before Rust tests embed a stale fixture.
+      - name: Check API parity vectors freshness
+        run: |
+          npm --prefix chain-signatures/midnight-devtools run gen:api-parity-vectors
+          git diff --exit-code -- chain-signatures/chain-midnight/fixtures/api-parity-vectors.json
+
       # ~210 MB compressed. Merge-queue refs are unique per attempt, so saving there is waste.
       - name: Save compiled real-stack contracts
         if: steps.real-stack-contracts.outputs.cache-hit != 'true' && github.event_name != 'merge_group'
@@ -137,13 +145,10 @@ jobs:
           toolchain: 1.100.0
           targets: wasm32-unknown-unknown
 
-      - name: Install system OpenSSL
+      - name: Install pkg-config
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config
-
-      - name: Use system OpenSSL
-        run: echo "OPENSSL_NO_VENDOR=1" >> "$GITHUB_ENV"
+          sudo apt-get install -y pkg-config
 
       - name: Detect dependency changes vs develop
         id: depchange

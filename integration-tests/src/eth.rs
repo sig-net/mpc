@@ -5,6 +5,7 @@ use alloy::providers::{ProviderBuilder, RootProvider};
 use alloy::signers::Signer;
 use alloy::signers::local::PrivateKeySigner;
 use anyhow::Result;
+use mpc_primitives::KeyVersion;
 
 pub type SandboxMiddleware = FillProvider<
     JoinFill<
@@ -41,12 +42,15 @@ pub fn client(
     Ok((client, address))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parameter list mirrors the SignatureRequested fields hashed into the request id."
+)]
 pub fn compute_request_id(
     requester: Address,
     payload: [u8; 32],
     path: &str,
-    key_version: u32,
+    key_version: KeyVersion,
     chain_id: U256,
     algo: &str,
     dest: &str,

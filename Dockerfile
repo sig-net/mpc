@@ -5,12 +5,12 @@ FROM redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714
 # What the Midnight publisher proves with: the responder's packaged keys and IR, the
 # KZG parameters its circuits and the DUST spend need, and the DUST spend's keys. The
 # node fetches a missing file at runtime, so baking them in keeps proving offline.
-FROM debian:bookworm-20261104-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS midnight-artifacts
+FROM debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS midnight-artifacts
 RUN apt-get update && apt-get install --assume-yes --no-install-recommends ca-certificates curl
 WORKDIR /tmp/midnight
 RUN curl -fsSL --retry 4 -o responder.tgz \
-      https://registry.npmjs.org/@sig-net/midnight-responder/-/midnight-responder-0.26.0-rc.7.tgz \
-    && echo "5ad53684e1a77978e2ca71a4776f3d3ad6281a6c9a19dc2bd16e8940bf9b3cb7  responder.tgz" | sha256sum -c \
+      https://registry.npmjs.org/@sig-net/midnight-responder/-/midnight-responder-0.26.0.tgz \
+    && echo "1ac5feea1aea9212cba27e7914a497d66558c4bfd97dedf77241d6fb7dec4038  responder.tgz" | sha256sum -c \
     && tar -xzf responder.tgz \
     && mkdir -p /out/signet-responder/keys /out/signet-responder/zkir /out/zk-params/dust/10 \
     && for circuit in respond respondBidirectional; do \
@@ -37,21 +37,38 @@ ARG GIT_COMMIT_HASH
 ENV GIT_COMMIT_HASH=$GIT_COMMIT_HASH
 ARG BUILD_TIMESTAMP
 ENV BUILD_TIMESTAMP=$BUILD_TIMESTAMP
+# Automatic platform arg: BuildKit (the default builder since Docker 23)
+# populates TARGETARCH for every build, so even a plain `docker build` on
+# an amd64 host produces the v3 binary below. Only the legacy builder
+# (DOCKER_BUILDKIT=0) leaves it empty and falls back to the generic baseline.
+ARG TARGETARCH
 COPY chain-signatures/ ./chain-signatures
 COPY integration-tests/ ./integration-tests
 COPY signet-primitives/ ./signet-primitives
 COPY signet-crypto/ ./signet-crypto
 COPY Cargo.toml .
 COPY Cargo.lock .
-RUN cargo build --release --locked --package mpc-node
+# `--profile prod` is the deployment profile (fat LTO, codegen-units=1,
+# stripped; see the root Cargo.toml). The `target-cpu` is set
+# here rather than in .cargo/config.toml so only the deployed image gets it.
+#
+# x86-64-v3 (AVX2, BMI1/2, FMA — every x86 server CPU since Haswell/Zen)
+# rather than `native`: the builder (a GitHub Actions runner) is not the
+# runtime (a GCP node), so `native` could emit instructions the node lacks
+# and SIGILL (see doc/release-profiles.md). arm64 keeps the generic
+# baseline, which already includes NEON.
+RUN case "${TARGETARCH:-}" in \
+      amd64) export RUSTFLAGS="-C target-cpu=x86-64-v3" ;; \
+    esac \
+    && cargo build --profile prod --locked --package mpc-node
 
-FROM debian:bookworm-20261104-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS runtime
-RUN apt-get update && apt-get install --assume-yes libssl-dev ca-certificates curl
+FROM debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
+RUN apt-get update && apt-get install --assume-yes ca-certificates curl
 
 RUN update-ca-certificates
 
 COPY --from=redis-bin /usr/local/bin/redis-server /usr/local/bin/redis-server
-COPY --from=node-builder /usr/src/app/target/release/mpc-node /usr/local/bin/mpc-node
+COPY --from=node-builder /usr/src/app/target/prod/mpc-node /usr/local/bin/mpc-node
 COPY chain-signatures/node/redis.conf /etc/redis/redis.conf
 # The paths PublisherConfig defaults to.
 COPY --from=midnight-artifacts /out/signet-responder /usr/local/share/midnight/signet-responder

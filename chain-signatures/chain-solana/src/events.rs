@@ -358,19 +358,9 @@ pub fn chain_events(
                     bidirectional,
                     "solana sign request parsed",
                 );
-                // A bidirectional request needs its block time as the §4.3
-                // anchor; Null on a finalized block is a
-                // serving fault, so the block holds.
-                let block_timestamp = match (bidirectional, block_time) {
-                    (_, Some(seconds)) => Some(seconds),
-                    (true, None) => {
-                        anyhow::bail!("block carries a bidirectional request but no block time")
-                    }
-                    (false, None) => None,
-                };
                 ChainEvent::SignRequest {
                     request: Arc::new(request),
-                    block_timestamp,
+                    block_timestamp: block_time,
                 }
             }
             CpiEvent::RespondBidirectional(ev) => {
@@ -473,12 +463,15 @@ mod tests {
         assert_eq!(payload, [1, 2, 3]);
     }
 
+    /// The key version the ethabi reference request id was computed with.
+    const ETHABI_VECTOR_KEY_VERSION: mpc_primitives::KeyVersion = 7;
+
     #[test]
     fn request_id_matches_ethabi() {
         let event = SignatureRequestedEvent {
             sender: Pubkey::new_from_array([0x11; 32]),
             payload: [0x22; 32],
-            key_version: 7,
+            key_version: ETHABI_VECTOR_KEY_VERSION,
             deposit: 12345,
             chain_id: "solana-test-chain".to_string(),
             path: "m/44'/501'/0'/0'".to_string(),

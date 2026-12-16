@@ -19,8 +19,7 @@ use sha3::Sha3_256;
 // `signet-crypto` kernel; re-exported here so node paths (`mpc_crypto::kdf::…`,
 // `mpc_crypto::…`) keep resolving unchanged.
 pub use signet_crypto::{
-    DeriveError, KeyPurpose, derive_epsilon, derive_key, reconstruct_signature, reserved_path,
-    x_coordinate,
+    DeriveError, KeyPurpose, derive_epsilon, derive_key, reconstruct_signature, x_coordinate,
 };
 
 pub fn derive_secret_key(secret_key: &SecretKey, epsilon: Scalar) -> SecretKey {
@@ -219,7 +218,7 @@ mod tests {
     fn derive_ethereum_admin_key() {
         // Define epsilon
         let epsilon = derive_epsilon(
-            0,
+            mpc_primitives::LEGACY_MPC_KEY_VERSION_0,
             Chain::Ethereum,
             KeyPurpose::System {
                 path: "signing_contract_control",
@@ -263,7 +262,7 @@ mod tests {
             epsilon,
             payload,
             path: "test/path".to_string(),
-            key_version: 0,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
         };
 
         let mpc_sig = generate_signature(&root_sk, &args);
@@ -365,7 +364,7 @@ mod tests {
             epsilon,
             payload,
             path: "test/path".to_string(),
-            key_version: 0,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
         };
 
         // ECDSA signatures with the same key and payload should be completely deterministic.

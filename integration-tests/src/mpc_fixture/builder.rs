@@ -96,9 +96,6 @@ struct MockedNodeContext {
     init_mesh: MeshState,
     contract_state: ContractStateWatcher,
     observe_lag: Option<std::time::Duration>,
-
-    #[allow(dead_code)]
-    node_account_id: AccountId,
 }
 
 /// Has the interface for a message channel but nothing is running, yet.
@@ -267,7 +264,6 @@ impl MpcFixtureBuilder {
                 init_mesh: initial_mesh_state.clone(),
                 contract_state,
                 observe_lag: self.fixture_config.observe_lag,
-                node_account_id: node.participant_info.account_id.clone(),
             };
 
             let started = node
@@ -549,8 +545,10 @@ impl MpcFixtureNodeBuilder {
 
         let flat_mock_streams = self.mock_streams.values().cloned().collect::<Vec<_>>();
         let (checkpoint_tx, checkpoints_rx) = watch::channel(None);
+        let delay_monitor = mpc_node::stream::DelayMonitor::spawn();
         fixture_tasks::start_mock_stream_tasks(&flat_mock_streams, || {
             StreamContext::builder()
+                .delay_monitor(delay_monitor.clone())
                 .backlog(backlog.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())
@@ -565,6 +563,7 @@ impl MpcFixtureNodeBuilder {
         // handle outbox messages manually, we want them before they are
         // encrypted and we want to send them directly to other node's inboxes
         let _mock_network_handle = fixture_tasks::test_mock_network(
+            checkpoint_tx.clone(),
             context.routing_table,
             shared_output,
             self.messaging.outbox,

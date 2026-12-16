@@ -50,6 +50,7 @@ import {
   isEvmContractCall,
   OutputKind,
   requestIdHex,
+  SIGNET_DEFAULT_KEY_VERSION,
   respondBidirectionalEventToCircuitInput,
   signBidirectionalEventToUnsignedTronTransaction,
   signetEventSourceFromIndexer,
@@ -82,7 +83,7 @@ import {
 } from "./vault-contract.js";
 import { deployVault } from "./vault-deploy.js";
 import { VaultEvm, type VaultTargets } from "./vault-evm.js";
-import { TronChain } from "./vault-tron.js";
+import { walletCacheEnv } from "./wallet-cache.js";
 
 type VaultHandle = FoundContract<VaultContract>;
 type VaultLedger = ReturnType<typeof ledger>;
@@ -377,7 +378,8 @@ class VaultRun {
     const { config } = this.input;
     this.targets = await this.evm.deployTargets();
     const deployerKeys = deriveAccountKeys(this.input.deployerSeed, config.networkId);
-    await withSyncedWalletFacade(deployerKeys, config, async (facade) => {
+    const deployerEnv = walletCacheEnv(this.input.artifactDir, "deployer", this.input.deployerSeed);
+    await withSyncedWalletFacade(deployerKeys, config, "deployer", deployerEnv, async (facade) => {
       const providers = this.providersFor(facade, deployerKeys, "vault-deployer.leveldb");
       diagnostics("deploying the vault");
       this.vaultAddress = await deployVault(
@@ -416,7 +418,7 @@ class VaultRun {
       hexToBytes(this.targets.stata),
       CHAIN_ID,
       this.responseKey,
-      1n,
+      SIGNET_DEFAULT_KEY_VERSION,
       BigInt(await this.evm.provider.getBlockNumber()),
       (await this.tron?.solidifiedHeight()) ?? 0n,
       // No TRC-20 of the run reports success as false.

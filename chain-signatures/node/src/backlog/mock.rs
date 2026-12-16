@@ -9,10 +9,15 @@ use cait_sith::FullSignature;
 use cait_sith::protocol::Participant;
 use k256::{AffinePoint, Scalar, Secp256k1};
 use mpc_primitives::{
-    BidirectionalTx, BidirectionalTxId, Chain, ExecutionOutcome, IndexedSignRequest, PublicKey,
-    RespondBidirectionalTx, SignArgs, SignBidirectionalEvent, SignId, SignKind, Signature,
+    BidirectionalTx, BidirectionalTxId, Chain, ExecutionOutcome, IndexedSignRequest, KeyVersion,
+    PublicKey, RespondBidirectionalTx, SignArgs, SignBidirectionalEvent, SignId, SignKind,
+    Signature,
 };
 use std::sync::Arc;
+
+/// The key version of the bidirectional mocks. Fixed rather than the latest: the
+/// checkpoint digest pins hash these mocks.
+const MOCK_BIDI_KEY_VERSION: mpc_primitives::KeyVersion = mpc_primitives::MPC_KEY_VERSION_2;
 
 mod sealed {
     pub trait Sealed {}
@@ -20,7 +25,10 @@ mod sealed {
 }
 
 /// Sealed test extension trait providing ergonomic helpers on [`Backlog`] for tests.
-#[allow(async_fn_in_trait)]
+#[expect(
+    async_fn_in_trait,
+    reason = "test-only sealed trait, never used as a trait object."
+)]
 pub trait BacklogTestExt: sealed::Sealed {
     async fn insert_mock_sign(&self, id: SignId, chain: Chain) -> SignEntry<Sign<Generating>>;
 
@@ -163,7 +171,7 @@ pub fn mock_sign_request(id: SignId, chain: Chain) -> Arc<IndexedSignRequest> {
             epsilon: k256::Scalar::from(1u64),
             payload: k256::Scalar::from(2u64),
             path: "test".to_string(),
-            key_version: 1,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
         },
         chain,
         0,
@@ -173,6 +181,15 @@ pub fn mock_sign_request(id: SignId, chain: Chain) -> Arc<IndexedSignRequest> {
 
 /// Create a mock bidirectional sign request for tests.
 pub fn mock_bidi_request(id: SignId, chain: Chain) -> Arc<IndexedSignRequest> {
+    mock_bidi_request_at_key_version(id, chain, MOCK_BIDI_KEY_VERSION)
+}
+
+/// [`mock_bidi_request`] at the given key version.
+pub fn mock_bidi_request_at_key_version(
+    id: SignId,
+    chain: Chain,
+    key_version: KeyVersion,
+) -> Arc<IndexedSignRequest> {
     let target_chain = if chain == Chain::Ethereum {
         Chain::Solana
     } else {
@@ -185,7 +202,7 @@ pub fn mock_bidi_request(id: SignId, chain: Chain) -> Arc<IndexedSignRequest> {
             epsilon: k256::Scalar::from(1u64),
             payload: k256::Scalar::from(2u64),
             path: "test".to_string(),
-            key_version: 1,
+            key_version,
         },
         chain,
         0,
@@ -194,7 +211,7 @@ pub fn mock_bidi_request(id: SignId, chain: Chain) -> Arc<IndexedSignRequest> {
             serialized_transaction: mock_unsigned_eth_tx(0, 0),
             dest: SDK_DEST.to_string(),
             caip2_id: target_chain.caip2_chain_id().to_string(),
-            key_version: 1,
+            key_version,
             deposit: 0,
             path: "test".to_string(),
             algo: SDK_ALGO.to_string(),
@@ -221,7 +238,7 @@ pub fn mock_bidirectional_tx(id: SignId, source_chain: Chain) -> BidirectionalTx
         source_chain,
         target_chain,
         caip2_id: target_chain.caip2_chain_id().to_string(),
-        key_version: 1,
+        key_version: MOCK_BIDI_KEY_VERSION,
         deposit: 0,
         path: "test".to_string(),
         algo: "ECDSA".to_string(),
@@ -273,7 +290,7 @@ pub fn mock_bidi_response_request(
             epsilon: k256::Scalar::from(1u64),
             payload: k256::Scalar::from(2u64),
             path: "test".to_string(),
-            key_version: 1,
+            key_version: MOCK_BIDI_KEY_VERSION,
         },
         chain,
         0,

@@ -10,7 +10,7 @@ use mpc_chain_integration_core::utils::{
     hashing::hash_payload, payload::bidirectional_payload_scalar,
 };
 use mpc_primitives::{
-    Chain, IndexedSignRequest, SignArgs, SignBidirectionalEvent, SignId, TxParams,
+    Chain, IndexedSignRequest, KeyVersion, SignArgs, SignBidirectionalEvent, SignId, TxParams,
 };
 
 use crate::records::{
@@ -21,7 +21,7 @@ use crate::types::MidnightAddress;
 
 /// Converts a verified record into the [`IndexedSignRequest`] the signing pipeline
 /// consumes (kind `SignBidirectional`). `root_pk` is the network's public
-/// root key: a tron record's `owner_address` is derived from it (§7.4),
+/// root key: a tron record's `owner_address` is derived from it (bidirectional-tron §3),
 /// never carried by the record.
 pub fn generate_sign_request(
     record: &SignBidirectionalRecord,
@@ -40,7 +40,7 @@ pub fn generate_sign_request(
         read_address,
     );
 
-    let key_version = u32::from(record.key_version);
+    let key_version = KeyVersion::from(record.key_version);
     let algo = match record.algo {
         MpcSignatureAlgorithm::Ecdsa => "ECDSA".to_string(),
         MpcSignatureAlgorithm::Reserved => {
@@ -53,15 +53,6 @@ pub fn generate_sign_request(
             record.signature_dest as u8
         )),
     };
-
-    // The SDK reserves these bytes below key version 2; the key derivation only sees
-    // their hex rendering, so it cannot refuse them itself.
-    let mut response_key_path = [0; 32];
-    response_key_path[..21].copy_from_slice(b"midnight response key");
-    anyhow::ensure!(
-        key_version >= 2 || record.path != response_key_path,
-        "path is reserved for the MPC response key"
-    );
 
     // The contract declares path as 32 opaque bytes (a raw commitment is the common
     // case), so the rendering must accept any of them: full-width lowercase hex, never
@@ -164,7 +155,7 @@ fn render_padded_ascii(bytes: &[u8], field: &str) -> anyhow::Result<String> {
 mod tests {
     use super::*;
     use crate::records::SignBidirectionalRecord;
-    use crate::test_utils::{ascii_padded, sample_tron_record, test_root_pk};
+    use crate::test_utils::{ascii_padded, record_key_version, sample_tron_record, test_root_pk};
     use k256::elliptic_curve::bigint::U256;
     use k256::elliptic_curve::ops::Reduce;
     use k256::{FieldBytes, Scalar};
@@ -236,7 +227,7 @@ mod tests {
         // `owned_by_requester` recomputes the owner from the same public
         // inputs; pinning it here keeps the two crates on one formula.
         let epsilon = signet_crypto::derive_epsilon(
-            1,
+            mpc_primitives::LATEST_MPC_KEY_VERSION,
             Chain::Midnight,
             signet_crypto::KeyPurpose::Bidirectional {
                 sender: &READ_ADDRESS.to_hex(),
@@ -289,7 +280,7 @@ mod tests {
             "the event carries the record's own unsigned transaction bytes"
         );
         assert_eq!(event.caip2_id, "eip155:1");
-        assert_eq!(event.key_version, 1);
+        assert_eq!(event.key_version, mpc_primitives::LATEST_MPC_KEY_VERSION);
         assert_eq!(event.deposit, 0, "Midnight V1 has no payment");
         assert_eq!(
             event.path, "63616c6c65722d70617468000000000000000000000000000000000000000000",
@@ -311,74 +302,6 @@ mod tests {
         assert_eq!(event.params, "", "params is reserved and travels blank");
         assert_eq!(event.chain, Chain::Midnight);
         assert_eq!(event.chain_ctx, None);
-    }
-
-    #[test]
-    fn reserved_response_key_path_is_rejected_exactly() {
-        let reserved = "midnight response key";
-        let mut record = caller_record();
-        record.path = ascii_padded(reserved.as_bytes());
-        let error = generate_sign_request(
-            &record,
-            &READ_ADDRESS,
-            REQUEST_ID,
-            BLOCK_HASH,
-            INDEXED_TS,
-            test_root_pk(),
-        )
-        .expect_err("SDK constructor reserves the exact padded response key path");
-        assert!(error.to_string().contains("path is reserved"));
-
-        record.path[31] = 1;
-        let request = generate_sign_request(
-            &record,
-            &READ_ADDRESS,
-            REQUEST_ID,
-            BLOCK_HASH,
-            INDEXED_TS,
-            test_root_pk(),
-        )
-        .unwrap();
-        assert_eq!(request.args.path, hex::encode(record.path));
-        assert_ne!(request.args.path, reserved);
-        assert_ne!(
-            request.args.epsilon,
-            signet_crypto::derive_epsilon(
-                request.args.key_version,
-                Chain::Midnight,
-                signet_crypto::KeyPurpose::Attestation {
-                    sender: &READ_ADDRESS.to_hex(),
-                },
-            )
-            .unwrap(),
-        );
-
-        // From key version 2 the bytes are an ordinary path.
-        record.path = ascii_padded(reserved.as_bytes());
-        record.key_version = 2;
-        let request = generate_sign_request(
-            &record,
-            &READ_ADDRESS,
-            REQUEST_ID,
-            BLOCK_HASH,
-            INDEXED_TS,
-            test_root_pk(),
-        )
-        .unwrap();
-        let path = hex::encode(record.path);
-        assert_eq!(request.args.path, path);
-        assert_eq!(
-            request.args.epsilon,
-            signet_crypto::derive_epsilon(
-                2,
-                Chain::Midnight,
-                signet_crypto::KeyPurpose::Bidirectional {
-                    sender: &READ_ADDRESS.to_hex(),
-                    path: &path,
-                },
-            )
-            .unwrap(),
-        );
     }
 
     #[test]
@@ -489,25 +412,32 @@ mod tests {
 
     #[test]
     fn generate_sign_request_bounds_key_versions() {
-        let mut record = caller_record();
-        record.key_version = 0;
-        let err = generate_sign_request(
-            &record,
-            &READ_ADDRESS,
-            REQUEST_ID,
-            BLOCK_HASH,
-            INDEXED_TS,
-            test_root_pk(),
-        )
-        .expect_err("key_version 0 predates bidirectional signing")
-        .to_string();
-        assert!(
-            err.contains("key version 0: predates bidirectional signing"),
-            "err: {err}"
-        );
+        for key_version in [
+            mpc_primitives::LEGACY_MPC_KEY_VERSION_0,
+            mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+        ] {
+            let mut record = caller_record();
+            record.key_version = record_key_version(key_version);
+            let err = generate_sign_request(
+                &record,
+                &READ_ADDRESS,
+                REQUEST_ID,
+                BLOCK_HASH,
+                INDEXED_TS,
+                test_root_pk(),
+            )
+            .expect_err("legacy key versions have no bidirectional key")
+            .to_string();
+            assert!(
+                err.contains(&format!(
+                    "key version {key_version} has no bidirectional keys"
+                )),
+                "err: {err}"
+            );
+        }
 
         let mut record = caller_record();
-        record.key_version = u8::try_from(mpc_primitives::LATEST_MPC_KEY_VERSION + 1).unwrap();
+        record.key_version = record_key_version(mpc_primitives::LATEST_MPC_KEY_VERSION + 1);
         let err = generate_sign_request(
             &record,
             &READ_ADDRESS,

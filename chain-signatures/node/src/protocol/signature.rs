@@ -29,7 +29,10 @@ pub(crate) struct GenerateCtx {
     pub msg: MessageChannel,
     pub signature_timeout: Duration,
     /// Only used to label the debug page.
-    #[cfg_attr(not(feature = "debug-page"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "debug-page"),
+        allow(dead_code, reason = "only used to label the debug page")
+    )]
     pub node_account_id: near_account_id::AccountId,
 }
 

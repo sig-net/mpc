@@ -44,7 +44,7 @@ pub fn serialized_evm_tx(record: &SignBidirectionalRecord) -> anyhow::Result<Vec
 /// record's params:
 /// - evmType2 assembles the EIP-1559 RLP signing payload.
 /// - tron assembles the protobuf raw with `owner_address` derived from the
-///   request's key (§7.4).
+///   request's key (bidirectional-tron §3).
 pub fn serialized_transaction(
     record: &SignBidirectionalRecord,
     root_pk: mpc_primitives::PublicKey,

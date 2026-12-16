@@ -201,7 +201,10 @@ mod tests {
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
-    #[allow(clippy::enum_variant_names)]
+    #[expect(
+        clippy::enum_variant_names,
+        reason = "variant names mirror the legacy persisted status values."
+    )]
     enum LegacySignStatus {
         PendingGeneration,
         PendingPublish { publish: LegacyPublishState },
@@ -236,7 +239,7 @@ mod tests {
                 epsilon: Scalar::ONE,
                 payload: Scalar::ONE,
                 path: String::new(),
-                key_version: 0,
+                key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
             },
             Chain::Ethereum,
             0,

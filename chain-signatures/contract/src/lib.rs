@@ -29,7 +29,7 @@ use primitives::{
     InternalSignRequest, Participants, PendingRequest, PkVotes, Read, ReshareProposal,
     ReshareVotes, SignPoll, SignRequest, StorageKey, ThresholdVotes, View, YieldIndex,
 };
-use signet_primitives::{Chain, SignId, Signature};
+use signet_primitives::{Chain, KeyVersion, SignId, Signature};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::config::ProtocolConfig;
@@ -173,7 +173,7 @@ impl MpcContract {
     #[handle_result]
     pub fn derived_public_key(
         &self,
-        key_version: u32,
+        key_version: KeyVersion,
         path: String,
         predecessor: Option<AccountId>,
     ) -> Result<PublicKey, Error> {

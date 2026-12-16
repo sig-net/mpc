@@ -90,6 +90,23 @@ impl MidnightPublisherRpc {
         }
     }
 
+    /// Pre-populates the per-block client cache so cached reads avoid remote
+    /// metadata fetches.
+    #[cfg(test)]
+    pub(super) fn seed_block_client(&self, at: H256, metadata: subxt::Metadata) {
+        let client = OnlineClient::<SubstrateConfig>::from_rpc_client_with(
+            self.genesis_hash,
+            subxt::client::RuntimeVersion {
+                spec_version: 1,
+                transaction_version: 1,
+            },
+            metadata,
+            self.rpc.clone(),
+        )
+        .expect("build the seeded subxt client");
+        remember(&mut self.blocks().clients, at, client);
+    }
+
     pub async fn connect(config: &MidnightConfig) -> anyhow::Result<Self> {
         tokio::time::timeout(config.rpc.connect_timeout, async {
             let rpc = connect_http(config)?;

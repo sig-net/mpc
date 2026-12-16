@@ -1,3 +1,4 @@
+use crate::KeyVersion;
 use k256::Scalar;
 use serde::{Deserialize, Serialize};
 
@@ -10,7 +11,7 @@ pub struct SignArgs {
     #[serde(with = "cbor_scalar")]
     pub payload: Scalar,
     pub path: String,
-    pub key_version: u32,
+    pub key_version: KeyVersion,
 }
 
 impl std::fmt::Debug for SignArgs {

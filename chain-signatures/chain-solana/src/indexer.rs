@@ -418,7 +418,7 @@ impl<S: StateManager, T: ChainTelemetry> SolanaIndexer<S, T> {
         cancel: &CancellationToken,
     ) -> anyhow::Result<()> {
         // The first attempt uses the captured block; retries re-fetch live data
-        // (a transient fault like a served-null `blockTime` may heal).
+        // (a transient fault like an undecodable served transaction may heal).
         match self.process_catchup_item(events_tx, slot, block).await {
             Ok(()) => return Ok(()),
             Err(err) if !is_retryable_typed(&err) => {
@@ -1188,7 +1188,7 @@ mod tests {
         let request = SignatureRequestedEvent {
             sender: Pubkey::new_unique(),
             payload: [1; 32],
-            key_version: 0,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
             deposit: 1,
             chain_id: "solana".to_string(),
             path: "test".to_string(),
@@ -1271,7 +1271,7 @@ mod tests {
         SignatureRequestedEvent {
             sender: Pubkey::new_unique(),
             payload: [1; 32],
-            key_version: 0,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
             deposit: 1,
             chain_id: "solana".to_string(),
             path: "test".to_string(),
@@ -1531,7 +1531,7 @@ mod tests {
         let request = SignatureRequestedEvent {
             sender: Pubkey::new_unique(),
             payload: [1; 32],
-            key_version: 0,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
             deposit: 1,
             chain_id: "solana".to_string(),
             path: "test".to_string(),
@@ -1565,7 +1565,7 @@ mod tests {
         let request = SignatureRequestedEvent {
             sender: Pubkey::new_unique(),
             payload: [1; 32],
-            key_version: 0,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
             deposit: 1,
             chain_id: "solana".to_string(),
             path: "test".to_string(),
@@ -1628,7 +1628,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn holds_a_bidirectional_block_without_block_time() {
+    async fn a_bidirectional_block_without_block_time_passes_through() {
         let indexer = test_indexer("http://localhost:1", MockStateManager::new());
         let transaction = event_transaction(
             indexer.program_id,
@@ -1643,16 +1643,20 @@ mod tests {
             let block: UiConfirmedBlock =
                 serde_json::from_value(response["result"].clone()).unwrap();
 
-            let err = indexer
-                .process_block(&events_tx, 7, &block)
-                .await
-                .unwrap_err();
+            indexer.process_block(&events_tx, 7, &block).await.unwrap();
 
-            assert_eq!(
-                format!("{err:#}"),
-                "block carries a bidirectional request but no block time"
+            let event = events_rx.try_recv().unwrap();
+            assert!(
+                matches!(
+                    event,
+                    ChainEvent::SignRequest {
+                        block_timestamp: None,
+                        ..
+                    }
+                ),
+                "admission reads no clock: {event:?}"
             );
-            assert!(events_rx.try_recv().is_err());
+            events_rx.try_recv().unwrap();
         }
     }
 
@@ -1710,7 +1714,7 @@ mod tests {
         let request = SignatureRequestedEvent {
             sender: Pubkey::new_unique(),
             payload: [1; 32],
-            key_version: 0,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
             deposit: 1,
             chain_id: "solana".to_string(),
             path: "test".to_string(),
@@ -1752,7 +1756,7 @@ mod tests {
         let req_a = SignatureRequestedEvent {
             sender: Pubkey::new_unique(),
             payload: [1; 32],
-            key_version: 0,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
             deposit: 1,
             chain_id: "solana".to_string(),
             path: "test".to_string(),
@@ -2132,10 +2136,10 @@ mod tests {
         f.cancel_and_join().await;
     }
 
-    /// A captured null `blockTime` holds the block; the retry re-fetches,
-    /// and once the provider serves the time the drain advances.
+    /// A captured undecodable transaction fails the block; the retry re-fetches,
+    /// and once the provider serves it decodable the drain advances.
     #[tokio::test]
-    async fn drain_range_refetches_until_a_time_less_block_is_served() {
+    async fn drain_range_refetches_until_a_decodable_block_is_served() {
         let mut server = mockito::Server::new_async().await;
 
         // Program activity at 10 and 11; slot 9 (< start 10) ends pagination.
@@ -2157,17 +2161,15 @@ mod tests {
             Signature::new_unique(),
             sign_bidirectional_ix_data("eip155:1"),
         );
-        // The batched fetch (array body) captures slot 10 without a time;
-        // the retry's single-slot re-fetch (object body, `jsonrpc` envelope
-        // for `solana_client`) serves one.
-        let mut null_time = event_block_response(0, 10, transaction.clone());
-        null_time["result"]["blockTime"] = serde_json::json!(null);
+        let mut undecodable = event_block_response(0, 10, transaction.clone());
+        undecodable["result"]["transactions"][0]["transaction"] =
+            serde_json::json!(["not-base64", "base64"]);
         let _batch = server
             .mock("POST", "/")
             .match_body(mockito::Matcher::Regex(r#"^\["#.to_string()))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(serde_json::json!([null_time, block_response(1, 11)]).to_string())
+            .with_body(serde_json::json!([undecodable, block_response(1, 11)]).to_string())
             .expect(1)
             .create_async()
             .await;
@@ -2214,10 +2216,10 @@ mod tests {
         // `.expect(1)` pins one batch fetch and one re-fetch.
     }
 
-    /// The time-less block fixture at slot 401: the `slot 401` context
+    /// The undecodable block fixture at slot 401: the `slot 401` context
     /// must read as retryable, not as HTTP 401.
     #[tokio::test]
-    async fn drain_range_retries_a_time_less_block_at_slot_401() {
+    async fn drain_range_retries_an_undecodable_block_at_slot_401() {
         let mut server = mockito::Server::new_async().await;
 
         let entries: Vec<_> = [401, 400].into_iter().map(signature_entry).collect();
@@ -2238,30 +2240,29 @@ mod tests {
             Signature::new_unique(),
             sign_bidirectional_ix_data("eip155:1"),
         );
-        let mut null_time = event_block_response(0, 401, transaction.clone());
-        null_time["result"]["blockTime"] = serde_json::json!(null);
+        let mut undecodable = event_block_response(0, 401, transaction.clone());
+        undecodable["result"]["transactions"][0]["transaction"] =
+            serde_json::json!(["not-base64", "base64"]);
         let _batch = server
             .mock("POST", "/")
             .match_body(mockito::Matcher::Regex(r#"^\["#.to_string()))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(serde_json::json!([null_time.clone()]).to_string())
+            .with_body(serde_json::json!([undecodable.clone()]).to_string())
             .create_async()
             .await;
-        // refetch time-less once so the `slot 401` bail reaches the loop,
-        // then served; mockito answers the first unmet stub
-        let null_envelope = serde_json::json!({
+        let undecodable_envelope = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,
-            "result": null_time["result"],
+            "result": undecodable["result"],
         })
         .to_string();
-        let _refetch_null = server
+        let _refetch_undecodable = server
             .mock("POST", "/")
             .match_body(mockito::Matcher::Regex(r#"^\{.*getBlock"#.to_string()))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(null_envelope)
+            .with_body(undecodable_envelope)
             .expect(1)
             .create_async()
             .await;
@@ -2581,21 +2582,21 @@ mod tests {
             .create_async()
             .await;
 
-        // time-less block: first attempt fails retryable, refetch is terminal
         let indexer = test_indexer(&server.url(), MockStateManager::new());
         let transaction = event_transaction(
             indexer.program_id,
             Signature::new_unique(),
             sign_bidirectional_ix_data("eip155:1"),
         );
-        let mut null_time = event_block_response(0, 10, transaction);
-        null_time["result"]["blockTime"] = serde_json::json!(null);
+        let mut undecodable = event_block_response(0, 10, transaction);
+        undecodable["result"]["transactions"][0]["transaction"] =
+            serde_json::json!(["not-base64", "base64"]);
         let _batch = server
             .mock("POST", "/")
             .match_body(mockito::Matcher::Regex(r"^\[\{.*getBlock".to_string()))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(serde_json::json!([null_time]).to_string())
+            .with_body(serde_json::json!([undecodable]).to_string())
             .expect(1)
             .create_async()
             .await;

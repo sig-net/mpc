@@ -5,14 +5,17 @@ use k256::{
     elliptic_curve::{CurveArithmetic, point::AffineCoordinates, sec1::ToEncodedPoint},
 };
 use sha3::{Digest, Keccak256, Sha3_256};
-use signet_primitives::{Chain, LATEST_MPC_KEY_VERSION, PublicKey, ScalarExt, Signature};
+use signet_primitives::{
+    Chain, LATEST_MPC_KEY_VERSION, LEGACY_MPC_KEY_VERSION_0, LEGACY_MPC_KEY_VERSION_1,
+    MIN_BIDI_KEY_VERSION, MPC_KEY_VERSION_2, PublicKey, ScalarExt, Signature,
+};
 
 /// Prefix of a derivation path at key version 0.
 const DERIVATION_PREFIX_V0: &str = "sig.network v1.0.0 epsilon derivation";
 /// Prefix of a derivation path at key version 1.
 const DERIVATION_PREFIX_V1: &str = "sig.network v2.0.0 epsilon derivation";
 /// Prefix of a derivation path from key version 2, which names the version itself.
-const DERIVATION_PREFIX_V2: &str = "sig.network derivation";
+const DERIVATION_PREFIX: &str = "sig.network derivation";
 
 /// The sender a system account derives with below key version 2.
 const SYSTEM_SENDER: &str = "%admin#";
@@ -21,15 +24,12 @@ const SYSTEM_SENDER: &str = "%admin#";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum DeriveError {
-    /// Above `LATEST_MPC_KEY_VERSION`, or a version with no derivation format.
+    /// Above `LATEST_MPC_KEY_VERSION`.
     #[error("key version {0} is not supported")]
     UnsupportedKeyVersion(KeyVersion),
-    /// The key version does not have this key.
-    #[error("key version {key_version}: {reason}")]
-    Refused {
-        key_version: KeyVersion,
-        reason: &'static str,
-    },
+    /// Key versions below `MIN_BIDI_KEY_VERSION` have no bidirectional or attestation keys.
+    #[error("key version {0} has no bidirectional keys")]
+    NoBidirectionalKeys(KeyVersion),
 }
 
 /// What a key signs, with the fields its derivation path holds
@@ -59,81 +59,49 @@ impl std::fmt::Display for KeyPurpose<'_> {
     }
 }
 
-/// The path that holds `chain`'s attestation key at `key_version`, which no request
-/// may name. Only below key version 2, where the attestation key is a plain key;
-/// `None` on chains that are not bidirectional sources.
-pub const fn reserved_path(key_version: KeyVersion, chain: Chain) -> Option<&'static str> {
-    if key_version >= 2 {
-        return None;
-    }
-    match chain {
-        Chain::Solana => Some("solana response key"),
-        Chain::Hydration => Some("hydration response key"),
-        Chain::Canton => Some("canton response key"),
-        Chain::Midnight => Some("midnight response key"),
-        _ => None,
-    }
-}
-
 /// The epsilon of the key for `purpose` on `chain` at `key_version`.
 pub fn derive_epsilon(
     key_version: KeyVersion,
     chain: Chain,
     purpose: KeyPurpose<'_>,
 ) -> Result<Scalar, DeriveError> {
-    if key_version > LATEST_MPC_KEY_VERSION {
-        return Err(DeriveError::UnsupportedKeyVersion(key_version));
-    }
     let derivation_path = versioned_derivation_path(key_version, chain, purpose)?;
     Ok(hash_derivation_path(chain, derivation_path))
 }
 
-/// Each key version is pinned to one format; unknown versions are rejected.
-/// Ignores `LATEST_MPC_KEY_VERSION`, so formats are testable before they are served.
+/// The derivation path of the key for `purpose` on `chain` at `key_version`
+/// (doc/account-derivation.md).
 fn versioned_derivation_path(
     key_version: KeyVersion,
     chain: Chain,
     purpose: KeyPurpose<'_>,
 ) -> Result<String, DeriveError> {
-    match key_version {
-        0 | 1 => legacy_derivation_path(key_version, chain, purpose),
-        2 => Ok(derivation_path_v2(chain, purpose)),
-        other => Err(DeriveError::UnsupportedKeyVersion(other)),
+    if key_version > LATEST_MPC_KEY_VERSION {
+        return Err(DeriveError::UnsupportedKeyVersion(key_version));
     }
-}
-
-/// Key versions 0 and 1 name no purpose in the path, so each refuses the keys it does not have.
-fn legacy_derivation_path(
-    key_version: KeyVersion,
-    chain: Chain,
-    purpose: KeyPurpose<'_>,
-) -> Result<String, DeriveError> {
-    let refused = |reason| DeriveError::Refused {
-        key_version,
-        reason,
+    let bidirectional = matches!(
+        purpose,
+        KeyPurpose::Bidirectional { .. } | KeyPurpose::Attestation { .. }
+    );
+    if bidirectional && key_version < MIN_BIDI_KEY_VERSION {
+        return Err(DeriveError::NoBidirectionalKeys(key_version));
+    }
+    // Each new key version picks its derivation path here explicitly.
+    if key_version == MPC_KEY_VERSION_2 {
+        return Ok(derivation_path(key_version, chain, purpose));
+    }
+    // Legacy paths name no purpose, so they hold only plain and system keys.
+    let (sender, path) = match purpose {
+        KeyPurpose::Plain { sender, path } => (sender, path),
+        KeyPurpose::System { path } => (SYSTEM_SENDER, path),
+        KeyPurpose::Bidirectional { .. } | KeyPurpose::Attestation { .. } => {
+            return Err(DeriveError::NoBidirectionalKeys(key_version));
+        }
     };
-    let format = if key_version == 0 {
-        derivation_path_v0
-    } else {
-        derivation_path_v1
-    };
-    match purpose {
-        KeyPurpose::Bidirectional { .. } | KeyPurpose::Attestation { .. } if key_version == 0 => {
-            Err(refused("predates bidirectional signing"))
-        }
-        KeyPurpose::Plain { path, .. } | KeyPurpose::Bidirectional { path, .. }
-            if reserved_path(key_version, chain) == Some(path) =>
-        {
-            Err(refused("the path holds the attestation key"))
-        }
-        KeyPurpose::Plain { sender, path } | KeyPurpose::Bidirectional { sender, path } => {
-            Ok(format(chain, sender, path))
-        }
-        // The attestation key is a plain key under the reserved path.
-        KeyPurpose::Attestation { sender } => reserved_path(key_version, chain)
-            .map(|path| format(chain, sender, path))
-            .ok_or_else(|| refused("the chain has no attestation key")),
-        KeyPurpose::System { path } => Ok(format(chain, SYSTEM_SENDER, path)),
+    match key_version {
+        LEGACY_MPC_KEY_VERSION_0 => Ok(derivation_path_v0(chain, sender, path)),
+        LEGACY_MPC_KEY_VERSION_1 => Ok(derivation_path_v1(chain, sender, path)),
+        other => Err(DeriveError::UnsupportedKeyVersion(other)),
     }
 }
 
@@ -149,11 +117,11 @@ fn derivation_path_v1(chain: Chain, sender: &str, path: &str) -> String {
     format!("{DERIVATION_PREFIX_V1}:{chain_id}:{sender}:{path}")
 }
 
-/// Key version 2: `sig.network derivation:2:{purpose}:{caip2 chain id}:{fields}`, where the
-/// fields depend on the purpose.
-fn derivation_path_v2(chain: Chain, purpose: KeyPurpose<'_>) -> String {
+/// From key version 2: `sig.network derivation:{key version}:{purpose}:{caip2 chain id}:{fields}`,
+/// where the fields depend on the purpose.
+fn derivation_path(key_version: KeyVersion, chain: Chain, purpose: KeyPurpose<'_>) -> String {
     let head = format!(
-        "{DERIVATION_PREFIX_V2}:2:{purpose}:{}",
+        "{DERIVATION_PREFIX}:{key_version}:{purpose}:{}",
         chain.caip2_chain_id()
     );
     match purpose {
@@ -300,7 +268,7 @@ mod tests {
         assert_eq!(x_coordinate(&PublicKey::GENERATOR), expected);
     }
 
-    fn derivation_path(key_version: KeyVersion, chain: Chain, purpose: KeyPurpose<'_>) -> String {
+    fn path_at(key_version: KeyVersion, chain: Chain, purpose: KeyPurpose<'_>) -> String {
         versioned_derivation_path(key_version, chain, purpose).unwrap()
     }
 
@@ -312,47 +280,51 @@ mod tests {
     #[test]
     fn test_derivation_path_stays_the_same() {
         assert_eq!(
-            derivation_path(0, Chain::Ethereum, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_0, Chain::Ethereum, PLAIN),
             "sig.network v1.0.0 epsilon derivation,0x1,sender,path"
         );
         assert_eq!(
-            derivation_path(1, Chain::Ethereum, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_1, Chain::Ethereum, PLAIN),
             "sig.network v2.0.0 epsilon derivation:eip155:1:sender:path"
         );
         assert_eq!(
-            derivation_path(0, Chain::Solana, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_0, Chain::Solana, PLAIN),
             "sig.network v1.0.0 epsilon derivation,0x800001f5,sender,path"
         );
         assert_eq!(
-            derivation_path(1, Chain::Solana, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_1, Chain::Solana, PLAIN),
             "sig.network v2.0.0 epsilon derivation:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:sender:path"
         );
         assert_eq!(
-            derivation_path(0, Chain::NEAR, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_0, Chain::NEAR, PLAIN),
             "sig.network v1.0.0 epsilon derivation,0x18d,sender,path"
         );
         assert_eq!(
-            derivation_path(1, Chain::NEAR, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_1, Chain::NEAR, PLAIN),
             "sig.network v2.0.0 epsilon derivation:near:mainnet:sender:path"
         );
         assert_eq!(
-            derivation_path(0, Chain::Bitcoin, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_0, Chain::Bitcoin, PLAIN),
             "sig.network v1.0.0 epsilon derivation,bip122:000000000019d6689c085ae165831e93,sender,path"
         );
         assert_eq!(
-            derivation_path(1, Chain::Bitcoin, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_1, Chain::Bitcoin, PLAIN),
             "sig.network v2.0.0 epsilon derivation:bip122:000000000019d6689c085ae165831e93:sender:path"
         );
         assert_eq!(
-            derivation_path(0, Chain::Canton, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_0, Chain::Canton, PLAIN),
             "sig.network v1.0.0 epsilon derivation,canton:global,sender,path"
         );
         assert_eq!(
-            derivation_path(1, Chain::Canton, PLAIN),
+            path_at(LEGACY_MPC_KEY_VERSION_1, Chain::Canton, PLAIN),
             "sig.network v2.0.0 epsilon derivation:canton:global:sender:path"
         );
         assert_eq!(
-            derivation_path(1, Chain::Ethereum, KeyPurpose::System { path: "path" }),
+            path_at(
+                LEGACY_MPC_KEY_VERSION_1,
+                Chain::Ethereum,
+                KeyPurpose::System { path: "path" }
+            ),
             "sig.network v2.0.0 epsilon derivation:eip155:1:%admin#:path"
         );
     }
@@ -375,11 +347,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            derive_epsilon(0, Chain::Ethereum, PLAIN),
+            derive_epsilon(LEGACY_MPC_KEY_VERSION_0, Chain::Ethereum, PLAIN),
             Ok(expected_eth_v0)
         );
         assert_eq!(
-            derive_epsilon(1, Chain::Ethereum, PLAIN),
+            derive_epsilon(LEGACY_MPC_KEY_VERSION_1, Chain::Ethereum, PLAIN),
             Ok(expected_eth_v1)
         );
 
@@ -398,8 +370,14 @@ mod tests {
         ])
         .unwrap();
 
-        assert_eq!(derive_epsilon(0, Chain::Solana, PLAIN), Ok(expected_sol_v0));
-        assert_eq!(derive_epsilon(1, Chain::Solana, PLAIN), Ok(expected_sol_v1));
+        assert_eq!(
+            derive_epsilon(LEGACY_MPC_KEY_VERSION_0, Chain::Solana, PLAIN),
+            Ok(expected_sol_v0)
+        );
+        assert_eq!(
+            derive_epsilon(LEGACY_MPC_KEY_VERSION_1, Chain::Solana, PLAIN),
+            Ok(expected_sol_v1)
+        );
 
         // Expected scalar values for NEAR epsilon derivation
         let expected_near_v0 = Scalar::from_bytes([
@@ -420,8 +398,14 @@ mod tests {
             sender: "sender.near",
             path: "path",
         };
-        assert_eq!(derive_epsilon(0, Chain::NEAR, near), Ok(expected_near_v0));
-        assert_eq!(derive_epsilon(1, Chain::NEAR, near), Ok(expected_near_v1));
+        assert_eq!(
+            derive_epsilon(LEGACY_MPC_KEY_VERSION_0, Chain::NEAR, near),
+            Ok(expected_near_v0)
+        );
+        assert_eq!(
+            derive_epsilon(LEGACY_MPC_KEY_VERSION_1, Chain::NEAR, near),
+            Ok(expected_near_v1)
+        );
     }
 
     #[test]
@@ -441,11 +425,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            derive_epsilon(0, Chain::Canton, PLAIN),
+            derive_epsilon(LEGACY_MPC_KEY_VERSION_0, Chain::Canton, PLAIN),
             Ok(expected_canton_v0)
         );
         assert_eq!(
-            derive_epsilon(1, Chain::Canton, PLAIN),
+            derive_epsilon(LEGACY_MPC_KEY_VERSION_1, Chain::Canton, PLAIN),
             Ok(expected_canton_v1)
         );
     }
@@ -459,42 +443,38 @@ mod tests {
         let golden: serde_json::Value =
             serde_json::from_str(include_str!("../fixtures/midnight-epsilon.json")).unwrap();
 
+        let constants = &golden["constants"];
+        assert_eq!(constants["derivation_prefix"], DERIVATION_PREFIX);
+        assert_eq!(constants["key_version"], MPC_KEY_VERSION_2);
         assert_eq!(
-            golden["constants"]["epsilon_derivation_prefix"],
-            DERIVATION_PREFIX_V1
-        );
-        assert_eq!(
-            golden["constants"]["midnight_chain_id"],
+            constants["midnight_chain_id"],
             Chain::Midnight.caip2_chain_id()
         );
 
         for vector in golden["vectors"].as_array().unwrap() {
-            let (sender, path) = (
-                vector["requester"].as_str().unwrap(),
-                vector["path"].as_str().unwrap(),
-            );
+            let sender = vector["requester"].as_str().unwrap();
+            let purpose = match vector["purpose"].as_str().unwrap() {
+                "bidirectional" => KeyPurpose::Bidirectional {
+                    sender,
+                    path: vector["path"].as_str().unwrap(),
+                },
+                "attestation" => KeyPurpose::Attestation { sender },
+                other => panic!("unknown purpose {other}"),
+            };
             let mut expected = [0u8; 32];
             hex::decode_to_slice(vector["epsilon"].as_str().unwrap(), &mut expected).unwrap();
-            // The reference derives the response key as a request under its path.
-            let purpose = if path == "midnight response key" {
-                KeyPurpose::Attestation { sender }
-            } else {
-                KeyPurpose::Bidirectional { sender, path }
-            };
             assert_eq!(
-                derive_epsilon(1, Chain::Midnight, purpose)
+                derive_epsilon(MPC_KEY_VERSION_2, Chain::Midnight, purpose)
                     .unwrap()
                     .to_bytes()
                     .as_slice(),
                 expected,
-                "requester {sender}, path {path:?}"
+                "{purpose:?}"
             );
         }
     }
 
-    /// `versioned_derivation_path` pins each version to a format by hand, so a
-    /// bump of `LATEST_MPC_KEY_VERSION` without a new match arm would reject every
-    /// request at the new version.
+    /// The latest key version has a key for every purpose.
     #[test]
     fn the_latest_key_version_has_a_format() {
         let (sender, path) = ("sender", "path");
@@ -516,23 +496,35 @@ mod tests {
     fn key_version_2_derivation_paths() {
         let (sender, path) = ("sender", "path");
         assert_eq!(
-            derivation_path(2, Chain::Ethereum, KeyPurpose::Plain { sender, path }),
+            path_at(
+                MPC_KEY_VERSION_2,
+                Chain::Ethereum,
+                KeyPurpose::Plain { sender, path }
+            ),
             "sig.network derivation:2:plain:eip155:1:sender:path"
         );
         assert_eq!(
-            derivation_path(
-                2,
+            path_at(
+                MPC_KEY_VERSION_2,
                 Chain::Ethereum,
                 KeyPurpose::Bidirectional { sender, path }
             ),
             "sig.network derivation:2:bidirectional:eip155:1:sender:path"
         );
         assert_eq!(
-            derivation_path(2, Chain::Solana, KeyPurpose::Attestation { sender }),
+            path_at(
+                MPC_KEY_VERSION_2,
+                Chain::Solana,
+                KeyPurpose::Attestation { sender }
+            ),
             "sig.network derivation:2:attestation:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:sender"
         );
         assert_eq!(
-            derivation_path(2, Chain::Ethereum, KeyPurpose::System { path }),
+            path_at(
+                MPC_KEY_VERSION_2,
+                Chain::Ethereum,
+                KeyPurpose::System { path }
+            ),
             "sig.network derivation:2:system:eip155:1:path"
         );
     }
@@ -544,7 +536,7 @@ mod tests {
     }
 
     fn v2_epsilon(chain: Chain, purpose: KeyPurpose<'_>) -> Scalar {
-        hash_derivation_path(chain, derivation_path(2, chain, purpose))
+        hash_derivation_path(chain, path_at(MPC_KEY_VERSION_2, chain, purpose))
     }
 
     /// Expected values are keccak-256 (sha3-256 on NEAR) of the derivation paths
@@ -580,118 +572,35 @@ mod tests {
         );
     }
 
-    /// Key version 1 names no purpose in the path: a bidirectional key is the plain key.
+    /// Below `MIN_BIDI_KEY_VERSION` there are only plain and system keys.
     #[test]
-    fn key_version_1_bidirectional_key_is_the_plain_key() {
+    fn legacy_key_versions_have_no_bidirectional_or_attestation_key() {
         let (sender, path) = ("sender", "path");
-        assert_eq!(
-            derive_epsilon(1, Chain::Solana, KeyPurpose::Bidirectional { sender, path }),
-            derive_epsilon(1, Chain::Solana, KeyPurpose::Plain { sender, path }),
-        );
-    }
-
-    /// At key version 1 the attestation key is the plain key under the reserved path.
-    #[test]
-    fn key_version_1_attestation_key_is_the_reserved_path_key() {
-        let attestation = KeyPurpose::Attestation { sender: "sender" };
-        assert_eq!(
-            derivation_path(1, Chain::Solana, attestation),
-            "sig.network v2.0.0 epsilon derivation:solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:sender:solana response key"
-        );
-        assert_eq!(
-            derive_epsilon(1, Chain::Solana, attestation),
-            Ok(scalar(
-                "1a4bfe456b826af8269cb3adef1489e4ada6c79817faa8f7b17fad6239353282"
-            ))
-        );
-    }
-
-    fn refused(key_version: KeyVersion, reason: &'static str) -> Result<Scalar, DeriveError> {
-        Err(DeriveError::Refused {
-            key_version,
-            reason,
-        })
-    }
-
-    /// Key version 0 predates bidirectional signing; plain and system keys stay.
-    #[test]
-    fn key_version_0_has_no_bidirectional_or_attestation_key() {
-        let (sender, path) = ("sender", "path");
-        assert_eq!(
-            derive_epsilon(0, Chain::Solana, KeyPurpose::Bidirectional { sender, path }),
-            refused(0, "predates bidirectional signing")
-        );
-        assert_eq!(
-            derive_epsilon(0, Chain::Solana, KeyPurpose::Attestation { sender }),
-            refused(0, "predates bidirectional signing")
-        );
-        assert!(derive_epsilon(0, Chain::Solana, KeyPurpose::Plain { sender, path }).is_ok());
-        assert!(derive_epsilon(0, Chain::Ethereum, KeyPurpose::System { path }).is_ok());
-    }
-
-    /// A chain that is not a bidirectional source has an attestation key only from
-    /// key version 2.
-    #[test]
-    fn attestation_keys_below_key_version_2_need_a_reserved_path() {
-        let attestation = KeyPurpose::Attestation { sender: "sender" };
-        assert_eq!(
-            derive_epsilon(1, Chain::Ethereum, attestation),
-            refused(1, "the chain has no attestation key")
-        );
-        assert!(versioned_derivation_path(2, Chain::Ethereum, attestation).is_ok());
-    }
-
-    /// Below key version 2 a request naming the reserved path would derive the
-    /// attestation key, so it is refused; from key version 2 the path is ordinary.
-    #[test]
-    fn requests_below_key_version_2_cannot_name_the_reserved_path() {
-        for (chain, path) in [
-            (Chain::Solana, "solana response key"),
-            (Chain::Hydration, "hydration response key"),
-            (Chain::Canton, "canton response key"),
-            (Chain::Midnight, "midnight response key"),
-        ] {
-            let plain = KeyPurpose::Plain {
-                sender: "sender",
-                path,
-            };
-            let bidirectional = KeyPurpose::Bidirectional {
-                sender: "sender",
-                path,
-            };
-            let reserved = "the path holds the attestation key";
-            assert_eq!(derive_epsilon(0, chain, plain), refused(0, reserved));
-            assert_eq!(derive_epsilon(1, chain, plain), refused(1, reserved));
+        for key_version in [LEGACY_MPC_KEY_VERSION_0, LEGACY_MPC_KEY_VERSION_1] {
+            let refusal = Err(DeriveError::NoBidirectionalKeys(key_version));
+            let bidirectional = KeyPurpose::Bidirectional { sender, path };
+            let attestation = KeyPurpose::Attestation { sender };
             assert_eq!(
-                derive_epsilon(1, chain, bidirectional),
-                refused(1, reserved)
+                derive_epsilon(key_version, Chain::Solana, bidirectional),
+                refusal
             );
-            assert!(versioned_derivation_path(2, chain, plain).is_ok());
-            assert!(versioned_derivation_path(2, chain, bidirectional).is_ok());
+            assert_eq!(
+                derive_epsilon(key_version, Chain::Solana, attestation),
+                refusal
+            );
+            let plain = KeyPurpose::Plain { sender, path };
+            assert!(derive_epsilon(key_version, Chain::Solana, plain).is_ok());
+            let system = KeyPurpose::System { path };
+            assert!(derive_epsilon(key_version, Chain::Ethereum, system).is_ok());
         }
-        // Only the chain's own reserved path.
-        let other_chains = KeyPurpose::Plain {
-            sender: "sender",
-            path: "solana response key",
-        };
-        assert!(derive_epsilon(1, Chain::Ethereum, other_chains).is_ok());
-        assert!(derive_epsilon(1, Chain::Hydration, other_chains).is_ok());
-    }
-
-    #[test]
-    fn reserved_paths_are_reserved_below_key_version_2() {
-        assert_eq!(reserved_path(0, Chain::Solana), Some("solana response key"));
-        assert_eq!(
-            reserved_path(1, Chain::Hydration),
-            Some("hydration response key")
+        assert!(
+            derive_epsilon(
+                MIN_BIDI_KEY_VERSION,
+                Chain::Solana,
+                KeyPurpose::Bidirectional { sender, path }
+            )
+            .is_ok()
         );
-        assert_eq!(reserved_path(1, Chain::Canton), Some("canton response key"));
-        assert_eq!(
-            reserved_path(1, Chain::Midnight),
-            Some("midnight response key")
-        );
-        assert_eq!(reserved_path(2, Chain::Solana), None);
-        assert_eq!(reserved_path(1, Chain::Ethereum), None);
     }
 
     /// A key version is not served until `LATEST_MPC_KEY_VERSION` reaches it.

@@ -751,7 +751,7 @@ mod tests {
             sender: [0; 32],
             serialized_transaction: vec![],
             caip2_id: "eip155:31337".to_string(),
-            key_version: 1,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
             deposit: 0,
             path: String::new(),
             algo: String::new(),
@@ -767,13 +767,13 @@ mod tests {
     fn respond_action() -> PublishAction {
         make_publish_action(
             Chain::Midnight,
-            SignKind::SignBidirectional(sign_event(Chain::Midnight)),
+            SignKind::SignBidirectional(Box::new(sign_event(Chain::Midnight))),
             SignId::new(REQUEST_ID),
         )
     }
 
     const METADATA: AttestationMetadata = AttestationMetadata {
-        key_version: 1,
+        key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
         block_height: 42,
         outcome_kind: mpc_primitives::AttestationOutcomeKind::Executed,
     };
@@ -1191,7 +1191,7 @@ mod tests {
             (
                 make_publish_action(
                     Chain::Canton,
-                    SignKind::SignBidirectional(sign_event(Chain::Canton)),
+                    SignKind::SignBidirectional(Box::new(sign_event(Chain::Canton))),
                     SignId::new(REQUEST_ID),
                 ),
                 "Canton",
@@ -1199,7 +1199,7 @@ mod tests {
             (
                 make_publish_action(
                     Chain::Midnight,
-                    SignKind::SignBidirectional(sign_event(Chain::Canton)),
+                    SignKind::SignBidirectional(Box::new(sign_event(Chain::Canton))),
                     SignId::new(REQUEST_ID),
                 ),
                 "Canton",

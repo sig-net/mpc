@@ -181,7 +181,7 @@ impl CryptographicProtocol for ResharingState {
 
                 if !state.startable(&self.contract) {
                     self.phase = ResharingPhase::Awaiting(state);
-                    return NodeState::Resharing(self);
+                    return NodeState::Resharing(Box::new(self));
                 }
 
                 // A peer that saw the resharing after us dropped our earlier
@@ -197,7 +197,7 @@ impl CryptographicProtocol for ResharingState {
                         Err(err) => {
                             tracing::error!(?err, "resharing: failed to initialize/start protocol");
                             self.phase = ResharingPhase::awaiting(self.me);
-                            return NodeState::Resharing(self);
+                            return NodeState::Resharing(Box::new(self));
                         }
                     };
 
@@ -212,7 +212,7 @@ impl CryptographicProtocol for ResharingState {
                     started_at: now,
                     last_activity: now,
                 });
-                return NodeState::Resharing(self);
+                return NodeState::Resharing(Box::new(self));
             }
         };
 
@@ -221,7 +221,7 @@ impl CryptographicProtocol for ResharingState {
                 Ok(next_state) => return next_state,
                 Err(()) => {
                     self.phase = ResharingPhase::Resharing(resharing);
-                    return NodeState::Resharing(self);
+                    return NodeState::Resharing(Box::new(self));
                 }
             }
         }
@@ -237,7 +237,7 @@ impl CryptographicProtocol for ResharingState {
                     }
                 }
             }
-            return NodeState::Resharing(self);
+            return NodeState::Resharing(Box::new(self));
         }
 
         if resharing.last_activity.elapsed() > resharing_running_timeout() {
@@ -246,7 +246,7 @@ impl CryptographicProtocol for ResharingState {
                 "resharing: protocol timed out, restarting readiness phase",
             );
             self.phase = ResharingPhase::awaiting(self.me);
-            return NodeState::Resharing(self);
+            return NodeState::Resharing(Box::new(self));
         }
 
         loop {
@@ -255,7 +255,7 @@ impl CryptographicProtocol for ResharingState {
                 Err(err) => {
                     tracing::warn!(?err, "resharing failed, going back to awaiting phase");
                     self.phase = ResharingPhase::awaiting(self.me);
-                    return NodeState::Resharing(self);
+                    return NodeState::Resharing(Box::new(self));
                 }
             };
 
@@ -300,7 +300,7 @@ impl CryptographicProtocol for ResharingState {
                         tracing::info!(?counts, "resharing: handling new messages");
                     }
                     self.phase = ResharingPhase::Resharing(resharing);
-                    return NodeState::Resharing(self);
+                    return NodeState::Resharing(Box::new(self));
                 }
                 Action::SendMany(data) => {
                     tracing::debug!("resharing: sending a message to all participants");
@@ -352,7 +352,7 @@ impl CryptographicProtocol for ResharingState {
                         Ok(next_state) => return next_state,
                         Err(()) => {
                             self.phase = ResharingPhase::Resharing(resharing);
-                            return NodeState::Resharing(self);
+                            return NodeState::Resharing(Box::new(self));
                         }
                     }
                 }

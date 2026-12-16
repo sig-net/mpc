@@ -114,6 +114,7 @@ async fn a_supervised_restart_publishes_a_stored_signature() {
     run_supervised(
         indexer,
         StreamContext::builder()
+            .delay_monitor(crate::stream::DelayMonitor::spawn())
             .backlog(restarted.clone())
             .sign_tx(sign_tx)
             .rpc(rpc)
@@ -184,6 +185,7 @@ async fn test_stream_handles_sign_and_respond() {
     run_supervised(
         indexer,
         StreamContext::builder()
+            .delay_monitor(crate::stream::DelayMonitor::spawn())
             .backlog(backlog.clone())
             .sign_tx(sign_tx.clone())
             .rpc(rpc)
@@ -244,7 +246,7 @@ fn build_solana_to_ethereum_bidirectional_request(
         sender: Default::default(),
         serialized_transaction: unsigned_rlp,
         caip2_id: Chain::Ethereum.caip2_chain_id().to_string(),
-        key_version: 1,
+        key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
         deposit: 0,
         path: "".to_string(),
         algo: SDK_ALGO.to_string(),
@@ -300,6 +302,7 @@ async fn test_bidirectional_sign_request_enqueues_command() {
     run_supervised(
         indexer,
         StreamContext::builder()
+            .delay_monitor(crate::stream::DelayMonitor::spawn())
             .backlog(backlog.clone())
             .sign_tx(sign_tx)
             .rpc(rpc)
@@ -382,6 +385,7 @@ async fn test_respond_event_advances_to_pending_execution() {
     run_supervised(
         indexer,
         StreamContext::builder()
+            .delay_monitor(crate::stream::DelayMonitor::spawn())
             .backlog(backlog.clone())
             .sign_tx(sign_tx)
             .rpc(rpc)
@@ -638,6 +642,7 @@ async fn test_stream_resumes_pending_publish_after_catchup() {
         run_supervised(
             indexer,
             StreamContext::builder()
+                .delay_monitor(crate::stream::DelayMonitor::spawn())
                 .backlog(backlog)
                 .sign_tx(sign_tx)
                 .rpc(rpc)
@@ -706,6 +711,7 @@ async fn test_stream_does_not_resume_non_proposer_pending_publish_after_catchup(
         run_supervised(
             indexer,
             StreamContext::builder()
+                .delay_monitor(crate::stream::DelayMonitor::spawn())
                 .backlog(backlog)
                 .sign_tx(sign_tx)
                 .rpc(rpc)
