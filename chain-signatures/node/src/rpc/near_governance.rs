@@ -1,6 +1,8 @@
 use crate::protocol::Governance;
-use mpc_chain_integration_core::utils::retry::{RetryConfig, RpcFailure, SharedBackoff, retry_rpc};
-use mpc_chain_near::NearRpcGates;
+use mpc_chain_integration_core::utils::retry::{
+    RetryConfig, RpcFailure, SharedBackoff, is_retryable, retry_rpc,
+};
+use mpc_chain_near::{NearRpcGates, view_json};
 use mpc_contract::errors::CheckpointError;
 pub use mpc_contract::primitives::{Read, View};
 use mpc_keys::hpke;
@@ -10,7 +12,9 @@ use near_account_id::AccountId;
 use near_crypto::InMemorySigner;
 use near_fetch::Client as NearFetchClient;
 use serde_json::json;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::time::Instant;
 use url::Url;
 
 /// Timeout for NEAR governance RPC calls (vote, join)
@@ -31,6 +35,59 @@ pub enum CheckpointVoteOutcome {
     Conflicting,
 }
 
+/// A terminal read refusal parked for a cooldown and answered from the
+/// cache without an RPC: its only caller is `NodeState::Joining`'s 1 s tick
+/// (protocol/mod.rs), which would otherwise re-ask a refusing endpoint every
+/// second for the outage's duration. Clones share one park.
+// TODO: local fix only. Once the Joining tick backs off by itself (see the
+// TODO in protocol/consensus.rs), remove the park.
+#[derive(Clone, Default)]
+struct RefusalPark {
+    inner: Arc<Mutex<Option<ParkedRefusal>>>,
+}
+
+#[derive(Clone)]
+struct ParkedRefusal {
+    retry_at: Instant,
+    failure: RpcFailure,
+}
+
+impl RefusalPark {
+    /// How long a fresh refusal parks the Err path.
+    const WINDOW: Duration = Duration::from_secs(30);
+
+    /// The cached refusal to answer with, `None` once its window elapsed.
+    fn parked(&self) -> Option<anyhow::Error> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .as_ref()
+            .filter(|refusal| Instant::now() < refusal.retry_at)
+            .map(|refusal| refusal.failure.clone().into())
+    }
+
+    /// Parks a terminal refusal; retryables keep the retry ladder's own
+    /// pacing.
+    fn park(&self, err: &anyhow::Error) {
+        if is_retryable(err) {
+            return;
+        }
+        if let Some(failure) = err
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<RpcFailure>())
+        {
+            *self.inner.lock().unwrap() = Some(ParkedRefusal {
+                retry_at: Instant::now() + Self::WINDOW,
+                failure: failure.clone(),
+            });
+        }
+    }
+
+    /// Clears the park after a successful call.
+    fn clear(&self) {
+        self.inner.lock().unwrap().take();
+    }
+}
+
 /// NEAR [`Governance`] client.
 ///
 /// Owns the RPC connection and signer used to submit MPC governance transactions
@@ -45,6 +102,7 @@ pub struct NearGovernanceClient {
     cipher_pk: hpke::PublicKey,
     sign_pk: near_crypto::PublicKey,
     gates: NearRpcGates,
+    candidate_refusal: RefusalPark,
 }
 
 #[bon::bon]
@@ -67,6 +125,7 @@ impl NearGovernanceClient {
             cipher_pk: cipher_sk.public_key(),
             sign_pk: sign_sk.public_key(),
             gates,
+            candidate_refusal: RefusalPark::default(),
         }
     }
 
@@ -83,13 +142,12 @@ impl NearGovernanceClient {
             self.gates.provider,
             "governance_read",
             {
-                let views: Vec<View> = self
-                    .client
-                    .view(&self.contract_id, "read")
-                    .args_json(json!({ "reads": reads.clone() }))
-                    .await?
-                    .json()?;
-                Ok(views)
+                view_json(
+                    self.client
+                        .view(&self.contract_id, "read")
+                        .args_json(json!({ "reads": reads })),
+                )
+                .await
             }
         )
     }
@@ -198,21 +256,33 @@ impl Governance for NearGovernanceClient {
     > + Send {
         let account_id = account_id.clone();
         async move {
-            retry_rpc!(
+            if let Some(err) = self.candidate_refusal.parked() {
+                return Err(err);
+            }
+            let result = retry_rpc!(
                 NEAR_GOVERNANCE_TIMEOUT,
                 NEAR_GOVERNANCE_RETRY,
                 self.gates.provider,
                 "governance_candidate_info",
                 {
-                    let candidacy = self
-                        .client
-                        .view(&self.contract_id, "candidate_info")
-                        .args_json(json!({ "account_id": account_id }))
-                        .await?
-                        .json()?;
+                    view_json(
+                        self.client
+                            .view(&self.contract_id, "candidate_info")
+                            .args_json(json!({ "account_id": account_id })),
+                    )
+                    .await
+                }
+            );
+            match result {
+                Ok(candidacy) => {
+                    self.candidate_refusal.clear();
                     Ok(candidacy)
                 }
-            )
+                Err(err) => {
+                    self.candidate_refusal.park(&err);
+                    Err(err)
+                }
+            }
         }
     }
 
@@ -317,5 +387,39 @@ impl Governance for NearGovernanceClient {
                 }
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused() -> anyhow::Error {
+        anyhow::Error::new(RpcFailure::read_status(
+            http::StatusCode::UNAUTHORIZED,
+            "the endpoint refused the read".to_string(),
+        ))
+    }
+
+    // The paused clock suffices here: the park owns no IO, while the read
+    // path's 30 s timeout would race any request under auto-advance.
+    #[tokio::test(start_paused = true)]
+    async fn the_park_answers_with_the_cached_refusal_until_its_window_ends() {
+        let park = RefusalPark::default();
+        park.park(&refused());
+
+        let parked = park.parked().expect("the refusal is parked");
+        assert!(!is_retryable(&parked), "the terminal verdict survives");
+        assert_eq!(parked.to_string(), "the endpoint refused the read");
+
+        tokio::time::sleep(RefusalPark::WINDOW + Duration::from_millis(1)).await;
+        assert!(park.parked().is_none(), "the window elapsed");
+    }
+
+    #[test]
+    fn retryable_failures_do_not_park() {
+        let park = RefusalPark::default();
+        park.park(&RpcFailure::retryable("still flaking".to_string()).into());
+        assert!(park.parked().is_none());
     }
 }
