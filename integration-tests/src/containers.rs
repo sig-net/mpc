@@ -606,8 +606,7 @@ impl TronSandbox {
             .await
             .context("TRE port mapping")?;
         let external_http_endpoint = format!("http://127.0.0.1:{external_port}");
-        let funder = tron_address_hex(Self::FUNDER_PRIVATE_KEY)?;
-        wait_for_tre(&external_http_endpoint, &funder).await?;
+        wait_for_tre(&external_http_endpoint).await?;
         Ok(Self {
             container,
             external_http_endpoint,
@@ -616,51 +615,36 @@ impl TronSandbox {
     }
 }
 
-/// The 21-byte Tron address of `private_key` in hex: `0x41` then the key's EVM address.
-fn tron_address_hex(private_key: &str) -> anyhow::Result<String> {
-    let key = k256::ecdsa::SigningKey::from_slice(&hex::decode(private_key)?)?;
-    let public = key.verifying_key().to_encoded_point(false);
-    let hash = alloy::primitives::keccak256(&public.as_bytes()[1..]);
-    Ok(format!("41{}", hex::encode(&hash[12..])))
+/// Each TRE probe gives up after this long, as in `just test-tron-tre`.
+const TRE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn tre_client() -> reqwest::Result<Client> {
+    Client::builder().timeout(TRE_PROBE_TIMEOUT).build()
 }
 
-/// Whether a `/wallet/getaccount` answer shows TRX: an account the chain has never seen
-/// comes back without a balance.
-fn holds_trx(account: &serde_json::Value) -> bool {
-    account["balance"].as_u64().is_some_and(|sun| sun > 0)
-}
-
-/// Whether TRE lists its accounts and `funder` (21-byte hex) holds TRX.
-async fn tre_funded(client: &Client, endpoint: &str, funder: &str) -> anyhow::Result<bool> {
-    let listed = client
+/// One probe of TRE's accounts list: its HTTP API answers before the accounts are generated.
+async fn tre_accounts_listed(client: &Client, endpoint: &str) -> Result<(), String> {
+    let response = client
         .get(format!("{endpoint}/admin/accounts"))
         .send()
-        .await?
-        .text()
-        .await?;
-    if !listed.contains("Available Accounts") {
-        return Ok(false);
+        .await
+        .map_err(|err| err.to_string())?;
+    let body = response.text().await.map_err(|err| err.to_string())?;
+    if body.contains("Available Accounts") {
+        Ok(())
+    } else {
+        Err(format!("accounts not listed yet: {body:.80}"))
     }
-    let account: serde_json::Value = client
-        .post(format!("{endpoint}/wallet/getaccount"))
-        .json(&json!({ "address": funder, "visible": false }))
-        .send()
-        .await?
-        .json()
-        .await?;
-    Ok(holds_trx(&account))
 }
 
-/// TRE funds its accounts after its HTTP API is up, so this waits for the funder's balance.
-async fn wait_for_tre(endpoint: &str, funder: &str) -> anyhow::Result<()> {
+async fn wait_for_tre(endpoint: &str) -> anyhow::Result<()> {
     const MAX_ATTEMPTS: usize = 180;
-    let client = Client::new();
+    let client = tre_client()?;
     let mut last_err = None;
     for _ in 0..MAX_ATTEMPTS {
-        match tre_funded(&client, endpoint, funder).await {
-            Ok(true) => return Ok(()),
-            Ok(false) => last_err = Some("the funder holds no TRX yet".to_string()),
-            Err(err) => last_err = Some(err.to_string()),
+        match tre_accounts_listed(&client, endpoint).await {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = Some(err),
         }
         sleep(Duration::from_secs(1)).await;
     }
@@ -1558,23 +1542,57 @@ impl Drop for Solana {
 
 #[cfg(test)]
 mod tests {
-    use super::{TronSandbox, derive_secret_key, holds_trx, tron_address_hex};
-    use serde_json::json;
+    use super::{derive_secret_key, tre_accounts_listed, tre_client};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
-    #[test]
-    fn the_tre_funder_is_the_account_the_gate_token_funds() {
-        // `TRE_ACCOUNT` in chain-signatures/chain-tron/tests/fixtures/tre/GateToken.sol.
-        assert_eq!(
-            tron_address_hex(TronSandbox::FUNDER_PRIVATE_KEY).unwrap(),
-            "417e5f4552091a69125d5dfcb7b8c2659029395bdf"
-        );
+    /// Serves `body` to every request, or holds each connection open without answering.
+    async fn tre_stub(body: Option<&'static str>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut silent = Vec::new();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let Some(body) = body else {
+                    silent.push(stream);
+                    continue;
+                };
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        endpoint
     }
 
-    #[test]
-    fn an_account_without_trx_is_not_funded() {
-        assert!(!holds_trx(&json!({})));
-        assert!(!holds_trx(&json!({ "balance": 0 })));
-        assert!(holds_trx(&json!({ "balance": 1 })));
+    #[tokio::test]
+    async fn a_tre_probe_is_ready_only_once_the_accounts_are_listed() {
+        let client = tre_client().unwrap();
+        let starting = tre_stub(Some("Accounts not generated yet.")).await;
+        assert_eq!(
+            tre_accounts_listed(&client, &starting).await,
+            Err("accounts not listed yet: Accounts not generated yet.".to_string())
+        );
+        let listed = tre_stub(Some("Available Accounts\n==================")).await;
+        assert_eq!(tre_accounts_listed(&client, &listed).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_tre_probe_gives_up_on_a_server_that_never_answers() {
+        let silent = tre_stub(None).await;
+        let client = tre_client().unwrap();
+        let probe = tre_accounts_listed(&client, &silent);
+        let outcome = tokio::time::timeout(Duration::from_secs(10), probe).await;
+        assert!(
+            matches!(outcome, Ok(Err(_))),
+            "the probe must fail by its own timeout, got {outcome:?}"
+        );
     }
 
     #[test]
