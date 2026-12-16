@@ -60,6 +60,9 @@ struct SettledId {
     arm: TallyArm,
 }
 
+/// Caps how many pending ids are listed; `dropped` carries the exact total.
+const MAX_UN_TALLIED: usize = 8;
+
 /// Balances the ids a pass offered against the ones whose verdicts the
 /// channel accepted.
 struct ExpiryPassAccounting {
@@ -144,9 +147,8 @@ impl ExpiryPassAccounting {
         self.pending.len()
     }
 
-    /// Bounded so the cut log line stays one line however long the tail.
     fn un_tallied(&self) -> impl Iterator<Item = &BidirectionalTxId> {
-        self.pending.iter().take(8)
+        self.pending.iter().take(MAX_UN_TALLIED)
     }
 
     fn log(&self, end: &PassEnd) {
@@ -163,6 +165,7 @@ impl ExpiryPassAccounting {
                 absented,
                 deferred,
                 dropped,
+                truncated = dropped > MAX_UN_TALLIED,
                 un_tallied = ?self.un_tallied().collect::<Vec<_>>(),
                 "expiry pass cut; a restart re-derives the whole pass"
             ),
@@ -1776,7 +1779,9 @@ mod tests {
         assert_eq!(telemetry.all_deferrals(), 0, "the cut tail never resolved");
         let warn_line = logs.line("expiry pass cut");
         assert!(
-            warn_line.contains("WARN") && warn_line.contains("dropped=1"),
+            warn_line.contains("WARN")
+                && warn_line.contains("dropped=1")
+                && warn_line.contains("truncated=false"),
             "{warn_line}"
         );
         assert!(
@@ -1899,6 +1904,7 @@ mod tests {
             HashSet::from([absented, absented_twice]),
             "only the two absent ids attest: {tick:?}"
         );
+        assert_eq!(tick.len(), 3, "two attestations plus the Block marker");
         let drained_line = logs.line("reached a verdict for every offered id");
         assert!(
             drained_line.contains("offered=4 included=1 absented=2 deferred=1 dropped=0"),
@@ -1935,6 +1941,11 @@ mod tests {
             offered,
             "every seed attests once: {} events in the tick",
             tick.len()
+        );
+        assert_eq!(
+            tick.len(),
+            256,
+            "one attestation per id plus the Block marker"
         );
         let drained_line = logs.line("reached a verdict for every offered id");
         assert!(
@@ -2137,6 +2148,27 @@ mod tests {
         assert!(cut_line.contains("DEBUG"), "{cut_line}");
         assert!(cut_line.contains("dropped=0"), "{cut_line}");
         assert!(!logs.contains("WARN"), "{}", logs.text());
+    }
+
+    /// Pins both halves of [`MAX_UN_TALLIED`]: the count cap and the `truncated`
+    /// WARN marker that distinguishes a truncated listing from a natural drain.
+    #[test]
+    fn un_tallied_is_capped_at_eight_and_says_so() {
+        let ids: Vec<BidirectionalTxId> = (0..10u8)
+            .map(|seed| BidirectionalTxId([seed; 32]))
+            .collect();
+        let accounting = ExpiryPassAccounting::new(ids);
+        assert_eq!(accounting.un_tallied().count(), 8);
+        assert_eq!(accounting.dropped(), 10);
+        let logs = CapturedLogs::install();
+        accounting.log(&PassEnd::Cut);
+        let warn_line = logs.line("expiry pass cut");
+        assert!(
+            warn_line.contains("WARN")
+                && warn_line.contains("dropped=10")
+                && warn_line.contains("truncated=true"),
+            "{warn_line}"
+        );
     }
 
     /// The pass order is load-bearing: polls drain before the scan, so
