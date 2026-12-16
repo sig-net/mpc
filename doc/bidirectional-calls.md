@@ -273,12 +273,11 @@ before the contract upgraded to this library.
   `expiration` is after the parent block's timestamp, by at most 24 h
   (java-tron's `MAXIMUM_TIME_UNTIL_EXPIRATION`), and the transaction's
   reference block is on the chain. Each block takes a later 3-second slot
-  than its parent. On UTXO-style targets, execution consumes input
-  outpoints. A format whose transaction spends exactly one outpoint uses
-  it as its replay-protection key, and generic backlog handling compares
-  these keys opaquely, without parsing target formats, and only within
-  one target chain. A format spending
-  several would need a rule for overlapping outpoint sets.
+  than its parent. On UTXO-style targets, a transaction spends outputs of
+  earlier transactions (outpoints), and an outpoint can be spent at most
+  once, which protects against replay. A transparent Zcash transaction
+  (Section 7.6) spends exactly one outpoint, and the backlog compares
+  requests by that outpoint within one target chain.
 * Progress. All source and target chains keep producing final blocks.
   An outage delays delivery and changes nothing else. A correct node
   processes final blocks faster than the chains produce them, so it
