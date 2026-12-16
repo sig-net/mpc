@@ -1,6 +1,6 @@
 {
   "provenance": {
-    "package": "@sig-net/midnight@0.26.0",
+    "package": "@sig-net/midnight@0.27.0",
     "source": "dist/epsilon-derivation.js",
     "functions": "deriveBidirectionalEpsilon(requester, path), deriveAttestationEpsilon(requester)",
     "encoding": "the returned bigint as lowercase hex, left-padded to 64 chars",
