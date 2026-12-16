@@ -1259,7 +1259,7 @@ Orchard bundles. Admission requires canonical encoding, one input
 spending a P2PKH prevout, and one or two P2PKH outputs. Zero expiry
 means no validity window, so M6 does not apply.
 
-The node assembles the carrier (`req.tx`) canonically from `txParams` and
+The node assembles `req.tx` canonically from `txParams` and
 the request's derived key: `unsigned_v5_tx ‖ amount: u64 LE ‖
 prevout_script: bytes(25)`, where `amount` is `input.amount` and
 `prevout_script` is the derived key's canonical P2PKH,
