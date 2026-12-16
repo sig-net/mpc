@@ -286,11 +286,15 @@ before the contract upgraded to this library.
 * History. A node can look up any final target chain transaction and its
   receipt by transaction ID, however old, and recover its output (Section
   7.5.2.2). Some clients keep a bounded transaction index by default, so
-  the providers the nodes use must serve the full history. Tron's expiry
-  check (Section 7.4) also needs final blocks by height, with their IDs and
-  complete transaction lists. On EVM the output is recovered by re-executing
-  the transaction on its parent block's state, which full nodes prune, so the
-  providers must keep archive state.
+  the providers the nodes use must serve the full history. Chain-specific
+  requirements:
+  * EVM. The output is recovered by re-executing the transaction on its
+    parent block's state, which full nodes prune, so providers must keep
+    archive state.
+  * Tron. The expiry check (Section 7.4) also needs final blocks by height,
+    with their IDs and complete transaction lists.
+  * Zcash. The finality and authorization checks (Section 7.6) require
+    providers to serve every final transaction by ID, however old.
 * One network per chain id. A chain id names a chain family, e.g., `eip155:1`
   for every Ethereum network, and an MPC deployment watches one network
   per family. So within a deployment an id names one network, and no two
