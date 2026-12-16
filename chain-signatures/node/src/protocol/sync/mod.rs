@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,35 @@ pub enum SyncPeerResponse {
     Failed(String),
 }
 
+/// Ids the owner was still generating when it built its request. A peer may report
+/// one missing before it starts that generation, then store its share.
+#[derive(Default)]
+pub(crate) struct Generating {
+    triples: HashSet<TripleId>,
+    presignatures: HashSet<PresignatureId>,
+}
+
+impl Generating {
+    fn drop_from(
+        &self,
+        responses: Vec<(Participant, SyncPeerResponse)>,
+    ) -> Vec<(Participant, SyncPeerResponse)> {
+        responses
+            .into_iter()
+            .map(|(peer, response)| match response {
+                SyncPeerResponse::Success(mut update) => {
+                    update.triples.retain(|id| !self.triples.contains(id));
+                    update
+                        .presignatures
+                        .retain(|id| !self.presignatures.contains(id));
+                    (peer, SyncPeerResponse::Success(update))
+                }
+                other => (peer, other),
+            })
+            .collect()
+    }
+}
+
 /// Outcome of handling broadcast responses for a sync cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SyncResponseOutcome {
@@ -57,14 +87,31 @@ pub(crate) enum SyncResponseOutcome {
 pub struct SyncUpdate {
     pub triples: Vec<TripleId>,
     pub presignatures: Vec<PresignatureId>,
+    /// Set on replies so a signed reply can't be passed off as a request.
+    /// Absent from older nodes' messages, which read as requests.
+    #[serde(default)]
+    pub reply: bool,
 }
 
 impl SyncUpdate {
-    pub fn empty() -> Self {
+    pub fn request(triples: Vec<TripleId>, presignatures: Vec<PresignatureId>) -> Self {
         Self {
-            triples: Vec::new(),
-            presignatures: Vec::new(),
+            triples,
+            presignatures,
+            reply: false,
         }
+    }
+
+    pub fn reply(triples: Vec<TripleId>, presignatures: Vec<PresignatureId>) -> Self {
+        Self {
+            triples,
+            presignatures,
+            reply: true,
+        }
+    }
+
+    pub fn empty() -> Self {
+        Self::request(Vec::new(), Vec::new())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -93,6 +140,11 @@ pub async fn process_sync_update<P1, P2>(
         |_| Ok(()),
     )
     .map_err(SyncError::Rejected)?;
+    if update.reply {
+        return Err(SyncError::Rejected(MessageError::Verification(
+            "sync reply sent as a request",
+        )));
+    }
 
     let outdated_triples = triples.remove_outdated(from, &update.triples).await?;
     let outdated_presignatures = presignatures
@@ -108,10 +160,7 @@ pub async fn process_sync_update<P1, P2>(
         "processed sync update",
     );
 
-    let response = SyncUpdate {
-        triples: outdated_triples.not_found,
-        presignatures: outdated_presignatures.not_found,
-    };
+    let response = SyncUpdate::reply(outdated_triples.not_found, outdated_presignatures.not_found);
     // The signature check above found the sender in `participants`.
     let info = participants
         .get(&from)
@@ -187,7 +236,7 @@ impl SyncTask {
         let triples = self.triples.to_ready(me);
         let presignatures = self.presignatures.to_ready(me);
 
-        let Some(update) = Self::new_update(&triples, &presignatures).await else {
+        let Some((update, generating)) = Self::new_update(&triples, &presignatures).await else {
             return;
         };
         let start = Instant::now();
@@ -201,7 +250,7 @@ impl SyncTask {
         .await;
 
         if let Err(err) = self
-            .handle_sync_responses(&triples, &presignatures, responses)
+            .handle_sync_responses(&triples, &presignatures, &generating, responses)
             .await
         {
             tracing::warn!(?err, "failed to process sync responses");
@@ -215,12 +264,14 @@ impl SyncTask {
         &self,
         triples: &TripleStorage,
         presignatures: &PresignatureStorage,
+        generating: &Generating,
         responses: Vec<(Participant, SyncPeerResponse)>,
     ) -> Result<SyncResponseOutcome, String> {
         let Some(ProtocolState::Running(running)) = self.contract.state() else {
             tracing::warn!("contract is not running, dropping sync responses");
             return Ok(SyncResponseOutcome::Dropped);
         };
+        let responses = generating.drop_from(responses);
 
         self.process_sync_responses(triples, presignatures, responses, running.threshold)
             .await?;
@@ -230,9 +281,9 @@ impl SyncTask {
     async fn new_update(
         triples: &TripleStorage,
         presignatures: &PresignatureStorage,
-    ) -> Option<SyncUpdate> {
-        let triples = match triples.fetch_owned_with_reserved().await {
-            Ok(ids) => ids,
+    ) -> Option<(SyncUpdate, Generating)> {
+        let triples = match triples.fetch_owned_snapshot().await {
+            Ok(snapshot) => snapshot,
             Err(err) => {
                 tracing::warn!(
                     ?err,
@@ -241,8 +292,8 @@ impl SyncTask {
                 return None;
             }
         };
-        let presignatures = match presignatures.fetch_owned_with_reserved().await {
-            Ok(ids) => ids,
+        let presignatures = match presignatures.fetch_owned_snapshot().await {
+            Ok(snapshot) => snapshot,
             Err(err) => {
                 tracing::warn!(
                     ?err,
@@ -252,15 +303,16 @@ impl SyncTask {
             }
         };
 
-        Some(SyncUpdate {
-            triples,
-            presignatures,
-        })
+        let generating = Generating {
+            triples: triples.generating,
+            presignatures: presignatures.generating,
+        };
+        Some((
+            SyncUpdate::request(triples.ids, presignatures.ids),
+            generating,
+        ))
     }
 
-    /// Process sync responses:
-    /// 1. Remove peers from artifact participants if they're missing data
-    /// 2. Send synced peer notifications to mesh (for status transitions)
     async fn process_sync_responses(
         &self,
         triples: &TripleStorage,
@@ -648,7 +700,39 @@ mod tests {
         let presignatures = sync_task.presignatures.to_ready(me);
 
         let outcome = sync_task
-            .handle_sync_responses(&triples, &presignatures, responses)
+            .handle_sync_responses(&triples, &presignatures, &Generating::default(), responses)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome, SyncResponseOutcome::Processed);
+        assert_eq!(sync_report_rx.try_recv(), Ok((peer, SyncKind::Synced)));
+    }
+
+    /// The mock Redis can't answer the holder-removal script, so the peer is
+    /// marked synced only if the generating ids never reach it.
+    #[tokio::test]
+    async fn test_handle_sync_responses_skips_generating_ids() {
+        let TestContext {
+            me,
+            peer,
+            sync_task,
+            mut sync_report_rx,
+            ..
+        } = test_setup(3).await;
+
+        let responses = vec![(
+            peer,
+            SyncPeerResponse::Success(SyncUpdate::reply(vec![1], vec![2])),
+        )];
+        let generating = Generating {
+            triples: HashSet::from([1]),
+            presignatures: HashSet::from([2]),
+        };
+        let triples = sync_task.triples.to_ready(me);
+        let presignatures = sync_task.presignatures.to_ready(me);
+
+        let outcome = sync_task
+            .handle_sync_responses(&triples, &presignatures, &generating, responses)
             .await
             .unwrap();
 
@@ -689,7 +773,7 @@ mod tests {
         let presignatures = sync_task.presignatures.to_ready(me);
 
         let outcome = sync_task
-            .handle_sync_responses(&triples, &presignatures, responses)
+            .handle_sync_responses(&triples, &presignatures, &Generating::default(), responses)
             .await
             .unwrap();
 
@@ -760,5 +844,28 @@ mod tests {
         ctx.sync_task.run_step().await;
 
         assert!(ctx.sync_report_rx.try_recv().is_err());
+    }
+
+    /// A peer can report an id missing before it starts generating it, so ids the
+    /// owner was still generating are kept out of the replies it applies.
+    #[test]
+    fn generating_ids_are_dropped_from_replies() {
+        let generating = Generating {
+            triples: HashSet::from([1]),
+            presignatures: HashSet::from([2]),
+        };
+        let peer = Participant::from(1u32);
+        let responses = vec![(
+            peer,
+            SyncPeerResponse::Success(SyncUpdate::reply(vec![1, 3], vec![2, 4])),
+        )];
+
+        let responses = generating.drop_from(responses);
+
+        let [(_, SyncPeerResponse::Success(update))] = responses.as_slice() else {
+            panic!("expected one successful response");
+        };
+        assert_eq!(update.triples, vec![3]);
+        assert_eq!(update.presignatures, vec![4]);
     }
 }

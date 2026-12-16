@@ -47,6 +47,17 @@ impl<Id> RemoveOutdatedResult<Id> {
     }
 }
 
+/// The owner's ids for a sync request, and the subset still generating.
+pub struct OwnedSnapshot<Id> {
+    pub ids: Vec<Id>,
+    pub generating: HashSet<Id>,
+}
+
+struct OwnedReserved<Id> {
+    generating: HashSet<Id>,
+    using: HashSet<Id>,
+}
+
 impl<Id> Default for RemoveOutdatedResult<Id> {
     fn default() -> Self {
         Self {
@@ -316,21 +327,40 @@ impl<A: ProtocolArtifact> ProtocolStorage<A, Ready> {
     /// This is the full set that should be advertised during state sync to prevent
     /// peers from pruning artifacts that are still actively in use.
     pub async fn fetch_owned_with_reserved(&self) -> Result<Vec<A::Id>, StorageError> {
-        let mut ids = self.fetch_owned().await?;
+        Ok(self.fetch_owned_snapshot().await?.ids)
+    }
+
+    /// The ids to advertise during state sync, and those of them still generating.
+    pub async fn fetch_owned_snapshot(&self) -> Result<OwnedSnapshot<A::Id>, StorageError> {
+        // Reservations are read before and after Redis, so an artifact moving between
+        // memory and Redis meanwhile is in one of the three reads.
+        let before = self.owned_reserved().await;
+        let stored = self.fetch_owned().await?;
+        let after = self.owned_reserved().await;
+        let generating = &before.generating | &after.generating;
+        let ids: HashSet<A::Id> = stored
+            .into_iter()
+            .chain(generating.iter().copied())
+            .chain(before.using)
+            .chain(after.using)
+            .collect();
+        Ok(OwnedSnapshot {
+            ids: ids.into_iter().collect(),
+            generating,
+        })
+    }
+
+    async fn owned_reserved(&self) -> OwnedReserved<A::Id> {
         let state = self.reserved.read().await;
-        ids.extend(
-            state
-                .generating
-                .iter()
-                .filter_map(|(&id, &mine)| mine.then_some(id)),
-        );
-        ids.extend(
-            state
-                .using
-                .iter()
-                .filter_map(|(&id, &mine)| mine.then_some(id)),
-        );
-        Ok(ids)
+        let mine = |map: &HashMap<A::Id, bool>| {
+            map.iter()
+                .filter_map(|(&id, &mine)| mine.then_some(id))
+                .collect()
+        };
+        OwnedReserved {
+            generating: mine(&state.generating),
+            using: mine(&state.using),
+        }
     }
 
     /// Create a slot for generating an artifact with the given ID.
@@ -758,6 +788,7 @@ impl<A: ProtocolArtifact, Phase> ProtocolStorage<A, Phase> {
         const SCRIPT: &str = r#"
             local artifact_key = KEYS[1]
             local owner_key = KEYS[2]
+            local owner_keys = KEYS[3]
 
             -- convert the list of ids to a table for easy lookup
             local owner_shares = {}
@@ -810,11 +841,23 @@ impl<A: ProtocolArtifact, Phase> ProtocolStorage<A, Phase> {
                 local artifact_exists = redis.call("HEXISTS", artifact_key, id) == 1
                 local holders_exist = redis.call("EXISTS", holders_key) == 1
                 if not owner_has or not artifact_exists or not holders_exist then
-                    if artifact_exists then
-                        redis.call("HDEL", artifact_key, id)
+                    -- another owner's share is not the sender's to delete
+                    local other_owner = false
+                    if not owner_has and artifact_exists then
+                        for _, key in ipairs(redis.call("SMEMBERS", owner_keys)) do
+                            if key ~= owner_key and redis.call("SISMEMBER", key, id) == 1 then
+                                other_owner = true
+                                break
+                            end
+                        end
                     end
-                    redis.call("SREM", owner_key, id)
-                    redis.call("UNLINK", holders_key)
+                    if not other_owner then
+                        if artifact_exists then
+                            redis.call("HDEL", artifact_key, id)
+                        end
+                        redis.call("SREM", owner_key, id)
+                        redis.call("UNLINK", holders_key)
+                    end
                     table.insert(not_found, id)
                 end
             end
@@ -823,6 +866,14 @@ impl<A: ProtocolArtifact, Phase> ProtocolStorage<A, Phase> {
             return {outdated, not_found}
         "#;
 
+        let reserved_before: HashSet<A::Id> = {
+            let state = self.reserved.read().await;
+            owner_shares
+                .iter()
+                .copied()
+                .filter(|id| state.contains_reserved(id))
+                .collect()
+        };
         let start = Instant::now();
         let Some(mut conn) = self.connect().await else {
             return Err(StorageError::ConnectionFailed);
@@ -831,6 +882,7 @@ impl<A: ProtocolArtifact, Phase> ProtocolStorage<A, Phase> {
         let result: RemoveOutdatedScriptResult<A::Id> = redis::Script::new(SCRIPT)
             .key(&self.artifact_key)
             .key(owner_key(&self.owner_keys, owner))
+            .key(&self.owner_keys)
             // NOTE: this encodes each entry of owner_shares as a separate ARGV[index] entry.
             .arg(owner_shares)
             .invoke_async(&mut conn)
@@ -843,13 +895,12 @@ impl<A: ProtocolArtifact, Phase> ProtocolStorage<A, Phase> {
 
         match result {
             Ok((outdated, not_found)) => {
-                // Filter out artifacts that are on this node but not in Redis:
-                // - `generating`: being generated, not yet persisted
-                // - `using`: taken from Redis, actively consumed by a protocol
+                // Leave out ids generating or in use, before or after the script, so a
+                // share stored while the script ran is not reported missing.
                 let state = self.reserved.read().await;
                 let not_found: Vec<_> = not_found
                     .into_iter()
-                    .filter(|id| !state.contains_reserved(id))
+                    .filter(|id| !reserved_before.contains(id) && !state.contains_reserved(id))
                     .collect();
                 Ok(RemoveOutdatedResult::new(outdated, not_found))
             }
@@ -1230,5 +1281,116 @@ mod tests {
         let ready2 = ready.to_ready(Participant::from(2u32));
         assert_eq!(ready2.me(), Participant::from(2u32));
         assert!(ready2.reserved.read().await.contains_reserved(&id));
+    }
+
+    /// A Redis stand-in that runs `hook` before answering `command` with `reply`.
+    async fn redis_with_hook(
+        command: &'static str,
+        reply: &'static str,
+        hook: impl Fn() -> futures_util::future::BoxFuture<'static, ()> + Send + Sync + 'static,
+    ) -> Pool {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("redis://{}/", listener.local_addr().unwrap());
+        let hook = Arc::new(hook);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let hook = hook.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    while let Ok(n) = stream.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        let data = String::from_utf8_lossy(&buf[..n]).to_string();
+                        let resp = if data.contains(command) {
+                            hook().await;
+                            reply.to_string()
+                        } else if data.contains("PING") {
+                            "+PONG\r\n".to_string()
+                        } else {
+                            "+OK\r\n".repeat(data.matches("*").count().max(1))
+                        };
+                        if stream.write_all(resp.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        deadpool_redis::Config::from_url(url)
+            .create_pool(Some(Runtime::Tokio1))
+            .unwrap()
+    }
+
+    /// A generated artifact moves from the `generating` reservation into Redis while
+    /// the owned set is read; it must still be listed.
+    #[tokio::test]
+    async fn owned_ids_keep_an_artifact_stored_during_the_read() {
+        let id = 42u64;
+        let cell: Arc<std::sync::OnceLock<ProtocolStorage<FakeArtifact>>> = Arc::default();
+        let hook_cell = cell.clone();
+        let pool = redis_with_hook("SMEMBERS", "*0\r\n", move || {
+            let storage = hook_cell.get().cloned();
+            Box::pin(async move {
+                // The read missed the artifact in Redis; it is stored and its slot
+                // released before the reservations are read again.
+                if let Some(storage) = storage {
+                    storage.reserved.write().await.generating.remove(&id);
+                }
+            })
+        })
+        .await;
+        let storage = ProtocolStorage::<FakeArtifact>::ready(
+            &pool,
+            &"node.near".parse().unwrap(),
+            "fake",
+            Participant::from(0u32),
+        );
+        storage.reserved.write().await.generating.insert(id, true);
+        cell.set(storage.clone()).ok();
+
+        let snapshot = tokio::time::timeout(Duration::from_secs(5), storage.fetch_owned_snapshot())
+            .await
+            .expect("fetch_owned_snapshot hung")
+            .expect("fetch_owned_snapshot failed");
+        assert_eq!(snapshot.ids, vec![id]);
+        assert!(snapshot.generating.contains(&id));
+    }
+
+    /// A peer's share leaves the `generating` reservation for Redis while its
+    /// script runs; the reply must not report it missing.
+    #[tokio::test]
+    async fn sync_reply_skips_an_artifact_stored_during_the_script() {
+        let id = 42u64;
+        let cell: Arc<std::sync::OnceLock<ProtocolStorage<FakeArtifact>>> = Arc::default();
+        let hook_cell = cell.clone();
+        // The script ran before the share was stored, so it reports the id not found.
+        let pool = redis_with_hook("EVALSHA", "*2\r\n*0\r\n*1\r\n:42\r\n", move || {
+            let storage = hook_cell.get().cloned();
+            Box::pin(async move {
+                if let Some(storage) = storage {
+                    storage.reserved.write().await.generating.remove(&id);
+                }
+            })
+        })
+        .await;
+        let storage = ProtocolStorage::<FakeArtifact>::ready(
+            &pool,
+            &"node.near".parse().unwrap(),
+            "fake",
+            Participant::from(1u32),
+        );
+        storage.reserved.write().await.generating.insert(id, false);
+        cell.set(storage.clone()).ok();
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            storage.remove_outdated(Participant::from(0u32), &[id]),
+        )
+        .await
+        .expect("remove_outdated hung")
+        .expect("remove_outdated failed");
+        assert!(result.not_found.is_empty());
     }
 }
