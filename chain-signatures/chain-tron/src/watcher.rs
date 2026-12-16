@@ -1330,7 +1330,8 @@ mod tests {
         .expect("no hit on the stalling stub");
     }
 
-    /// A 500 stub for one block read; `expect` decides how many times it answers.
+    /// A 500 stub for one block read. `expect` sets the hits it owes: mockito serves the
+    /// first-created matching stub that still owes hits, else the last matching one.
     fn stalling_block(
         server: &mut mockito::ServerGuard,
         num: u64,
@@ -1788,8 +1789,8 @@ mod tests {
         );
     }
 
-    /// A cancel during the head read is counted once the read returns: the pass starts
-    /// and is cut before any walk.
+    /// A cancel during the head read is counted once the read returns: the pass is
+    /// offered in full, then cut before any verdict.
     #[tokio::test]
     async fn a_cut_during_the_head_read_is_counted_once_the_read_returns() {
         let (mut server, mut config, state) = expiry_stack().await;
@@ -1799,8 +1800,9 @@ mod tests {
             max_times: 2,
             jitter: false,
         };
-        // mockito answers a stub that still owes hits before one with no limit, so the
-        // 500 stub goes first: attempt 1 gets the 500, the retry the real head.
+        // mockito serves the first-created matching stub that still owes hits (an
+        // unlimited one owes one), so the 500 stub goes first: attempt 1 gets the 500,
+        // the retry the real head.
         let head_stub = server
             .mock("POST", "/walletsolidity/getnowblock")
             .with_status(500)
@@ -1855,7 +1857,7 @@ mod tests {
     }
 
     /// The drained log line shows every tally. Two absent ids make the counts differ,
-    /// so swapping two `TallyArm::of` arms changes the line.
+    /// so any single id in the wrong arm changes the line.
     #[tokio::test]
     async fn a_drained_pass_tallies_each_arm() {
         let (mut server, mut config, state) = expiry_stack().await;
@@ -1875,8 +1877,8 @@ mod tests {
         // Only this id's walk reads block 37 (its boundary, 41, is past every other span).
         let (_deferred, _, _) =
             pending_expiry_entry(&state, 3, Chain::Midnight, ladder_ts(41) as u64).await;
-        // Both retries must get the 500: mockito prefers a stub that still owes hits
-        // over the ladder stub.
+        // Both attempts must get the 500: the stub is created before the ladder and,
+        // with `expect_at_least(2)`, still owes hits on attempt 2.
         stalling_block(&mut server, 37, |mock| mock.expect_at_least(2));
         solid_block_ladder(&mut server, &[(20, included.0)]);
 
@@ -1962,7 +1964,8 @@ mod tests {
     }
 
     /// The second send fails, so the id is never tallied and counts as dropped. When
-    /// the cancel and the closed channel are both seen, the closed channel wins.
+    /// the cancel and the closed channel are both seen, the closed channel wins. Holds
+    /// on the current-thread runtime: `close()` runs before the parked send is polled again.
     #[tokio::test]
     async fn a_set_cancel_keeps_the_closed_receivers_verdict() {
         let telemetry = CountingTelemetry::default();
@@ -1984,7 +1987,8 @@ mod tests {
     }
 
     /// Node shutdown's shape: the consumer closes the channel without a cancel, the
-    /// waiting send fails by itself, and the pass still counts the id as dropped.
+    /// waiting send fails by itself, and the pass still counts the id as dropped. Holds
+    /// on the current-thread runtime: `close()` runs before the parked send is polled again.
     #[tokio::test]
     async fn a_closed_receiver_ends_the_pass_without_a_cancel() {
         let telemetry = CountingTelemetry::default();
@@ -2093,7 +2097,8 @@ mod tests {
         logs.line("reached a verdict for every offered id");
     }
 
-    /// A cut logs WARN only when ids were dropped; otherwise DEBUG.
+    /// A cut logs WARN only when ids were dropped; otherwise DEBUG. Drives `forward_ids`
+    /// directly: through `run()` a lossless cut is a coin-flip against `Drained`.
     #[tokio::test]
     async fn a_cut_after_every_offered_id_was_accepted_logs_debug() {
         let (_server, config, state) = expiry_stack().await;
