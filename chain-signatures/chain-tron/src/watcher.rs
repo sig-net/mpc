@@ -335,6 +335,7 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
         events_tx: mpsc::Sender<ChainEvent>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
+        tracing::info!("tron watcher started");
         if self.verify_genesis_identity(&cancel).await?.is_none() {
             tracing::debug!("tron watcher cancelled before the genesis block was verified");
             return Ok(());
