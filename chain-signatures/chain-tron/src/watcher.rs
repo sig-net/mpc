@@ -311,12 +311,6 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             return Ok(None);
         };
 
-        // Cancellation racing the winning genesis response is a cancelled
-        // run, not a mismatch error.
-        if cancel.is_cancelled() {
-            return Ok(None);
-        }
-
         let expected = self.config.network.genesis_block_id();
         anyhow::ensure!(
             actual == expected,
