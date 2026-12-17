@@ -26,8 +26,6 @@ use crate::storage::triple_storage::{TriplePair, TripleStorage};
 use crate::stream::{StreamContext, supervisor::run_supervised};
 use crate::types::SignCommand;
 use crate::{logs, storage, web};
-#[cfg(feature = "test-feature")]
-pub use args::ethereum::mock_indexer_config;
 pub use args::{
     canton::CantonArgs, ethereum::EthArgs, midnight::MidnightArgs, solana::SolArgs, tron::TronArgs,
 };

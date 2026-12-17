@@ -189,7 +189,7 @@ impl EthereumTestEnvironment {
             network: mpc_chain_ethereum::EthNetwork::Anvil,
             gas: Default::default(),
             // The indexer runs in-process here, so poll as fast as a test node.
-            indexer: mpc_node::cli::mock_indexer_config(),
+            indexer: mpc_chain_ethereum::IndexerConfig::fast_polling(),
             publisher: Default::default(),
             rpc: Default::default(),
         }

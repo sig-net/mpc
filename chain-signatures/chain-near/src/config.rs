@@ -17,15 +17,28 @@ impl Default for IndexerConfig {
     }
 }
 
+impl IndexerConfig {
+    /// Polls every 100ms, so tests never wait on the production cadence.
+    pub fn fast_polling() -> Self {
+        Self {
+            poll_interval: Duration::from_millis(100),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn poll_interval_is_pinned() {
+    fn poll_intervals_are_pinned() {
         assert_eq!(
             IndexerConfig::default().poll_interval,
             Duration::from_millis(750)
+        );
+        assert_eq!(
+            IndexerConfig::fast_polling().poll_interval,
+            Duration::from_millis(100)
         );
     }
 }

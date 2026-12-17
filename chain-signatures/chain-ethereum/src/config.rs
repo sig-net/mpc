@@ -177,9 +177,8 @@ impl Default for IndexerConfig {
 }
 
 impl IndexerConfig {
-    /// Polls the head every 100ms, so unit tests never wait on the production cadence.
-    #[cfg(test)]
-    pub(crate) fn fast_polling() -> Self {
+    /// Polls every 100ms, so tests never wait on the production cadence.
+    pub fn fast_polling() -> Self {
         Self {
             poll_interval: Duration::from_millis(100),
             ..Self::default()
@@ -287,7 +286,6 @@ impl fmt::Debug for EthConfig {
 mod tests {
     use super::*;
 
-    /// Pinned with the node's `mock_indexer_config`, which uses the same 100ms.
     #[test]
     fn head_polling_cadences_are_pinned() {
         assert_eq!(
