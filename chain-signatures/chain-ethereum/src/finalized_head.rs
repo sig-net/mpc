@@ -19,18 +19,18 @@ struct FinalizedHeadStall {
     last_advanced_at: Instant,
     last_stall_warn_at: Instant,
     warn_after_secs: u64,
-    rewarn_every_secs: u64,
+    rewarn_every: Duration,
 }
 
 impl FinalizedHeadStall {
-    fn new(warn_after_secs: u64, rewarn_every_secs: u64) -> Self {
+    fn new(warn_after_secs: u64, rewarn_every: Duration) -> Self {
         let now = Instant::now();
         Self {
             last_final: None,
             last_advanced_at: now,
             last_stall_warn_at: now,
             warn_after_secs,
-            rewarn_every_secs,
+            rewarn_every,
         }
     }
 
@@ -56,7 +56,7 @@ impl FinalizedHeadStall {
         if stalled_for < self.warn_after_secs {
             return;
         }
-        if now.duration_since(self.last_stall_warn_at).as_secs() < self.rewarn_every_secs {
+        if now.duration_since(self.last_stall_warn_at) < self.rewarn_every {
             return;
         }
         tracing::warn!(
@@ -78,8 +78,8 @@ impl FinalizedHeadStall {
 pub struct FinalizedHeadTracker {
     head: watch::Sender<Option<u64>>,
     optimistic: bool,
-    refresh_interval: Duration,
-    stall_rewarn_secs: u64,
+    poll_interval: Duration,
+    stall_rewarn_interval: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,20 +136,20 @@ impl FinalizedHeadTracker {
         Self {
             head: watch::channel(None).0,
             optimistic: eth.network.is_optimistic(),
-            refresh_interval: eth.indexer.refresh_interval,
-            stall_rewarn_secs: eth.indexer.stall_rewarn_secs,
+            poll_interval: eth.indexer.poll_interval,
+            stall_rewarn_interval: eth.indexer.stall_rewarn_interval,
         }
     }
 
-    /// Construct a finalized-head tracker for unit tests, with a short refresh interval and no optimistic mode.
+    /// Construct a finalized-head tracker for unit tests, with a short poll interval and no optimistic mode.
     #[cfg(test)]
     fn new_for_test() -> Self {
         let indexer = IndexerConfig::fast_polling();
         Self {
             head: watch::channel(None).0,
             optimistic: false, // existing unit tests assume finalized mode
-            refresh_interval: indexer.refresh_interval,
-            stall_rewarn_secs: indexer.stall_rewarn_secs,
+            poll_interval: indexer.poll_interval,
+            stall_rewarn_interval: indexer.stall_rewarn_interval,
         }
     }
 
@@ -187,8 +187,8 @@ impl FinalizedHeadTracker {
         let task = tokio::spawn(Self::watch_head(
             client,
             self.head.clone(),
-            self.refresh_interval,
-            self.stall_rewarn_secs,
+            self.poll_interval,
+            self.stall_rewarn_interval,
             self.optimistic,
             cancel,
         ));
@@ -207,14 +207,14 @@ impl FinalizedHeadTracker {
     async fn watch_head(
         client: Arc<EthereumClient>,
         head: watch::Sender<Option<u64>>,
-        refresh_interval: Duration,
-        stall_rewarn_secs: u64,
+        poll_interval: Duration,
+        stall_rewarn_interval: Duration,
         optimistic: bool,
         cancel: CancellationToken,
     ) -> Result<(), WatcherExit> {
         let mut stall = FinalizedHeadStall::new(
             Chain::Ethereum.expected_finality_time_secs(),
-            stall_rewarn_secs,
+            stall_rewarn_interval,
         );
         let mut failures = 0u32;
 
@@ -255,7 +255,7 @@ impl FinalizedHeadTracker {
                 }
             }
 
-            if cancel.cancelled_within(refresh_interval).await {
+            if cancel.cancelled_within(poll_interval).await {
                 return Err(WatcherExit::Cancelled);
             }
         }

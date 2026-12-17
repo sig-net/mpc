@@ -1,6 +1,5 @@
 use mpc_chain_tron::TronConfig;
 use secrecy::SecretString;
-use std::time::Duration;
 use url::Url;
 
 /// CLI arguments for the Tron execution watcher (target-only chain).
@@ -18,13 +17,6 @@ pub struct TronArgs {
         requires = "tron_endpoint"
     )]
     pub tron_api_key: Option<SecretString>,
-    /// Delay between receipt polls, in milliseconds.
-    #[arg(
-        long,
-        env("MPC_TRON_POLL_INTERVAL_MS"),
-        default_value_t = TronConfig::DEFAULT_POLL_INTERVAL_MS
-    )]
-    pub tron_poll_interval_ms: u64,
 }
 
 impl TronArgs {
@@ -35,8 +27,8 @@ impl TronArgs {
         let config = TronConfig {
             endpoint: tron_endpoint,
             api_key: self.tron_api_key,
-            poll_interval: Duration::from_millis(self.tron_poll_interval_ms),
-            ..TronConfig::default()
+            rpc: Default::default(),
+            indexer: Default::default(),
         };
         config.validate()?;
         Ok(Some(config))
@@ -64,7 +56,6 @@ mod tests {
         let args = TronArgs {
             tron_endpoint: Some("https://api.trongrid.io".parse().unwrap()),
             tron_api_key: Some("tron-key".to_string().into()),
-            tron_poll_interval_ms: 250,
         };
         let config = args.into_config().unwrap().expect("configured chain");
         assert_eq!(
@@ -75,7 +66,6 @@ mod tests {
             config.api_key.as_ref().map(|key| key.expose_secret()),
             Some("tron-key")
         );
-        assert_eq!(config.poll_interval, Duration::from_millis(250));
     }
 
     #[test]
@@ -87,9 +77,8 @@ mod tests {
     #[test]
     fn into_config_runs_config_validation() {
         let args = TronArgs {
-            tron_endpoint: Some("https://api.trongrid.io".parse().unwrap()),
+            tron_endpoint: Some("https://api.trongrid.io/v1".parse().unwrap()),
             tron_api_key: None,
-            tron_poll_interval_ms: 0,
         };
         assert!(args.into_config().is_err());
     }

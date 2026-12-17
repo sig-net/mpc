@@ -1,4 +1,4 @@
-use mpc_chain_canton::{CantonAuthConfig, CantonConfig};
+use mpc_chain_canton::{AuthConfig, CantonConfig};
 use secrecy::SecretString;
 use url::Url;
 
@@ -94,7 +94,7 @@ pub struct CantonArgs {
 
 impl CantonArgs {
     pub fn into_config(self) -> Option<CantonConfig> {
-        let auth = CantonAuthConfig {
+        let auth = AuthConfig {
             token_url: self.canton_oidc_token_url?,
             client_id: self.canton_oidc_client_id?,
             client_secret: self.canton_oidc_client_secret?,

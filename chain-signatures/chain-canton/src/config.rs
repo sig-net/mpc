@@ -4,7 +4,7 @@ use url::Url;
 
 /// Canton OIDC client-credentials authentication configuration.
 #[derive(Clone)]
-pub struct CantonAuthConfig {
+pub struct AuthConfig {
     pub token_url: Url,
     pub client_id: String,
     /// Carried as a [`SecretString`]: the secret is only exposed when the OIDC
@@ -14,7 +14,7 @@ pub struct CantonAuthConfig {
     pub scope: Option<String>,
 }
 
-impl CantonAuthConfig {
+impl AuthConfig {
     pub fn kind(&self) -> &'static str {
         "oidc-client-credentials"
     }
@@ -25,7 +25,7 @@ impl CantonAuthConfig {
 pub struct CantonConfig {
     pub json_api_url: Url,
     pub json_api_ws_url: Url,
-    pub auth: CantonAuthConfig,
+    pub auth: AuthConfig,
     pub ledger_api_user: String,
     pub party_id: String,
     /// The Signer contract ID on the Canton ledger. Changes on every DAR

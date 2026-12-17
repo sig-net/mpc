@@ -8,7 +8,7 @@ pub mod ledger_api;
 pub mod signing;
 
 pub use client::CantonClient;
-pub use config::{CantonAuthConfig, CantonConfig};
+pub use config::{AuthConfig, CantonConfig};
 pub use indexer::CantonIndexer;
 pub use signing::{
     CantonChainCtx, compute_request_id, der_encode_signature, parse_canton_signature,

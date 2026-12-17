@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{CATCHUP_PAGE_SIZE, SolanaCatchupBlock, skipped_code};
-use crate::config::SolIndexerConfig;
+use crate::config::IndexerConfig;
 use crate::events::chain_events;
 use crate::{SolConfig, SolanaClient};
 
@@ -109,7 +109,7 @@ impl PollState {
 pub struct SolanaIndexer<S: StateManager, T: ChainTelemetry> {
     program_id: Pubkey,
     client: SolanaClient,
-    config: SolIndexerConfig,
+    config: IndexerConfig,
     /// Frozen-anchor budget from `feed_stall_timeout_secs`; tests override.
     slot_stall_timeout: Duration,
     state_manager: S,
@@ -677,7 +677,7 @@ mod tests {
         SolanaIndexer {
             program_id,
             client,
-            config: SolIndexerConfig::default(),
+            config: IndexerConfig::default(),
             slot_stall_timeout: Duration::from_secs(30),
             state_manager,
             telemetry,
@@ -844,12 +844,12 @@ mod tests {
     impl RunFixture {
         /// Spawn `run()` with a getSlot mock serving `slots` in order (the
         /// last repeats forever), an optional persisted watermark, an optional
-        /// `SolIndexerConfig` (default: fast poll), and the anchor-stall
+        /// `IndexerConfig` (default: fast poll), and the anchor-stall
         /// budget for the spawned run.
         async fn spawn(
             slots: &[u64],
             processed: Option<u64>,
-            config: impl Into<Option<SolIndexerConfig>>,
+            config: impl Into<Option<IndexerConfig>>,
             slot_stall_timeout: Duration,
         ) -> Self {
             let server = mockito::Server::new_async().await;
@@ -870,7 +870,7 @@ mod tests {
             mut server: mockito::ServerGuard,
             slots: &[u64],
             processed: Option<u64>,
-            config: impl Into<Option<SolIndexerConfig>>,
+            config: impl Into<Option<IndexerConfig>>,
             slot_stall_timeout: Duration,
             program_id: Pubkey,
         ) -> Self {
@@ -911,7 +911,7 @@ mod tests {
             // Test bodies embed CPI instructions under this program; the
             // client's only feeds request URLs the mocks ignore.
             indexer.program_id = program_id;
-            indexer.config = config.into().unwrap_or(SolIndexerConfig {
+            indexer.config = config.into().unwrap_or(IndexerConfig {
                 poll_interval: Duration::from_millis(5),
             });
             indexer.slot_stall_timeout = slot_stall_timeout;

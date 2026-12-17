@@ -27,7 +27,7 @@ impl Default for CatchupFetchConfig {
 #[derive(Clone, Debug)]
 pub struct RpcConfig {
     /// Timeout for single-call RPC requests
-    pub timeout: Duration,
+    pub request_timeout: Duration,
     /// Timeout for batched RPC requests
     pub batch_timeout: Duration,
     /// Timeout for `debug_traceTransaction` (slower than other RPC calls)
@@ -41,7 +41,7 @@ pub struct RpcConfig {
 impl Default for RpcConfig {
     fn default() -> Self {
         Self {
-            timeout: Duration::from_secs(2),
+            request_timeout: Duration::from_secs(2),
             batch_timeout: Duration::from_secs(5),
             trace_timeout: Duration::from_secs(30),
             retry: RetryConfig {
@@ -155,9 +155,9 @@ impl Default for PublisherConfig {
 #[derive(Clone, Debug)]
 pub struct IndexerConfig {
     /// How often the finalized-head watcher polls the RPC.
-    pub refresh_interval: Duration,
-    /// Re-warn interval (seconds) while the finalized head is stalled
-    pub stall_rewarn_secs: u64,
+    pub poll_interval: Duration,
+    /// Re-warn interval while the finalized head is stalled
+    pub stall_rewarn_interval: Duration,
     /// Max concurrent JSON-RPC calls when resolving watcher receipts/nonces.
     pub max_concurrent_watcher_rpcs: usize,
     /// Cadence (in blocks) of the full nonce sweep over long-pending watchers.
@@ -168,8 +168,8 @@ pub struct IndexerConfig {
 impl Default for IndexerConfig {
     fn default() -> Self {
         Self {
-            refresh_interval: Duration::from_secs(10),
-            stall_rewarn_secs: 300,
+            poll_interval: Duration::from_secs(10),
+            stall_rewarn_interval: Duration::from_secs(300),
             max_concurrent_watcher_rpcs: 8,
             watcher_slow_sweep_interval: 10,
         }
@@ -181,7 +181,7 @@ impl IndexerConfig {
     #[cfg(test)]
     pub(crate) fn fast_polling() -> Self {
         Self {
-            refresh_interval: Duration::from_millis(100),
+            poll_interval: Duration::from_millis(100),
             ..Self::default()
         }
     }
@@ -291,11 +291,11 @@ mod tests {
     #[test]
     fn head_polling_cadences_are_pinned() {
         assert_eq!(
-            IndexerConfig::default().refresh_interval,
+            IndexerConfig::default().poll_interval,
             Duration::from_secs(10)
         );
         assert_eq!(
-            IndexerConfig::fast_polling().refresh_interval,
+            IndexerConfig::fast_polling().poll_interval,
             Duration::from_millis(100)
         );
     }

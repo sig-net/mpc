@@ -16,7 +16,7 @@ use mpc_tron_wire::pb::RawTransaction;
 use mpc_tron_wire::{TronAddress, to_unsigned_tron_tx};
 use url::Url;
 
-use crate::config::TronConfig;
+use crate::config::{IndexerConfig, RpcConfig, TronConfig};
 
 pub(crate) const RETRY: RetryConfig = RetryConfig {
     min_delay: Duration::from_millis(1),
@@ -28,10 +28,14 @@ pub(crate) const RETRY: RetryConfig = RetryConfig {
 pub(crate) fn test_config(endpoint: Url) -> TronConfig {
     TronConfig {
         endpoint,
-        poll_interval: Duration::from_millis(10),
-        request_timeout: Duration::from_secs(2),
-        retry: RETRY,
-        ..TronConfig::default()
+        indexer: IndexerConfig {
+            poll_interval: Duration::from_millis(10),
+        },
+        rpc: RpcConfig {
+            request_timeout: Duration::from_secs(2),
+            retry: RETRY,
+        },
+        api_key: None,
     }
 }
 
