@@ -5,10 +5,12 @@
 //! rebuilds the map from the backlog.
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use alloy::primitives::B256;
 use anyhow::Context;
 use futures_util::stream::{Stream, StreamExt, iter};
+use mpc_chain_integration_core::utils::retry::retry_until_some_or_terminal;
 use mpc_chain_integration_core::{
     ChainIndexer, ChainTelemetry, ExtractionFailure, StateManager, WatchedExecution,
 };
@@ -48,6 +50,10 @@ async fn send_event(
 }
 
 impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
+    // `TronHttp::get_genesis_block_id` is single-shot; this paces
+    // `Self::verify_genesis_identity`'s retry loop.
+    const GENESIS_RETRY_DELAY: Duration = Duration::from_millis(500);
+
     pub fn new(config: TronConfig, state_manager: S, telemetry: T) -> anyhow::Result<Self> {
         Ok(Self {
             client: TronHttp::new(&config)?,
@@ -279,6 +285,36 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             }
         }
     }
+
+    /// Blocks watching unless block 0 identifies the configured network:
+    /// `SolidityView::walk_start`'s floor fallback on a wrong network can attest
+    /// `Absent` for a transaction executed on the intended network. Returns
+    /// `false` on cancellation.
+    async fn verify_genesis_identity(&self, cancel: &CancellationToken) -> anyhow::Result<bool> {
+        let Some(actual) = retry_until_some_or_terminal(
+            cancel,
+            Self::GENESIS_RETRY_DELAY,
+            "tron startup genesis verification",
+            || async {
+                self.client
+                    .get_genesis_block_id()
+                    .await
+                    .map(Some)
+                    .context("fetching the tron genesis block")
+            },
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        let expected = self.config.network.genesis_block_id();
+        anyhow::ensure!(
+            actual == expected,
+            "tron provider serves genesis block {actual}, but network {} has genesis {expected}",
+            self.config.network
+        );
+        Ok(true)
+    }
 }
 
 #[async_trait::async_trait]
@@ -291,6 +327,10 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
         tracing::info!("tron execution watcher started");
+        if !self.verify_genesis_identity(&cancel).await? {
+            tracing::debug!("tron watcher cancelled before the genesis block was verified");
+            return Ok(());
+        }
         // No catchup — txID lookups need none; recovery rebuilds the map.
         // The respond leg gates on the source chain's flag, so this event
         // only satisfies the indexer contract.
@@ -499,7 +539,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         receipt_stub(&mut server, 1, success_body(1))
             .expect(1)
             .create();
@@ -533,7 +573,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         receipt_stub(&mut server, 1, failure_body(1, "REVERT"))
             .expect(1)
             .create();
@@ -554,7 +594,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         // Mockito answers the first stub whose expectation is still unmet:
         // the pending `{}` stub hands the first poll, the receipt the next.
         receipt_stub(&mut server, 1, "{}".to_string())
@@ -581,7 +621,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         receipt_stub(&mut server, 1, unclassifiable_body(1)).create();
         let resultless = format!(
             r#"{{ "id": "{}", "blockNumber": 1 }}"#,
@@ -621,7 +661,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         receipt_stub(&mut server, 1, success_body_with_return(1, ABI_FALSE_WORD))
             .expect(1)
             .create();
@@ -648,7 +688,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         receipt_stub(&mut server, 1, success_body_with_return(1, "00"))
             .expect(1)
             .create();
@@ -674,7 +714,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         receipt_stub(&mut server, 1, success_body(1))
             .expect(1)
             .create();
@@ -699,7 +739,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         receipt_stub(&mut server, 1, success_body_with_return(1, ABI_FALSE_WORD))
             .expect(1)
             .create();
@@ -723,7 +763,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         let malformed = format!(
             r#"{{ "id": "{}", "blockNumber": 1, "contractResult": ["zz"],
                  "receipt": {{ "result": "SUCCESS" }} }}"#,
@@ -769,7 +809,7 @@ mod tests {
             ..test_config(server.url().parse().unwrap())
         };
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         receipt_stub(&mut server, 1, success_body(1))
             .expect(1)
             .create();
@@ -814,7 +854,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         receipt_stub(&mut server, 1, "{}".to_string())
             .with_status(500)
             .create();
@@ -857,6 +897,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
+        genesis_mock(&mut server);
         server
             .mock("POST", "/wallet/getnowblock")
             .with_status(500)
@@ -871,6 +912,90 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_genesis_mismatch_fails_the_run_before_readiness() {
+        let server = mockito::Server::new_async().await;
+        let config = test_config(server.url().parse().unwrap());
+        let mut server = server;
+        let head = server
+            .mock("POST", "/wallet/getnowblock")
+            .expect(0)
+            .create();
+        server
+            .mock("POST", "/wallet/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
+            .with_header("content-type", "application/json")
+            .with_body(include_str!("../tests/fixtures/genesis/nile-block-0.json"))
+            .create();
+
+        let mut run = spawn_watcher(config, MockStateManager::new(), NoopChainTelemetry);
+        let result = run.done.await.unwrap().unwrap_err();
+        let rendered = format!("{result:#}");
+        assert!(
+            rendered.contains("mainnet")
+                && rendered
+                    .contains("00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc")
+                && rendered
+                    .contains("0000000000000000d698d4192c56cb6be724a558448e2684802de4d6cd8690dc"),
+            "unexpected error: {rendered}"
+        );
+        head.assert();
+        assert!(
+            run.events.try_recv().is_err(),
+            "no readiness event may precede the verified identity"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_transient_genesis_failure_recovers_into_readiness() {
+        let server = mockito::Server::new_async().await;
+        let config = test_config(server.url().parse().unwrap());
+        let mut server = server;
+        nowblock_mock(&mut server);
+        // Created first: mockito serves the oldest stub with an unmet
+        // expectation, so exactly the first read fails.
+        let failed = server
+            .mock("POST", "/wallet/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
+            .with_status(500)
+            .expect(1)
+            .create();
+        genesis_mock(&mut server);
+
+        let mut run = spawn_watcher(config, MockStateManager::new(), NoopChainTelemetry);
+        first_is_catchup_completed(&mut run).await;
+        failed.assert_async().await;
+
+        run.stop().await;
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_retrying_genesis_check_exits_cleanly() {
+        let server = mockito::Server::new_async().await;
+        let config = test_config(server.url().parse().unwrap());
+        let mut server = server;
+        // The cancel is pinned after the first request so the retry loop
+        // itself must observe it.
+        let failing = server
+            .mock("POST", "/wallet/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
+            .with_status(500)
+            .create();
+
+        let mut run = spawn_watcher(config, MockStateManager::new(), NoopChainTelemetry);
+        until_true("the first genesis request", || failing.matched()).await;
+        run.cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(5), run.done)
+            .await
+            .expect("the cancelled run must end promptly")
+            .expect("the run task did not panic")
+            .expect("a cancellation is not an error");
+        assert!(
+            run.events.try_recv().is_err(),
+            "no readiness event may follow a cancelled verification"
+        );
+    }
+
     /// Solidity-only outage: no resolution, no shutdown, one ladder and
     /// one deferral per tick.
     #[tokio::test]
@@ -878,7 +1003,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         let failing = server
             .mock("POST", "/walletsolidity/getnowblock")
             .with_status(500)
@@ -917,7 +1042,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         let unserved = server
             .mock("POST", "/walletsolidity/getnowblock")
             .with_header("content-type", "application/json")
@@ -956,7 +1081,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         let refused = server
             .mock("POST", "/walletsolidity/getnowblock")
             .with_status(401)
@@ -1328,7 +1453,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        nowblock_mock(&mut server);
+        startup_mocks(&mut server);
         let solidity = server
             .mock("POST", "/walletsolidity/getnowblock")
             .expect(0)

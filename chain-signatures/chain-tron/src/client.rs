@@ -57,6 +57,16 @@ impl TronHttp {
         )
     }
 
+    /// `POST /wallet/getblockbynum` — block 0's ID, final on every Tron network.
+    pub async fn get_genesis_block_id(&self) -> anyhow::Result<B256> {
+        // One attempt: retry/cancellation is owned by the watcher's
+        // startup check, `crate::watcher::TronWatcher::verify_genesis_identity`.
+        let response: NowBlockResponse = self
+            .post_json("wallet/getblockbynum", &serde_json::json!({ "num": 0 }))
+            .await?;
+        Ok(response.into_now_block()?.block_id)
+    }
+
     /// `POST /walletsolidity/getnowblock` — the solidified head as a
     /// [`SolidifiedBlock`] with empty `txids` (the response carries no
     /// transactions; the head only gates the expiry scan). `Ok(None)`

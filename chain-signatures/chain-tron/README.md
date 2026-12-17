@@ -18,6 +18,7 @@ Core pieces:
 | method | endpoint | notes |
 |---|---|---|
 | `get_now_block` | `/wallet/getnowblock` | head block for ref-block fields |
+| `get_genesis_block_id` | `/wallet/getblockbynum` | block 0's provider ID; the startup network identity check |
 | `get_now_block_solidity` | `/walletsolidity/getnowblock` | solidified head; the expiry check |
 | `broadcast_transaction` | `/wallet/broadcasthex` | `Accepted` / `AlreadyKnown` (`DUP_TRANSACTION_ERROR`) / `Rejected`; congestion errors retry |
 | `get_account_balance` | `/wallet/getaccount` | sun; `{}` for accounts the chain has never seen reads as 0 |
@@ -39,7 +40,11 @@ Core pieces:
 
 The node builds `TronConfig` from its `--tron-*` parameters, which
 `mpc-node start --help` lists. Without an endpoint the node admits and signs
-Tron targets but nothing confirms execution or expiry.
+Tron targets but nothing confirms execution or expiry. Before any watching
+begins, `TronWatcher` verifies the endpoint serves the configured network by
+comparing block 0's provider-supplied ID against the network's recorded
+constant (`TronNetwork::genesis_block_id`); a mismatch fails the run —
+nothing is confirmed or attested on a wrong network.
 
 `request_timeout` (10s) and the HTTP `retry` backoff are fixed defaults.
 Provider polls run at most `MAX_CONCURRENT_PROVIDER_REQUESTS` (8) at a
@@ -68,6 +73,7 @@ A key with no TRX stops after printing its address — fund it at the
 |---|---|---|
 | `TRON_ENDPOINT` | yes | wallet/solidity base URL |
 | `TRON_PRIVATE_KEY` | yes | 32-byte hex; pays the fees, no token balance expected |
+| `TRON_NETWORK` | no | expected network: `nile` (default), `mainnet`, or `tre`; block 0's served ID must match |
 | `TRON_CONTRACT` | no | call target (base58 or hex); default Nile USDT |
 | `TRON_TOKEN_ARTIFACT` | no | artifact to deploy via `deploycontract` and target (TRE leg) |
 | `TRON_API_KEY` | no | `TRON-PRO-API-KEY` for TronGrid rate limits |

@@ -10,23 +10,27 @@ use url::Url;
 pub enum TronNetwork {
     Mainnet,
     Nile,
+    /// The `tronbox/tre` java-tron sandbox used for testing.
+    Tre,
 }
 
 impl TronNetwork {
     /// Every variant, in `--help` order.
-    pub const ALL: [Self; 2] = [Self::Mainnet, Self::Nile];
+    pub const ALL: [Self; 3] = [Self::Mainnet, Self::Nile, Self::Tre];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Mainnet => "mainnet",
             Self::Nile => "nile",
+            Self::Tre => "tre",
         }
     }
 
-    /// Expected block-0 ID for provider identity verification.
+    /// Returns the expected block-0 ID for provider identity verification.
     ///
-    /// Sources: `POST https://{api,nile}.trongrid.io/wallet/getblockbynum`
-    /// with `{"num":0}`
+    /// Mainnet/Nile IDs come from `POST https://{api,nile}.trongrid.io/wallet/getblockbynum`
+    /// with `{"num":0}`. TRE's ID comes from the pinned image in
+    /// `justfile:test-tron-tre`; `tests/fixtures/genesis/` pins every response.
     pub const fn genesis_block_id(self) -> B256 {
         match self {
             Self::Mainnet => {
@@ -34,6 +38,9 @@ impl TronNetwork {
             }
             Self::Nile => {
                 b256!("0000000000000000d698d4192c56cb6be724a558448e2684802de4d6cd8690dc")
+            }
+            Self::Tre => {
+                b256!("0000000000000000c93baa76a4a508f798a96f59156d9eb17ecede8ec845df2f")
             }
         }
     }
@@ -159,6 +166,10 @@ mod tests {
             (
                 TronNetwork::Nile,
                 include_str!("../tests/fixtures/genesis/nile-block-0.json"),
+            ),
+            (
+                TronNetwork::Tre,
+                include_str!("../tests/fixtures/genesis/tre-block-0.json"),
             ),
         ];
         for (network, recorded_body) in cases {

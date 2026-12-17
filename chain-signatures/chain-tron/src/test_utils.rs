@@ -121,14 +121,33 @@ pub(crate) fn calling_tx(seed: u8) -> (BidirectionalTxId, SignId, Arc<Bidirectio
     (tx_id, sign_id, with_calldata.into())
 }
 
-/// The expiry tests' shared fixture: a server answering both heads
-/// plus a fresh state.
+/// The expiry tests' shared fixture: a server answering the startup
+/// mocks plus a fresh state.
 pub(crate) async fn expiry_stack() -> (mockito::ServerGuard, TronConfig, MockStateManager) {
     let server = mockito::Server::new_async().await;
     let config = test_config(server.url().parse().unwrap());
     let mut server = server;
-    nowblock_mock(&mut server);
+    startup_mocks(&mut server);
     (server, config, MockStateManager::new())
+}
+
+/// Serves the genesis-identity request with the recorded block 0 fixture.
+pub(crate) fn genesis_mock(server: &mut mockito::ServerGuard) {
+    server
+        .mock("POST", "/wallet/getblockbynum")
+        .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
+        .with_header("content-type", "application/json")
+        .with_body(include_str!(
+            "../tests/fixtures/genesis/mainnet-block-0.json"
+        ))
+        .create();
+}
+
+/// Everything `run` expects at startup: the head for ref-block fields
+/// plus the genesis identity read.
+pub(crate) fn startup_mocks(server: &mut mockito::ServerGuard) {
+    nowblock_mock(server);
+    genesis_mock(server);
 }
 
 pub(crate) fn nowblock_mock(server: &mut mockito::ServerGuard) {

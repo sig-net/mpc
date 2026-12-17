@@ -13,7 +13,8 @@ use anyhow::{Context, bail};
 use k256::ecdsa::SigningKey;
 use mpc_chain_integration_core::{ChainIndexer, MockStateManager, StateManager};
 use mpc_chain_tron::{
-    BroadcastOutcome, TronConfig, TronExecutionResult, TronHttp, TronReceipt, TronWatcher,
+    BroadcastOutcome, TronConfig, TronExecutionResult, TronHttp, TronNetwork, TronReceipt,
+    TronWatcher,
 };
 use mpc_primitives::{
     BidirectionalTx, BidirectionalTxId, Chain, ChainEvent, ExecutionOutcome, SignId,
@@ -196,6 +197,7 @@ struct Gate {
     client: TronHttp,
     endpoint: Url,
     api_key: Option<secrecy::SecretString>,
+    network: TronNetwork,
     key: SigningKey,
     owner: TronAddress,
     contract: TronAddress,
@@ -279,8 +281,15 @@ impl Gate {
 
         let poll = env_secs("TRON_POLL_SECS", 3)?;
         let deadline = env_secs("TRON_DEADLINE_SECS", 180)?;
+        let network = match std::env::var("TRON_NETWORK") {
+            Ok(value) => value
+                .parse()
+                .context("TRON_NETWORK must be a tron network name")?,
+            Err(_) => TronNetwork::Nile,
+        };
         let config = TronConfig {
             endpoint: endpoint.clone(),
+            network,
             api_key: std::env::var("TRON_API_KEY").ok().map(Into::into),
             poll_interval: poll,
             ..Default::default()
@@ -296,6 +305,7 @@ impl Gate {
             client,
             endpoint,
             api_key: config.api_key.clone(),
+            network,
             key,
             owner,
             contract,
@@ -394,6 +404,7 @@ impl Gate {
     fn watcher_config(&self) -> TronConfig {
         TronConfig {
             endpoint: self.endpoint.clone(),
+            network: self.network,
             api_key: self.api_key.clone(),
             poll_interval: self.poll,
             ..TronConfig::default()
@@ -731,10 +742,20 @@ impl Gate {
 fn mock_config(endpoint: Url) -> TronConfig {
     TronConfig {
         endpoint,
+        network: TronNetwork::Nile,
         poll_interval: Duration::from_millis(10),
         request_timeout: Duration::from_secs(2),
         ..Default::default()
     }
+}
+
+async fn genesis_mock(server: &mut mockito::ServerGuard) {
+    server
+        .mock("POST", "/wallet/getblockbynum")
+        .match_body(mockito::Matcher::Json(serde_json::json!({ "num": 0 })))
+        .with_body(include_str!("fixtures/genesis/nile-block-0.json"))
+        .create_async()
+        .await;
 }
 
 /// One `broadcasthex` stub answering a specific signed transaction;
@@ -858,6 +879,7 @@ async fn relay_sequence_runs_against_recorded_nile_responses() -> anyhow::Result
         .with_body(nowblock)
         .create_async()
         .await;
+    genesis_mock(&mut server).await;
 
     broadcast_stub(
         &mut server,
@@ -875,6 +897,7 @@ async fn relay_sequence_runs_against_recorded_nile_responses() -> anyhow::Result
         client: TronHttp::new(&mock_config(endpoint.clone())).unwrap(),
         endpoint,
         api_key: None,
+        network: TronNetwork::Nile,
         key,
         owner,
         contract,
@@ -929,6 +952,7 @@ async fn expiry_leg_runs_against_recorded_nile_responses() -> anyhow::Result<()>
         .with_body(nowblock)
         .create_async()
         .await;
+    genesis_mock(&mut server).await;
     broadcast_stub(&mut server, &signed, fixture("broadcast-expired"), None).await;
     server
         .mock("POST", "/walletsolidity/getnowblock")

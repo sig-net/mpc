@@ -571,6 +571,7 @@ impl EthereumSandbox {
 
 /// A TRE (Tron Runtime Environment) chain: a single-witness java-tron that packs a block
 /// only when it has a transaction to pack, and solidifies each block at once.
+/// Its genesis block 0 ID is `TronNetwork::Tre`'s pinned constant.
 pub struct TronSandbox {
     pub container: Container,
     pub external_http_endpoint: String,
