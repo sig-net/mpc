@@ -362,7 +362,8 @@ impl<'a> SolidityView<'a> {
 
     /// The walk's start: the in-window candidate whose ID bytes 8..16
     /// equal `ref_block_hash`, else the fixed window's floor; a read
-    /// failure defers.
+    /// failure defers. The floor fallback relies on
+    /// `TronWatcher::verify_genesis_identity` to reject a wrong-network provider.
     // TODO(spec doc/bidirectional-tron.md §4): after amendment,
     // check the previous-cycle reference too; two mismatches prove
     // absence and a match shortens the walk through the candidate.
