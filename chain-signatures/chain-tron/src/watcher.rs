@@ -1005,6 +1005,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_throttled_genesis_read_waits_out_the_gate_into_readiness() {
+        let server = mockito::Server::new_async().await;
+        let config = test_config(server.url().parse().unwrap());
+        let mut server = server;
+        nowblock_mock(&mut server);
+        let throttled = server
+            .mock("POST", "/wallet/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
+            .with_status(429)
+            .expect(1)
+            .create();
+        genesis_mock(&mut server);
+
+        let started = std::time::Instant::now();
+        let mut run = spawn_watcher(config, MockStateManager::new(), NoopChainTelemetry);
+        first_is_catchup_completed(&mut run).await;
+        let elapsed = started.elapsed();
+        throttled.assert_async().await;
+
+        assert!(
+            elapsed >= Duration::from_secs(1),
+            "readiness must wait out the engaged cooldown, took {elapsed:?}"
+        );
+        run.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_genesis_read_fails_the_run_after_one_attempt() {
+        let server = mockito::Server::new_async().await;
+        let config = test_config(server.url().parse().unwrap());
+        let mut server = server;
+        let head = server
+            .mock("POST", "/wallet/getnowblock")
+            .expect(0)
+            .create();
+        let refused = server
+            .mock("POST", "/wallet/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
+            .with_status(401)
+            .expect(1)
+            .create();
+
+        let mut run = spawn_watcher(config, MockStateManager::new(), NoopChainTelemetry);
+        let result = tokio::time::timeout(Duration::from_secs(5), run.done)
+            .await
+            .expect("a terminal genesis refusal must end the run promptly")
+            .expect("the run task did not panic")
+            .unwrap_err();
+        let rendered = format!("{result:#}");
+        assert!(rendered.contains("401"), "unexpected error: {rendered}");
+        refused.assert_async().await;
+        head.assert();
+        assert!(
+            run.events.try_recv().is_err(),
+            "no readiness event may follow a refused genesis read"
+        );
+    }
+
+    #[tokio::test]
     async fn cancelling_the_retrying_genesis_check_exits_cleanly() {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
