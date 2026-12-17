@@ -307,7 +307,7 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
         else {
             return Ok(false);
         };
-        
+
         // Cancellation racing the winning genesis response is a cancelled
         // run, not a mismatch error.
         if cancel.is_cancelled() {
@@ -319,6 +319,11 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             actual == expected,
             "tron provider serves genesis block {actual}, but network {} has genesis {expected}",
             self.config.network
+        );
+        tracing::info!(
+            network = %self.config.network,
+            genesis_block_id = %actual,
+            "tron provider identity verified"
         );
         Ok(true)
     }
@@ -333,7 +338,6 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
         events_tx: mpsc::Sender<ChainEvent>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        tracing::info!("tron execution watcher started");
         if !self.verify_genesis_identity(&cancel).await? {
             tracing::debug!("tron watcher cancelled before the genesis block was verified");
             return Ok(());
