@@ -981,6 +981,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_malformed_genesis_response_recovers_into_readiness() {
+        let server = mockito::Server::new_async().await;
+        let config = test_config(server.url().parse().unwrap());
+        let mut server = server;
+        nowblock_mock(&mut server);
+        // The oldest unmet stub handles the first read; its decode failure must retry.
+        let malformed = server
+            .mock("POST", "/wallet/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create();
+        genesis_mock(&mut server);
+
+        let mut run = spawn_watcher(config, MockStateManager::new(), NoopChainTelemetry);
+        first_is_catchup_completed(&mut run).await;
+        malformed.assert_async().await;
+
+        run.stop().await;
+    }
+
+    #[tokio::test]
     async fn cancelling_the_retrying_genesis_check_exits_cleanly() {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
