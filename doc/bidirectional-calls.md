@@ -277,7 +277,7 @@ before the contract upgraded to this library.
   earlier transactions (outpoints), and an outpoint can be spent at most
   once, which protects against replay. A transparent Zcash transaction
   (Section 7.6) spends exactly one outpoint, and the backlog compares
-  requests by that outpoint within one target chain.
+  requests by that outpoint within one target chain. Formats spending multiple outpoints additionally need a conflict rule for overlapping outpoint sets; opaque single-key comparison is insufficient.
 * Progress. All source and target chains keep producing final blocks.
   An outage delays delivery and changes nothing else. A correct node
   processes final blocks faster than the chains produce them, so it
