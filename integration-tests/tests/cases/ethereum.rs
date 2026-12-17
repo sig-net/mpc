@@ -12,7 +12,7 @@ use mpc_chain_ethereum::abi::ChainSignatures::{self, SignRequest, SignatureRespo
 use mpc_chain_ethereum::utils::test::submit_sign_request;
 use mpc_crypto::derive_key;
 use mpc_crypto::kdf::{KeyPurpose, derive_epsilon};
-use mpc_node::backlog::Checkpoint;
+use mpc_node::backlog::{Checkpoint, CheckpointIntervals};
 use mpc_node::sign_bidirectional::public_key_to_address;
 use mpc_primitives::{Chain, LATEST_MPC_KEY_VERSION};
 use test_log::test;
@@ -245,7 +245,8 @@ async fn test_proper_indexer_checkpoint() -> Result<()> {
         .get(&Chain::Ethereum)
         .expect("checkpoint not found for eth");
     let checkpoint_height = checkpoint.block_height;
-    let checkpoint_interval = mpc_node::backlog::checkpoint_interval(Chain::Ethereum)
+    let checkpoint_interval = CheckpointIntervals::fast()
+        .get(Chain::Ethereum)
         .expect("ethereum checkpoint interval should be configured");
     tracing::info!(
         checkpoint_height,
