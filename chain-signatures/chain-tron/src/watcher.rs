@@ -50,8 +50,8 @@ async fn send_event(
 }
 
 impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
-    // `TronHttp::get_genesis_block_id` is single-shot; this paces
-    // `Self::verify_genesis_identity`'s retry loop.
+    // Paces the outer unbounded-until-cancel loop; `TronHttp::get_genesis_block_id`
+    // carries its own `TronConfig::retry` backoff.
     const GENESIS_RETRY_DELAY: Duration = Duration::from_millis(500);
 
     pub fn new(config: TronConfig, state_manager: S, telemetry: T) -> anyhow::Result<Self> {
