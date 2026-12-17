@@ -42,6 +42,9 @@ The node builds `TronConfig` from its `--tron-*` parameters, which
 Tron targets but nothing confirms execution or expiry.
 
 `request_timeout` (10s) and the HTTP `retry` backoff are fixed defaults.
+Provider polls run at most `MAX_CONCURRENT_PROVIDER_REQUESTS` (8) at a
+time — receipt polls, span derivation and the one block walk — and the
+receipt pass finishes before the expiry pass starts.
 
 ## Live gate
 
