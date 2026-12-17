@@ -45,7 +45,8 @@ impl RetryConfig {
 /// Retries `poll` at a fixed `delay` until it returns `Ok(Some(T))`,
 /// `cancel` fires, or it fails with a typed terminal verdict
 /// ([`is_retryable_typed`]). Terminal errors are returned to the caller;
-/// cancel resolves to `Ok(None)`.
+/// cancel resolves to `Ok(None)`, deterministically ahead of an
+/// already-ready poll result.
 ///
 /// Companion to [`retry_rpc!`] for supervisor loops: one work item (a
 /// block, a page) instead of a single call. Identify the item in the warn
@@ -61,7 +62,9 @@ where
     Fut: Future<Output = anyhow::Result<Option<T>>>,
 {
     loop {
+        // Cancellation takes precedence over a ready result.
         tokio::select! {
+            biased;
             _ = cancel.cancelled() => return Ok(None),
             result = poll() => match result {
                 Ok(Some(value)) => return Ok(Some(value)),
@@ -75,6 +78,7 @@ where
             },
         }
         tokio::select! {
+            biased;
             _ = cancel.cancelled() => return Ok(None),
             _ = tokio::time::sleep(delay) => {}
         }
@@ -525,5 +529,28 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn retry_until_ok_or_terminal_prefers_a_precancel_over_a_ready_poll() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let calls = Arc::new(AtomicU32::new(0));
+        let calls_clone = calls.clone();
+
+        retry_until_ok_or_terminal(&cancel, Duration::from_millis(1), "test_op", move || {
+            let calls = calls_clone.clone();
+            async move {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Err(anyhow::Error::new(RpcFailure::read_status(
+                    StatusCode::UNAUTHORIZED,
+                    "terminal read rejection".to_string(),
+                )))
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
     }
 }

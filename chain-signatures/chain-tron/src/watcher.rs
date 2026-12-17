@@ -307,6 +307,13 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
         else {
             return Ok(false);
         };
+        
+        // Cancellation racing the winning genesis response is a cancelled
+        // run, not a mismatch error.
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+
         let expected = self.config.network.genesis_block_id();
         anyhow::ensure!(
             actual == expected,
@@ -992,6 +999,41 @@ mod tests {
             .expect("a cancellation is not an error");
         assert!(
             run.events.try_recv().is_err(),
+            "no readiness event may follow a cancelled verification"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_precancelled_run_exits_cleanly_without_the_genesis_read() {
+        let server = mockito::Server::new_async().await;
+        let config = test_config(server.url().parse().unwrap());
+        let mut server = server;
+        let head = server
+            .mock("POST", "/wallet/getnowblock")
+            .expect(0)
+            .create();
+        let genesis = server
+            .mock("POST", "/wallet/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
+            .with_header("content-type", "application/json")
+            .with_body(include_str!("../tests/fixtures/genesis/nile-block-0.json"))
+            .expect(0)
+            .create();
+
+        let watcher = TronWatcher::new(config, MockStateManager::new(), NoopChainTelemetry)
+            .expect("tron watcher");
+        let (events_tx, mut events_rx) = mpsc::channel(64);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+
+        watcher
+            .run(events_tx, cancel)
+            .await
+            .expect("a cancelled run is not an error");
+        genesis.assert();
+        head.assert();
+        assert!(
+            events_rx.try_recv().is_err(),
             "no readiness event may follow a cancelled verification"
         );
     }
