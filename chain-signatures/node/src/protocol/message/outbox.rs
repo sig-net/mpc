@@ -30,7 +30,7 @@ pub struct SendMessage {
 
 pub struct Partition {
     messages: Vec<Message>,
-    /// The earliest timestamp from all the messages.
+    /// When its first message was queued; messages are queued in order.
     timestamp: Instant,
 }
 
@@ -237,10 +237,8 @@ impl MessageOutbox {
 /// Partition a list of messages into a list of partitions where each partition is at most 256kb
 /// worth of `Message`s.
 fn partition_256kb(outgoing: impl IntoIterator<Item = (Message, Instant)>) -> Vec<Partition> {
-    let mut partitions = Vec::new();
-    let mut current_messages = Vec::new();
+    let mut partitions: Vec<Partition> = Vec::new();
     let mut current_size: usize = 0;
-    let mut earliest = Instant::now();
 
     for (msg, timestamp) in outgoing {
         if matches!(msg, Message::Unknown(_)) {
@@ -252,26 +250,20 @@ fn partition_256kb(outgoing: impl IntoIterator<Item = (Message, Instant)>) -> Ve
             continue;
         }
 
-        earliest = earliest.min(timestamp);
         let bytesize = msg.size();
-        if current_size + bytesize > super::MAX_OUTBOX_PAYLOAD_LIMIT {
-            // If adding this byte vector exceeds the payload limit, start a new partition
-            partitions.push(Partition {
-                messages: std::mem::take(&mut current_messages),
-                timestamp: earliest,
-            });
-            current_size = 0;
+        match partitions.last_mut() {
+            Some(partition) if current_size + bytesize <= super::MAX_OUTBOX_PAYLOAD_LIMIT => {
+                partition.messages.push(msg);
+            }
+            _ => {
+                partitions.push(Partition {
+                    messages: vec![msg],
+                    timestamp,
+                });
+                current_size = 0;
+            }
         }
-        current_messages.push(msg);
         current_size += bytesize;
-    }
-
-    if !current_messages.is_empty() {
-        // Add the last partition
-        partitions.push(Partition {
-            messages: current_messages,
-            timestamp: earliest,
-        });
     }
 
     partitions
@@ -341,6 +333,23 @@ mod tests {
                 .sum::<usize>();
             assert!(bytesize <= crate::protocol::message::MAX_OUTBOX_PAYLOAD_LIMIT);
         }
+    }
+
+    #[test]
+    fn test_partition_256kb_oversized_first_message() {
+        let limit = crate::protocol::message::MAX_OUTBOX_PAYLOAD_LIMIT;
+        let now = Instant::now();
+        let old = now - std::time::Duration::from_secs(10);
+        let outgoing = vec![
+            (triple_message(1, limit + 1), old),
+            (triple_message(2, 1024), now),
+        ];
+        let partitions = partition_256kb(outgoing);
+
+        assert_eq!(partitions.len(), 2);
+        assert_eq!(triple_ids(&partitions[0]), vec![1]);
+        assert_eq!(triple_ids(&partitions[1]), vec![2]);
+        assert_eq!(partitions[1].timestamp, now);
     }
 
     #[test]
