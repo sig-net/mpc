@@ -1219,13 +1219,15 @@ P2PKH spend; a shielded format would need its own structure.
 | field | type | meaning |
 |---|---|---|
 | `consensusBranchId` | `u32` | network-upgrade epoch the request expects inclusion in; admission accepts only the deployment's accepted set (below) |
+| `nExpiryHeight` | `u32` | last target chain height at which the transaction can be included (ZIP-203) |
 | `input` | `{ prevoutTxid: bytes(32), prevoutN: u32, amount: u64 }` | one spent UTXO; zatoshi; txid in serialized byte order, reversed for display |
 | `outputs` | `{ address: bytes(20), value: u64 }[2]`, with `noOutputs: u16` | P2PKH hash160 payloads and zatoshi values; `noOutputs` slots used |
 
 The digest `D_zcashUnshielded(txParams)`:
 
 ```
-require 1 <= noOutputs <= 2,
+require 0 < nExpiryHeight <= 499_999_999,
+        1 <= noOutputs <= 2,
         input.amount <= MAX_MONEY,
         0 < output.value <= MAX_MONEY for every used output,
         and the checked sum of used output values <= input.amount
@@ -1235,6 +1237,7 @@ require input is not the null outpoint (zero prevoutTxid, prevoutN 0xffffffff),
 acc = H(E[
     HashDomain.zcashUnshieldedTxHeader: u8,
     consensusBranchId: u32,
+    nExpiryHeight: u32,
     input.prevoutTxid: bytes(32),
     input.prevoutN: u32,
     input.amount: u64,
@@ -1256,11 +1259,12 @@ D = bytes32(acc)
 request id follows Section 7.2 with `txParamsDigest = D`.
 
 The assembler fixes version 5 with the overwintered bit,
-`versionGroupId 0x26A7270A`, zero lock time and expiry height,
-`nSequence 0xffffffff`, an empty `scriptSig`, and empty Sapling and
-Orchard bundles. Admission requires canonical encoding, one input
-spending a P2PKH prevout, and one or two P2PKH outputs. Zero expiry
-means no validity window, so M6 does not apply.
+`versionGroupId 0x26A7270A`, zero lock time, the request's
+`nExpiryHeight`, `nSequence 0xffffffff`, an empty `scriptSig`, and empty
+Sapling and Orchard bundles. Admission requires canonical encoding, one
+input spending a P2PKH prevout, and one or two P2PKH outputs. The
+transaction can be included at `nExpiryHeight` or earlier, never in a
+later block (ZIP-203), so M6 applies once that height is final.
 
 The node assembles `req.tx` canonically from `txParams` and
 the request's derived key: `unsigned_v5_tx ‖ amount: u64 LE ‖
