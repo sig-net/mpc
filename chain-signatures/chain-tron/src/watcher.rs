@@ -963,7 +963,9 @@ mod tests {
     #[tokio::test]
     async fn a_transient_genesis_failure_recovers_into_readiness() {
         let server = mockito::Server::new_async().await;
-        let config = test_config(server.url().parse().unwrap());
+        let mut config = test_config(server.url().parse().unwrap());
+        // Pinned to TronConfig::default retry: the shared test backoff fires attempt 2 within 1 ms.
+        config.retry = TronConfig::default().retry;
         let mut server = server;
         nowblock_mock(&mut server);
         // Created first: mockito serves the oldest stub with an unmet
@@ -976,9 +978,39 @@ mod tests {
             .create();
         genesis_mock(&mut server);
 
+        let started = std::time::Instant::now();
         let mut run = spawn_watcher(config, MockStateManager::new(), NoopChainTelemetry);
         first_is_catchup_completed(&mut run).await;
+        let elapsed = started.elapsed();
         failed.assert_async().await;
+
+        assert!(
+            elapsed >= Duration::from_millis(400),
+            "readiness must stay paced behind the genesis retry backoff, took {elapsed:?}"
+        );
+        run.stop().await;
+    }
+
+    /// Exhausting the inner `retry_rpc!` budget must not end the outer loop:
+    /// it restarts the budget and still reaches readiness.
+    #[tokio::test]
+    async fn an_exhausted_genesis_retry_still_restarts_in_the_outer_loop() {
+        let server = mockito::Server::new_async().await;
+        let mut config = test_config(server.url().parse().unwrap());
+        config.retry.max_times = 1;
+        let mut server = server;
+        nowblock_mock(&mut server);
+        let exhausted = server
+            .mock("POST", "/wallet/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
+            .with_status(500)
+            .expect(1)
+            .create();
+        genesis_mock(&mut server);
+
+        let mut run = spawn_watcher(config, MockStateManager::new(), NoopChainTelemetry);
+        first_is_catchup_completed(&mut run).await;
+        exhausted.assert_async().await;
 
         run.stop().await;
     }

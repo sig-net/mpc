@@ -77,6 +77,8 @@ where
                 ),
             },
         }
+        // TODO: escalate `delay` across consecutive failures (double to a cap, with
+        // jitter) so every caller inherits backoff instead of a fixed poll.
         tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(None),

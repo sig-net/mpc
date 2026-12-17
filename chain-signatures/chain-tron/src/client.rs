@@ -6,9 +6,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use mpc_chain_integration_core::ExtractionFailure;
-use mpc_chain_integration_core::utils::retry::{
-    RetryConfig, RpcFailure, SharedBackoff, retry_rpc, run_gated,
-};
+use mpc_chain_integration_core::utils::retry::{RetryConfig, RpcFailure, SharedBackoff, retry_rpc};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::config::TronConfig;
@@ -60,14 +58,18 @@ impl TronHttp {
     }
 
     /// `POST /wallet/getblockbynum` — block 0's ID, final on every Tron network.
+    /// Retries with `TronConfig::retry` backoff; callers own the unbounded-until-cancel loop.
     pub async fn get_genesis_block_id(&self) -> anyhow::Result<B256> {
-        // Single attempt; callers own retries and cancellation.
-        let response: NowBlockResponse = run_gated(
-            &self.gate,
+        let response: NowBlockResponse = retry_rpc!(
+            self.request_timeout,
+            self.retry,
+            self.gate,
             "get_genesis_block_id",
-            self.post_json("wallet/getblockbynum", &serde_json::json!({ "num": 0 })),
-        )
-        .await?;
+            {
+                self.post_json("wallet/getblockbynum", &serde_json::json!({ "num": 0 }))
+                    .await
+            }
+        )?;
         Ok(response.into_now_block()?.block_id)
     }
 
