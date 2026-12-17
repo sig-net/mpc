@@ -18,6 +18,10 @@ impl TronNetwork {
     /// Every variant, in `--help` order.
     pub const ALL: [Self; 3] = [Self::Mainnet, Self::Nile, Self::Tre];
 
+    pub const VARIANT_COUNT: usize = match Self::Mainnet {
+        Self::Mainnet | Self::Nile | Self::Tre => 3,
+    };
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Mainnet => "mainnet",

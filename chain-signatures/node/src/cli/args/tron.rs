@@ -118,6 +118,29 @@ mod tests {
     }
 
     #[test]
+    fn the_cli_accepts_every_network_name() {
+        assert_eq!(TronNetwork::ALL.len(), TronNetwork::VARIANT_COUNT);
+        for network in TronNetwork::ALL {
+            let config = TronArgs::parse_from([
+                "test",
+                "--tron-endpoint",
+                "https://api.trongrid.io",
+                "--tron-network",
+                network.as_str(),
+            ])
+            .into_config()
+            .unwrap()
+            .expect("configured chain");
+            assert_eq!(
+                config.network,
+                network,
+                "--tron-network {}",
+                network.as_str()
+            );
+        }
+    }
+
+    #[test]
     fn the_cli_rejects_an_invalid_endpoint() {
         assert!(TronArgs::try_parse_from(["test", "--tron-endpoint", "not a url"]).is_err());
     }
