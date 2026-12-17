@@ -1,13 +1,68 @@
+use alloy::primitives::{B256, b256};
 use mpc_chain_integration_core::utils::retry::RetryConfig;
 use secrecy::{ExposeSecret as _, SecretString};
+use std::fmt;
 use std::time::Duration;
 use url::Url;
+
+/// The Tron networks supported by this integration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TronNetwork {
+    Mainnet,
+    Nile,
+}
+
+impl TronNetwork {
+    /// Every variant, in `--help` order.
+    pub const ALL: [Self; 2] = [Self::Mainnet, Self::Nile];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mainnet => "mainnet",
+            Self::Nile => "nile",
+        }
+    }
+
+    /// Expected block-0 ID for provider identity verification.
+    ///
+    /// Sources: `POST https://{api,nile}.trongrid.io/wallet/getblockbynum`
+    /// with `{"num":0}`
+    pub const fn genesis_block_id(self) -> B256 {
+        match self {
+            Self::Mainnet => {
+                b256!("00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc")
+            }
+            Self::Nile => {
+                b256!("0000000000000000d698d4192c56cb6be724a558448e2684802de4d6cd8690dc")
+            }
+        }
+    }
+}
+
+impl fmt::Display for TronNetwork {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for TronNetwork {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|network| network.as_str() == s)
+            .ok_or_else(|| anyhow::anyhow!("unknown tron network {s:?}"))
+    }
+}
 
 /// Tron chain integration configuration.
 #[derive(Clone, Debug)]
 pub struct TronConfig {
     /// Base URL of the provider's HTTP API
     pub endpoint: Url,
+    /// The named network the endpoint is expected to serve.
+    pub network: TronNetwork,
     /// `TRON-PRO-API-KEY` header value when the provider is TronGrid, None for other providers.
     ///
     /// Carried as a [`SecretString`] so derived `Debug` redacts it; exposed only
@@ -25,6 +80,7 @@ impl Default for TronConfig {
     fn default() -> Self {
         Self {
             endpoint: Url::parse("https://api.trongrid.io").expect("static URL parses"),
+            network: TronNetwork::Mainnet,
             api_key: None,
             request_timeout: Duration::from_secs(10),
             retry: RetryConfig {
@@ -86,10 +142,44 @@ mod tests {
     fn defaults_are_pinned() {
         let config = TronConfig::default();
         assert_eq!(config.endpoint.as_str(), "https://api.trongrid.io/");
+        assert_eq!(config.network, TronNetwork::Mainnet);
         assert!(config.api_key.is_none());
         assert_eq!(config.request_timeout, Duration::from_secs(10));
         assert_eq!(config.poll_interval, Duration::from_secs(15));
         config.validate().expect("defaults are valid");
+    }
+
+    #[test]
+    fn genesis_ids_match_the_recorded_bodies() {
+        let cases = [
+            (
+                TronNetwork::Mainnet,
+                include_str!("../tests/fixtures/genesis/mainnet-block-0.json"),
+            ),
+            (
+                TronNetwork::Nile,
+                include_str!("../tests/fixtures/genesis/nile-block-0.json"),
+            ),
+        ];
+        for (network, recorded_body) in cases {
+            let body: serde_json::Value =
+                serde_json::from_str(recorded_body).expect("recorded genesis body");
+            let recorded: B256 = body["blockID"]
+                .as_str()
+                .expect("blockID")
+                .parse()
+                .expect("recorded blockID parses");
+            assert_eq!(network.genesis_block_id(), recorded, "{network}");
+        }
+    }
+
+    #[test]
+    fn every_network_parses_from_its_name_and_round_trips() {
+        for network in TronNetwork::ALL {
+            assert_eq!(network.to_string(), network.as_str());
+            assert_eq!(network.as_str().parse::<TronNetwork>().unwrap(), network);
+        }
+        assert!("shasta".parse::<TronNetwork>().is_err());
     }
 
     #[test]
