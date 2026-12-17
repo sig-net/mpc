@@ -39,11 +39,15 @@ Core pieces:
 ## Configuration
 
 The node builds `TronConfig` from its `--tron-*` parameters, which
-`mpc-node start --help` lists. Without an endpoint the node admits and signs
-Tron targets but nothing confirms execution or expiry. Before any watching
-begins, `TronWatcher` verifies the endpoint serves the configured network by
-comparing block 0's provider-supplied ID against the network's recorded
-constant (`TronNetwork::genesis_block_id`); a mismatch fails the run. This
+`mpc-node start --help` lists. `--tron-network` defaults to `mainnet`, so an
+existing Nile deployment must set `--tron-network nile` or
+`MPC_TRON_NETWORK=nile` before upgrading. Without an endpoint, or when the
+endpoint serves another network than `--tron-network`, the node admits and
+signs Tron targets but nothing confirms execution or expiry. Before any
+watching begins, `TronWatcher` verifies the endpoint serves the configured
+network by comparing block 0's provider-supplied ID against the network's
+recorded constant (`TronNetwork::genesis_block_id`); a mismatch fails the
+watcher's run, which the supervisor then restarts with backoff. This
 verifies startup configuration only.
 
 `request_timeout` (10s) and the HTTP `retry` backoff are fixed defaults.
