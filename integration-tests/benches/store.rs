@@ -10,6 +10,7 @@ use elliptic_curve::CurveArithmetic;
 use integration_tests::{cluster::spawner::ClusterSpawner, containers::Redis};
 use k256::Secp256k1;
 use mpc_node::{
+    config::NetworkConfig,
     mesh::{Mesh, MeshState},
     node_client::NodeClient,
     protocol::{
@@ -133,7 +134,10 @@ fn env() -> (Runtime, SyncEnv) {
             .mesh_state(mesh.watch())
             .contract(contract_watcher)
             .sync_report_tx(sync_report_tx)
-            .network(Default::default())
+            .network(NetworkConfig {
+                sign_sk: near_crypto::SecretKey::from_random(near_crypto::KeyType::ED25519),
+                cipher_sk: mpc_keys::hpke::SecretKey::from_bytes(&[0; 32]),
+            })
             .build();
 
         SyncEnv {

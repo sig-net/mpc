@@ -36,8 +36,8 @@ use mpc_chain_solana::SolConfig;
 use mpc_contract::config::ProtocolConfig;
 use mpc_contract::primitives::CandidateInfo;
 use mpc_node::backlog::Checkpoint;
+use mpc_node::storage;
 use mpc_node::web::CheckpointResponse;
-use mpc_node::{logs, storage};
 use mpc_primitives::Chain;
 use near_workspaces::network::Sandbox;
 use near_workspaces::types::{KeyType, SecretKey};
@@ -229,7 +229,6 @@ pub struct Context {
     pub redis: containers::Redis,
     pub env: String,
     pub storage_options: storage::Options,
-    pub log_options: logs::Options,
     pub ethereum: Option<EthereumContext>,
     pub tron: Option<containers::TronSandbox>,
 }
@@ -311,8 +310,6 @@ pub async fn setup(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
         redis_url: redis.internal_address.to_string().into(),
     };
 
-    let log_options = logs::Options::default();
-
     // If using pregenerated keys, inject them into storage before nodes start
     if spawner.pregenerated_keys.is_enabled() {
         tracing::info!("injecting pregenerated keyshares into storage...");
@@ -347,7 +344,6 @@ pub async fn setup(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
         redis,
         env: spawner.env.clone(),
         storage_options,
-        log_options,
         ethereum,
         tron,
     })
