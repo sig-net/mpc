@@ -289,8 +289,11 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
     /// Blocks watching unless block 0 identifies the configured network:
     /// `SolidityView::walk_start`'s floor fallback on a wrong network can attest
     /// `Absent` for a transaction executed on the intended network. Returns
-    /// `false` on cancellation.
-    async fn verify_genesis_identity(&self, cancel: &CancellationToken) -> anyhow::Result<bool> {
+    /// `None` when cancelled before verification completes.
+    async fn verify_genesis_identity(
+        &self,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<Option<()>> {
         let Some(actual) = retry_until_some_or_terminal(
             cancel,
             Self::GENESIS_RETRY_DELAY,
@@ -305,13 +308,13 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
         )
         .await?
         else {
-            return Ok(false);
+            return Ok(None);
         };
 
         // Cancellation racing the winning genesis response is a cancelled
         // run, not a mismatch error.
         if cancel.is_cancelled() {
-            return Ok(false);
+            return Ok(None);
         }
 
         let expected = self.config.network.genesis_block_id();
@@ -325,7 +328,7 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             genesis_block_id = %actual,
             "tron provider identity verified"
         );
-        Ok(true)
+        Ok(Some(()))
     }
 }
 
@@ -338,7 +341,7 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
         events_tx: mpsc::Sender<ChainEvent>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        if !self.verify_genesis_identity(&cancel).await? {
+        if self.verify_genesis_identity(&cancel).await?.is_none() {
             tracing::debug!("tron watcher cancelled before the genesis block was verified");
             return Ok(());
         }
