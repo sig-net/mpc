@@ -323,7 +323,7 @@ Still to change:
 * A root key of its own for each key version after 2.
 * Tron: enable requests only after every node has target-state-independent
   admission ([bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network))
-  and active provider identity verification. Emission stays gated throughout
+  and startup provider identity verification. Emission stays gated throughout
   rollout; no activation height is needed without existing requests.
 * Solana and Canton: structures of
   [bidirectional-wire.md](bidirectional-wire.md), and Unviable.
