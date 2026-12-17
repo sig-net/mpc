@@ -96,7 +96,6 @@ impl CantonClient {
 
     /// Creates a new Canton client with an explicit retry strategy for the JSON
     /// Ledger API RPC calls.
-    #[allow(clippy::too_many_arguments)]
     pub fn new_with_strategy(
         config: &CantonConfig,
         telemetry: Arc<dyn PublisherTelemetry>,
@@ -526,7 +525,7 @@ mod tests {
     fn initial_response_action() -> PublishAction {
         make_publish_action(
             Chain::Canton,
-            SignKind::SignBidirectional(SignBidirectionalEvent {
+            SignKind::SignBidirectional(Box::new(SignBidirectionalEvent {
                 sender: [0; 32],
                 serialized_transaction: vec![],
                 caip2_id: "canton:global".to_string(),
@@ -545,7 +544,7 @@ mod tests {
                     })
                     .unwrap(),
                 ),
-            }),
+            })),
             SignId::new([0; 32]),
         )
     }
@@ -828,7 +827,7 @@ mod tests {
 
         let action = make_publish_action(
             Chain::Canton,
-            SignKind::SignBidirectional(event),
+            SignKind::SignBidirectional(Box::new(event)),
             SignId::new([0u8; 32]),
         );
         assert!(client.publish_signature(&action).await.is_ok());

@@ -204,7 +204,10 @@ struct SignatureRequestedEvent {
 /// Derive the `request_id` identifying a sign request: `keccak256` over the
 /// ABI encoding of the [`SignatureRequestedEncoding`] event fields. The
 /// contract never computes this itself (must be calculated off-chain)
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parameter list mirrors the SignatureRequested fields hashed into the request id."
+)]
 pub fn generate_request_id(
     sender: Address,
     payload: &[u8; 32],
