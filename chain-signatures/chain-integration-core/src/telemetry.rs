@@ -28,9 +28,8 @@ pub trait ChainTelemetry: Send + Sync + Clone + 'static {
     /// per polled id, classification failures once per watched request.
     fn bidirectional_extraction_failed(&self, kind: ExtractionFailureKind);
 
-    /// Records an expiry scan deferred by a solidity head-fetch
-    /// failure (Tron), at most once per poll tick.
-    fn expiry_scan_deferred(&self) {}
+    /// Counts a deferred Tron expiry scan, by the deferral's class.
+    fn expiry_scan_deferred(&self, _kind: ExpiryDeferralKind) {}
 }
 
 /// Consensus-safety classification of a bidirectional output extraction
@@ -51,6 +50,43 @@ impl ExtractionFailureKind {
         match self {
             Self::Retryable => "retryable",
             Self::Terminal => "terminal",
+        }
+    }
+}
+
+/// Names what each kind of deferred Tron expiry scan contains and the
+/// repair it calls for; [`Self::help`] is the operator-facing text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpiryDeferralKind {
+    Provider,
+    History,
+    Refused,
+}
+
+impl ExpiryDeferralKind {
+    /// Enumerates the complete closed family that the metric's label admits.
+    pub const ALL: [Self; 3] = [Self::Provider, Self::History, Self::Refused];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::History => "history",
+            Self::Refused => "refused",
+        }
+    }
+
+    /// The metric's help: every producer, its frequency and fix.
+    pub fn help(&self) -> &'static str {
+        match self {
+            Self::Provider => {
+                "the provider failed a read and will be asked again: the head fetch (whole scan, once per tick) or a walk or probe block (once per covering id per tick) — 5xx/429 after the ladder, a transport fault, or an undecodable body; wait for the provider to recover"
+            }
+            Self::History => {
+                "the provider answered but lacks a block it should have: a {} solidity head (an empty or starting instance; whole scan, once per tick), a block absent at or below the head (pruned or lagging; once per covering id), or an announced head unserved by number or not yet solidified past the expiration (once per id); persistent climbs point at the provider"
+            }
+            Self::Refused => {
+                "the provider rejected a read: the head fetch (whole scan, once per tick) or a walk or probe block (once per covering id per tick), with a terminal 4xx such as a bad key or path; fix the configuration — waiting will not help"
+            }
         }
     }
 }

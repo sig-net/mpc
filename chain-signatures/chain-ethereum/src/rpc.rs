@@ -109,7 +109,7 @@ impl RpcEthereumClient {
                 .await
                 .context(format!("eth_getBlock batch member for {block_id:?} failed"))?;
             blocks.push(match block {
-                Some(block) => MaybeBlock::Block(block),
+                Some(block) => MaybeBlock::Block(Box::new(block)),
                 None => MaybeBlock::Missing(block_id),
             });
         }

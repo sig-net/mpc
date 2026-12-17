@@ -3,7 +3,7 @@
 //!
 //! The bytes the multichain API carries are the bare `raw` message;
 //! [`to_unsigned_tron_tx`] assembles them from a tron record's structured
-//! request parameters (§7.4 of `doc/bidirectional-calls.md`).
+//! request parameters (§3 of `doc/bidirectional-tron.md`).
 //! Derivations are pinned by recorded mainnet fixtures (`tests/fixtures`):
 //! txID = sha256(raw_data), ref-block fields, and the 65-byte
 //! `[r ‖ s ‖ v]` signature with v ∈ {0,1}.
@@ -18,10 +18,13 @@ use mpc_primitives::{Calldata, CompactMaybe, TronTriggerSmartContractTxParams};
 use prost_types::Any;
 use sha2::{Digest, Sha256};
 
-/// java-tron's own cap: `expiration` at most 24 h past the producing
-/// head (`Constant.MAXIMUM_TIME_UNTIL_EXPIRATION`,
-/// `Manager.validateCommon` at b33eed89a6a4) — §4.3's cap, anchored
-/// at the source block.
+/// java-tron's own cap: `expiration` at most 24 h past the parent
+/// block — `Constant.MAXIMUM_TIME_UNTIL_EXPIRATION`, checked in
+/// `Manager.validateCommon` and enforced per transaction at block
+/// application by `Manager.processTransaction` (b33eed89a6a4), so it
+/// bounds what can be included, not only what wallets submit. The
+/// fixed expiry window of doc/bidirectional-tron.md §4 derives its
+/// width from this cap.
 pub const MAX_EXPIRATION_SPAN_MS: u64 = 24 * 60 * 60 * 1000;
 
 impl RawTransaction {
@@ -139,7 +142,7 @@ impl Contract {
     }
 }
 
-/// Assembles the canonical `raw` bytes a tron record names (§7.4): contract
+/// Assembles the canonical `raw` bytes a tron record names (bidirectional-tron §3): contract
 /// type fixed to `TriggerSmartContract`, `owner_address` from the derived
 /// key, every other field from `params`. Re-validated through
 /// [`RawTransaction::parse`], so the txID names exactly what is returned.

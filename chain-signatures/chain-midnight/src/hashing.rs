@@ -112,7 +112,7 @@ fn compute_evm_type2_tx_params_digest_v1(tx: &EvmType2TxParams) -> anyhow::Resul
     Ok(upgrade_from_transient(hash).0)
 }
 
-/// Mirror `calculateTronTriggerSmartContractTxParamsDigestV1` (§7.4): one header
+/// Mirror `calculateTronTriggerSmartContractTxParamsDigestV1` (bidirectional-tron §3): one header
 /// fold, then one fold per used calldata word, the evmType2 shape over the
 /// TriggerSmartContract fields.
 /// There is no access list, so the fold chain ends with the words.
@@ -173,11 +173,55 @@ mod tests {
     use super::*;
     use crate::records::{MpcDestination, MpcSignatureAlgorithm};
     use crate::test_utils::{
-        legacy_sample_record, record_key_version, sample_evm_params, sample_record,
+        golden_sample_record, sample_evm_params, sample_record,
         sample_record_with_partial_access_list, sample_tron_params, tron_record,
     };
     use crate::tx::serialized_evm_tx;
     use crate::types::MidnightAddress;
+    use mpc_tron_wire::pb::RawTransaction;
+    use mpc_tron_wire::{TronAddress, parse_hex, to_unsigned_tron_tx};
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ApiParityVectors {
+        request_vectors: Vec<EvmRequestVector>,
+        tron_request_vectors: Vec<TronRequestVector>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct EvmRequestVector {
+        name: String,
+        request_id: String,
+        tx_params_digest: String,
+        serialized_transaction: String,
+        transaction_oracle: String,
+        atoms: Vec<String>,
+        widths: Vec<u32>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TronRequestVector {
+        name: String,
+        request_id: String,
+        tx_params_digest: String,
+        owner_address: String,
+        raw_transaction: String,
+        tx_id: String,
+        atoms: Vec<String>,
+        widths: Vec<u32>,
+    }
+
+    fn reference_cell(atoms: &[String], widths: &[u32]) -> crate::reader::Node {
+        crate::test_utils::cell_from_atoms(
+            &atoms
+                .iter()
+                .map(|atom| hex::decode(atom).unwrap())
+                .collect::<Vec<_>>(),
+            widths,
+        )
+    }
 
     #[test]
     fn request_id_matches_compact_golden() {
@@ -187,63 +231,59 @@ mod tests {
                 .expect("compiled Compact record decodes");
         assert_eq!(compute_request_id(&record).unwrap(), expected);
         assert_eq!(
-            compute_request_id(&legacy_sample_record()).unwrap(),
+            compute_request_id(&golden_sample_record()).unwrap(),
             expected
         );
     }
 
-    // The SDK's RECORD_2_1_2 vector from tests/circuits.test.ts. Every capacity
-    // is used, so every request-side domain tag enters a hash.
     #[test]
-    fn request_id_and_transaction_digest_match_sdk_domain_vector() {
-        let mut record = legacy_sample_record();
-        record.sender = MidnightAddress::from_bytes([0x01; 32]);
-        record.path = [0x03; 32];
-        record.execution_dest = [0x02; 64];
-        record.output_deserialization_schema = vec![0x07; 34];
-        record.respond_serialization_schema = vec![0x08; 34];
-        let tx = record.evm_mut();
-        tx.nonce = 1;
-        tx.max_priority_fee_per_gas = 1_000_000_000;
-        tx.max_fee_per_gas = 30_000_000_000;
-        tx.gas_limit = 100_000;
-        tx.to = [0xaa; 20];
-        tx.value = 0;
-        tx.calldata.value.selector = [0xab; 4];
-        tx.calldata.value.no_words = 2;
-        tx.calldata.value.words = vec![[0x11; 32], [0x12; 32]];
-        tx.access_list_entry_count = 1;
-        tx.access_list = vec![mpc_primitives::EvmAccessListEntry {
-            address: [0xcc; 20],
-            storage_key_count: 2,
-            storage_keys: vec![[0x22; 32], [0x23; 32]],
-        }];
+    fn tron_request_id_digest_and_transaction_match_reference_vectors() {
+        let fixture: ApiParityVectors =
+            serde_json::from_str(include_str!("../fixtures/api-parity-vectors.json")).unwrap();
         assert_eq!(
-            hex::encode(compute_evm_type2_tx_params_digest_v1(tx).unwrap()),
-            "e5e11cd48153d16da6d9ec69b471848bafa6c1258a234b30359d383e3fba0b00"
+            fixture
+                .tron_request_vectors
+                .iter()
+                .map(|vector| vector.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "sample",
+                "unused-slots",
+                "absent-calldata",
+                "empty-calldata",
+                "zero-values",
+                "integer-boundaries"
+            ],
         );
-        assert_eq!(
-            hex::encode(compute_request_id(&record).unwrap()),
-            "2985be91d1a1191749abaee288eed371d19607e69cec0b43468cb750a9dc8d00"
-        );
-    }
-
-    #[test]
-    fn tron_request_id_matches_the_golden_vector() {
-        let params = sample_tron_params();
-        let mut record = tron_record(params.clone());
-        record.key_version = record_key_version(mpc_primitives::MPC_KEY_VERSION_2);
-        // TODO: circular — the request id was generated by this implementation.
-        // Replace with SDK-generated vectors in api-parity-vectors.json once an
-        // SDK release implements D_tron.
-        assert_eq!(
-            hex::encode(compute_tron_tx_params_digest(&params).unwrap()),
-            "e387f99d546a394b96180956656c7800aae76b96ba459ed87919656a34d33400"
-        );
-        assert_eq!(
-            hex::encode(compute_request_id(&record).unwrap()),
-            "e7f5471da7395ba8b980f842b2beeef8703d4ba6bb874bb0000248c586112d00"
-        );
+        for vector in &fixture.tron_request_vectors {
+            let record =
+                crate::reader::decode_record(&reference_cell(&vector.atoms, &vector.widths))
+                    .unwrap();
+            assert_eq!(
+                hex::encode(compute_request_id(&record).unwrap()),
+                vector.request_id,
+                "{}",
+                vector.name
+            );
+            let TxParams::TronTriggerSmartContract(params) = &record.tx_params else {
+                panic!("expected tron params in {}", vector.name);
+            };
+            assert_eq!(
+                hex::encode(compute_tron_tx_params_digest(params).unwrap()),
+                vector.tx_params_digest,
+                "{}",
+                vector.name
+            );
+            let owner = TronAddress::from(parse_hex(&vector.owner_address).unwrap());
+            let raw = to_unsigned_tron_tx(params, owner).unwrap();
+            assert_eq!(hex::encode(&raw), vector.raw_transaction, "{}", vector.name);
+            assert_eq!(
+                hex::encode(RawTransaction::parse(&raw).unwrap().txid()),
+                vector.tx_id,
+                "{}",
+                vector.name
+            );
+        }
     }
 
     #[test]
@@ -525,46 +565,48 @@ mod tests {
 
     #[test]
     fn request_id_digest_and_transaction_match_reference_capacity_vectors() {
-        let fixture: serde_json::Value =
+        let fixture: ApiParityVectors =
             serde_json::from_str(include_str!("../fixtures/api-parity-vectors.json")).unwrap();
-        let vectors = fixture["requestVectors"].as_array().unwrap();
-        assert!(
-            vectors.len() >= 5,
-            "cover zero, unused, partial and maximum-value inputs"
+        assert_eq!(
+            fixture
+                .request_vectors
+                .iter()
+                .map(|vector| vector.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "sample",
+                "minimal",
+                "unused-access-list",
+                "partial-access-list",
+                "unused-slots",
+                "absent-calldata",
+                "empty-calldata",
+                "full-access-list",
+                "integer-boundaries"
+            ],
         );
-        for vector in vectors {
-            let atoms: Vec<Vec<u8>> = vector["atoms"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|atom| hex::decode(atom.as_str().unwrap()).unwrap())
-                .collect();
-            let widths: Vec<u32> = vector["widths"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|width| width.as_u64().unwrap().try_into().unwrap())
-                .collect();
-            let cell = crate::test_utils::cell_from_atoms(&atoms, &widths);
-            let record = crate::reader::decode_record(&cell).unwrap();
+        for vector in &fixture.request_vectors {
+            let record =
+                crate::reader::decode_record(&reference_cell(&vector.atoms, &vector.widths))
+                    .unwrap();
             assert_eq!(
                 hex::encode(compute_request_id(&record).unwrap()),
-                vector["requestId"].as_str().unwrap(),
+                vector.request_id,
                 "{}",
-                vector["name"]
+                vector.name
             );
             assert_eq!(
                 hex::encode(compute_evm_type2_tx_params_digest_v1(record.evm()).unwrap()),
-                vector["txParamsDigest"].as_str().unwrap(),
+                vector.tx_params_digest,
                 "{}",
-                vector["name"]
+                vector.name
             );
             assert_eq!(
                 hex::encode(crate::tx::serialized_evm_tx(&record).unwrap()),
-                vector["serializedTransaction"].as_str().unwrap(),
+                vector.serialized_transaction,
                 "{} ({})",
-                vector["name"],
-                vector["transactionOracle"]
+                vector.name,
+                vector.transaction_oracle
             );
         }
     }

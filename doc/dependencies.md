@@ -50,7 +50,7 @@ means a reviewer, or an agent's instructions, has to catch it.
 - **M5. Nothing unused.** `cargo machete --fix` removes an unused dependency.
   The `ignored` list under `[package.metadata.cargo-machete]` is only for a
   crate machete cannot see, such as `serde_bytes`, which the code names only
-  inside `#[serde(with = "serde_bytes")]`. *(CI: C2)*
+  inside `#[serde(with = "serde_bytes")]`. *(CI: C1, C2)*
 - **M6. `Cargo.lock` is committed** and fixes the version we build. A PR
   changes it only as far as its own manifest change requires; other version
   changes go through [Updating](#updating). *(CI: C3)*
@@ -92,8 +92,8 @@ runs the same locally.
 - **C1. [`cargo deny check`](https://embarkstudios.github.io/cargo-deny/)**,
   configured in `deny.toml`: known vulnerabilities from
   [RustSec](https://rustsec.org/), sources and licenses (A3), duplicate and
-  `*` declarations (M1, M2). `unmaintained` and `unsound` advisories only
-  warn.
+  unused workspace declarations and `*` versions (M1, M2, M5). `unmaintained`
+  and `unsound` advisories and a second version of a crate only warn.
 - **C2. [`cargo machete`](https://github.com/bnjbvr/cargo-machete)**: unused
   dependencies (M5).
 - **C3. `Cargo.lock` in sync** (M6). The `Lint & Unit Tests` job fails when

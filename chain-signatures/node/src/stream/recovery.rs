@@ -12,7 +12,10 @@ use tokio::sync::watch;
 /// then aligns the backlog with the consensus checkpoint feed. Mesh availability
 /// is handled inside `align_backlog_with_consensus` when it needs to fetch a
 /// checkpoint from peers. Returns whether the backlog was rebased.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the distinct inputs of one recovery pass, threaded explicitly."
+)]
 pub(crate) async fn recover_backlog(
     chain: Chain,
     load_local: bool,
