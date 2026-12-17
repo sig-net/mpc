@@ -387,6 +387,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::config::TronNetwork;
     use crate::test_utils::*;
 
     /// Counts `bidirectional_extraction_failed` and `expiry_scan_deferred` calls
@@ -931,14 +932,13 @@ mod tests {
         let mut run = spawn_watcher(config, MockStateManager::new(), NoopChainTelemetry);
         let result = run.done.await.unwrap().unwrap_err();
         let rendered = format!("{result:#}");
-        assert!(
-            rendered.contains("mainnet")
-                && rendered
-                    .contains("00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc")
-                && rendered
-                    .contains("0000000000000000d698d4192c56cb6be724a558448e2684802de4d6cd8690dc"),
-            "unexpected error: {rendered}"
-        );
+        for fragment in [
+            "mainnet".to_owned(),
+            TronNetwork::Mainnet.genesis_block_id().to_string(),
+            TronNetwork::Nile.genesis_block_id().to_string(),
+        ] {
+            assert!(rendered.contains(&fragment), "unexpected error: {rendered}");
+        }
         head.assert();
         assert!(
             run.events.try_recv().is_err(),
