@@ -604,7 +604,7 @@ mod tests {
         let server = mockito::Server::new_async().await;
         let config = test_config(server.url().parse().unwrap());
         let mut server = server;
-        startup_mocks(&mut server);
+        let genesis = startup_mocks(&mut server);
         // Mockito answers the first stub whose expectation is still unmet:
         // the pending `{}` stub hands the first poll, the receipt the next.
         receipt_stub(&mut server, 1, "{}".to_string())
@@ -619,6 +619,8 @@ mod tests {
         first_is_catchup_completed(&mut run).await;
         let (_, result) = until_confirmed(&mut run, 1).await;
         assert!(matches!(result, ExecutionOutcome::Success { output } if output.is_empty()));
+        // Two receipt polls ran; startup configuration is verified exactly once.
+        genesis.assert_async().await;
 
         run.stop().await;
     }

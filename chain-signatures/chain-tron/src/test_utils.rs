@@ -132,7 +132,7 @@ pub(crate) async fn expiry_stack() -> (mockito::ServerGuard, TronConfig, MockSta
 }
 
 /// Serves the genesis-identity request with the recorded block 0 fixture.
-pub(crate) fn genesis_mock(server: &mut mockito::ServerGuard) {
+pub(crate) fn genesis_mock(server: &mut mockito::ServerGuard) -> mockito::Mock {
     server
         .mock("POST", "/wallet/getblockbynum")
         .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
@@ -140,14 +140,15 @@ pub(crate) fn genesis_mock(server: &mut mockito::ServerGuard) {
         .with_body(include_str!(
             "../tests/fixtures/genesis/mainnet-block-0.json"
         ))
-        .create();
+        .create()
 }
 
 /// Everything `run` expects at startup: the head for ref-block fields
-/// plus the genesis identity read.
-pub(crate) fn startup_mocks(server: &mut mockito::ServerGuard) {
+/// plus the genesis identity read. Returns the genesis mock so a test can
+/// pin that the identity is read once per run.
+pub(crate) fn startup_mocks(server: &mut mockito::ServerGuard) -> mockito::Mock {
     nowblock_mock(server);
-    genesis_mock(server);
+    genesis_mock(server)
 }
 
 pub(crate) fn nowblock_mock(server: &mut mockito::ServerGuard) {
