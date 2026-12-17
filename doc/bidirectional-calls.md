@@ -305,8 +305,7 @@ Every target chain provides:
 * output recovery: how the MPC reads a call's return data
   ([bidirectional-wire.md §3.2.2](bidirectional-wire.md#322-output-recovery));
 * provider network identity: Ethereum's chain ID or Tron's genesis block ID.
-  A node verifies it before watching, so another network's receipts and blocks
-  cannot become evidence for this deployment.
+  A node verifies it before watching to reject startup misconfiguration.
 
 [bidirectional-evm.md](bidirectional-evm.md) and
 [bidirectional-tron.md](bidirectional-tron.md) give them for EVM and Tron.

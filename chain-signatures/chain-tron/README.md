@@ -43,8 +43,8 @@ The node builds `TronConfig` from its `--tron-*` parameters, which
 Tron targets but nothing confirms execution or expiry. Before any watching
 begins, `TronWatcher` verifies the endpoint serves the configured network by
 comparing block 0's provider-supplied ID against the network's recorded
-constant (`TronNetwork::genesis_block_id`); a mismatch fails the run —
-nothing is confirmed or attested on a wrong network.
+constant (`TronNetwork::genesis_block_id`); a mismatch fails the run. This
+verifies startup configuration only.
 
 `request_timeout` (10s) and the HTTP `retry` backoff are fixed defaults.
 Provider polls run at most `MAX_CONCURRENT_PROVIDER_REQUESTS` (8) at a
