@@ -30,7 +30,7 @@ These rules apply to the pages under [`doc/`](doc/).
 
 There is no fixed template. Pick what suits the page; these docs are good models:
 
-- [checkpoints.md](doc/checkpoints.md) and [bidirectional-calls.md](doc/bidirectional-calls.md) for a new mechanism or anything with a safety argument: entities and vocabulary, interfaces, assumptions, properties, the design, why the properties hold, limits.
+- [checkpoints.md](doc/checkpoints.md) and [bidirectional-calls.md](doc/bidirectional-calls.md) with [bidirectional-design.md](doc/bidirectional-design.md) for a new mechanism or anything with a safety argument: entities and vocabulary, interfaces, assumptions, properties, the design, why the properties hold, limits.
 - [posit-state-machine.md](doc/posit-state-machine.md) for existing code that is a state machine: Mermaid diagrams state by state, then invariants.
 
 What helps:

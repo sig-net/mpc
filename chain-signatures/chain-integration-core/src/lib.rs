@@ -10,8 +10,8 @@ pub use indexer::{ChainIndexer, ExtractionFailure, unexecutable_outcome};
 pub use publish::{ChainPublisher, GatedPublisher, PublishAction};
 pub use state::{ExecutionWatchIndex, MockStateManager, StateManager, WatchKey, WatchedExecution};
 pub use telemetry::{
-    ChainTelemetry, ExtractionFailureKind, NoopChainTelemetry, NoopPublisherTelemetry,
-    PublisherTelemetry,
+    ChainTelemetry, ExpiryDeferralKind, ExtractionFailureKind, NoopChainTelemetry,
+    NoopPublisherTelemetry, PublisherTelemetry,
 };
 
 // Re-export backon because `retry_op!`/`retry_rpc!` use the `Retryable` trait internally
