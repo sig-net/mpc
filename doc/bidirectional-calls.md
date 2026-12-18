@@ -1289,7 +1289,8 @@ emits a strict-DER low-S signature of at most 72 bytes, followed by
 
 Admission accepts only branch ids from the deployment's accepted set,
 without an RPC lookup: the epoch live when Zcash is activated (NU7
-`0x77190ad9` on Mainnet today) and each later one from its activation.
+`0x77190ad9` on Mainnet today), and then the scheduled successor from a
+coordinated source height before its Zcash activation.
 The known ids, each from its deployment ZIP, are NU5 `0xc2d6d0b4`
 (ZIP-252), NU6 `0xc8e71055` (ZIP-253), NU6.1 `0x4dec4df0` (ZIP-255),
 NU6.2 `0x5437f330` (ZIP-257), NU6.3 `0x37a5165b` (ZIP-258) and NU7
@@ -1300,11 +1301,11 @@ answered Unviable at `expiry_block(req.tx)` through M6 or earlier when
 another request from the same key spends its outpoint (Section 7.6.2),
 which a resubmission under the new id that keeps the outpoint does.
 
-An upgrade follows one order: stop admitting the outgoing id at a
-coordinated source height, drain the requests carrying it, then activate.
-Before activation, nodes SHOULD NOT accept a transaction of the new epoch
-into their mempool (ZIP-200), so a request made under a future id is
-normally included only after activation.
+At a coordinated source height before Zcash activation, admission switches
+from the outgoing id to the new id. Already admitted outgoing-id requests
+stay watched and can execute until activation. New-id requests are admitted
+and signed, but their transactions are not published before activation
+(ZIP-200).
 
 Consensus requires only `sum(outputs) <= input.amount`. Relay policy
 (ZIP-317) sets a conventional fee: at least 2000 zatoshi for this shape
