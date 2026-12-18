@@ -524,7 +524,8 @@ mod tests {
 
     #[test]
     fn carriers_carry_the_throttle_verdict_over_the_status_domain() {
-        let builders: [(&str, fn(StatusCode, String) -> RpcFailure); 3] = [
+        type CarrierBuilder = fn(StatusCode, String) -> RpcFailure;
+        let builders: [(&str, CarrierBuilder); 3] = [
             ("send_status", RpcFailure::send_status),
             ("read_status", RpcFailure::read_status),
             ("retryable_with_status", RpcFailure::retryable_with_status),
