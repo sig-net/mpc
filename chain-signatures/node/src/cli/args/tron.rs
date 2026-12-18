@@ -103,8 +103,7 @@ mod tests {
     #[test]
     fn an_endpoint_without_a_network_is_rejected() {
         let err = TronArgs::try_parse_from(["test", "--tron-endpoint", "https://api.trongrid.io"])
-            .err()
-            .expect("an endpoint requires a network");
+            .expect_err("an endpoint requires a network");
         assert!(err.to_string().contains("--tron-network"), "{err}");
 
         let args = TronArgs {
