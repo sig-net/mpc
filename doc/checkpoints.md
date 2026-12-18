@@ -153,8 +153,7 @@ Described for one node, one source chain; `backlog` is the node's backlog.
   When another digest is already stored at that height it alerts (a bug or a release that changed the digest); when `MAX_BODIES_PER_HEIGHT` other digests are, it also neither stores nor votes for the new one.
   `MAX_BODIES_PER_HEIGHT` is more than one, so that a release fixing a digest bug can still vote where the buggy digest is stored.
 * It polls the contract, and a newly settled checkpoint becomes the base, from its own store or, while indexing stops, from a peer.
-* On a process start the node handles a first poll, then re-indexes from its base, voting again at every boundary it passes.
-  Until it re-indexes its processed height is the base's.
+* On a process start the node re-indexes from its base and handles a first poll before it indexes any block, voting again at every boundary it passes.
   An indexer that restarts inside the process, after a provider error or a stall, keeps the backlog and processed height and resumes at the next block.
 * A node *at the cap* (`at_cap` below) processes no block, so it is not caught up, and waits for a settlement; this bounds how far the network signs from state nobody has agreed to.
 * It starts to act only while it is caught up; a step it has already started or queued, such as a signing round, may finish or be aborted.
@@ -194,9 +193,8 @@ in memory:
 Process start
 ```
 on process start:
-  processed_height = base.height
-  handle one poll                         // a rebase there re-indexes
-  if the poll did not re-index: re_index()
+  re_index()                              // from the base
+  handle one poll                         // before the first block
 ```
 Indexing
 ```
@@ -435,5 +433,5 @@ The interval is `checkpoint_interval`, a per-chain constant with no per-node ove
 9. Store (§4).
    Now: `latest` holds the base and `pending` one checkpoint per height, which the cap counts; a restart resumes from `pending`, and a rebase onto a checkpoint the node did not build drops all of it.
    A restart only votes again for `pending`.
-   Design: the checkpoints the node voted for, by height and digest, up to `MAX_BODIES_PER_HEIGHT` digests per height, and a cap on the heights built since the last re-index; in memory, the digest built at each height since the last re-index; a process start polls once, then re-indexes from the base.
+   Design: the checkpoints the node voted for, by height and digest, up to `MAX_BODIES_PER_HEIGHT` digests per height, and a cap on the heights built since the last re-index; in memory, the digest built at each height since the last re-index; a process start re-indexes from the base and polls once before the first block.
    After the wait at the cap the indexer reads again from the next block, which a restart of the indexer does.
