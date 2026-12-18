@@ -2402,7 +2402,7 @@ dependencies = [
 [[package]]
 name = "cait-sith"
 version = "0.8.0"
-source = "git+https://github.com/sig-net/cait-sith?rev=5d67c6f5835780bee4db3778623b087136c5866a#5d67c6f5835780bee4db3778623b087136c5866a"
+source = "git+https://github.com/sig-net/cait-sith?rev=b7f6328a3f125401a7febdad612cd820b189cce0#b7f6328a3f125401a7febdad612cd820b189cce0"
 dependencies = [
  "auto_ops",
  "ck-meow",
