@@ -30,6 +30,7 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 
 ## Chains
 
+- [Chain integration capability matrix](chain-integration-capability-matrix.md): current and planned source and target roles, their consumers, and settings ownership by chain integration.
 - [Midnight publisher](midnight-publisher.md): how the node builds, proves, pays for and posts its Midnight responses, and which events the reader supports.
 - [Midnight API conformance](midnight-api-conformance.md): the pinned Midnight interface the node follows, and the tests that show it for each requirement.
 
