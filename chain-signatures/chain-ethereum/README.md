@@ -142,7 +142,7 @@ cargo run --example bench_watchers --features bench
 | `MPC_ETH_CONTRACT_ADDRESS` | yes | contract to watch (with/without `0x`) |
 | `END`            | yes       | exclusive end of the range |
 | `START`          | no        | inclusive start; if omitted only `END-1` is processed |
-| `MPC_ETH_NETWORK` | no       | default `sepolia`; `anvil` runs optimistically, like the node |
+| `MPC_ETH_NETWORK` | no       | default `sepolia` (bench only); `anvil` runs optimistically |
 | `WATCHERS`       | no        | `bench_watchers` only — number of pending dummy watchers to simulate (default `1000`) |
 | `RUST_LOG`       | no        | tracing filter — `mpc_chain_ethereum::bench=info` for just the report |
 

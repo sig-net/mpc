@@ -32,11 +32,13 @@ pub fn mock_indexer_config() -> IndexerConfig {
 pub struct EthArgs {
     // -- Core --
     /// The ethereum account secret key used to sign eth respond txn.
+    /// No network default, so an upgraded node fails to start rather than
+    /// silently running against the wrong network.
     #[arg(
         long,
         env("MPC_ETH_ACCOUNT_SK"),
         hide_env_values = true,
-        requires_all = ["eth_execution_rpc_http_url", "eth_contract_address"]
+        requires_all = ["eth_execution_rpc_http_url", "eth_contract_address", "eth_network"]
     )]
     pub eth_account_sk: Option<SecretString>,
     /// The contract address to watch, with or without the `0x` prefix
@@ -58,13 +60,10 @@ pub struct EthArgs {
     #[arg(
         long,
         env("MPC_ETH_NETWORK"),
-        // TODO: drop the default and `requires = "eth_network"` on
-        // the endpoint as `TronArgs` does.
-        default_value_t = EthNetwork::Sepolia,
         value_parser = PossibleValuesParser::new(EthNetwork::ALL.map(EthNetwork::as_str))
             .try_map(|name| name.parse::<EthNetwork>()),
     )]
-    pub eth_network: EthNetwork,
+    pub eth_network: Option<EthNetwork>,
 }
 
 impl EthArgs {
@@ -82,12 +81,15 @@ impl EthArgs {
         let contract_address = self
             .eth_contract_address
             .context("eth contract address is required")?;
+        let network = self
+            .eth_network
+            .context("an account requires --eth-network or MPC_ETH_NETWORK")?;
 
         Ok(Some(EthConfig {
             account_sk, // this is safe because EthConfig has custom Debug implementation that redacts the account_sk field
             execution_rpc_http_url,
             contract_address,
-            network: self.eth_network,
+            network,
             // TODO: currently we only have Ethereum and Sepolia, so defaults
             // are fine. Make these configurable when we add more chains.
             rpc: Default::default(),
@@ -151,7 +153,38 @@ mod tests {
         );
     }
 
-    /// Only anvil skips finality; it never reports finalized blocks.
+    #[test]
+    fn an_account_without_a_network_is_rejected() {
+        let err = EthArgs::try_parse_from([
+            "test",
+            "--eth-account-sk",
+            ACCOUNT_SK,
+            "--eth-execution-rpc-http-url",
+            RPC_URL,
+            "--eth-contract-address",
+            CONTRACT,
+        ])
+        .err()
+        .expect("an account requires a network");
+        assert!(err.to_string().contains("--eth-network"), "{err}");
+
+        let mut args = configured(&["--eth-network", "mainnet"]);
+        args.eth_network = None;
+        assert!(args.into_config().is_err(), "into_config must refuse too");
+    }
+
+    #[test]
+    fn the_cli_accepts_every_network_name() {
+        assert_eq!(EthNetwork::ALL.len(), EthNetwork::VARIANT_COUNT);
+        for network in EthNetwork::ALL {
+            let config = configured(&["--eth-network", network.as_str()])
+                .into_config()
+                .unwrap()
+                .expect("configured chain");
+            assert_eq!(config.network, network, "--eth-network {}", network);
+        }
+    }
+
     #[test]
     fn only_anvil_is_optimistic() {
         for (network, optimistic) in [("sepolia", false), ("mainnet", false), ("anvil", true)] {
@@ -196,6 +229,8 @@ mod tests {
                 RPC_URL,
                 "--eth-contract-address",
                 address,
+                "--eth-network",
+                "sepolia",
             ])
             .map(|args| args.eth_contract_address.unwrap())
         };
