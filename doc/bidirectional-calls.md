@@ -1217,6 +1217,10 @@ or forged bytes fail verification.
 The transaction for `txParamType = zcashUnshielded` is an unshielded
 P2PKH spend; a shielded format would need its own structure.
 
+This version is deliberately single-input, matching the one-signature
+response, so a payment is capped by the largest UTXO at the derived
+address. Multi-input support will use a new `txParamType` variant.
+
 | field | type | meaning |
 |---|---|---|
 | `consensusBranchId` | `u32` | network-upgrade epoch the request expects inclusion in; admission accepts only the deployment's accepted set (below) |
