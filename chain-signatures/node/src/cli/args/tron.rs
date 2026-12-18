@@ -1,3 +1,4 @@
+use anyhow::Context as _;
 use clap::builder::{PossibleValuesParser, TypedValueParser as _};
 use mpc_chain_tron::{TronConfig, TronNetwork};
 use secrecy::SecretString;
@@ -8,18 +9,23 @@ use url::Url;
 #[derive(Debug, Clone, clap::Parser)]
 #[group(id = "indexer_tron_options")]
 pub struct TronArgs {
-    /// Tron HTTP API endpoint (e.g. https://api.trongrid.io).
-    #[arg(long, env("MPC_TRON_ENDPOINT"), hide_env_values = true)]
+    /// Tron HTTP API endpoint (e.g. https://api.trongrid.io). Requires
+    /// `--tron-network`: a default would silently misconfigure an upgraded node.
+    #[arg(
+        long,
+        env("MPC_TRON_ENDPOINT"),
+        hide_env_values = true,
+        requires = "tron_network"
+    )]
     pub tron_endpoint: Option<Url>,
     /// The network the endpoint serves; startup verifies its genesis ID.
     #[arg(
         long,
         env("MPC_TRON_NETWORK"),
-        default_value_t = TronNetwork::Mainnet,
         value_parser = PossibleValuesParser::new(TronNetwork::ALL.map(TronNetwork::as_str))
             .try_map(|name| name.parse::<TronNetwork>()),
     )]
-    pub tron_network: TronNetwork,
+    pub tron_network: Option<TronNetwork>,
     /// `TRON-PRO-API-KEY` header value when the provider is TronGrid.
     #[arg(
         long,
@@ -42,9 +48,12 @@ impl TronArgs {
         let Some(tron_endpoint) = self.tron_endpoint else {
             return Ok(None);
         };
+        let network = self
+            .tron_network
+            .context("an endpoint requires --tron-network or MPC_TRON_NETWORK")?;
         let config = TronConfig {
             endpoint: tron_endpoint,
-            network: self.tron_network,
+            network,
             api_key: self.tron_api_key,
             poll_interval: Duration::from_millis(self.tron_poll_interval_ms),
             ..TronConfig::default()
@@ -74,7 +83,7 @@ mod tests {
     fn into_config_parses_the_configured_fields() {
         let args = TronArgs {
             tron_endpoint: Some("https://api.trongrid.io".parse().unwrap()),
-            tron_network: TronNetwork::Mainnet,
+            tron_network: Some(TronNetwork::Mainnet),
             tron_api_key: Some("tron-key".to_string().into()),
             tron_poll_interval_ms: 250,
         };
@@ -92,13 +101,23 @@ mod tests {
     }
 
     #[test]
-    fn the_network_defaults_to_mainnet_and_nile_propagates() {
-        let default = TronArgs::parse_from(["test", "--tron-endpoint", "https://api.trongrid.io"])
-            .into_config()
-            .unwrap()
-            .expect("configured chain");
-        assert_eq!(default.network, TronNetwork::Mainnet);
+    fn an_endpoint_without_a_network_is_rejected() {
+        let err = TronArgs::try_parse_from(["test", "--tron-endpoint", "https://api.trongrid.io"])
+            .err()
+            .expect("an endpoint requires a network");
+        assert!(err.to_string().contains("--tron-network"), "{err}");
 
+        let args = TronArgs {
+            tron_endpoint: Some("https://api.trongrid.io".parse().unwrap()),
+            tron_network: None,
+            tron_api_key: None,
+            tron_poll_interval_ms: 250,
+        };
+        assert!(args.into_config().is_err(), "into_config must refuse too");
+    }
+
+    #[test]
+    fn nile_propagates_into_config() {
         let nile = TronArgs::parse_from([
             "test",
             "--tron-endpoint",
@@ -150,7 +169,7 @@ mod tests {
     fn into_config_runs_config_validation() {
         let args = TronArgs {
             tron_endpoint: Some("https://api.trongrid.io".parse().unwrap()),
-            tron_network: TronNetwork::Mainnet,
+            tron_network: Some(TronNetwork::Mainnet),
             tron_api_key: None,
             tron_poll_interval_ms: 0,
         };
