@@ -1836,6 +1836,7 @@ async fn a_whole_body_is_neither_served_by_digest_nor_adopted() {
 
     let served = peer_response(chain, true, old_format_body().await);
     assert!(served.checkpoints.is_empty());
+    assert!(served.facts.is_empty());
 }
 
 /// An empty old-format checkpoint hashes to the reset digest, so a node rebuilds it without peers.

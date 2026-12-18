@@ -195,12 +195,12 @@ pub struct CheckpointResponse {
 }
 
 impl CheckpointResponse {
-    /// Peers ask by digest and get what it covers.
+    /// Peers ask by digest and get what it covers; an old-format body's facts hash differently.
     pub(crate) fn insert(&mut self, chain: Chain, by_digest: bool, checkpoint: Checkpoint) {
-        if by_digest {
-            self.facts.insert(chain, checkpoint.facts());
-        } else {
+        if !by_digest {
             self.checkpoints.insert(chain, checkpoint);
+        } else if checkpoint.legacy_digest.is_none() {
+            self.facts.insert(chain, checkpoint.facts());
         }
     }
 
