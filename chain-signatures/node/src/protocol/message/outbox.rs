@@ -234,8 +234,8 @@ impl MessageOutbox {
     }
 }
 
-/// Partition a list of messages into a list of partitions where each partition is at most 256kb
-/// worth of `Message`s.
+/// Partition messages into batches of up to `MAX_OUTBOX_PAYLOAD_LIMIT` by `Message::size()`.
+/// The limit is a batching target: a larger message goes out alone.
 fn partition_256kb(outgoing: impl IntoIterator<Item = (Message, Instant)>) -> Vec<Partition> {
     let mut partitions: Vec<Partition> = Vec::new();
     let mut current_size: usize = 0;
