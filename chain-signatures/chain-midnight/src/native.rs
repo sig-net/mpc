@@ -1908,7 +1908,7 @@ mod tests {
 
         let client = client_over(
             managed_dir(|_, bytes| bytes),
-            ScriptedChain::new(10, 20, None).failing_read_with(13, scan_read_rejected(403)),
+            ScriptedChain::new(10, 20, None).failing_read_with(13, scan_read_rejected(404)),
         );
         let error = client
             .post(
@@ -1980,7 +1980,7 @@ mod tests {
         );
         assert!(
             settles[4].get("outcome").is_some_and(
-                |outcome| outcome.starts_with("TerminalRead") && outcome.contains("403")
+                |outcome| outcome.starts_with("TerminalRead") && outcome.contains("404")
             ),
             "{:?}",
             settles[4]
@@ -2005,7 +2005,7 @@ mod tests {
         let client = client_over(
             managed_dir(|_, bytes| bytes),
             ScriptedChain::new(10, 20, Some((13, Landing::Applied)))
-                .failing_read_with(13, scan_read_rejected(403)),
+                .failing_read_with(13, scan_read_rejected(404)),
         );
         let error = client
             .post(
@@ -2045,7 +2045,7 @@ mod tests {
             .unwrap_or_else(|| panic!("the exit carries its carrier: {published:#}"));
         assert_eq!(
             carrier.status(),
-            StatusCode::from_u16(403).ok(),
+            StatusCode::from_u16(404).ok(),
             "{published:#}"
         );
     }
@@ -2136,7 +2136,7 @@ mod tests {
             (
                 ScriptedChain::new(10, 20, None)
                     .refusing(SubmitRefusal::Unanswered(anyhow::anyhow!("no answer")))
-                    .failing_read_with(13, scan_read_rejected(403)),
+                    .failing_read_with(13, scan_read_rejected(404)),
                 "read_refused",
             ),
             (

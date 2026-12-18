@@ -321,6 +321,7 @@ pub fn rejected_http_status(error: &anyhow::Error) -> Option<StatusCode> {
 
 /// The read-path verdict for a node error: oversized state terminal, an
 /// upstream carrier verbatim, else the read partition over the typed status.
+/// A bare 403 is a throttle: Midnight node rate-limits with it.
 pub fn read_verdict(error: &anyhow::Error) -> RpcFailure {
     if is_oversized_contract_state(error) {
         return RpcFailure::terminal(format!("{error:#}"));
@@ -329,6 +330,10 @@ pub fn read_verdict(error: &anyhow::Error) -> RpcFailure {
         return failure;
     }
     match rejected_http_status(error) {
+        Some(StatusCode::FORBIDDEN) => {
+            RpcFailure::retryable_with_status(StatusCode::FORBIDDEN, format!("{error:#}"))
+                .throttled()
+        }
         Some(status) => RpcFailure::read_status(status, format!("{error:#}")),
         None => RpcFailure::retryable(format!("{error:#}")),
     }
@@ -535,9 +540,11 @@ mod tests {
 
     #[tokio::test]
     async fn real_http_statuses_follow_the_read_partition() {
-        // 409 retries on purpose: another LB backend may serve the read fine
+        // 403 is Midnight's rate limiter and 409 a transient conflict, so both retry
+        // (see `read_verdict`); 404 is the classic client error, terminal.
         for (status, reason, expected_attempts) in [
-            (403, "Forbidden", 1),
+            (403, "Forbidden", 3),
+            (404, "Not Found", 1),
             (409, "Conflict", 3),
             (429, "Too Many Requests", 3),
             (402, "Payment Required", 3),
@@ -586,7 +593,7 @@ mod tests {
     fn every_http_status_classifies_under_the_read_partition() {
         // Every status jsonrpsee can report — parsed StatusCode, so 100..=599
         // (jsonrpsee-http-client 0.24.10 src/transport.rs:337) — at both call
-        // sites of the shared derivation.
+        // sites of the shared derivation. 403 is throttled, not terminal.
         for code in 100..=599u16 {
             let read = attach_read_carrier(rejected_read(code));
             let node = SubmitError::Node {
@@ -596,19 +603,19 @@ mod tests {
             for error in [&read, &node] {
                 assert_eq!(
                     is_retryable(error),
-                    !matches!(code, 400 | 401 | 403 | 404 | 405),
+                    !matches!(code, 400 | 401 | 404 | 405),
                     "{code}: {error:#}"
                 );
                 assert_eq!(
                     is_provider_throttled(error),
-                    matches!(code, 402 | 429),
+                    matches!(code, 402 | 403 | 429),
                     "{code}: {error:#}"
                 );
             }
             // The indexer loop's bool form, on the raw error `retry_read` sees.
             assert_eq!(
                 is_read_retryable(&rejected_read(code)),
-                !matches!(code, 400 | 401 | 403 | 404 | 405),
+                !matches!(code, 400 | 401 | 404 | 405),
                 "{code}"
             );
         }
