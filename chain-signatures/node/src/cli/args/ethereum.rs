@@ -202,17 +202,22 @@ mod tests {
 
     #[test]
     fn the_cli_rejects_an_invalid_rpc_url() {
+        let err = EthArgs::try_parse_from([
+            "test",
+            "--eth-account-sk",
+            ACCOUNT_SK,
+            "--eth-execution-rpc-http-url",
+            "not a url",
+            "--eth-contract-address",
+            CONTRACT,
+            "--eth-network",
+            "sepolia",
+        ])
+        .unwrap_err()
+        .to_string();
         assert!(
-            EthArgs::try_parse_from([
-                "test",
-                "--eth-account-sk",
-                ACCOUNT_SK,
-                "--eth-execution-rpc-http-url",
-                "not a url",
-                "--eth-contract-address",
-                CONTRACT,
-            ])
-            .is_err()
+            err.contains("--eth-execution-rpc-http-url"),
+            "unexpected rpc url error: {err}"
         );
     }
 
