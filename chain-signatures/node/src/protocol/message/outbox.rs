@@ -62,7 +62,7 @@ impl MessageOutbox {
         }
     }
 
-    /// Compact the messages in the outbox into partitions of at most 256kb.
+    /// Compact the outbox into partitions per route; see `partition_256kb` for the size target.
     pub fn compact(&mut self) -> HashMap<MessageRoute, Vec<Partition>> {
         let mut compacted = HashMap::new();
         for (route, messages) in self.messages.drain() {
