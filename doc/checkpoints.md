@@ -21,6 +21,8 @@ This doc relies on f < t ≤ n - f: fewer than t nodes cannot sign, and the corr
 Protocol upgrades, committee and threshold changes are out of scope of this doc.
 
 A correct node is told the truth by its RPC provider, and keeps up: it indexes faster than the chain produces blocks, so it reaches the head from wherever it starts.
+Its provider serves the blocks back to the node's base, and the state processing them needs, since a process start re-indexes from there.
+While settlement stalls that is up to `MAX_PENDING` intervals behind the head, more than a Substrate node keeps by default.
 A node whose provider misleads it is faulty, one of the f.
 So a provider that misleads makes every node it serves faulty, and the model holds only if no single provider serves more than f nodes, for any source chain and for the governance chain.
 The governance chain is assumed live and readable throughout.
@@ -131,7 +133,7 @@ get_checkpoint(chain, digest) -> Checkpoint
 **S2 Validity.** Every settled `(chain, height, digest)` was created by at least t - f ≥ 1 correct nodes, each descending from a settled checkpoint below it.
 
 **S3 Containment.** (i) A node that sees in the contract a settled checkpoint it does not hold does not start to act or cast a new vote until it holds it.
-(ii) A node holding `MAX_PENDING` heights above its base processes no block past the highest of them until it rebases.
+(ii) A node that has built checkpoints at `MAX_PENDING` heights above its base since it last re-indexed processes no block past the highest of them until it rebases.
 
 **S4 Sufficiency.** A node holding only a settled checkpoint and its key share can do the same as a node that indexed from genesis but didn't participate in signing: join signing rounds, find executions, attest, and vote at the next boundary.
 The exception is answering a request whose replay protection another request used up, on a source chain whose `Response` does not carry the outcome and height yet (Section 6). Such a chain answers it Failed, from the execution.
@@ -148,10 +150,11 @@ Described for one node, one source chain; `backlog` is the node's backlog.
 
 * The node indexes finalized blocks in order.
   At every boundary it passes, not only the next one above its base, it creates a checkpoint at the height it reached, stores it beside any other digests stored at that height, and votes for it.
-  When another digest is already stored at that height it alerts (a bug, a release that changed the digest, or a reset); when `MAX_BODIES_PER_HEIGHT` other digests are, it also neither stores nor votes for the new one.
+  When another digest is already stored at that height it alerts (a bug or a release that changed the digest); when `MAX_BODIES_PER_HEIGHT` other digests are, it also neither stores nor votes for the new one.
   `MAX_BODIES_PER_HEIGHT` is more than one, so that a release fixing a digest bug can still vote where the buggy digest is stored.
 * It polls the contract, and a newly settled checkpoint becomes the base, from its own store or, while indexing stops, from a peer.
 * On a process start the node handles a first poll, then re-indexes from its base, voting again at every boundary it passes.
+  Until it re-indexes its processed height is the base's.
   An indexer that restarts inside the process, after a provider error or a stall, keeps the backlog and processed height and resumes at the next block.
 * A node *at the cap* (`at_cap` below) processes no block, so it is not caught up, and waits for a settlement; this bounds how far the network signs from state nobody has agreed to.
 * It starts to act only while it is caught up; a step it has already started or queued, such as a signing round, may finish or be aborted.
@@ -172,7 +175,7 @@ persistent:
     local     RequestId -> Local       // node-local, as in
                                        // bidirectional-design.md
 
-initially stored = {start height: [genesis checkpoint]}
+initially stored = {start height -> {genesis digest -> genesis checkpoint}}
 base = the checkpoint at the lowest height in stored
 
 in memory:
@@ -182,12 +185,19 @@ in memory:
                                          // at the last re-index
     want              (Height, Digest)?  // a settled checkpoint the node read
                                          // and does not hold; unset on start
-    built             Height -> Digest   // what the node stored at each height
+    built             Height -> Digest   // what the node built at each height
                                          // since it last re-indexed
 ```
 
 ### Handlers
 
+Process start
+```
+on process start:
+  processed_height = base.height
+  handle one poll                         // a rebase there re-indexes
+  if the poll did not re-index: re_index()
+```
 Indexing
 ```
 on the next finalized block b above processed_height:
@@ -199,9 +209,9 @@ on the next finalized block b above processed_height:
   if passed:
     d = digest(processed_height, backlog)
     c = (processed_height, d, backlog)
+    built[c.height] = d                   // counts toward the cap either way
     if stored[c.height] holds d, or fewer than MAX_BODIES_PER_HEIGHT digests:
       stored[c.height][d] = c ; persist
-      built[c.height] = d
       vote(c)                             // again if already stored
   if processed_height >= caught_up_at:   // caught up
     delete local[rid] where rid not in backlog
@@ -210,15 +220,14 @@ on the next finalized block b above processed_height:
 Polling the governance contract
 ```
 on settlement poll period expiry:
-  h, d = contract.latest_checkpoint(chain), or the genesis checkpoint,
-         no older than any read already handled   // drop lagging RPC replicas
-  if (h, d) is the base's:           // nothing new
-    return
-  if stored[h] holds c with digest d:// node created it and holds
-    rebase(c)
-  else if d is the digest of an empty backlog at h:
-    rebase(the empty checkpoint at h)   // built locally; after a reset
-                                        // nobody holds it
+  h, d = contract.latest_checkpoint(chain), or the genesis checkpoint
+  if h <= base.height:               // nothing new; another digest at
+    return                           // base.height is a bug to alert on
+  if want is set and h < want.height:
+    return                           // older than an earlier read: a
+                                     // lagging RPC replica
+  if stored[h] holds c with digest d:
+    rebase(c)                        // the node built it and holds it
   else:
     want = (h, d)                    // S3(i): indexing stops until the node
                                      // holds it (Asking peers, below)
@@ -250,8 +259,6 @@ rebase(c):                                        // c settled
   persist
   want = none
   if not aligned: re_index()
-  else if c is empty:                             // a reset may have dropped
-    vote again for what built names above c.height  // these votes
 
 at_cap(b):
   built holds at least MAX_PENDING heights above base.height
@@ -282,7 +289,7 @@ Two things change the backlog.
 One is applying the events of the next finalized block, a deterministic step that reads the block and the backlog and nothing else.
 The other is rebasing onto a settled checkpoint, whose backlog some correct node built the first way.
 A rebase keeps the node's own backlog when the checkpoint it built at that height since it last re-indexed is the settled one.
-Since that re-index the backlog has passed each height once, so that checkpoint was built from the current backlog, and resetting to it would change nothing.
+Since that re-index the backlog has passed each height once, so that checkpoint was built from the current backlog, and re-indexing from it would change nothing.
 
 The argument is an induction over heights.
 Nodes that hold the same backlog at one height and apply the same block hold the same backlog at the next, and nothing node-local enters along the way.
@@ -303,7 +310,7 @@ A vote a correct node cast before it rebased or re-indexed stays valid: it is fo
 ### *S3, nodes act and vote inside a window around settled height.*
 For (i): when a poll reads a settled checkpoint the node does not hold, it sets `want`.
 The indexing handler does nothing while `want` is set, and the rule on acting covers the time between blocks, so the node neither indexes, starts to act nor casts a new vote until it holds that checkpoint.
-For (ii): at the cap a node processes no block past the highest stored height, so it creates no checkpoint at a new height.
+For (ii): at the cap a node processes no block past the highest height in `built`, so it creates no checkpoint at a new height.
 The base is a settled height, so the distance is measured from agreement rather than from wherever the node started.
 A rebase lifts both waits.
 
@@ -362,7 +369,7 @@ Where no node can produce a checkpoint at all there is no recovery here (Section
   A process start re-indexes from the base, so a release with the fix rebuilds the checkpoints and the next settlement realigns the nodes.
 * A node that wrongly takes a request for finished deletes its record, with the signatures it issued.
 * A node that already stores `MAX_BODIES_PER_HEIGHT` other digests at a height does not vote for the one it builds now.
-  When more than n - f - t correct nodes are in that state, one at t = n - f, the digest they build cannot settle there; only a settlement above it moves the nodes on.
+  When more than n - f - t correct nodes are in that state, one at t = n - f, the digest they build cannot settle there on correct votes alone; only a settlement above it moves the nodes on.
 * Every copy of a settled checkpoint may be lost.
   Retention (Section 5, L2) makes it unlikely; rebuilding it by indexing (Options) is the way out.
 
@@ -404,7 +411,9 @@ The interval is `checkpoint_interval`, a per-chain constant with no per-node ove
    Now: the contract holds no start height, and a node with nothing stored starts indexing at the first block it reads (Canton at the start of the ledger).
    Design: the contract holds each chain's start height, and a node with nothing stored builds the genesis checkpoint there and indexes from it.
 2. Resetting checkpoints (§2).
-   Now: the contract account can call `reset_checkpoints`, which settles an empty checkpoint without votes.
+   Now: the contract account can call `reset_checkpoints`, which settles an empty checkpoint at any height, lower ones too, without votes, and drops every vote for the chain.
+   The node follows a reset to any height: it builds the empty checkpoint locally, drops every checkpoint it stores, and re-indexes from it.
+   Section 4 does not model resets; until they are designed, the node keeps following them.
    Design: on mainnet there must not be a reset option.
 
 ### Node: backlog and digest
@@ -425,6 +434,6 @@ The interval is `checkpoint_interval`, a per-chain constant with no per-node ove
 
 9. Store (§4).
    Now: `latest` holds the base and `pending` one checkpoint per height, which the cap counts; a restart resumes from `pending`, and a rebase onto a checkpoint the node did not build drops all of it.
-   A restart only votes again for `pending`, and a stale read can move the node back.
-   Design: the checkpoints the node voted for, by height and digest, and a cap on heights; in memory, the digest built at each height since the last re-index; a process start polls once, then re-indexes from the base; stale reads are dropped.
+   A restart only votes again for `pending`.
+   Design: the checkpoints the node voted for, by height and digest, up to `MAX_BODIES_PER_HEIGHT` digests per height, and a cap on the heights built since the last re-index; in memory, the digest built at each height since the last re-index; a process start polls once, then re-indexes from the base.
    After the wait at the cap the indexer reads again from the next block, which a restart of the indexer does.
