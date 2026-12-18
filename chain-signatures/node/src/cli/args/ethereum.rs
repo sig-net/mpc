@@ -89,8 +89,8 @@ impl EthArgs {
             execution_rpc_http_url,
             contract_address,
             network,
-            // TODO: currently we only have Ethereum and Sepolia, so defaults
-            // are fine. Make these configurable when we add more chains.
+            // TODO: make the rpc, gas, publisher, and indexer defaults
+            // configurable.
             rpc: Default::default(),
             gas: Default::default(),
             publisher: Default::default(),
@@ -168,7 +168,11 @@ mod tests {
 
         let mut args = configured(&["--eth-network", "mainnet"]);
         args.eth_network = None;
-        assert!(args.into_config().is_err(), "into_config must refuse too");
+        let err = args.into_config().unwrap_err();
+        assert!(
+            format!("{err:#}").contains("an account requires --eth-network"),
+            "{err:#}"
+        );
     }
 
     #[test]
