@@ -994,7 +994,7 @@ mod tests {
     async fn an_exhausted_genesis_retry_still_restarts_in_the_outer_loop() {
         let server = mockito::Server::new_async().await;
         let mut config = test_config(server.url().parse().unwrap());
-        config.retry.max_times = 1;
+        config.retry.max_times = 0;
         let mut server = server;
         nowblock_mock(&mut server);
         let exhausted = server
