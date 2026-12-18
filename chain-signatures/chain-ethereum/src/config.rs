@@ -197,6 +197,7 @@ pub enum EthNetwork {
 }
 
 impl EthNetwork {
+    /// Every variant, in `--help` order.
     pub const ALL: [Self; 3] = [Self::Sepolia, Self::Mainnet, Self::Anvil];
 
     pub const VARIANT_COUNT: usize = match Self::Sepolia {
