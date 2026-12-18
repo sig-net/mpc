@@ -903,6 +903,7 @@ mod tests {
     use crate::protocol::ProtocolState;
     use crate::protocol::contract::primitives::{ParticipantInfo, Participants};
     use crate::protocol::contract::{ResharingContractState, RunningContractState};
+    use http::StatusCode;
     use mpc_chain_integration_core::GatedPublisher;
     use mpc_chain_integration_core::utils::retry::RpcFailure;
     use mpc_chain_integration_core::utils::test::make_publish_action;
@@ -1926,5 +1927,65 @@ mod tests {
 
         throttled.abort();
         concurrent.abort();
+    }
+
+    /// Fails every call with Midnight's limiter-403 carrier, as `GatedPublisher`
+    /// receives it from the chain.
+    struct MidnightLimiter403Publisher {
+        calls: Arc<Mutex<Vec<Instant>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ChainPublisher for MidnightLimiter403Publisher {
+        async fn publish_signature(&self, _action: &PublishAction) -> anyhow::Result<()> {
+            self.calls.lock().unwrap().push(Instant::now());
+            Err(anyhow::Error::new(
+                RpcFailure::retryable_with_status(
+                    StatusCode::FORBIDDEN,
+                    "Request rejected `403`".to_string(),
+                )
+                .throttled(),
+            )
+            .context("[internal] a node read or send failed"))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn execute_publish_retries_the_midnight_limiter_403_instead_of_failing_over() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let gate = SharedBackoff::with_cooldowns(Duration::from_secs(60), Duration::from_secs(120));
+        let publisher: Arc<dyn ChainPublisher> = Arc::new(GatedPublisher::new(
+            MidnightLimiter403Publisher {
+                calls: calls.clone(),
+            },
+            gate.clone(),
+            "midnight publish",
+        ));
+
+        let retried = tokio::spawn(execute_publish(
+            publisher,
+            None,
+            make_publish_action(Chain::Midnight, SignKind::Sign, SignId::new([4u8; 32])),
+        ));
+        // 120 virtual s must cover `PUBLISH_MIN_DELAY` (5 s) plus the
+        // `SharedBackoff` window this test builds (60 s base).
+        tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                if calls.lock().unwrap().len() >= 2 {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the limiter 403 is retried, never exited to failover");
+
+        assert!(calls.lock().unwrap().len() >= 2);
+        assert!(
+            gate.remaining() > Duration::ZERO,
+            "the shared cooldown engaged"
+        );
+
+        retried.abort();
     }
 }
