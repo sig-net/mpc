@@ -30,7 +30,7 @@ pub struct SendMessage {
 
 pub struct Partition {
     messages: Vec<Message>,
-    /// When its first message was queued; messages are queued in order.
+    /// The earliest queue time of its messages.
     timestamp: Instant,
 }
 
@@ -254,6 +254,7 @@ fn partition_256kb(outgoing: impl IntoIterator<Item = (Message, Instant)>) -> Ve
         match partitions.last_mut() {
             Some(partition) if current_size + bytesize <= super::MAX_OUTBOX_PAYLOAD_LIMIT => {
                 partition.messages.push(msg);
+                partition.timestamp = partition.timestamp.min(timestamp);
             }
             _ => {
                 partitions.push(Partition {
@@ -350,6 +351,20 @@ mod tests {
         assert_eq!(triple_ids(&partitions[0]), vec![1]);
         assert_eq!(triple_ids(&partitions[1]), vec![2]);
         assert_eq!(partitions[1].timestamp, now);
+    }
+
+    #[test]
+    fn test_partition_256kb_earliest_timestamp() {
+        let now = Instant::now();
+        let old = now - std::time::Duration::from_secs(10);
+        let outgoing = vec![
+            (triple_message(1, 1024), now),
+            (triple_message(2, 1024), old),
+        ];
+        let partitions = partition_256kb(outgoing);
+
+        assert_eq!(partitions.len(), 1);
+        assert_eq!(partitions[0].timestamp, old);
     }
 
     #[test]
