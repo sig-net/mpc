@@ -17,11 +17,13 @@ pub trait ChainPublisher: Send + Sync + 'static {
 
 /// [`ChainPublisher`] adapter that owns a chain's shared cooldown gate for
 /// publishers without internal gating: each attempt waits out the gate, a
-/// throttled error (429/402) extends the window for everyone sharing it, and a
-/// successful publish resets the penalty. `operation` labels the throttle
-/// warn (e.g. "hydration publish") so shared-gate events stay attributable
-/// per chain. Single-attempt like the inner publisher — the caller's retry
-/// loop still owns retries.
+/// provider-throttled error extends the window for everyone sharing it, and
+/// a successful publish resets the penalty. Throttles classify per
+/// [`is_provider_throttled`](crate::utils::retry::is_provider_throttled) —
+/// the carrier's verdict, seeded from the 429/402 status table.
+/// `operation` labels the throttle warn so
+/// shared-gate events stay attributable per chain. Single-attempt like the
+/// inner publisher — the caller's retry loop still owns retries.
 ///
 /// TODO: transitional - deleted once every client gates its publishes
 /// internally.
@@ -69,6 +71,7 @@ pub struct PublishAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::retry::RpcFailure;
     use crate::utils::test::make_publish_action;
     use mpc_primitives::{Chain, SignId, SignKind};
     use std::time::Duration;
@@ -142,6 +145,38 @@ mod tests {
         assert!(
             start.elapsed() >= Duration::from_millis(250),
             "the throttled error must engage the shared cooldown, took {:?}",
+            start.elapsed()
+        );
+    }
+
+    struct OverrideThrottledPublisher;
+
+    #[async_trait::async_trait]
+    impl ChainPublisher for OverrideThrottledPublisher {
+        async fn publish_signature(&self, _action: &PublishAction) -> anyhow::Result<()> {
+            Err(anyhow::Error::new(
+                RpcFailure::retryable_with_status(
+                    http::StatusCode::FORBIDDEN,
+                    "node answers 403".into(),
+                )
+                .throttled(),
+            )
+            .context("midnight publish"))
+        }
+    }
+
+    #[tokio::test]
+    async fn gated_publisher_extends_the_gate_on_chain_override_throttles() {
+        let gate = gate_with(300);
+        let gated = GatedPublisher::new(OverrideThrottledPublisher, gate.clone(), "publish");
+
+        assert!(gated.publish_signature(&action()).await.is_err());
+
+        let start = std::time::Instant::now();
+        gate.wait().await;
+        assert!(
+            start.elapsed() >= Duration::from_millis(250),
+            "the chain-override throttle must engage the shared cooldown, took {:?}",
             start.elapsed()
         );
     }

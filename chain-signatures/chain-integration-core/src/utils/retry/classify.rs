@@ -51,6 +51,9 @@ pub struct RpcFailure {
     /// Provider-advertised pause (`Retry-After`), read by the gate on
     /// throttles.
     retry_after: Option<Duration>,
+    /// Seeded from the status table; overridden by a chain whose provider
+    /// throttles under an unlisted status.
+    throttled: bool,
 }
 
 impl RpcFailure {
@@ -79,6 +82,7 @@ impl RpcFailure {
             code: None,
             terminal,
             retry_after: None,
+            throttled: is_throttle_status(status),
         }
     }
 
@@ -90,6 +94,7 @@ impl RpcFailure {
             code: None,
             terminal: true,
             retry_after: None,
+            throttled: false,
         }
     }
 
@@ -101,6 +106,7 @@ impl RpcFailure {
             code: Some(code),
             terminal: true,
             retry_after: None,
+            throttled: false,
         }
     }
 
@@ -112,6 +118,7 @@ impl RpcFailure {
             code: None,
             terminal: false,
             retry_after: None,
+            throttled: false,
         }
     }
 
@@ -128,6 +135,17 @@ impl RpcFailure {
     /// Returns true if this failure is considered terminal.
     pub fn is_terminal(&self) -> bool {
         self.terminal
+    }
+
+    /// A chain's override that its provider throttled under this status.
+    pub fn throttled(mut self) -> Self {
+        self.throttled = true;
+        self
+    }
+
+    /// Returns true if this failure is classified as the provider throttling.
+    pub fn is_throttled(&self) -> bool {
+        self.throttled
     }
 
     /// Sets the advertised pause.
@@ -169,6 +187,7 @@ impl RpcFailure {
                 code: failure.code,
                 terminal: failure.terminal,
                 retry_after: failure.retry_after,
+                throttled: failure.throttled,
             });
         }
         status.map(|status| partition(status, format!("{e:#}")))
@@ -221,18 +240,20 @@ pub fn is_throttle_status(status: StatusCode) -> bool {
     status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::PAYMENT_REQUIRED
 }
 
-/// Returns true if the error looks like the provider throttling us: HTTP 429
-/// (rate limited) or 402 (payment required, e.g. exhausted credits).
+/// Whether the provider is throttling us: the carrier's verdict, seeded from
+/// the status table (429 rate limited / 402 payment required) and overridable
+/// by a chain whose provider throttles under an unlisted status. Without a
+/// carrier, the first typed status decides; without either, body text.
 pub fn is_provider_throttled(e: &anyhow::Error) -> bool {
     let (failure, status) = typed_signals(e);
+    // A carrier is a typed boundary's deliberate verdict: its flag outranks the
+    // table its own status would otherwise feed.
+    if let Some(failure) = failure {
+        return failure.throttled;
+    }
     // Typed status is authoritative over body text (if present).
     if let Some(status) = status {
         return is_throttle_status(status);
-    }
-    // A carrier is a typed boundary's deliberate verdict: no status means no
-    // throttle, regardless of embedded text.
-    if failure.is_some() {
-        return false;
     }
     // TODO: last-resort fallback for chains surfacing statuses only as text;
     // Delete once every chain client attaches typed statuses.
@@ -499,6 +520,81 @@ mod tests {
         .context("submitting transaction");
         assert!(is_retryable(&err));
         assert!(is_provider_throttled(&err));
+    }
+
+    #[test]
+    fn carriers_carry_the_throttle_verdict_over_the_status_domain() {
+        let builders: [(&str, fn(StatusCode, String) -> RpcFailure); 3] = [
+            ("send_status", RpcFailure::send_status),
+            ("read_status", RpcFailure::read_status),
+            ("retryable_with_status", RpcFailure::retryable_with_status),
+        ];
+        for code in 100u16..=599 {
+            let status = StatusCode::from_u16(code).unwrap();
+            for (name, build) in builders {
+                let carrier = build(status, format!("status {code}"));
+                let terminal = carrier.is_terminal();
+                let e = anyhow::Error::new(carrier).context("publishing");
+                assert_eq!(
+                    is_provider_throttled(&e),
+                    is_throttle_status(status),
+                    "{name} {code}"
+                );
+                assert_eq!(is_retryable(&e), !terminal, "{name} {code}");
+
+                for rebuilt in [
+                    RpcFailure::from_chain(&e).unwrap(),
+                    RpcFailure::from_read_chain(&e).unwrap(),
+                ] {
+                    assert_eq!(rebuilt.status(), Some(status), "{name} {code}");
+                    assert_eq!(rebuilt.is_terminal(), terminal, "{name} {code}");
+                    assert_eq!(
+                        rebuilt.is_throttled(),
+                        is_throttle_status(status),
+                        "{name} {code}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chain_throttle_override_preserves_the_wire_status() {
+        let carrier =
+            RpcFailure::retryable_with_status(StatusCode::FORBIDDEN, "node answers 403".into())
+                .throttled();
+        let err = anyhow::Error::new(carrier).context("publishing");
+        assert!(is_provider_throttled(&err));
+        assert!(is_retryable(&err));
+        // the override must not rewrite the wire status
+        let carried = err
+            .chain()
+            .find_map(|c| c.downcast_ref::<RpcFailure>())
+            .unwrap();
+        assert_eq!(carried.status(), Some(StatusCode::FORBIDDEN));
+
+        // without the override, the table behavior is unchanged
+        let plain: anyhow::Error =
+            RpcFailure::read_status(StatusCode::FORBIDDEN, "forbidden".into()).into();
+        assert!(!is_provider_throttled(&plain));
+        assert!(!is_retryable(&plain));
+    }
+
+    #[test]
+    fn bare_alloy_status_without_a_carrier_still_uses_the_table() {
+        // real alloy HttpError at the chain root: no carrier, so the table
+        // decides — only a carrier's flag overrides it
+        let bare = |status: u16| {
+            let err: AlloyTransportError = AlloyRpcError::Transport(TransportErrorKind::HttpError(
+                alloy::transports::HttpError {
+                    status,
+                    body: String::new(),
+                },
+            ));
+            anyhow::Error::new(err).context("publishing")
+        };
+        assert!(is_provider_throttled(&bare(429)));
+        assert!(!is_provider_throttled(&bare(403)));
     }
 
     #[test]
