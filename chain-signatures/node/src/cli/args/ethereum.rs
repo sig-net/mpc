@@ -164,8 +164,7 @@ mod tests {
             "--eth-contract-address",
             CONTRACT,
         ])
-        .err()
-        .expect("an account requires a network");
+        .expect_err("an account requires a network");
         assert!(err.to_string().contains("--eth-network"), "{err}");
 
         let mut args = configured(&["--eth-network", "mainnet"]);
