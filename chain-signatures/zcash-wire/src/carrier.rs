@@ -101,6 +101,8 @@ impl ZcashCarrier {
         ensure!(input.sequence == u32::MAX, "nSequence must be 0xffffffff");
         let outpoint = OutPoint::new(input.prevout_txid, input.prevout_n)?;
         ensure!(tx.lock_time == 0, "nLockTime must be zero");
+        // TODO: `D_zcashUnshielded` in doc/bidirectional-calls.md §7.6 requires
+        // nonzero nExpiryHeight, make this check conformant.
         ensure!(tx.expiry_height == 0, "nExpiryHeight must be zero");
         ensure!(
             is_zip225_epoch(tx.consensus_branch_id),

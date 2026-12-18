@@ -802,8 +802,9 @@ a path from B48 through A15; the first at A12 has none.
   is answered Unviable at `expiry_block(req.tx)`, but it can execute on a
   network that holds that block. This is harmless: every MPC deployment
   has its own root key, so the derived address holds nothing elsewhere.
-  A Zcash transaction is never answered there: with no expiry, nothing
-  settles it (Section 7.6). The network is fixed by each deployment's
+  A Zcash transaction that has not executed is likewise answered Unviable
+  at `expiry_block(req.tx)` (Section 7.6), but it can execute on a network
+  where it is valid. The network is fixed by each deployment's
   configuration, not by the request.
 * Future enhancement: indexed Tron expiry. An authoritative negative
   result from a full-history transaction-ID index synchronized through a
@@ -1291,9 +1292,9 @@ NU6.2 `0x5437f330` (ZIP-257), NU6.3 `0x37a5165b` (ZIP-258) and NU7
 `0x77190ad9` (ZIP-259). A later id joins the accepted set only from a
 Final deployment ZIP under which version 5 remains valid. A request whose id goes
 stale at an upgrade before it is included can never execute. It is
-answered only when another request from the same key spends its outpoint
-(Section 7.6.2), which a resubmission under the new id that keeps the
-outpoint does; otherwise it stays pending.
+answered Unviable at `expiry_block(req.tx)` through M6 or earlier when
+another request from the same key spends its outpoint (Section 7.6.2),
+which a resubmission under the new id that keeps the outpoint does.
 
 An upgrade follows one order: stop admitting the outgoing id at a
 coordinated source height, drain the requests carrying it, then activate.
@@ -1377,7 +1378,3 @@ Still to change:
 * Transparent Zcash: implement Section 7.6, activating admission at a
   coordinated source height after the MPC network upgrade, with enough
 correct nodes watching it to meet the response threshold.
-* Transparent Zcash: zero expiry gives M6 no settlement point when a
-  network upgrade makes an unanswered request's branch id stale, so G5
-  does not settle it automatically; it is settled only by a same-outpoint
-  spend (Section 7.6). Deterministic settlement needs an expiry mechanism.
