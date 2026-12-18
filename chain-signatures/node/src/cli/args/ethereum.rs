@@ -32,8 +32,6 @@ pub fn mock_indexer_config() -> IndexerConfig {
 pub struct EthArgs {
     // -- Core --
     /// The ethereum account secret key used to sign eth respond txn.
-    /// No network default, so an upgraded node fails to start rather than
-    /// silently running against the wrong network.
     #[arg(
         long,
         env("MPC_ETH_ACCOUNT_SK"),
@@ -55,8 +53,9 @@ pub struct EthArgs {
     )]
     pub eth_execution_rpc_http_url: Option<Url>,
 
-    /// The network the RPC serves. On anvil (local dev chains) requests are
-    /// emitted without waiting for finality: it never reports finalized blocks.
+    /// The network the RPC serves; required with --eth-account-sk, no default.
+    /// On anvil (local dev chains) requests are emitted without waiting for
+    /// finality: it never reports finalized blocks.
     #[arg(
         long,
         env("MPC_ETH_NETWORK"),
