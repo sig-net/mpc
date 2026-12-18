@@ -338,9 +338,6 @@ impl<'a> SolidityView<'a> {
     /// The first block number at or past `ts`, deferring when nothing
     /// that new is solidified. Timestamps strictly increase with
     /// height, so a lower-bound binary search.
-    // TODO: require a genesis block ID check before enabling Tron
-    // requests - with the floor fallback, a wrong-network provider can
-    // attest Absent for a transaction executed on the intended network.
     async fn first_at_or_after(&self, ts: i64) -> Result<u64, Deferral> {
         let (mut lo, mut hi) = (0, self.head);
         while lo < hi {
@@ -365,7 +362,8 @@ impl<'a> SolidityView<'a> {
 
     /// The walk's start: the in-window candidate whose ID bytes 8..16
     /// equal `ref_block_hash`, else the fixed window's floor; a read
-    /// failure defers.
+    /// failure defers. The floor fallback relies on
+    /// `TronWatcher::verify_genesis_identity` to reject a wrong-network provider.
     // TODO(spec doc/bidirectional-tron.md §4): after amendment,
     // check the previous-cycle reference too; two mismatches prove
     // absence and a match shortens the walk through the candidate.
