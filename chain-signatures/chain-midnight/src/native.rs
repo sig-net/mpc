@@ -622,7 +622,9 @@ mod tests {
         ContractAction, ContractCall, INITIAL_PARAMETERS, Intent, ProofPreimageMarker, Signature,
     };
     use midnight_transient_crypto::commitment::PedersenRandomness;
-    use mpc_chain_integration_core::utils::retry::{RpcFailure, SharedBackoff, is_retryable};
+    use mpc_chain_integration_core::utils::retry::{
+        RpcFailure, SharedBackoff, is_provider_throttled, is_retryable,
+    };
 
     use super::*;
     use crate::chain_mock::scan_read_rejected;
@@ -2127,6 +2129,49 @@ mod tests {
             "both reservations are held to their original lifetimes"
         );
         assert!(client.wallet.released.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_limiter_403_scan_is_a_throttle_not_a_read_refusal() {
+        // A limiter 403 escapes the scan as a throttle,
+        // never as `ReadRefused`.
+        let client = client_over(
+            managed_dir(|_, bytes| bytes),
+            ScriptedChain::new(10, 30, None).throttling_every_read(403),
+        );
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &spent(),
+                10,
+                Timestamp::from_secs(5000),
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
+        assert!(
+            client.wallet.released.lock().unwrap().is_empty(),
+            "the reservation is held"
+        );
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "post strikes nothing and reports nothing"
+        );
+        let published = SubmitError::into_publish_error(error);
+        assert!(is_retryable(&published), "{published:#}");
+        assert!(is_provider_throttled(&published), "{published:#}");
+        assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
+        let carrier = published
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<RpcFailure>())
+            .unwrap_or_else(|| panic!("the exit carries its carrier: {published:#}"));
+        assert_eq!(
+            carrier.status(),
+            StatusCode::from_u16(403).ok(),
+            "{published:#}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

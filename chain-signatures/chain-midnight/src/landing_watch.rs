@@ -596,12 +596,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_third_consecutive_throttled_scan_ends_the_watch_for_the_gate() {
-        // 402 counts like 429: the third throttled scan in a row exits with
-        // the carrier the gate reads.
+        // 402, 403 and 429 all count: the third throttled
+        // scan in a row exits with the carrier the gate reads.
         let chain = ScriptedChain::new(10, 13)
             .failing_read_with(11, scan_read_rejected(429))
-            .failing_read_with(12, scan_read_rejected(402))
-            .failing_read_with(13, scan_read_rejected(429));
+            .failing_read_with(12, scan_read_rejected(403))
+            .failing_read_with(13, scan_read_rejected(402));
         let started = Instant::now();
         let end = watch_landing(
             &chain,
