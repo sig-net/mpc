@@ -9,16 +9,19 @@ stateDiagram-v2
     Inactive --> Syncing: ON ping answer with active node state
     Syncing --> Active: ON sync response handled
     Active --> Syncing: ON desync report
-    Inactive --> Offline: ON ping fail
-    Syncing --> Offline: ON ping fail
-    Active --> Offline: ON ping fail
+    Syncing --> Inactive: ON ping answer with inactive node state
+    Active --> Inactive: ON ping answer with inactive node state
+    Inactive --> Offline: ON ping fail or protocol version mismatch
+    Syncing --> Offline: ON ping fail or protocol version mismatch
+    Active --> Offline: ON ping fail or protocol version mismatch
 ```
 
 Nodes keep pinging each other, checking their peers status.
 
-Peers that don't respond are marked as `Offline`.
+Peers that don't respond, or answer with a different `PROTOCOL_VERSION`, are marked as `Offline`.
+A peer that leaves the participant set is dropped from the mesh whatever its status, without a ping.
 
-Peers that respond but indicate in their status response that they are not actively participating in the MPC network, are marked as `Inactive`.
+Peers that respond but indicate in their status response that they are not actively participating in the MPC network, are marked as `Inactive`, also when they were `Syncing` or `Active`.
 
 Peers that respond and are participating in the MPC network are first listed as
 `Syncing` and receive a sync request. Only after the response for that has been
