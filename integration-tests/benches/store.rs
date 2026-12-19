@@ -7,7 +7,7 @@ use cait_sith::{
 };
 use criterion::{Criterion, criterion_group, criterion_main};
 use elliptic_curve::CurveArithmetic;
-use integration_tests::{cluster::spawner::ClusterSpawner, containers::Redis};
+use integration_tests::containers::{DockerNetwork, Redis};
 use k256::Secp256k1;
 use mpc_node::{
     mesh::{Mesh, MeshState},
@@ -75,16 +75,9 @@ fn env() -> (Runtime, SyncEnv) {
 
     let rt = runtime();
     let env = rt.block_on(async move {
-        let spawner = ClusterSpawner::default()
-            .with_config(|cfg| {
-                cfg.protocol.min_mine_triple_pairs = 3 * 1024;
-            })
-            .network("bench-protocol-sync")
-            .init_network()
-            .await
-            .unwrap();
+        let network = DockerNetwork::named("bench-protocol-sync").await.unwrap();
 
-        let redis = spawner.spawn_redis().await;
+        let redis = Redis::run(&network).await;
         let triples = redis.triple_storage(&node_id, me);
         let presignatures = redis.presignature_storage(&node_id, me);
         for i in 0..1024 {
