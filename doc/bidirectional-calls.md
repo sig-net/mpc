@@ -1304,7 +1304,7 @@ which a resubmission under the new id that keeps the outpoint does.
 At a coordinated source height before Zcash activation, admission switches
 from the outgoing id to the new id. Already admitted outgoing-id requests
 stay watched and can execute until activation. New-id requests are admitted
-and signed, but their transactions are not published before activation
+and signed, but their transactions cannot be included before activation
 (ZIP-200).
 
 Consensus requires only `sum(outputs) <= input.amount`. Relay policy
