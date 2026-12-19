@@ -413,8 +413,8 @@ mod tests {
     #[test]
     fn generate_sign_request_bounds_key_versions() {
         for key_version in [
-            mpc_primitives::LEGACY_MPC_KEY_VERSION_0,
-            mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+            mpc_primitives::MIN_MPC_KEY_VERSION - 1,
+            mpc_primitives::LATEST_MPC_KEY_VERSION + 1,
         ] {
             let mut record = caller_record();
             record.key_version = record_key_version(key_version);
@@ -426,29 +426,10 @@ mod tests {
                 INDEXED_TS,
                 test_root_pk(),
             )
-            .expect_err("legacy key versions have no bidirectional key")
+            .expect_err("a key_version outside the supported range must be rejected")
             .to_string();
-            assert!(
-                err.contains(&format!(
-                    "key version {key_version} has no bidirectional keys"
-                )),
-                "err: {err}"
-            );
+            assert!(err.contains("is not supported"), "err: {err}");
         }
-
-        let mut record = caller_record();
-        record.key_version = record_key_version(mpc_primitives::LATEST_MPC_KEY_VERSION + 1);
-        let err = generate_sign_request(
-            &record,
-            &READ_ADDRESS,
-            REQUEST_ID,
-            BLOCK_HASH,
-            INDEXED_TS,
-            test_root_pk(),
-        )
-        .expect_err("a key_version above the latest must be rejected")
-        .to_string();
-        assert!(err.contains("is not supported"), "err: {err}");
     }
 
     #[test]

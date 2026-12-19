@@ -1527,35 +1527,35 @@ async fn process_sign_request_rejects_respond_bidirectional_kind() {
 }
 
 #[tokio::test]
-async fn process_sign_request_rejects_a_legacy_bidirectional_key_version() {
+async fn process_sign_request_rejects_an_unsupported_bidirectional_key_version() {
     let backlog = Backlog::new();
     let sign_id = SignId::new([13u8; 32]);
     let request = mock_bidi_request_at_key_version(
         sign_id,
         Chain::Solana,
-        mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+        mpc_primitives::MIN_MPC_KEY_VERSION - 1,
     );
 
     let (sign_tx, _sign_rx) = mpsc::channel(4);
     let ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, true);
     let err = process_sign_request(request, &ctx, test_root_pk())
         .await
-        .expect_err("a key version 1 bidirectional request must be rejected");
-    assert!(format!("{err:#}").contains("has no bidirectional keys"));
+        .expect_err("a bidirectional request below the minimum key version must be rejected");
+    assert!(format!("{err:#}").contains("is not supported"));
     assert!(backlog.get(Chain::Solana, &sign_id).await.is_none());
 }
 
-/// A first leg below the bidirectional floor that comes back through checkpoint recovery
+/// A first leg below the minimum key version that comes back through checkpoint recovery
 /// skipped admission. The spawner refuses it, so no stream watches it.
 #[tokio::test]
-async fn a_recovered_legacy_bidirectional_first_leg_is_not_watched() {
+async fn a_recovered_unsupported_bidirectional_first_leg_is_not_watched() {
     let chain = Chain::Solana;
     let backlog = Backlog::new();
     let sign_id = SignId::new([14u8; 32]);
     let mut request = (*mock_bidi_request_at_key_version(
         sign_id,
         chain,
-        mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+        mpc_primitives::MIN_MPC_KEY_VERSION - 1,
     ))
     .clone();
     request.unix_timestamp_indexed = Some(current_unix_timestamp());

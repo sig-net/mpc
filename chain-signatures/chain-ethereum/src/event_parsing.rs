@@ -116,17 +116,6 @@ fn sign_request_from_filtered_log(log: Log, block_hash: [u8; 32]) -> Option<Inde
         return None;
     }
 
-    let epsilon = derive_epsilon(
-        event.key_version,
-        Chain::Ethereum,
-        KeyPurpose::Plain {
-            sender: &format!("0x{}", event.requester.encode_hex()),
-            path: &event.path,
-        },
-    )
-    .inspect_err(|err| tracing::info!(%err, "dropping sign request"))
-    .ok()?;
-
     let tx_hash = log.transaction_hash;
 
     let sign_id = SignId::new(generate_request_id(
@@ -139,6 +128,27 @@ fn sign_request_from_filtered_log(log: Log, block_hash: [u8; 32]) -> Option<Inde
         &event.dest,
         &event.params,
     ));
+
+    let requester = format!("0x{}", event.requester.encode_hex());
+    let epsilon = derive_epsilon(
+        event.key_version,
+        Chain::Ethereum,
+        KeyPurpose::Plain {
+            sender: &requester,
+            path: &event.path,
+        },
+    )
+    .inspect_err(|err| {
+        tracing::info!(
+            ?sign_id,
+            sender = %requester,
+            key_version = event.key_version,
+            ?tx_hash,
+            %err,
+            "dropping sign request"
+        )
+    })
+    .ok()?;
     let entropy = derive_request_entropy(block_hash, sign_id.request_id);
     tracing::info!(?tx_hash, ?sign_id, "eth signature requested");
 
@@ -290,6 +300,28 @@ mod tests {
         assert_ne!(
             requests[0].args.entropy, requests[1].args.entropy,
             "requests in one block should receive distinct entropy"
+        );
+    }
+
+    #[test]
+    fn parse_filtered_logs_drops_key_versions_below_the_minimum() {
+        let mut refused = sample_requested_event();
+        refused.keyVersion = mpc_primitives::MIN_MPC_KEY_VERSION - 1;
+        let mut accepted = sample_requested_event();
+        accepted.keyVersion = mpc_primitives::MIN_MPC_KEY_VERSION;
+
+        let requests = parse_filtered_logs(
+            vec![
+                requested_log(refused.encode_data()),
+                requested_log(accepted.encode_data()),
+            ],
+            [0xab; 32],
+        );
+
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].args.key_version,
+            mpc_primitives::MIN_MPC_KEY_VERSION
         );
     }
 
