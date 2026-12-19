@@ -301,13 +301,10 @@ mod tests {
     #[test]
     fn chain_throttle_override_engages_the_gate() {
         let gate = SharedBackoff::new();
-        let overridden = anyhow::Error::new(
-            RpcFailure::retryable_with_status(
-                http::StatusCode::FORBIDDEN,
-                "node answers 403".into(),
-            )
-            .throttled(),
-        )
+        let overridden = anyhow::Error::new(RpcFailure::throttled_with_status(
+            http::StatusCode::FORBIDDEN,
+            "node answers 403".into(),
+        ))
         .context("publishing");
         assert!(gate.engage_if_throttled(&overridden).is_some());
 

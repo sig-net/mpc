@@ -331,8 +331,7 @@ pub fn read_verdict(error: &anyhow::Error) -> RpcFailure {
     }
     match rejected_http_status(error) {
         Some(StatusCode::FORBIDDEN) => {
-            RpcFailure::retryable_with_status(StatusCode::FORBIDDEN, format!("{error:#}"))
-                .throttled()
+            RpcFailure::throttled_with_status(StatusCode::FORBIDDEN, format!("{error:#}"))
         }
         Some(status) => RpcFailure::read_status(status, format!("{error:#}")),
         None => RpcFailure::retryable(format!("{error:#}")),

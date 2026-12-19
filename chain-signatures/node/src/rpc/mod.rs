@@ -1939,13 +1939,10 @@ mod tests {
     impl ChainPublisher for MidnightLimiter403Publisher {
         async fn publish_signature(&self, _action: &PublishAction) -> anyhow::Result<()> {
             self.calls.lock().unwrap().push(Instant::now());
-            Err(anyhow::Error::new(
-                RpcFailure::retryable_with_status(
-                    StatusCode::FORBIDDEN,
-                    "Request rejected `403`".to_string(),
-                )
-                .throttled(),
-            )
+            Err(anyhow::Error::new(RpcFailure::throttled_with_status(
+                StatusCode::FORBIDDEN,
+                "Request rejected `403`".to_string(),
+            ))
             .context("[internal] a node read or send failed"))
         }
     }

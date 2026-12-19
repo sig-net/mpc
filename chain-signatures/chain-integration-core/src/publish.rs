@@ -154,13 +154,10 @@ mod tests {
     #[async_trait::async_trait]
     impl ChainPublisher for OverrideThrottledPublisher {
         async fn publish_signature(&self, _action: &PublishAction) -> anyhow::Result<()> {
-            Err(anyhow::Error::new(
-                RpcFailure::retryable_with_status(
-                    http::StatusCode::FORBIDDEN,
-                    "node answers 403".into(),
-                )
-                .throttled(),
-            )
+            Err(anyhow::Error::new(RpcFailure::throttled_with_status(
+                http::StatusCode::FORBIDDEN,
+                "node answers 403".into(),
+            ))
             .context("midnight publish"))
         }
     }

@@ -32,6 +32,16 @@ pub fn http_status_read_retryable(status: StatusCode) -> bool {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryVerdict {
+    /// No retry replays it differently.
+    Terminal,
+    /// A retry may land.
+    Retryable,
+    /// A retry may land, under the throttle gate's cooldown.
+    Throttled,
+}
+
 /// Typed RPC failure chain for classifying errors in the retry logic.
 // TODO: two-step transition — the string fallbacks in `is_retryable`/
 // `is_provider_throttled` go once every chain attaches typed failures; the
@@ -46,43 +56,62 @@ pub struct RpcFailure {
     status: Option<StatusCode>,
     /// JSON-RPC error code identifying the failure, if any.
     code: Option<i64>,
-    /// Whether this failure is considered terminal.
-    terminal: bool,
+    verdict: RetryVerdict,
     /// Provider-advertised pause (`Retry-After`), read by the gate on
     /// throttles.
     retry_after: Option<Duration>,
-    /// Seeded from the status table; overridden by a chain whose provider
-    /// throttles under an unlisted status.
-    throttled: bool,
 }
 
 impl RpcFailure {
     /// Send-path verdict for a status, per [`http_status_retryable`].
     pub fn send_status(status: StatusCode, message: String) -> Self {
-        Self::with_verdict(status, !http_status_retryable(status), message)
+        Self::with_verdict(
+            status,
+            Self::verdict_under(status, http_status_retryable),
+            message,
+        )
     }
 
     /// Read-path verdict for a status, per [`http_status_read_retryable`].
     pub fn read_status(status: StatusCode, message: String) -> Self {
-        Self::with_verdict(status, !http_status_read_retryable(status), message)
+        Self::with_verdict(
+            status,
+            Self::verdict_under(status, http_status_read_retryable),
+            message,
+        )
     }
 
     /// Retryable verdict that keeps the status — throttle detection still
     /// reads it — for a chain error code overruling the envelope (a
     /// concurrent-submission 409, a mempool rejection riding a 4xx).
     pub fn retryable_with_status(status: StatusCode, message: String) -> Self {
-        Self::with_verdict(status, false, message)
+        Self::with_verdict(status, Self::verdict_under(status, |_| true), message)
     }
 
-    /// Constructs an `RpcFailure` with the given status, terminal flag, and message.
-    fn with_verdict(status: StatusCode, terminal: bool, message: String) -> Self {
+    /// Throttle verdict that keeps the status, for a chain whose provider
+    /// throttles under a status the table does not list.
+    pub fn throttled_with_status(status: StatusCode, message: String) -> Self {
+        Self::with_verdict(status, RetryVerdict::Throttled, message)
+    }
+
+    /// A throttle status is `Throttled` under either partition; the rest follow `retryable`.
+    fn verdict_under(status: StatusCode, retryable: fn(StatusCode) -> bool) -> RetryVerdict {
+        if is_throttle_status(status) {
+            RetryVerdict::Throttled
+        } else if retryable(status) {
+            RetryVerdict::Retryable
+        } else {
+            RetryVerdict::Terminal
+        }
+    }
+
+    fn with_verdict(status: StatusCode, verdict: RetryVerdict, message: String) -> Self {
         Self {
             message,
             status: Some(status),
             code: None,
-            terminal,
+            verdict,
             retry_after: None,
-            throttled: is_throttle_status(status),
         }
     }
 
@@ -92,9 +121,8 @@ impl RpcFailure {
             message,
             status: None,
             code: None,
-            terminal: true,
+            verdict: RetryVerdict::Terminal,
             retry_after: None,
-            throttled: false,
         }
     }
 
@@ -104,9 +132,8 @@ impl RpcFailure {
             message,
             status: None,
             code: Some(code),
-            terminal: true,
+            verdict: RetryVerdict::Terminal,
             retry_after: None,
-            throttled: false,
         }
     }
 
@@ -116,9 +143,8 @@ impl RpcFailure {
             message,
             status: None,
             code: None,
-            terminal: false,
+            verdict: RetryVerdict::Retryable,
             retry_after: None,
-            throttled: false,
         }
     }
 
@@ -134,18 +160,12 @@ impl RpcFailure {
 
     /// Returns true if this failure is considered terminal.
     pub fn is_terminal(&self) -> bool {
-        self.terminal
-    }
-
-    /// A chain's override that its provider throttled under this status.
-    pub fn throttled(mut self) -> Self {
-        self.throttled = true;
-        self
+        matches!(self.verdict, RetryVerdict::Terminal)
     }
 
     /// Returns true if this failure is classified as the provider throttling.
     pub fn is_throttled(&self) -> bool {
-        self.throttled
+        matches!(self.verdict, RetryVerdict::Throttled)
     }
 
     /// Sets the advertised pause.
@@ -185,9 +205,8 @@ impl RpcFailure {
                 message: format!("{e:#}"),
                 status: failure.status,
                 code: failure.code,
-                terminal: failure.terminal,
+                verdict: failure.verdict,
                 retry_after: failure.retry_after,
-                throttled: failure.throttled,
             });
         }
         status.map(|status| partition(status, format!("{e:#}")))
@@ -246,10 +265,10 @@ pub fn is_throttle_status(status: StatusCode) -> bool {
 /// carrier, the first typed status decides; without either, body text.
 pub fn is_provider_throttled(e: &anyhow::Error) -> bool {
     let (failure, status) = typed_signals(e);
-    // A carrier is a typed boundary's deliberate verdict: its flag outranks the
+    // A carrier is a typed boundary's deliberate verdict: it outranks the
     // table its own status would otherwise feed.
     if let Some(failure) = failure {
-        return failure.throttled;
+        return failure.is_throttled();
     }
     // Typed status is authoritative over body text (if present).
     if let Some(status) = status {
@@ -289,7 +308,7 @@ fn contains_status_code(s: &str, code: &str) -> bool {
 pub fn is_retryable_typed(e: &anyhow::Error) -> bool {
     let (failure, status) = typed_signals(e);
     if let Some(failure) = failure {
-        return !failure.terminal;
+        return !failure.is_terminal();
     }
     if let Some(status) = status {
         return http_status_read_retryable(status);
@@ -304,7 +323,7 @@ pub fn is_retryable(e: &anyhow::Error) -> bool {
     // typed HTTP status decides.
     let (failure, status) = typed_signals(e);
     if let Some(f) = failure {
-        return !f.terminal;
+        return !f.is_terminal();
     }
     if let Some(status) = status {
         return http_status_retryable(status);
@@ -525,36 +544,87 @@ mod tests {
     #[test]
     fn carriers_carry_the_throttle_verdict_over_the_status_domain() {
         type CarrierBuilder = fn(StatusCode, String) -> RpcFailure;
-        let builders: [(&str, CarrierBuilder); 3] = [
-            ("send_status", RpcFailure::send_status),
-            ("read_status", RpcFailure::read_status),
-            ("retryable_with_status", RpcFailure::retryable_with_status),
+        type VerdictOf = fn(StatusCode) -> bool;
+        fn never(_: StatusCode) -> bool {
+            false
+        }
+        fn always(_: StatusCode) -> bool {
+            true
+        }
+        fn not_send_retryable(status: StatusCode) -> bool {
+            !http_status_retryable(status)
+        }
+        fn not_read_retryable(status: StatusCode) -> bool {
+            !http_status_read_retryable(status)
+        }
+        let builders: [(&str, CarrierBuilder, VerdictOf, VerdictOf); 4] = [
+            (
+                "send_status",
+                RpcFailure::send_status,
+                not_send_retryable,
+                is_throttle_status,
+            ),
+            (
+                "read_status",
+                RpcFailure::read_status,
+                not_read_retryable,
+                is_throttle_status,
+            ),
+            (
+                "retryable_with_status",
+                RpcFailure::retryable_with_status,
+                never,
+                is_throttle_status,
+            ),
+            (
+                "throttled_with_status",
+                RpcFailure::throttled_with_status,
+                never,
+                always,
+            ),
         ];
         for code in 100u16..=599 {
             let status = StatusCode::from_u16(code).unwrap();
-            for (name, build) in builders {
+            for (name, build, terminal, throttled) in builders {
+                let label = || format!("{name} {code}");
                 let carrier = build(status, format!("status {code}"));
-                let terminal = carrier.is_terminal();
+                assert_eq!(carrier.status(), Some(status), "{}", label());
+                assert_eq!(carrier.is_terminal(), terminal(status), "{}", label());
+                assert_eq!(carrier.is_throttled(), throttled(status), "{}", label());
+
                 let e = anyhow::Error::new(carrier).context("publishing");
-                assert_eq!(
-                    is_provider_throttled(&e),
-                    is_throttle_status(status),
-                    "{name} {code}"
-                );
-                assert_eq!(is_retryable(&e), !terminal, "{name} {code}");
+                assert_eq!(is_retryable(&e), !terminal(status), "{}", label());
+                assert_eq!(is_provider_throttled(&e), throttled(status), "{}", label());
 
                 for rebuilt in [
                     RpcFailure::from_chain(&e).unwrap(),
                     RpcFailure::from_read_chain(&e).unwrap(),
                 ] {
-                    assert_eq!(rebuilt.status(), Some(status), "{name} {code}");
-                    assert_eq!(rebuilt.is_terminal(), terminal, "{name} {code}");
-                    assert_eq!(
-                        rebuilt.is_throttled(),
-                        is_throttle_status(status),
-                        "{name} {code}"
-                    );
+                    assert_eq!(rebuilt.status(), Some(status), "{}", label());
+                    assert_eq!(rebuilt.is_terminal(), terminal(status), "{}", label());
+                    assert_eq!(rebuilt.is_throttled(), throttled(status), "{}", label());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn statusless_carriers_keep_their_verdict_through_the_chain() {
+        for (carrier, terminal) in [
+            (RpcFailure::terminal("refused".into()), true),
+            (RpcFailure::terminal_code(4001, "refused".into()), true),
+            (RpcFailure::retryable("blip".into()), false),
+        ] {
+            assert!(!carrier.is_throttled());
+            let e = anyhow::Error::new(carrier).context("publishing");
+            assert_eq!(is_retryable(&e), !terminal, "{e:#}");
+            assert!(!is_provider_throttled(&e), "{e:#}");
+            for rebuilt in [
+                RpcFailure::from_chain(&e).unwrap(),
+                RpcFailure::from_read_chain(&e).unwrap(),
+            ] {
+                assert_eq!(rebuilt.is_terminal(), terminal, "{e:#}");
+                assert!(!rebuilt.is_throttled(), "{e:#}");
             }
         }
     }
@@ -562,8 +632,7 @@ mod tests {
     #[test]
     fn chain_throttle_override_preserves_the_wire_status() {
         let carrier =
-            RpcFailure::retryable_with_status(StatusCode::FORBIDDEN, "node answers 403".into())
-                .throttled();
+            RpcFailure::throttled_with_status(StatusCode::FORBIDDEN, "node answers 403".into());
         let err = anyhow::Error::new(carrier).context("publishing");
         assert!(is_provider_throttled(&err));
         assert!(is_retryable(&err));
