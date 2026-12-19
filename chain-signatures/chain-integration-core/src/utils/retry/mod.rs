@@ -208,7 +208,7 @@ macro_rules! retry_op {
 
 /// Like [`retry_op!`], but gates every attempt on a shared cooldown
 /// ([`SharedBackoff`]): each attempt waits out the global cooldown before
-/// firing, a 429 or 402 extends the shared window, and a success resets the
+/// firing, a provider throttle extends the shared window, and a success resets the
 /// penalty. Prevents retry storms when an endpoint starts rate-limiting or runs
 /// out of credits. Per-call backoff still applies on top.
 ///
