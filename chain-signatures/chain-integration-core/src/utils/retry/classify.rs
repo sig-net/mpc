@@ -216,6 +216,9 @@ impl RpcFailure {
 /// Typed signals from one walk of the anyhow chain: the first [`RpcFailure`]`/
 /// its verdict, and the first typed HTTP status (on a [`RpcFailure`] or an
 /// alloy transport error wrapping an HTTP response).
+// TODO: return one precedence-resolved signal (carrier or status, never two
+// independent options) so the four classifiers below cannot disagree on a
+// chain carrying both.
 fn typed_signals(e: &anyhow::Error) -> (Option<&RpcFailure>, Option<StatusCode>) {
     e.chain().fold((None, None), |(failure, status), cause| {
         (
@@ -665,6 +668,35 @@ mod tests {
         };
         assert!(is_provider_throttled(&bare(429)));
         assert!(!is_provider_throttled(&bare(403)));
+    }
+
+    #[test]
+    fn a_statusless_carrier_is_the_verdict_over_an_embedded_status() {
+        // The 429 sits in the context value, which `chain()` never walks: the
+        // only place a status can share a chain with a root carrier, since
+        // `RpcFailure` is a leaf.
+        #[derive(Debug, thiserror::Error)]
+        #[error("a read")]
+        struct Embedded(#[source] AlloyTransportError);
+
+        let deeper = AlloyRpcError::Transport(TransportErrorKind::HttpError(
+            alloy::transports::HttpError {
+                status: 429,
+                body: String::new(),
+            },
+        ));
+        let e = anyhow::Error::new(RpcFailure::retryable("boundary verdict".into()))
+            .context(Embedded(deeper));
+        assert!(!is_provider_throttled(&e), "{e:#}");
+        assert!(is_retryable(&e), "{e:#}");
+        for rebuilt in [
+            RpcFailure::from_chain(&e).unwrap(),
+            RpcFailure::from_read_chain(&e).unwrap(),
+        ] {
+            assert_eq!(rebuilt.status(), None, "{e:#}");
+            assert!(!rebuilt.is_terminal(), "{e:#}");
+            assert!(!rebuilt.is_throttled(), "{e:#}");
+        }
     }
 
     #[test]
