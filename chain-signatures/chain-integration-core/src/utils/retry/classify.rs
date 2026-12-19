@@ -81,9 +81,10 @@ impl RpcFailure {
         )
     }
 
-    /// Retryable verdict that keeps the status — throttle detection still
-    /// reads it — for a chain error code overruling the envelope (a
-    /// concurrent-submission 409, a mempool rejection riding a 4xx).
+    /// Verdict for a chain error code overruling the envelope (a
+    /// concurrent-submission 409, a mempool rejection riding a 4xx): the status
+    /// is kept, and the verdict is seeded from it — `Throttled` at 402/429,
+    /// `Retryable` otherwise.
     pub fn retryable_with_status(status: StatusCode, message: String) -> Self {
         Self::with_verdict(status, Self::verdict_under(status, |_| true), message)
     }

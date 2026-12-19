@@ -175,7 +175,7 @@ where
                     operation,
                     error = %format_args!("{err:#}"),
                     ?cooldown,
-                    "provider throttled (429/402), engaging shared cooldown"
+                    "provider throttled, engaging shared cooldown"
                 );
             }
             Err(err)
