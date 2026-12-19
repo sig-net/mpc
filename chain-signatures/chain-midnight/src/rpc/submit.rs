@@ -359,6 +359,7 @@ mod tests {
         // nothing is sent.
         for (status, reason, retryable, throttled) in [
             (429u16, "Too Many Requests", true, true),
+            (403u16, "Forbidden", true, true),
             (500u16, "Internal Server Error", true, false),
             // A shared provider's transient conflict retries, like midnight's
             // other reads; a classic client error hands off to failover.
