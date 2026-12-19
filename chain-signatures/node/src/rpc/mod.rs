@@ -1932,13 +1932,13 @@ mod tests {
     /// Fails every call with Midnight's limiter-403 carrier, as `GatedPublisher`
     /// receives it from the chain.
     struct MidnightLimiter403Publisher {
-        calls: Arc<Mutex<Vec<Instant>>>,
+        calls: Arc<Mutex<Vec<tokio::time::Instant>>>,
     }
 
     #[async_trait::async_trait]
     impl ChainPublisher for MidnightLimiter403Publisher {
         async fn publish_signature(&self, _action: &PublishAction) -> anyhow::Result<()> {
-            self.calls.lock().unwrap().push(Instant::now());
+            self.calls.lock().unwrap().push(tokio::time::Instant::now());
             Err(anyhow::Error::new(RpcFailure::throttled_with_status(
                 StatusCode::FORBIDDEN,
                 "Request rejected `403`".to_string(),
@@ -1977,7 +1977,12 @@ mod tests {
         .await
         .expect("the limiter 403 is retried, never exited to failover");
 
-        assert!(calls.lock().unwrap().len() >= 2);
+        let calls = calls.lock().unwrap();
+        assert!(
+            calls[1] - calls[0] >= Duration::from_secs(60),
+            "the second attempt waited out the shared gate: {:?}",
+            calls[1] - calls[0]
+        );
         assert!(
             gate.remaining() > Duration::ZERO,
             "the shared cooldown engaged"
