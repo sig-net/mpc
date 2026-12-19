@@ -622,7 +622,9 @@ mod tests {
         ContractAction, ContractCall, INITIAL_PARAMETERS, Intent, ProofPreimageMarker, Signature,
     };
     use midnight_transient_crypto::commitment::PedersenRandomness;
-    use mpc_chain_integration_core::utils::retry::{RpcFailure, SharedBackoff, is_retryable};
+    use mpc_chain_integration_core::utils::retry::{
+        RpcFailure, SharedBackoff, is_provider_throttled, is_retryable,
+    };
 
     use super::*;
     use crate::chain_mock::scan_read_rejected;
@@ -1908,7 +1910,7 @@ mod tests {
 
         let client = client_over(
             managed_dir(|_, bytes| bytes),
-            ScriptedChain::new(10, 20, None).failing_read_with(13, scan_read_rejected(403)),
+            ScriptedChain::new(10, 20, None).failing_read_with(13, scan_read_rejected(404)),
         );
         let error = client
             .post(
@@ -1980,7 +1982,7 @@ mod tests {
         );
         assert!(
             settles[4].get("outcome").is_some_and(
-                |outcome| outcome.starts_with("TerminalRead") && outcome.contains("403")
+                |outcome| outcome.starts_with("TerminalRead") && outcome.contains("404")
             ),
             "{:?}",
             settles[4]
@@ -2005,7 +2007,7 @@ mod tests {
         let client = client_over(
             managed_dir(|_, bytes| bytes),
             ScriptedChain::new(10, 20, Some((13, Landing::Applied)))
-                .failing_read_with(13, scan_read_rejected(403)),
+                .failing_read_with(13, scan_read_rejected(404)),
         );
         let error = client
             .post(
@@ -2045,7 +2047,7 @@ mod tests {
             .unwrap_or_else(|| panic!("the exit carries its carrier: {published:#}"));
         assert_eq!(
             carrier.status(),
-            StatusCode::from_u16(403).ok(),
+            StatusCode::from_u16(404).ok(),
             "{published:#}"
         );
     }
@@ -2130,13 +2132,56 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_limiter_403_scan_is_a_throttle_not_a_read_refusal() {
+        // A limiter 403 escapes the scan as a throttle,
+        // never as `ReadRefused`.
+        let client = client_over(
+            managed_dir(|_, bytes| bytes),
+            ScriptedChain::new(10, 30, None).throttling_every_read(403),
+        );
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &spent(),
+                10,
+                Timestamp::from_secs(5000),
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
+        assert!(
+            client.wallet.released.lock().unwrap().is_empty(),
+            "the reservation is held"
+        );
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "post strikes nothing and reports nothing"
+        );
+        let published = SubmitError::into_publish_error(error);
+        assert!(is_retryable(&published), "{published:#}");
+        assert!(is_provider_throttled(&published), "{published:#}");
+        assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
+        let carrier = published
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<RpcFailure>())
+            .unwrap_or_else(|| panic!("the exit carries its carrier: {published:#}"));
+        assert_eq!(
+            carrier.status(),
+            StatusCode::from_u16(403).ok(),
+            "{published:#}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_early_exit_stops_the_resends_of_an_unanswered_submit() {
         // Both exits come before the first resend rung (`RESEND_DELAY`, 6 s).
         for (chain, class) in [
             (
                 ScriptedChain::new(10, 20, None)
                     .refusing(SubmitRefusal::Unanswered(anyhow::anyhow!("no answer")))
-                    .failing_read_with(13, scan_read_rejected(403)),
+                    .failing_read_with(13, scan_read_rejected(404)),
                 "read_refused",
             ),
             (
