@@ -23,7 +23,7 @@ async fn follow(backlog: &Backlog, settled: CheckpointDigest, mesh_state: MeshSt
     let me = "following.near".parse().unwrap();
     let wanted = backlog.settle(Some(settled)).await;
     let wanted = wanted.expect("the node should rebase");
-    let checkpoint = fetch_settled(wanted, &mesh_rx, &client, &me)
+    let checkpoint = fetch_settled(wanted, backlog, &mesh_rx, &client, &me)
         .await
         .expect("a peer should have the settled checkpoint");
     backlog.rebase(&checkpoint, mock_root_pk()).await;
@@ -175,7 +175,7 @@ async fn test_consensus_alignment_peer_fetch() {
         fresh_backlog.get_processed_block(chain).await,
         Some(expected_height)
     );
-    let base = fresh_storage.load_latest(chain).await.unwrap();
+    let (base, _) = fresh_storage.load_checkpoints(chain).await.unwrap();
     assert_eq!(base.map(|base| base.digest()), Some(digest));
 }
 
@@ -250,8 +250,6 @@ async fn test_reset_converges_divergent_nodes() {
             node.backlog
                 .checkpoints()
                 .latest(chain)
-                .await
-                .unwrap()
                 .expect("every node should hold the reset checkpoint"),
         );
     }

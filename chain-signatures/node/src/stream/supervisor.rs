@@ -4,7 +4,7 @@ use crate::backlog::{consensus, retry_storage};
 use crate::types::SignCommand;
 use mpc_chain_integration_core::utils::stream::chain_event_channel;
 use mpc_chain_integration_core::{ChainIndexer, ChainTelemetry};
-use mpc_primitives::{Chain, ChainConfig as _, ChainEvent, CheckpointDigest};
+use mpc_primitives::{Chain, ChainConfig as _, ChainEvent};
 use std::mem::DropGuard;
 use std::sync::Arc;
 use tokio::time::{Duration, Instant};
@@ -19,35 +19,6 @@ const MAX_RESTART_DELAY: Duration = Duration::from_secs(30);
 const PEER_RETRY_DELAY: Duration = Duration::from_secs(3);
 /// How long a cancelled `run()` gets to drain before it is aborted.
 const RUN_DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Re-emits votes for the checkpoints pending in durable storage.
-///
-/// Vote tasks live only in memory, and after a process restart the indexer
-/// resumes past the pending checkpoints, so nothing else votes them again.
-/// Runs as part of startup recovery only; the dispatcher drops votes consensus
-/// has already settled.
-async fn resubmit_pending_checkpoint_votes(
-    chain: Chain,
-    ctx: &StreamContext,
-) -> anyhow::Result<()> {
-    let checkpoints = ctx.backlog.checkpoints();
-    let pending = retry_storage(chain, || checkpoints.load_pending(chain)).await;
-    if pending.is_empty() {
-        return Ok(());
-    }
-
-    tracing::info!(
-        %chain,
-        count = pending.len(),
-        "resubmitting votes for pending checkpoints recovered at startup"
-    );
-    for checkpoint in &pending {
-        ctx.rpc
-            .vote_checkpoint(CheckpointDigest::from(checkpoint), ctx.votes.clone())
-            .await?;
-    }
-    Ok(())
-}
 
 /// Supervised indexer loop: rebase onto the settled checkpoint, then spawn the chain's `run()`
 /// loop and dispatch its events. A settled checkpoint the backlog does not descend from, the
@@ -94,8 +65,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         Shutdown,
     }
 
-    retry_storage(chain, || ctx.backlog.hydrate(chain, root_pk)).await;
-    let mut resubmit_votes = true;
+    ctx.backlog.hydrate(chain, root_pk).await;
     let mut restart_delay = ERROR_RESTART_DELAY;
     // Highest block dispatched this supervisor instance. A run that keeps
     // failing at one height resumes below it on every restart and dispatches
@@ -112,9 +82,14 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         let settled = *ctx.checkpoints_rx.borrow_and_update();
         if let Some(wanted) = ctx.backlog.settle(settled).await {
             stop_acting(&ctx, chain).await;
-            let obtained =
-                consensus::fetch_settled(wanted, &ctx.mesh_state, &ctx.node_client, &my_account_id)
-                    .await;
+            let obtained = consensus::fetch_settled(
+                wanted,
+                &ctx.backlog,
+                &ctx.mesh_state,
+                &ctx.node_client,
+                &my_account_id,
+            )
+            .await;
             if let Some(checkpoint) = obtained {
                 ctx.backlog.rebase(&checkpoint, root_pk).await;
                 // Every node rebasing brings back old stamps, so count again.
@@ -128,11 +103,6 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                 }
             }
             continue;
-        }
-        // Not before the rebase, which drops the checkpoints of a diverged backlog.
-        if resubmit_votes {
-            resubmit_pending_checkpoint_votes(chain, &ctx).await?;
-            resubmit_votes = false;
         }
         if !ctx.backlog.checkpoints().has_slot(chain) {
             tracing::warn!(%chain, "at the checkpoint cap; waiting for a settlement");
@@ -264,7 +234,7 @@ async fn stop_acting(ctx: &StreamContext, chain: Chain) {
 mod tests {
     use super::*;
     use crate::backlog::mock::mock_sign_request;
-    use crate::backlog::{Backlog, MAX_PENDING_CHECKPOINTS};
+    use crate::backlog::{Backlog, Checkpoint, MAX_PENDING_CHECKPOINTS};
     use crate::mesh::MeshState;
     use crate::rpc::RpcAction;
     use crate::storage::checkpoint_storage::CheckpointStorage;
@@ -274,6 +244,7 @@ mod tests {
 
     use k256::ProjectivePoint;
     use mpc_chain_integration_core::{NoopChainTelemetry, StateManager};
+    use mpc_primitives::CheckpointDigest;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::{Notify, mpsc, watch};
@@ -339,81 +310,68 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn startup_resubmits_pending_checkpoint_votes_once() {
-        let chain = Chain::Ethereum;
-        let backlog = Backlog::new();
-        let mut expected = Vec::new();
-        for height in [100, 200] {
-            let checkpoint = backlog.set_processed_block(chain, height).await.unwrap();
-            expected.push(CheckpointDigest {
-                chain,
-                height,
-                digest: checkpoint.digest(),
-            });
+    /// Reports blocks, then stays until cancelled.
+    struct BlocksIndexer(Vec<u64>);
+
+    #[async_trait::async_trait]
+    impl ChainIndexer for BlocksIndexer {
+        const CHAIN: Chain = Chain::Ethereum;
+
+        async fn run(
+            &self,
+            events_tx: mpsc::Sender<ChainEvent>,
+            cancel: CancellationToken,
+        ) -> anyhow::Result<()> {
+            for height in &self.0 {
+                events_tx.send(ChainEvent::Block(*height)).await?;
+            }
+            cancel.cancelled().await;
+            Ok(())
         }
+    }
 
-        // The first run stalls until the watchdog restarts it; the in-process
-        // restart must not resubmit what startup already resubmitted.
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let indexer = StalledRunIndexer {
-            attempts: attempts.clone(),
-            first_cancel: Arc::new(Notify::new()),
-        };
-        let (sign_tx, _sign_rx) = mpsc::channel(8);
-        let (ctx, _cp_tx, _mesh_tx, mut rpc_rx) = test_ctx(backlog, sign_tx);
-
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            run_supervised_with_watchdog(
-                indexer,
-                ctx,
-                NoopChainTelemetry,
-                Duration::from_millis(50),
-            ),
-        )
-        .await
-        .expect("supervisor should shut down after the restarted run() exits")
-        .expect("supervisor should exit cleanly");
-        assert!(attempts.load(Ordering::SeqCst) >= 2, "run() was restarted");
-
-        let mut voted = Vec::new();
-        while let Ok(Some(action)) =
-            tokio::time::timeout(Duration::from_millis(200), rpc_rx.recv()).await
-        {
-            if let RpcAction::VoteCheckpoint { checkpoint, .. } = action {
-                voted.push(checkpoint);
+    async fn next_vote(rpc_rx: &mut mpsc::Receiver<RpcAction>) -> CheckpointDigest {
+        loop {
+            let action = tokio::time::timeout(Duration::from_secs(5), rpc_rx.recv()).await;
+            if let RpcAction::VoteCheckpoint { checkpoint, .. } = action.unwrap().unwrap() {
+                return checkpoint;
             }
         }
-        voted.sort_by_key(|checkpoint| checkpoint.height);
-        assert_eq!(voted, expected);
     }
 
+    /// A process start re-indexes from the base and votes again for what it builds above it.
     #[tokio::test]
-    async fn a_start_does_not_vote_for_what_a_rebase_drops() {
+    async fn a_process_start_votes_again_above_the_base() {
         let chain = Chain::Ethereum;
-        let backlog = Backlog::new();
-        for height in [100, 200] {
-            backlog.set_processed_block(chain, height).await.unwrap();
+        let interval = crate::backlog::checkpoint_interval(chain).unwrap();
+        let heights: Vec<_> = (1..=3).map(|i| i * interval).collect();
+        let storage = CheckpointStorage::in_memory();
+        let before = Backlog::persisted(storage.clone());
+        for height in &heights {
+            before.set_processed_block(chain, *height).await.unwrap();
         }
-        let (sign_tx, _sign_rx) = mpsc::channel(8);
-        let (ctx, cp_tx, _mesh_tx, mut rpc_rx) = test_ctx(backlog, sign_tx);
-        let digest = mpc_primitives::reset_checkpoint_digest(chain, 150);
-        let settled = CheckpointDigest::new(chain, 150, digest);
-        cp_tx.send(Some(settled)).unwrap();
+        let base = Checkpoint::reset(chain, heights[0]);
+        before
+            .rebase(&base, ProjectivePoint::GENERATOR.to_affine())
+            .await;
 
-        let indexer = StalledRunIndexer {
-            attempts: Arc::new(AtomicUsize::new(1)),
-            first_cancel: Arc::new(Notify::new()),
-        };
-        let run = run_supervised(indexer, ctx, NoopChainTelemetry);
-        let run = tokio::time::timeout(Duration::from_secs(5), run).await;
-        run.unwrap().unwrap();
-        assert!(rpc_rx.try_recv().is_err());
+        let backlog = Backlog::persisted(storage);
+        let (sign_tx, _sign_rx) = mpsc::channel(8);
+        let (ctx, _cp_tx, _mesh_tx, mut rpc_rx) = test_ctx(backlog, sign_tx);
+        let task = tokio::spawn(run_supervised_with_watchdog(
+            BlocksIndexer(heights[1..].to_vec()),
+            ctx,
+            NoopChainTelemetry,
+            Duration::from_secs(60),
+        ));
+        for height in &heights[1..] {
+            assert_eq!(next_vote(&mut rpc_rx).await.height, *height);
+        }
+        task.abort();
     }
 
     #[tokio::test]
-    async fn startup_retries_resubmission_after_a_storage_error() {
+    async fn startup_retries_after_a_storage_error() {
         /// Records that `run()` started, then exits Ok.
         struct ExitIndexer {
             attempts: Arc<AtomicUsize>,
@@ -435,21 +393,17 @@ mod tests {
 
         let chain = Chain::Ethereum;
         let storage = CheckpointStorage::in_memory();
-        let backlog = Backlog::persisted(storage.clone());
-        let checkpoint = backlog.set_processed_block(chain, 100).await.unwrap();
-        let expected = CheckpointDigest {
-            chain,
-            height: 100,
-            digest: checkpoint.digest(),
-        };
-        storage.fail_next_load_pending(1);
+        let base = Checkpoint::reset(chain, 100);
+        storage.rebase_checkpoints(&base).await.unwrap();
+        storage.fail_next_load(1);
+        let backlog = Backlog::persisted(storage);
 
         let attempts = Arc::new(AtomicUsize::new(0));
         let indexer = ExitIndexer {
             attempts: attempts.clone(),
         };
         let (sign_tx, _sign_rx) = mpsc::channel(8);
-        let (ctx, _cp_tx, _mesh_tx, mut rpc_rx) = test_ctx(backlog, sign_tx);
+        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(backlog.clone(), sign_tx);
 
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -461,18 +415,10 @@ mod tests {
         assert_eq!(
             attempts.load(Ordering::SeqCst),
             1,
-            "run() starts only once startup recovery, including resubmission, succeeds"
+            "run() starts only once loading succeeds"
         );
 
-        let mut voted = Vec::new();
-        while let Ok(Some(action)) =
-            tokio::time::timeout(Duration::from_millis(200), rpc_rx.recv()).await
-        {
-            if let RpcAction::VoteCheckpoint { checkpoint, .. } = action {
-                voted.push(checkpoint);
-            }
-        }
-        assert_eq!(voted, vec![expected]);
+        assert_eq!(backlog.get_processed_block(chain).await, Some(100));
     }
 
     #[tokio::test]
@@ -850,7 +796,7 @@ mod tests {
         );
         let reset = mpc_primitives::reset_checkpoint_digest(chain, 142);
         assert!(
-            backlog.checkpoints().find(chain, reset).await.is_some(),
+            backlog.checkpoints().find(chain, reset).is_some(),
             "the node should hold the reset checkpoint"
         );
         // Exactly two runs: the stalled original and the post-reset rerun. A
@@ -993,7 +939,7 @@ mod tests {
         let indexed_at_cap = backlog.get(chain, &SignId::new([9; 32])).await;
         assert!(indexed_at_cap.is_none(), "discards events at the cap");
 
-        let newest = backlog.checkpoints().latest(chain).await.unwrap().unwrap();
+        let newest = backlog.checkpoints().latest(chain).unwrap();
         cp_tx.send_replace(Some(CheckpointDigest::new(
             chain,
             newest.block_height,

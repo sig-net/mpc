@@ -2,7 +2,7 @@ use crate::mesh::MeshState;
 use crate::node_client::NodeClient;
 use crate::protocol::contract::primitives::ParticipantInfo;
 
-use crate::backlog::Checkpoint;
+use crate::backlog::{Backlog, Checkpoint};
 use cait_sith::protocol::Participant;
 use mpc_primitives::{Chain, CheckpointDigest};
 use near_account_id::AccountId;
@@ -10,10 +10,11 @@ use rand::seq::SliceRandom;
 use rand::thread_rng;
 use tokio::sync::watch;
 
-/// Obtains a settled checkpoint: an empty one is known, any other is at a peer.
+/// Obtains a settled checkpoint: an empty one is known, any other is in storage or at a peer.
 /// Asks each active peer once.
 pub async fn fetch_settled(
     wanted: CheckpointDigest,
+    backlog: &Backlog,
     mesh_state: &watch::Receiver<MeshState>,
     node_client: &NodeClient,
     my_account_id: &AccountId,
@@ -22,6 +23,9 @@ pub async fn fetch_settled(
     let empty = Checkpoint::reset(wanted.chain, wanted.height);
     if empty.digest() == wanted.digest {
         return Some(empty);
+    }
+    if let Some(checkpoint) = backlog.checkpoints().find_stored(wanted).await {
+        return Some(checkpoint);
     }
     let peers = other_peers(mesh_state, my_account_id);
     query_peers_checkpoint(&peers, node_client, wanted.chain, wanted.digest).await
@@ -92,7 +96,6 @@ async fn query_peers_checkpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backlog::Backlog;
     use crate::backlog::mock::BacklogTestExt;
     use crate::mesh::connection::NodeStatus;
     use mpc_primitives::SignId;
@@ -128,6 +131,7 @@ mod tests {
         let wanted = CheckpointDigest::new(chain, checkpoint.block_height, digest);
         let fetched = fetch_settled(
             wanted,
+            &Backlog::new(),
             &mesh_rx,
             &NodeClient::new(),
             &"me.near".parse().unwrap(),

@@ -16,7 +16,7 @@ use crate::sign_bidirectional::{
 };
 use crate::storage::checkpoint_storage::CheckpointStorage;
 pub(crate) use checkpoints::retry_storage;
-pub use checkpoints::{Checkpoint, CheckpointError, CheckpointFacts, Checkpoints, EntryFacts};
+pub use checkpoints::{Checkpoint, CheckpointFacts, Checkpoints, EntryFacts};
 
 use enum_map::EnumMap;
 use mpc_chain_integration_core::{ExecutionWatchIndex, StateManager, WatchKey, WatchedExecution};
@@ -27,7 +27,7 @@ use mpc_primitives::{
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::sync::RwLock;
 
 /// Max pending (unconfirmed) checkpoints per chain before stalling.
@@ -35,11 +35,6 @@ use tokio::sync::RwLock;
 /// (settled within one contract poll), so this stays clear of normal operation while
 /// bounding how far a node indexes past its base, and thus restart re-index distance.
 pub const MAX_PENDING_CHECKPOINTS: usize = 8;
-
-/// Base delay before storing a checkpoint is retried; doubles up to `MAX_PERSIST_RETRY_DELAY`.
-const PERSIST_RETRY_DELAY: Duration = Duration::from_secs(1);
-/// Upper bound of the checkpoint persist retry backoff.
-const MAX_PERSIST_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub struct PendingRequests {
@@ -695,44 +690,7 @@ impl Backlog {
 
         drop(pending);
         let checkpoint = self.snapshot(chain).await;
-        // A boundary passed without a stored checkpoint is never voted for,
-        // so storing it is retried until it succeeds.
-        let mut retry_delay = PERSIST_RETRY_DELAY;
-        loop {
-            match self.checkpoints.persist_pending(&checkpoint).await {
-                Ok(()) => break,
-                Err(CheckpointError::PendingCap { tx_count, .. }) => {
-                    tracing::warn!(
-                        ?chain,
-                        height,
-                        tx_count,
-                        "checkpoint creation stalled (pending cap reached)"
-                    );
-                    return None;
-                }
-                // The stored one keeps its vote (doc/checkpoints.md, Section 4).
-                Err(err @ CheckpointError::Conflict { .. }) => {
-                    tracing::error!(
-                        ?chain,
-                        height,
-                        %err,
-                        "keeping the stored checkpoint; a different one at its height is a bug"
-                    );
-                    return None;
-                }
-                Err(err @ CheckpointError::Storage { .. }) => {
-                    tracing::error!(
-                        ?chain,
-                        height,
-                        %err,
-                        ?retry_delay,
-                        "failed to persist checkpoint; retrying"
-                    );
-                }
-            }
-            tokio::time::sleep(retry_delay).await;
-            retry_delay = (retry_delay * 2).min(MAX_PERSIST_RETRY_DELAY);
-        }
+        self.checkpoints.record(&checkpoint).await;
         tracing::info!(
             ?chain,
             height,
@@ -748,22 +706,44 @@ impl Backlog {
         Checkpoints::snapshot(&requests, chain)
     }
 
-    /// Create a checkpoint of the current backlog state for a specific chain.
-    pub async fn checkpoint(&self, chain: Chain) -> Result<Checkpoint, CheckpointError> {
+    /// Stores the current backlog state as a checkpoint the node voted for.
+    #[cfg(any(test, feature = "test-feature"))]
+    pub async fn checkpoint(&self, chain: Chain) -> anyhow::Result<Checkpoint> {
         let checkpoint = self.snapshot(chain).await;
-        self.checkpoints.persist_pending(&checkpoint).await?;
+        self.checkpoints.record(&checkpoint).await;
         Ok(checkpoint)
     }
 
-    /// Hydrate the backlog from storage: initializes the pending checkpoint counter
-    /// and recovers local backlog state from the latest durable checkpoint if one exists.
-    pub async fn hydrate(
-        &self,
-        chain: Chain,
-        root_pk: PublicKey,
-    ) -> Result<Option<Checkpoint>, CheckpointError> {
-        self.checkpoints.hydrate(chain).await?;
-        self.recover_local(chain, root_pk).await
+    /// Loads the chain's checkpoints and re-indexes from the base, as on every process start.
+    pub async fn hydrate(&self, chain: Chain, root_pk: PublicKey) {
+        if let Some(base) = self.checkpoints.load(chain).await {
+            self.re_index(base, root_pk).await;
+        }
+    }
+
+    /// Starts over from the base. A body from an earlier version may be one adopted as sent, so
+    /// its progress is rebuilt.
+    async fn re_index(&self, mut base: Checkpoint, root_pk: PublicKey) {
+        self.checkpoints.start_over(base.chain);
+        if base.legacy_digest.is_some() {
+            base = base.without_progress(root_pk);
+        }
+        self.recover_by_checkpoint(&base).await;
+    }
+
+    /// Compares the newest settled checkpoint with the node's own (doc/checkpoints.md, Section 4).
+    pub async fn settle(&self, settled: Option<CheckpointDigest>) -> Option<CheckpointDigest> {
+        self.checkpoints.settle(settled).await
+    }
+
+    /// Rebases onto a settled checkpoint the backlog does not descend from, and re-indexes. The
+    /// digest leaves out progress, so it is rebuilt, except where an earlier version's covers it.
+    pub async fn rebase(&self, checkpoint: &Checkpoint, root_pk: PublicKey) {
+        let rebuilt = checkpoint.without_progress(root_pk);
+        let covered = rebuilt.digest() != checkpoint.digest();
+        let base = if covered { checkpoint.clone() } else { rebuilt };
+        self.checkpoints.set_base(&base).await;
+        self.re_index(base, root_pk).await;
     }
 
     /// Give each entry its stored records, once replay has rebuilt the backlog.
@@ -776,67 +756,12 @@ impl Backlog {
         }
     }
 
-    /// Recovers local backlog state from the latest durable checkpoint if one exists.
-    /// A body from an earlier version may be one adopted as sent, so its progress is rebuilt.
-    pub async fn recover_local(
-        &self,
-        chain: Chain,
-        root_pk: PublicKey,
-    ) -> Result<Option<Checkpoint>, CheckpointError> {
-        let Some(checkpoint) = self.checkpoints.latest(chain).await? else {
-            return Ok(None);
-        };
-        if checkpoint.legacy_digest.is_some() {
-            self.recover_by_checkpoint(&checkpoint.without_progress(root_pk))
-                .await;
-        } else {
-            self.recover_by_checkpoint(&checkpoint).await;
-        }
-        Ok(Some(checkpoint))
-    }
-
-    /// Whether the backlog descends from the newest settled checkpoint, which is then confirmed.
-    /// Returns that checkpoint if the node has to rebase onto it.
-    pub async fn settle(&self, settled: Option<CheckpointDigest>) -> Option<CheckpointDigest> {
-        let settled = settled?;
-        let confirm = || self.checkpoints.confirm(settled.chain, settled.digest);
-        if retry_storage(settled.chain, confirm).await {
-            return None;
-        }
-        let processed = self.get_processed_block(settled.chain).await;
-        if processed.is_some_and(|processed| processed >= settled.height) {
-            tracing::warn!(
-                ?settled,
-                ?processed,
-                "backlog diverged from the settled checkpoint"
-            );
-        }
-        Some(settled)
-    }
-
-    /// Replace the local backlog with a settled checkpoint it does not descend from:
-    /// resets durable storage to consensus, zeroes pending counts, and restores in-memory state.
-    /// A peer's body is only vouched for by the digest, which leaves out each entry's progress,
-    /// so that is rebuilt here. A body from an earlier version hashes each entry's phase, so one
-    /// whose rebuild changes a phase is stored as sent.
-    pub async fn rebase(&self, checkpoint: &Checkpoint, root_pk: PublicKey) {
-        let adopted = checkpoint.without_progress(root_pk);
-        let durable = if adopted.digest() == checkpoint.digest() {
-            &adopted
-        } else {
-            checkpoint
-        };
-        retry_storage(checkpoint.chain, || self.checkpoints.regress(durable)).await;
-        self.recover_by_checkpoint(&adopted).await;
-    }
-
     /// Access the checkpoint subsystem.
     pub fn checkpoints(&self) -> &Checkpoints {
         &self.checkpoints
     }
 
     /// Recover backlog state from a checkpoint into memory.
-    /// This is called when a node restarts (via `hydrate`) or rebases (via `rebase`).
     pub async fn recover_by_checkpoint(&self, checkpoint: &Checkpoint) {
         let restored = PendingRequests::from_checkpoint(checkpoint);
         let chain = checkpoint.chain;

@@ -207,7 +207,8 @@ impl RedisHarness {
             .iter()
             .map(|p| CheckpointStorage::Redis(p.pool.clone(), p.account_id.clone()))
             .collect();
-        futures::future::try_join_all(storages.iter().map(|s| s.persist(&checkpoint))).await?;
+        futures::future::try_join_all(storages.iter().map(|s| s.rebase_checkpoints(&checkpoint)))
+            .await?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let gate = StartingGate::new(self.participants.len() * 2);
@@ -226,10 +227,10 @@ impl RedisHarness {
                     while !stop.load(Ordering::Relaxed) {
                         let start = Instant::now();
                         let success = if is_write {
-                            storage.persist(&checkpoint).await.is_ok()
+                            storage.rebase_checkpoints(&checkpoint).await.is_ok()
                         } else {
-                            matches!(storage.load_latest(Chain::Solana).await,
-                                Ok(Some(value)) if value.pending_requests.len() == checkpoint.pending_requests.len())
+                            matches!(storage.load_checkpoints(Chain::Solana).await,
+                                Ok((Some(value), _)) if value.pending_requests.len() == checkpoint.pending_requests.len())
                         };
                         let end = Instant::now();
                         intervals.push((start, end));

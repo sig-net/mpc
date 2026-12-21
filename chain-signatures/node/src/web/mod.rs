@@ -385,15 +385,9 @@ async fn checkpoint(
 
     for (chain, digest) in selections {
         let checkpoint = if let Some(digest) = digest {
-            state.backlog.checkpoints().find(chain, digest).await
+            state.backlog.checkpoints().find(chain, digest)
         } else {
-            state
-                .backlog
-                .checkpoints()
-                .latest(chain)
-                .await
-                .ok()
-                .flatten()
+            state.backlog.checkpoints().latest(chain)
         };
 
         let Some(checkpoint) = checkpoint else {

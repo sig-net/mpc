@@ -58,7 +58,7 @@ async fn dispatch(rx: &mut Receiver<Option<Event>>, state: &State) -> anyhow::Re
 ## Idiomatic Rust
 
 - **Make invalid states unrepresentable.** Prefer an `enum` over paired `Option`s or boolean flags, newtypes over bare primitives (`SignId`, `TronAddress`, `Duration`), and typestates when lifecycle phases expose different operations (such as `ProtocolStorage<A, Initializing>` vs. `ProtocolStorage<A, Ready>`).
-- **Match exhaustively when variants matter.** Avoid catch-all `_ =>` arms on domain enums (`Chain`, `ChainEvent`, `RegressionOutcome`) so adding a new variant produces a compile error at every site that needs to handle it.
+- **Match exhaustively when variants matter.** Avoid catch-all `_ =>` arms on domain enums (`Chain`, `ChainEvent`) so adding a new variant produces a compile error at every site that needs to handle it.
 - **Borrow at function boundaries.** Take `&str`, `&[T]`, `&Url`, or `&AccountId` unless the function needs ownership. Do not `.clone()` values just to satisfy the borrow checker when reordering borrows or passing references works cleanly.
 - **Keep iterator chains readable.** Standard combinators (`filter_map`, `then_some`, `map_or`, `Entry`, `get_or_insert_with`) are great when concise. When a chain needs nested `?`, async `.await`, or multi-statement closures, write a `for` loop with `continue` and `?` instead.
 - **Derive standard traits deliberately.** Derive `Debug`, `Clone`, `Copy`, `PartialEq`, and `Eq` where they make sense, except on secret-bearing types (see [secret-management.md](secret-management.md)).

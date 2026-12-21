@@ -328,8 +328,7 @@ async fn test_boundary_crossing_rules() {
     assert_eq!(cp.block_height, 600);
 }
 
-/// A boundary is not passed without its checkpoint when storage fails, and a
-/// write whose reply was lost still counts towards the cap.
+/// A boundary is not passed without its checkpoint when storage fails.
 #[tokio::test(start_paused = true)]
 async fn a_checkpoint_that_cannot_be_stored_is_retried() {
     let storage = CheckpointStorage::in_memory();
@@ -337,7 +336,7 @@ async fn a_checkpoint_that_cannot_be_stored_is_retried() {
     let cap = super::MAX_PENDING_CHECKPOINTS as u64;
 
     for boundary in 1..=cap {
-        storage.fail_next_persist_pending(3);
+        storage.fail_next_put(3);
         let checkpoint = backlog
             .set_processed_block_interval(Chain::Solana, boundary * 120, 120)
             .await
@@ -345,45 +344,11 @@ async fn a_checkpoint_that_cannot_be_stored_is_retried() {
         assert_eq!(checkpoint.block_height, boundary * 120);
     }
 
-    let stored = storage.load_pending(Chain::Solana).await.unwrap();
+    let (_, stored) = storage.load_checkpoints(Chain::Solana).await.unwrap();
     assert_eq!(stored.len(), super::MAX_PENDING_CHECKPOINTS);
     assert_eq!(
         backlog.checkpoints().count(Chain::Solana),
         super::MAX_PENDING_CHECKPOINTS
-    );
-    assert!(
-        backlog
-            .set_processed_block_interval(Chain::Solana, (cap + 1) * 120, 120)
-            .await
-            .is_none()
-    );
-}
-
-/// A boundary where storage holds a different checkpoint keeps the stored one
-/// and is passed without a vote.
-#[tokio::test]
-async fn a_conflicting_stored_checkpoint_is_kept() {
-    let storage = CheckpointStorage::in_memory();
-    let stored = Backlog::persisted(storage.clone());
-    stored
-        .insert_mock_bidirectional(SignId::from_u8(1), Chain::Solana)
-        .await;
-    let kept = stored
-        .set_processed_block_interval(Chain::Solana, 120, 120)
-        .await
-        .unwrap();
-
-    let backlog = Backlog::persisted(storage.clone());
-    assert!(
-        backlog
-            .set_processed_block_interval(Chain::Solana, 120, 120)
-            .await
-            .is_none()
-    );
-    let pending = storage.load_pending(Chain::Solana).await.unwrap();
-    assert_eq!(
-        pending.iter().map(Checkpoint::digest).collect::<Vec<_>>(),
-        [kept.digest()]
     );
 }
 
@@ -479,56 +444,10 @@ async fn an_old_format_body_keeps_its_digest() {
     assert_eq!(reread.digest(), digest_hex(OLD_FORMAT_DIGEST));
 }
 
-/// What a node stores on adoption is what it holds in memory, as long as the digest allows.
+/// An old-format digest covers each entry's phase, so the body is stored as sent while its
+/// progress is rebuilt in memory, which can end in another phase.
 #[tokio::test]
-async fn adopting_an_old_format_body_stores_it_rebuilt() {
-    let body = old_format_body().await;
-    let backlog = Backlog::new();
-    backlog.rebase(&body, mock_root_pk()).await;
-
-    let stored = backlog
-        .checkpoints()
-        .latest(Chain::Solana)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.digest(), digest_hex(OLD_FORMAT_DIGEST));
-    assert!(stored.pending_requests.iter().all(|entry| matches!(
-        entry.status,
-        SignStatus::Bidirectional(BidirectionalProgress::Executing(_))
-    )));
-}
-
-/// A rebuild that changes an entry's phase would change an old-format digest, so that body is
-/// stored as sent and still confirms the digest it was adopted under.
-#[tokio::test]
-async fn an_old_format_body_that_cannot_be_rebuilt_is_stored_as_sent() {
-    let mut body = old_format_body().await;
-    let entry = &mut body.pending_requests[0];
-    let mut request = (*entry.request).clone();
-    if let SignKind::SignBidirectional(event) = &mut request.kind {
-        event.caip2_id = "unknown:1".to_string();
-    }
-    entry.request = Arc::new(request);
-
-    let backlog = Backlog::new();
-    backlog.rebase(&body, mock_root_pk()).await;
-
-    let stored = backlog
-        .checkpoints()
-        .latest(Chain::Solana)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.digest(), digest_hex(OLD_FORMAT_DIGEST));
-    assert_eq!(stored, body);
-}
-
-/// An old-format body is rebuilt on loading too, as it may be one stored as sent. Nothing it
-/// says of a response survives a restart, and a first leg with a published signature is not
-/// signed again.
-#[tokio::test]
-async fn loading_an_old_format_body_rebuilds_its_progress() {
+async fn an_old_format_body_is_stored_as_sent_and_indexed_rebuilt() {
     let mut body = old_format_body().await;
     let answered = body
         .pending_requests
@@ -547,40 +466,34 @@ async fn loading_an_old_format_body_rebuilds_its_progress() {
     }
     answered.request = Arc::new(request);
 
-    let backlog = Backlog::new();
-    backlog.rebase(&body, mock_root_pk()).await;
-    assert_eq!(
-        backlog
-            .checkpoints()
-            .latest(Chain::Solana)
-            .await
-            .unwrap()
-            .unwrap(),
-        body,
-        "stored as sent, since a rebuild would change its digest"
-    );
+    let storage = CheckpointStorage::in_memory();
+    let rebased = Backlog::persisted(storage.clone());
+    rebased.rebase(&body, mock_root_pk()).await;
+    let restarted = Backlog::persisted(storage);
+    restarted.hydrate(Chain::Solana, mock_root_pk()).await;
 
-    let restarted = backlog.clone();
-    restarted
-        .recover_local(Chain::Solana, mock_root_pk())
-        .await
-        .unwrap();
+    for backlog in [rebased, restarted] {
+        let stored = backlog.checkpoints().latest(Chain::Solana).unwrap();
+        assert_eq!(stored, body);
+        assert_eq!(stored.digest(), digest_hex(OLD_FORMAT_DIGEST));
 
-    let pending = restarted.pending(&Chain::Solana).read().await;
-    let entry = pending.get(&sign_id).unwrap();
-    assert!(!entry.tx_ids.is_empty());
-    assert!(matches!(
-        entry.status,
-        SignStatus::Bidirectional(BidirectionalProgress::Initial(_))
-    ));
-    drop(pending);
-    assert!(
-        restarted
-            .requeueable_requests(Chain::Solana)
-            .await
-            .iter()
-            .all(|queued| queued.sign_id() != sign_id)
-    );
+        let entry = backlog.get(Chain::Solana, &sign_id).await.unwrap();
+        let pending = backlog.pending(&Chain::Solana).read().await;
+        assert!(!pending.get(&sign_id).unwrap().tx_ids.is_empty());
+        drop(pending);
+        assert!(matches!(
+            entry.status(),
+            SignStatus::Bidirectional(BidirectionalProgress::Initial(_))
+        ));
+        assert!(
+            backlog
+                .requeueable_requests(Chain::Solana)
+                .await
+                .iter()
+                .all(|queued| queued.sign_id() != sign_id),
+            "a first leg with a published signature is not signed again"
+        );
+    }
 }
 
 #[test]
@@ -1068,12 +981,7 @@ async fn test_recovery_restores_state_and_watchers() {
     let checkpoint = backlog.checkpoint(Chain::Solana).await.unwrap();
 
     let recovered = Backlog::new();
-    recovered
-        .checkpoints()
-        .storage()
-        .persist(&checkpoint)
-        .await
-        .unwrap();
+    recovered.checkpoints().record(&checkpoint).await;
     recovered.recover_by_checkpoint(&checkpoint).await;
 
     // Restores execution entry
@@ -1090,7 +998,7 @@ async fn test_recovery_restores_state_and_watchers() {
 
     // Visible as latest checkpoint
     assert_eq!(
-        recovered.checkpoints().latest(Chain::Solana).await.unwrap(),
+        recovered.checkpoints().latest(Chain::Solana),
         Some(checkpoint)
     );
 
@@ -1648,7 +1556,7 @@ async fn plain_lookup_cannot_measure_the_execution_wait() {
 }
 
 #[tokio::test]
-async fn live_regress_preserves_only_matching_execution_wait_starts() {
+async fn a_rebase_preserves_only_matching_execution_wait_starts() {
     let backlog = Backlog::new();
     let retained = mock_bidirectional_tx(SignId::from_u8(80), Chain::Solana);
     let restored = mock_bidirectional_tx(SignId::from_u8(81), Chain::Solana);
@@ -1679,6 +1587,7 @@ async fn live_regress_preserves_only_matching_execution_wait_starts() {
         .await
         .respond_observed_at();
 
+    backlog.checkpoints().start_over(Chain::Solana);
     backlog.rebase(&checkpoint, mock_root_pk()).await;
 
     let entry = backlog
@@ -1732,6 +1641,7 @@ async fn twin_wait_starts_survive_recovery_and_re_registration() {
     backlog.watch_execution(&twin_entry).await;
 
     let checkpoint = backlog.checkpoint(Chain::Solana).await.unwrap();
+    backlog.checkpoints().start_over(Chain::Solana);
     backlog.rebase(&checkpoint, mock_root_pk()).await;
 
     let first = backlog
@@ -1901,10 +1811,7 @@ async fn restarting_on_an_old_format_body_keeps_its_indexing_times() {
         .await;
 
     let restarted = Backlog::persisted(storage);
-    restarted
-        .hydrate(Chain::Solana, mock_root_pk())
-        .await
-        .unwrap();
+    restarted.hydrate(Chain::Solana, mock_root_pk()).await;
     for entry in &body.pending_requests {
         let recovered = restarted
             .get(Chain::Solana, &entry.sign_id())
@@ -2016,7 +1923,7 @@ async fn a_stored_attestation_is_published_after_a_restart() {
     let chain = Chain::Ethereum; // `single_entry_checkpoint`'s
     let executing = mock_execution_entry(&tx, chain, pending_execution_status(&tx));
     let checkpoint = single_entry_checkpoint(executing.clone());
-    storage.persist(&checkpoint).await.unwrap();
+    storage.rebase_checkpoints(&checkpoint).await.unwrap();
     let record = SignStatus::Bidirectional(BidirectionalProgress::Final {
         respond_request: mock_bidi_response(&tx),
         progress: SignProgress::Publishing(mock_publishing()),
@@ -2028,10 +1935,7 @@ async fn a_stored_attestation_is_published_after_a_restart() {
 
     let records = storage.load_local(chain).await.unwrap();
     let restarted = Backlog::persisted(storage);
-    restarted
-        .recover_local(chain, mock_root_pk())
-        .await
-        .unwrap();
+    restarted.hydrate(chain, mock_root_pk()).await;
     restarted.claim_local(chain, records).await;
 
     assert_eq!(restarted.publishable_requests(chain).await.len(), 1);

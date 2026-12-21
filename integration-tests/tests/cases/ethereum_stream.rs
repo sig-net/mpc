@@ -370,13 +370,9 @@ async fn test_ethereum_stream_resume_starts_after_checkpoint_height() -> Result<
         .set_processed_block(Chain::Ethereum, processed_height)
         .await;
     let checkpoint = seeded_backlog.checkpoint(Chain::Ethereum).await.unwrap();
-    assert!(matches!(
-        seeded_backlog
-            .checkpoints()
-            .confirm(Chain::Ethereum, checkpoint.digest())
-            .await,
-        Ok(true)
-    ));
+    seeded_backlog
+        .rebase(&checkpoint, k256::AffinePoint::GENERATOR)
+        .await;
 
     let mut expected_payload = [0x32; 32];
     loop {
@@ -504,13 +500,9 @@ async fn test_ethereum_stream_linear_catchup_from_checkpoint() -> Result<()> {
         .set_processed_block(Chain::Ethereum, checkpoint_height)
         .await;
     let checkpoint = seeded_backlog.checkpoint(Chain::Ethereum).await.unwrap();
-    assert!(matches!(
-        seeded_backlog
-            .checkpoints()
-            .confirm(Chain::Ethereum, checkpoint.digest())
-            .await,
-        Ok(true)
-    ));
+    seeded_backlog
+        .rebase(&checkpoint, k256::AffinePoint::GENERATOR)
+        .await;
 
     let backlog = Backlog::persisted(storage.clone());
 

@@ -13,7 +13,7 @@ use test_log::test;
 use super::helpers::{
     dummy_backlog_entry, dummy_indexed_sign_request, dummy_pair, dummy_presignature,
 };
-use mpc_primitives::{Chain, SignId};
+use mpc_primitives::Chain;
 
 #[test(tokio::test)]
 async fn test_triple_persistence() -> anyhow::Result<()> {
@@ -344,41 +344,84 @@ async fn test_checkpoint_persistence() -> anyhow::Result<()> {
 
     let storage = CheckpointStorage::Redis(pool.clone(), account_id);
 
-    // 1. Clean storage returns None
-    assert!(storage.load_latest(Chain::Solana).await?.is_none());
+    let chain = Chain::Solana;
+    assert_eq!(storage.load_checkpoints(chain).await?, (None, vec![]));
 
-    // 2. Persist first checkpoint (simulates consensus confirmation)
-    let tx1 = dummy_backlog_entry(1, Chain::Solana);
-    let cp1 = Checkpoint {
-        chain: Chain::Solana,
-        block_height: 10,
-        pending_requests: vec![tx1],
+    let checkpoint = |block_height, request| Checkpoint {
+        chain,
+        block_height,
+        pending_requests: vec![dummy_backlog_entry(request, chain)],
         legacy_digest: None,
     };
-    storage.persist(&cp1).await?;
+    let first = checkpoint(9, 1);
+    let second = checkpoint(10, 1);
+    let same_height = checkpoint(10, 2);
+    let third = checkpoint(20, 1);
+    for (checkpoint, at_height) in [(&first, 1), (&second, 1), (&same_height, 2), (&third, 1)] {
+        assert_eq!(storage.put_checkpoint(checkpoint).await?, at_height);
+    }
+    let (base, voted) = storage.load_checkpoints(chain).await?;
+    assert_eq!((base, voted.len()), (None, 4));
 
-    // 3. Verify latest
-    let latest = storage.load_latest(Chain::Solana).await?.unwrap();
-    assert_eq!(latest.block_height, 10);
-    assert_eq!(latest.pending_requests.len(), 1);
-    assert_eq!(latest.pending_requests[0].sign_id(), SignId::new([1u8; 32]));
+    storage.rebase_checkpoints(&second).await?;
+    assert_eq!(
+        storage.load_checkpoints(chain).await?,
+        (Some(second), vec![third.clone()])
+    );
+    storage.rebase_checkpoints(&third).await?;
+    assert_eq!(
+        storage.load_checkpoints(chain).await?,
+        (Some(third), vec![])
+    );
+    Ok(())
+}
 
-    // 4. Persist second checkpoint at higher height (newer consensus checkpoint)
-    let tx2 = dummy_backlog_entry(2, Chain::Solana);
-    let cp2 = Checkpoint {
-        chain: Chain::Solana,
-        block_height: 20,
-        pending_requests: vec![tx2],
-        legacy_digest: None,
-    };
-    storage.persist(&cp2).await?;
+/// The bodies an earlier version stored by height are kept across the upgrade.
+#[test(tokio::test)]
+async fn test_checkpoints_of_an_earlier_version_are_read() -> anyhow::Result<()> {
+    use deadpool_redis::redis::AsyncCommands;
 
-    // 5. Verify latest is updated
-    let latest = storage.load_latest(Chain::Solana).await?.unwrap();
-    assert_eq!(latest.block_height, 20);
-    assert_eq!(latest.pending_requests.len(), 1);
-    assert_eq!(latest.pending_requests[0].sign_id(), SignId::new([2u8; 32]));
+    let spawner = ClusterSpawner::default()
+        .network("test-checkpoint-upgrade")
+        .init_network()
+        .await?;
+    let redis = containers::Redis::run(&spawner).await;
+    let pool = redis.pool();
+    let storage = CheckpointStorage::Redis(pool.clone(), "party0.near".parse()?);
+    let chain = Chain::Solana;
+    let [first, second] = [10, 20].map(|height| Checkpoint::reset(chain, height));
 
+    let key = |kind: &str| format!("party0.near:checkpoint:{kind}:v14:{chain}");
+    let mut conn = pool.get().await?;
+    for checkpoint in [&first, &second] {
+        let mut body = Vec::new();
+        ciborium::into_writer(checkpoint, &mut body)?;
+        let height = checkpoint.block_height.to_string();
+        conn.hset::<_, _, _, ()>(key("pending"), &height, body)
+            .await?;
+        let digest = checkpoint.digest().to_vec();
+        conn.hset::<_, _, _, ()>(key("pending_digest"), digest, &height)
+            .await?;
+    }
+
+    let (base, mut voted) = storage.load_checkpoints(chain).await?;
+    voted.sort_by_key(|checkpoint| checkpoint.block_height);
+    assert_eq!((base, voted), (None, vec![first.clone(), second.clone()]));
+
+    // The old process may still run, so only a rebase removes bodies.
+    storage.rebase_checkpoints(&first).await?;
+    assert_eq!(
+        storage.load_checkpoints(chain).await?,
+        (Some(first), vec![second.clone()])
+    );
+    // It still finds the bodies above the base by digest.
+    let height: String = conn
+        .hget(key("pending_digest"), second.digest().to_vec())
+        .await?;
+    assert_eq!(
+        conn.hkeys::<_, Vec<String>>(key("pending")).await?,
+        [height]
+    );
     Ok(())
 }
 
@@ -409,102 +452,16 @@ async fn test_legacy_checkpoint_keeps_its_digest() -> anyhow::Result<()> {
     };
     assert_ne!(legacy.digest(), current.digest());
 
-    storage.persist_pending(&legacy).await?;
-    assert_eq!(
-        storage.load_pending(Chain::Solana).await?,
-        vec![legacy.clone()]
-    );
-    assert_eq!(
-        storage.find(Chain::Solana, legacy.digest()).await?,
-        Some(legacy.clone())
-    );
+    storage.put_checkpoint(&legacy).await?;
+    let (_, voted) = storage.load_checkpoints(Chain::Solana).await?;
+    assert_eq!(voted, vec![legacy.clone()]);
 
-    assert_eq!(
-        storage
-            .promote_pending(Chain::Solana, legacy.digest())
-            .await?,
-        Some(0)
-    );
-    let latest = storage.load_latest(Chain::Solana).await?.unwrap();
-    assert_eq!(latest, legacy);
-    assert_eq!(latest.digest(), legacy.digest());
-    Ok(())
-}
-
-#[test(tokio::test)]
-async fn test_pending_checkpoint_persistence() -> anyhow::Result<()> {
-    let spawner = ClusterSpawner::default()
-        .network("test-pending-checkpoint-persistence")
-        .init_network()
-        .await?;
-    let redis_container = containers::Redis::run(&spawner).await;
-    let pool = redis_container.pool();
-    let account_id = "party0.near".parse()?;
-    let storage = CheckpointStorage::Redis(pool.clone(), account_id);
-    let checkpoint = |height| Checkpoint {
-        chain: Chain::Solana,
-        block_height: height,
-        pending_requests: vec![],
-        legacy_digest: None,
-    };
-
-    let first = checkpoint(10);
-    let second = checkpoint(20);
-    storage.persist_pending(&first).await?;
-    storage.persist_pending(&second).await?;
-
-    let restarted = storage.clone();
-    assert_eq!(
-        restarted.load_pending(Chain::Solana).await?,
-        vec![first.clone(), second.clone()]
-    );
-
-    assert_eq!(
-        restarted
-            .promote_pending(Chain::Solana, first.digest())
-            .await?,
-        Some(1)
-    );
-    assert_eq!(
-        restarted.load_latest(Chain::Solana).await?,
-        Some(first.clone())
-    );
-    assert_eq!(
-        restarted.load_pending(Chain::Solana).await?,
-        vec![second.clone()]
-    );
-
-    let mut conflicting = second.clone();
-    conflicting
-        .pending_requests
-        .push(mpc_node::backlog::BacklogEntry::new(
-            mpc_node::backlog::mock::mock_sign_request(
-                mpc_primitives::SignId::new([9; 32]),
-                conflicting.chain,
-            ),
-        ));
-    assert_eq!(restarted.persist_pending(&conflicting).await?, None);
-    assert_eq!(restarted.persist_pending(&second).await?, Some(1));
-    assert!(
-        restarted
-            .promote_pending(Chain::Solana, [99; 32])
-            .await?
-            .is_none()
-    );
-    assert_eq!(restarted.load_latest(Chain::Solana).await?, Some(first));
-    assert_eq!(
-        restarted.load_pending(Chain::Solana).await?,
-        vec![second.clone()]
-    );
-    assert_eq!(
-        restarted
-            .promote_pending(Chain::Solana, second.digest())
-            .await?,
-        Some(0)
-    );
-    assert_eq!(restarted.load_latest(Chain::Solana).await?, Some(second));
-    assert!(restarted.load_pending(Chain::Solana).await?.is_empty());
-
+    storage.rebase_checkpoints(&legacy).await?;
+    let (base, voted) = storage.load_checkpoints(Chain::Solana).await?;
+    assert!(voted.is_empty());
+    let base = base.unwrap();
+    assert_eq!(base, legacy);
+    assert_eq!(base.digest(), legacy.digest());
     Ok(())
 }
 
