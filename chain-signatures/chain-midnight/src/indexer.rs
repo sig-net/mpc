@@ -553,7 +553,9 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
     }
 
     /// Processes a block until success, cancellation, BlockHold, or a non-throttle
-    /// failure exhausts [`RETRY_BUDGET`]. Throttles retry on the poll interval.
+    /// failure exhausts [`RETRY_BUDGET`]. Throttles yield straight back to the next
+    /// attempt: the gate owns the only timed throttle park, so the loop never adds
+    /// a second sleep the window could expire inside.
     async fn process_block_retrying<C: ChainSource>(
         &self,
         source: &C,
@@ -591,12 +593,11 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                         throttled,
                         "midnight block processing failed: {err:#}; retrying"
                     );
-                    let delay = if throttled {
-                        self.config.indexer.poll_interval
-                    } else {
-                        RETRY_DELAY
-                    };
-                    if cancel.cancelled_within(delay).await {
+                    if throttled {
+                        tokio::task::yield_now().await;
+                        continue;
+                    }
+                    if cancel.cancelled_within(RETRY_DELAY).await {
                         return Ok(None);
                     }
                 }
@@ -604,9 +605,10 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         }
     }
 
-    /// Returns completed lookups, retrying only throttles; cancellation returns `Ok(None)`.
+    /// Returns completed lookups, retrying only throttles; cancellation returns
+    /// `Ok(None)`. A throttle yields without a timed sleep — the next source call
+    /// parks in the gate, which owns the only timed throttle park.
     async fn through_throttle<V, L, F>(
-        &self,
         cancel: &CancellationToken,
         mut lookup: L,
     ) -> anyhow::Result<Option<V>>
@@ -620,12 +622,7 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                 result = lookup() => match result {
                     Ok(value) => return Ok(Some(value)),
                     Err(err) if read_verdict(&err).is_throttled() => {
-                        if cancel
-                            .cancelled_within(self.config.indexer.poll_interval)
-                            .await
-                        {
-                            return Ok(None);
-                        }
+                        tokio::task::yield_now().await;
                     }
                     Err(err) => return Err(err),
                 },
@@ -642,8 +639,7 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         number: u64,
         cancel: &CancellationToken,
     ) -> anyhow::Result<Indexed> {
-        let Some(block) = self
-            .through_throttle(cancel, || source.block_at(number))
+        let Some(block) = Self::through_throttle(cancel, || source.block_at(number))
             .await
             .map_err(|err| err.context(format!("failed to resolve midnight block {number}")))?
         else {
@@ -707,8 +703,7 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
             .get_processed_block(Chain::Midnight)
             .await
             .unwrap_or(0);
-        let Some(anchor) = self
-            .through_throttle(&cancel, || source.finalized_head())
+        let Some(anchor) = Self::through_throttle(&cancel, || source.finalized_head())
             .await
             .map_err(|err| err.context("failed to sample the midnight anchor"))?
         else {
@@ -757,8 +752,7 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                 return Ok(());
             }
 
-            let Some(block) = self
-                .through_throttle(&cancel, || source.finalized_head())
+            let Some(block) = Self::through_throttle(&cancel, || source.finalized_head())
                 .await
                 .map_err(|err| err.context("failed to poll the midnight finalized head"))?
             else {
@@ -2411,13 +2405,15 @@ mod tests {
         assert!(err.to_string().contains("block 9"), "{err:#}");
     }
 
-    fn paced_config() -> MidnightConfig {
+    // Poll interval above `RunFixture::next_event`'s 5 s timeout, so a timed
+    // sleep in a throttle arm fails the test before the event arrives.
+    fn wide_poll_config() -> MidnightConfig {
         let mut config = test_config();
-        config.indexer.poll_interval = Duration::from_millis(100);
+        config.indexer.poll_interval = Duration::from_secs(6);
         config
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn throttled_anchor_and_poll_reads_keep_the_run_alive_and_catch_up_once() {
         let source = FixtureSource {
             sampled_heads: Mutex::new(VecDeque::from([
@@ -2430,12 +2426,13 @@ mod tests {
         };
         let state = MockStateManager::new();
         state.set_processed_block(Chain::Midnight, 6).await;
-        let mut harness = RunFixture::spawn_with_config(source, state, paced_config()).await;
+        let mut harness = RunFixture::spawn_with_config(source, state, wide_poll_config()).await;
         assert_block(harness.next_event().await, 7);
         assert!(matches!(
             harness.next_event().await,
             ChainEvent::CatchupCompleted
         ));
+        tokio::time::advance(Duration::from_secs(6)).await;
         assert_block(harness.next_event().await, 8);
         assert_eq!(harness.successful_head_calls(), 2);
         assert!(harness.events_rx.try_recv().is_err());
@@ -2443,10 +2440,10 @@ mod tests {
         harness.cancel_and_join().await;
     }
 
-    /// A one-shot throttled block lookup during catchup paces on the poll
-    /// interval and still emits every block and one CatchupCompleted.
-    #[tokio::test]
-    async fn a_one_shot_throttled_block_lookup_paces_catchup_to_completion() {
+    /// A one-shot throttled block lookup during catchup retries straight through
+    /// the gate's park and still emits every block and one CatchupCompleted.
+    #[tokio::test(start_paused = true)]
+    async fn a_one_shot_throttled_block_lookup_catches_up_without_a_second_park() {
         let source = FixtureSource {
             head: 10,
             throttled_block_errors: Mutex::new(HashSet::from([9])),
@@ -2454,7 +2451,7 @@ mod tests {
         };
         let state = MockStateManager::new();
         state.set_processed_block(Chain::Midnight, 8).await;
-        let mut harness = RunFixture::spawn_with_config(source, state, paced_config()).await;
+        let mut harness = RunFixture::spawn_with_config(source, state, wide_poll_config()).await;
         assert_block(harness.next_event().await, 9);
         assert_block(harness.next_event().await, 10);
         assert!(matches!(
@@ -2467,8 +2464,8 @@ mod tests {
     }
 
     /// A one-shot throttled block-emission read recovers inside the run: the
-    /// block is processed after the poll-interval pause, not budget-failed.
-    #[tokio::test]
+    /// block is processed on the gate's park, never budget-failed.
+    #[tokio::test(start_paused = true)]
     async fn a_throttled_block_emission_read_recovers_inside_the_run() {
         let (record, rid) = named_record_and_rid(7);
         let (mut source, live_tx) = with_live(8);
@@ -2481,7 +2478,7 @@ mod tests {
 
         let state = MockStateManager::new();
         state.set_processed_block(Chain::Midnight, 6).await;
-        let mut harness = RunFixture::spawn_with_config(source, state, paced_config()).await;
+        let mut harness = RunFixture::spawn_with_config(source, state, wide_poll_config()).await;
         assert_request(harness.next_event().await, rid, 7);
         assert_block(harness.next_event().await, 7);
         assert_block(harness.next_event().await, 8);
