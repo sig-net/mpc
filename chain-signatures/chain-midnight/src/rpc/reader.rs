@@ -136,7 +136,8 @@ impl MidnightRpc {
     /// Block `hash`'s number and parent from its block, which comes back for processing,
     /// or, when one attempt cannot read the block, from its header on the ordinary
     /// retry budget, as the block is fetched again under the per-block budget when it
-    /// is processed; `None` when the node has neither.
+    /// is processed; `None` when the node has neither. A throttled block read returns
+    /// at once instead — before the header fallback — for gate-paced retry.
     async fn block_or_header(
         &self,
         hash: H256,

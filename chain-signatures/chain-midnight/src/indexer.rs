@@ -2531,8 +2531,6 @@ mod tests {
         harness.cancel_and_join().await;
     }
 
-    /// A one-shot throttled block lookup during catchup retries straight through
-    /// the gate's park and still emits every block and one CatchupCompleted.
     #[tokio::test(start_paused = true)]
     async fn a_one_shot_throttled_block_lookup_catches_up_without_a_second_park() {
         let source = FixtureSource {
@@ -2554,8 +2552,6 @@ mod tests {
         harness.cancel_and_join().await;
     }
 
-    /// A one-shot throttled block-emission read recovers inside the run: the
-    /// block is processed on the gate's park, never budget-failed.
     #[tokio::test(start_paused = true)]
     async fn a_throttled_block_emission_read_recovers_inside_the_run() {
         let (record, rid) = named_record_and_rid(7);
