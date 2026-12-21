@@ -1,17 +1,72 @@
 use crate::sign_bidirectional::BidirectionalTxExt;
+use anyhow::Context as _;
 use k256::Scalar;
 use mpc_crypto::ScalarExt;
 use mpc_primitives::{
-    AttestationError, AttestationMetadata, AttestationOutcomeKind, BidirectionalTx, Chain,
-    ChainConfig as _, IndexedSignRequest, KeyVersion, PublishedAttestation,
-    RespondBidirectionalEvent, RespondBidirectionalSerializedOutput, RespondBidirectionalTx,
-    RespondEncoding, SerDeserFormat, SignArgs, SignId,
+    AttestationError, AttestationHasher, AttestationMetadata, AttestationOutcomeKind,
+    BidirectionalTx, Chain, ChainConfig as _, IndexedSignRequest, KeyVersion, PublicKey,
+    PublishedAttestation, RespondBidirectionalEvent, RespondBidirectionalSerializedOutput,
+    RespondBidirectionalTx, RespondEncoding, SerDeserFormat, SignArgs, SignId, SignKind,
 };
 use mpc_utils::time::current_unix_timestamp;
 use sha3::{Digest as _, Sha3_256};
 use std::sync::Arc;
 
 const MAGIC_ERROR_PREFIX: [u8; 4] = [0xde, 0xad, 0xbe, 0xef];
+
+/// How a source chain signs and verifies bidirectional responses.
+#[derive(Clone, Copy)]
+pub(crate) enum ResponsePolicy {
+    /// Legacy response signed over `keccak256(request_id || output)`.
+    InlineOutput,
+    /// V1 attestation signed over the source chain's `(H, E)` attestation digest
+    /// (`doc/bidirectional-wire.md` §3.2.1).
+    AttestedDigest(AttestationHasher),
+}
+
+pub(crate) fn response_policy(source_chain: Chain) -> anyhow::Result<ResponsePolicy> {
+    match source_chain {
+        Chain::Midnight => Ok(ResponsePolicy::AttestedDigest(
+            mpc_chain_midnight::ATTESTATION_HASHER,
+        )),
+        Chain::NEAR
+        | Chain::Ethereum
+        | Chain::Solana
+        | Chain::Bitcoin
+        | Chain::Hydration
+        | Chain::Canton => Ok(ResponsePolicy::InlineOutput),
+        Chain::Tron => anyhow::bail!("Tron is not a supported source chain"),
+    }
+}
+
+/// Recovered final responses on attested-digest chains must bind their stored
+/// metadata to the signing payload.
+pub(crate) fn validate_response_signing_request(
+    request: &IndexedSignRequest,
+) -> anyhow::Result<()> {
+    let SignKind::RespondBidirectional(response) = &request.kind else {
+        return Ok(());
+    };
+    let ResponsePolicy::AttestedDigest(hasher) = response_policy(request.chain)? else {
+        return Ok(());
+    };
+    let metadata = response
+        .attestation
+        .as_ref()
+        .with_context(|| format!("{} attestation metadata is missing", request.chain))?;
+    anyhow::ensure!(
+        metadata.key_version == request.args.key_version,
+        "{} attestation key version does not match the signing request",
+        request.chain
+    );
+    let digest = hasher.compute_hash(&request.id.request_id, metadata, &response.output)?;
+    anyhow::ensure!(
+        request.args.payload.to_bytes().as_slice() == digest,
+        "{} attestation digest does not match the signed payload",
+        request.chain
+    );
+    Ok(())
+}
 
 fn is_failed_execution_response(response: &RespondBidirectionalTx) -> bool {
     let outcome_kind = response
@@ -41,21 +96,23 @@ pub(crate) fn published_failure(
         (None, _) => is_failed_execution_response(own),
     }
 }
-/// The key tweak and payload a genuine published Midnight response for `tx` is signed with.
-pub(crate) fn published_midnight_signing_args(
+/// The key tweak and payload a genuine published V1 attestation response for `tx` is signed with.
+pub(crate) fn published_attested_signing_args(
+    hasher: AttestationHasher,
     tx: &BidirectionalTx,
     published: &PublishedAttestation,
 ) -> anyhow::Result<(Scalar, Scalar)> {
-    let payload = published_midnight_payload(&tx.request_id, tx.key_version, published)?;
+    let payload = published_attested_payload(hasher, &tx.request_id, tx.key_version, published)?;
     let epsilon = response_key(tx)?;
     Ok((epsilon, payload))
 }
 
-/// The payload a genuine published Midnight response for `request_id` is signed with,
+/// The payload a genuine published V1 attestation response for `request_id` is signed with,
 /// recomputed from the event alone: the digest covers the output's length and hash, both
 /// carried by the event, so a node that never observed the outcome still binds the response
 /// to this request. The digest does not cover the key version; epsilon binds it.
-pub(crate) fn published_midnight_payload(
+pub(crate) fn published_attested_payload(
+    hasher: AttestationHasher,
     request_id: &[u8; 32],
     key_version: KeyVersion,
     published: &PublishedAttestation,
@@ -70,7 +127,7 @@ pub(crate) fn published_midnight_payload(
         block_height: published.block_height,
         outcome_kind: published.outcome_kind,
     };
-    let digest = mpc_compact_hashing::compute_attestation_digest(
+    let digest = hasher.compute_digest(
         request_id,
         &metadata,
         published.serialized_output_length,
@@ -78,10 +135,82 @@ pub(crate) fn published_midnight_payload(
     );
     anyhow::ensure!(
         digest == published.digest,
-        "Midnight event digest differs from the response it names"
+        "event digest differs from the response it names"
     );
-    Scalar::from_bytes(digest)
-        .ok_or_else(|| anyhow::anyhow!("Midnight attestation digest is not a scalar"))
+    Scalar::from_bytes(digest).ok_or_else(|| anyhow::anyhow!("attestation digest is not a scalar"))
+}
+
+/// Recompute the signed payload a `RespondBidirectionalEvent` publishes under its source
+/// chain's [`ResponsePolicy`], or `None` when a legacy event carries no output bytes.
+pub(crate) fn published_event_payload(
+    event: &RespondBidirectionalEvent,
+    key_version: KeyVersion,
+) -> anyhow::Result<Option<Scalar>> {
+    match response_policy(event.chain)? {
+        ResponsePolicy::AttestedDigest(hasher) => {
+            let published = event
+                .attestation
+                .as_ref()
+                .with_context(|| format!("{} response lacks attestation metadata", event.chain))?;
+            Ok(Some(published_attested_payload(
+                hasher,
+                &event.request_id,
+                key_version,
+                published,
+            )?))
+        }
+        ResponsePolicy::InlineOutput => event
+            .output
+            .as_deref()
+            .map(|output| published_output_payload(event.chain, &event.request_id, output))
+            .transpose(),
+    }
+}
+
+/// Outcome of verifying a `RespondBidirectionalEvent` for a request whose execution
+/// this node has not observed yet.
+pub(crate) enum UnobservedResponse {
+    /// Signature verified against the recomputed payload under `tx`'s attestation key.
+    Verified(Option<PublishedAttestation>),
+    /// Event carries no inline output or does not verify under a legacy inline-output chain,
+    /// so the request is kept pending.
+    KeepPending,
+}
+
+pub(crate) fn verify_unobserved_published_response(
+    tx: &BidirectionalTx,
+    event: &RespondBidirectionalEvent,
+    root_pk: PublicKey,
+) -> anyhow::Result<UnobservedResponse> {
+    let sign_id = tx.sign_id();
+    match response_policy(event.chain)? {
+        ResponsePolicy::AttestedDigest(hasher) => {
+            let published = event
+                .attestation
+                .with_context(|| format!("{} response lacks attestation metadata", event.chain))?;
+            let (epsilon, payload) = published_attested_signing_args(hasher, tx, &published)?;
+            mpc_crypto::verify_signature(root_pk, epsilon, payload, &event.signature)
+                .with_context(|| {
+                    format!("respond event carried invalid signature for sign id {sign_id:?}")
+                })?;
+            Ok(UnobservedResponse::Verified(Some(published)))
+        }
+        ResponsePolicy::InlineOutput => {
+            let Some(output) = &event.output else {
+                tracing::warn!(
+                    ?sign_id,
+                    "response carries no output to check; keeping the request"
+                );
+                return Ok(UnobservedResponse::KeepPending);
+            };
+            let (epsilon, payload) = published_output_signing_args(tx, output)?;
+            if mpc_crypto::verify_signature(root_pk, epsilon, payload, &event.signature).is_err() {
+                tracing::warn!(?sign_id, "response does not verify; keeping the request");
+                return Ok(UnobservedResponse::KeepPending);
+            }
+            Ok(UnobservedResponse::Verified(None))
+        }
+    }
 }
 
 /// The entropy of a response: `delta` then moves with the first leg's entropy, the message signed
@@ -179,7 +308,11 @@ impl CompletedTx {
             "Respond bidirectional serialized output: {:?}",
             serialized_output
         );
-        let attestation = (source_chain == Chain::Midnight).then_some(AttestationMetadata {
+        let attestation = matches!(
+            response_policy(source_chain)?,
+            ResponsePolicy::AttestedDigest(_)
+        )
+        .then_some(AttestationMetadata {
             key_version: self.tx.key_version,
             block_height: self.block_height,
             outcome_kind,
@@ -289,26 +422,17 @@ fn calculate_respond_bidirectional_hash_message_for_chain(
     serialized_output: &[u8],
     attestation: Option<&AttestationMetadata>,
 ) -> anyhow::Result<[u8; 32]> {
-    match source_chain {
-        Chain::Midnight => {
-            let attestation = attestation
-                .ok_or_else(|| anyhow::anyhow!("Midnight attestation metadata is required"))?;
-            Ok(mpc_compact_hashing::compute_attestation_hash(
-                request_id,
-                attestation,
-                serialized_output,
-            )?)
+    match response_policy(source_chain)? {
+        ResponsePolicy::AttestedDigest(hasher) => {
+            let attestation = attestation.ok_or_else(|| {
+                anyhow::anyhow!("{source_chain} attestation metadata is required")
+            })?;
+            Ok(hasher.compute_hash(request_id, attestation, serialized_output)?)
         }
-        Chain::NEAR
-        | Chain::Ethereum
-        | Chain::Solana
-        | Chain::Bitcoin
-        | Chain::Hydration
-        | Chain::Canton => Ok(calculate_respond_bidirectional_hash_message(
+        ResponsePolicy::InlineOutput => Ok(calculate_respond_bidirectional_hash_message(
             request_id,
             serialized_output,
         )),
-        Chain::Tron => anyhow::bail!("Tron is not a supported source chain"),
     }
 }
 
@@ -735,16 +859,17 @@ mod tests {
             .create_sign_request_from_serialized_output(serialized_output)
             .unwrap();
         let expected_payload = Scalar::from_bytes(
-            mpc_compact_hashing::compute_attestation_hash(
-                &request_id,
-                &AttestationMetadata {
-                    key_version: request.args.key_version,
-                    block_height: 456,
-                    outcome_kind: AttestationOutcomeKind::Executed,
-                },
-                &(1..=32).collect::<Vec<_>>(),
-            )
-            .unwrap(),
+            mpc_chain_midnight::ATTESTATION_HASHER
+                .compute_hash(
+                    &request_id,
+                    &AttestationMetadata {
+                        key_version: request.args.key_version,
+                        block_height: 456,
+                        outcome_kind: AttestationOutcomeKind::Executed,
+                    },
+                    &(1..=32).collect::<Vec<_>>(),
+                )
+                .unwrap(),
         )
         .unwrap();
 
@@ -778,7 +903,9 @@ mod tests {
         assert_eq!(
             request.args.payload,
             Scalar::from_bytes(
-                mpc_compact_hashing::compute_attestation_hash(&request_id, &metadata, &[]).unwrap()
+                mpc_chain_midnight::ATTESTATION_HASHER
+                    .compute_hash(&request_id, &metadata, &[])
+                    .unwrap()
             )
             .unwrap()
         );
@@ -832,7 +959,12 @@ mod tests {
         ] {
             let published = mpc_chain_midnight::validate_attestation_response(&request).unwrap();
             assert_eq!(
-                published_midnight_signing_args(&tx, &published).unwrap(),
+                published_attested_signing_args(
+                    mpc_chain_midnight::ATTESTATION_HASHER,
+                    &tx,
+                    &published
+                )
+                .unwrap(),
                 (request.args.epsilon, request.args.payload),
                 "{:?}",
                 published.outcome_kind
@@ -842,13 +974,14 @@ mod tests {
 
     #[test]
     fn published_midnight_signing_args_reject_a_digest_for_another_response() {
+        let hasher = mpc_chain_midnight::ATTESTATION_HASHER;
         let tx = sample_bidirectional_tx(Chain::Midnight, [0x2f; 32]);
         let request = CompletedTx::new(Arc::clone(&tx), None, None, 456, [0; 32])
             .create_sign_request_from_serialized_output((1..=32).collect())
             .unwrap();
         let published = mpc_chain_midnight::validate_attestation_response(&request).unwrap();
         let other_request = sample_bidirectional_tx(Chain::Midnight, [0x30; 32]);
-        assert!(published_midnight_signing_args(&other_request, &published).is_err());
+        assert!(published_attested_signing_args(hasher, &other_request, &published).is_err());
         for tampered in [
             PublishedAttestation {
                 block_height: 457,
@@ -868,7 +1001,7 @@ mod tests {
             },
         ] {
             assert!(
-                published_midnight_signing_args(&tx, &tampered).is_err(),
+                published_attested_signing_args(hasher, &tx, &tampered).is_err(),
                 "{tampered:?}"
             );
         }
@@ -877,8 +1010,9 @@ mod tests {
     /// The digest is consistent with the claimed fields, so only the output rule rejects it.
     #[test]
     fn published_midnight_signing_args_reject_output_on_a_failure() {
+        let hasher = mpc_chain_midnight::ATTESTATION_HASHER;
         let tx = sample_bidirectional_tx(Chain::Midnight, [0x2f; 32]);
-        let output_hash = mpc_compact_hashing::compute_attested_output_hash(&[1]);
+        let output_hash = hasher.compute_output_hash(&[1]);
         for outcome_kind in [
             AttestationOutcomeKind::Failed,
             AttestationOutcomeKind::Unviable,
@@ -893,15 +1027,10 @@ mod tests {
                 outcome_kind,
                 serialized_output_length: 1,
                 output_hash,
-                digest: mpc_compact_hashing::compute_attestation_digest(
-                    &tx.request_id,
-                    &metadata,
-                    1,
-                    &output_hash,
-                ),
+                digest: hasher.compute_digest(&tx.request_id, &metadata, 1, &output_hash),
             };
             assert!(
-                published_midnight_signing_args(&tx, &published).is_err(),
+                published_attested_signing_args(hasher, &tx, &published).is_err(),
                 "{outcome_kind:?}"
             );
         }

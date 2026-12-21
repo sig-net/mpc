@@ -7176,7 +7176,6 @@ dependencies = [
  "mpc-chain-near",
  "mpc-chain-solana",
  "mpc-chain-tron",
- "mpc-compact-hashing",
  "mpc-contract",
  "mpc-crypto",
  "mpc-evm-common",

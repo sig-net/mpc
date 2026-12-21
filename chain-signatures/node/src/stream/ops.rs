@@ -10,8 +10,8 @@ use crate::metrics::requests::{
 };
 use crate::protocol::publish_failover::{observe_lag, publish_deadline};
 use crate::respond_bidirectional::{
-    published_failure, published_midnight_payload, published_midnight_signing_args,
-    published_output_payload, published_output_signing_args,
+    UnobservedResponse, published_event_payload, published_failure,
+    validate_response_signing_request, verify_unobserved_published_response,
 };
 use crate::sign_bidirectional::{
     BidirectionalProgress, BidirectionalTxId, SignBidirectionalEventExt, SignStatus,
@@ -28,22 +28,6 @@ use mpc_primitives::{
 };
 use mpc_utils::time::unix_elapsed_checked;
 
-/// Recovered final responses must bind their stored metadata to the signing payload.
-fn validate_midnight_signing_request(request: &IndexedSignRequest) -> anyhow::Result<()> {
-    if request.chain != Chain::Midnight {
-        return Ok(());
-    }
-
-    match &request.kind {
-        SignKind::RespondBidirectional(_) => {
-            mpc_chain_midnight::validate_attestation_response(request)?;
-        }
-        SignKind::SignBidirectional(_) | SignKind::Sign => {}
-    }
-
-    Ok(())
-}
-
 /// Whether the node signs `request`. One it refuses gets no response, so it is not watched.
 pub(crate) fn signs(request: &IndexedSignRequest) -> bool {
     if let SignKind::SignBidirectional(event) = &request.kind
@@ -51,7 +35,7 @@ pub(crate) fn signs(request: &IndexedSignRequest) -> bool {
     {
         return false;
     }
-    validate_midnight_signing_request(request).is_ok()
+    validate_response_signing_request(request).is_ok()
 }
 
 pub(crate) async fn process_sign_request(
@@ -160,8 +144,8 @@ pub(crate) async fn requeue_pending_sign_requests(
         .await;
     for entry in ctx.backlog.requeueable_requests(source_chain).await {
         let sign_id = entry.sign_id();
-        if let Err(error) = validate_midnight_signing_request(entry.request()) {
-            tracing::error!(?sign_id, %source_chain, ?error, "leaving incompatible restored Midnight request pending without signing");
+        if let Err(error) = validate_response_signing_request(entry.request()) {
+            tracing::error!(?sign_id, %source_chain, ?error, "leaving incompatible restored response request pending without signing");
             continue;
         }
         ctx.sign_tx
@@ -178,8 +162,8 @@ pub(crate) async fn requeue_pending_sign_requests(
 
 pub(crate) async fn resume_pending_publish_requests(ctx: &StreamContext, source_chain: Chain) {
     for entry in ctx.backlog.publishable_requests(source_chain).await {
-        if let Err(error) = validate_midnight_signing_request(entry.request()) {
-            tracing::error!(sign_id = ?entry.sign_id(), %source_chain, ?error, "leaving incompatible Midnight publication pending");
+        if let Err(error) = validate_response_signing_request(entry.request()) {
+            tracing::error!(sign_id = ?entry.sign_id(), %source_chain, ?error, "leaving incompatible response publication pending");
             continue;
         }
         if !entry.is_proposer() {
@@ -208,8 +192,8 @@ pub(crate) async fn publish_failover_due(ctx: &StreamContext, chain: Chain) {
     let me = ctx.contract_watcher.account_id().clone();
     let now = mpc_utils::time::current_unix_timestamp();
     for entry in ctx.backlog.publishable_requests(chain).await {
-        if let Err(error) = validate_midnight_signing_request(entry.request()) {
-            tracing::error!(sign_id = ?entry.sign_id(), %chain, ?error, "leaving incompatible Midnight publication pending");
+        if let Err(error) = validate_response_signing_request(entry.request()) {
+            tracing::error!(sign_id = ?entry.sign_id(), %chain, ?error, "leaving incompatible response publication pending");
             continue;
         }
         if entry.publish_dispatched() {
@@ -363,9 +347,6 @@ pub(crate) async fn process_respond_bidirectional_event(
             settle_observed_response(entry, &event, ctx, root_pk).await?;
             true
         }
-        Err(entry) if source_chain == Chain::Midnight => {
-            settle_unobserved_midnight_response(entry, &event, ctx, root_pk).await?
-        }
         Err(entry) => settle_unobserved_response(entry, &event, ctx, root_pk).await?,
     };
     if !applied {
@@ -400,23 +381,7 @@ async fn settle_observed_response(
 
     // Check the response the event publishes, not this node's own: then every node removes the
     // request on this event, whatever it computed itself.
-    let payload = if source_chain == Chain::Midnight {
-        let published = event
-            .attestation
-            .as_ref()
-            .context("Midnight response lacks attestation metadata")?;
-        Some(published_midnight_payload(
-            &event.request_id,
-            entry.request().args.key_version,
-            published,
-        )?)
-    } else {
-        event
-            .output
-            .as_deref()
-            .map(|output| published_output_payload(source_chain, &event.request_id, output))
-            .transpose()?
-    };
+    let payload = published_event_payload(event, entry.request().args.key_version)?;
     match payload {
         Some(payload) => {
             let request = entry.request();
@@ -461,61 +426,24 @@ async fn settle_observed_response(
     Ok(())
 }
 
-/// Settle a Midnight request whose outcome this node has not observed. The event carries
-/// every input of the attestation digest (height, kind, output length and output hash), so
-/// every node recomputes it for this request and settles the response at the same source
-/// event. A contract's responses under one key version share an attestation key: only that
-/// recomputed digest ties the signature to this request. Returns whether the request was
-/// settled.
-async fn settle_unobserved_midnight_response(
-    entry: SignEntry,
-    event: &RespondBidirectionalEvent,
-    ctx: &StreamContext,
-    root_pk: mpc_primitives::PublicKey,
-) -> anyhow::Result<bool> {
-    let sign_id = entry.sign_id();
-    let Some(tx) = unobserved_tx(&entry, ctx, root_pk).await else {
-        return Ok(false);
-    };
-    let published = event
-        .attestation
-        .context("Midnight response lacks attestation metadata")?;
-    let (epsilon, payload) = published_midnight_signing_args(&tx, &published)?;
-    mpc_crypto::verify_signature(root_pk, epsilon, payload, &event.signature).with_context(
-        || format!("respond event carried invalid signature for sign id {sign_id:?}"),
-    )?;
-    mark_nonce_siblings(event, &published, ctx, root_pk).await;
-
-    settle_unobserved(entry, &tx, ctx).await;
-    Ok(true)
-}
-
-/// Settle a request whose execution this node has not seen yet, on a source chain other than
-/// Midnight. The response is signed over the request id and the output, and the event carries
-/// the output, so the node can check the signature without having seen the execution.
-/// Returns whether the request was settled.
+/// Settle a request whose execution outcome this node has not observed yet, verifying
+/// the published response under its source chain's [`ResponsePolicy`]. Returns whether
+/// the request was settled.
 async fn settle_unobserved_response(
     entry: SignEntry,
     event: &RespondBidirectionalEvent,
     ctx: &StreamContext,
     root_pk: mpc_primitives::PublicKey,
 ) -> anyhow::Result<bool> {
-    let sign_id = entry.sign_id();
     let Some(tx) = unobserved_tx(&entry, ctx, root_pk).await else {
         return Ok(false);
     };
-    let Some(output) = &event.output else {
-        tracing::warn!(
-            ?sign_id,
-            "response carries no output to check; keeping the request"
-        );
-        return Ok(false);
+    let published = match verify_unobserved_published_response(&tx, event, root_pk)? {
+        UnobservedResponse::Verified(published) => published,
+        UnobservedResponse::KeepPending => return Ok(false),
     };
-    let (epsilon, payload) = published_output_signing_args(&tx, output)?;
-    let verified = mpc_crypto::verify_signature(root_pk, epsilon, payload, &event.signature);
-    if verified.is_err() {
-        tracing::warn!(?sign_id, "response does not verify; keeping the request");
-        return Ok(false);
+    if let Some(published) = &published {
+        mark_nonce_siblings(event, published, ctx, root_pk).await;
     }
 
     settle_unobserved(entry, &tx, ctx).await;

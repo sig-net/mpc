@@ -1,7 +1,13 @@
 //! Consistency checks for canonical Midnight response requests at external boundaries.
 
 use anyhow::Context as _;
-use mpc_primitives::{IndexedSignRequest, PublishedAttestation, SignKind};
+use mpc_primitives::{AttestationHasher, IndexedSignRequest, PublishedAttestation, SignKind};
+
+/// Midnight's Compact `(H, E)` attestation hash binding (`doc/bidirectional-wire.md` §3.2.1).
+pub const ATTESTATION_HASHER: AttestationHasher = AttestationHasher::new(
+    mpc_compact_hashing::compute_attested_output_hash,
+    mpc_compact_hashing::compute_attestation_digest,
+);
 
 /// Derive the published metadata after checking a final response against its signed payload.
 /// Callers route Midnight requests here; initial signature responses have no attestation.
@@ -21,8 +27,8 @@ pub fn validate_attestation_response(
     );
     metadata.validate_output(&response.output)?;
     let serialized_output_length = response.output.len() as u64;
-    let output_hash = mpc_compact_hashing::compute_attested_output_hash(&response.output);
-    let digest = mpc_compact_hashing::compute_attestation_digest(
+    let output_hash = ATTESTATION_HASHER.compute_output_hash(&response.output);
+    let digest = ATTESTATION_HASHER.compute_digest(
         &request.id.request_id,
         metadata,
         serialized_output_length,

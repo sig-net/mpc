@@ -61,8 +61,8 @@ impl AttestationMetadata {
     }
 }
 
-/// Metadata carried by Midnight's canonical `RespondBidirectionalEvent`.
-/// The output itself travels through the cache; its length, hash and the digest
+/// Metadata carried by a canonical V1 `RespondBidirectionalEvent`.
+/// The output itself travels off chain; its length, hash and the digest
 /// over them travel here, so the event alone determines the signed digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PublishedAttestation {
@@ -71,6 +71,65 @@ pub struct PublishedAttestation {
     pub serialized_output_length: u64,
     pub output_hash: [u8; 32],
     pub digest: [u8; 32],
+}
+
+/// A source chain's `(H, E)` hash binding for V1 `RespondBidirectionalEventV1`
+/// attestations (`doc/bidirectional-wire.md` §3.2.1).
+#[derive(Clone, Copy, Debug)]
+pub struct AttestationHasher {
+    output_hash: fn(output: &[u8]) -> [u8; 32],
+    attestation_digest: fn(
+        request_id: &[u8; 32],
+        metadata: &AttestationMetadata,
+        serialized_output_length: u64,
+        output_hash: &[u8; 32],
+    ) -> [u8; 32],
+}
+
+impl AttestationHasher {
+    pub const fn new(
+        output_hash: fn(output: &[u8]) -> [u8; 32],
+        attestation_digest: fn(
+            request_id: &[u8; 32],
+            metadata: &AttestationMetadata,
+            serialized_output_length: u64,
+            output_hash: &[u8; 32],
+        ) -> [u8; 32],
+    ) -> Self {
+        Self {
+            output_hash,
+            attestation_digest,
+        }
+    }
+
+    pub fn compute_output_hash(&self, output: &[u8]) -> [u8; 32] {
+        (self.output_hash)(output)
+    }
+
+    pub fn compute_digest(
+        &self,
+        request_id: &[u8; 32],
+        metadata: &AttestationMetadata,
+        serialized_output_length: u64,
+        output_hash: &[u8; 32],
+    ) -> [u8; 32] {
+        (self.attestation_digest)(request_id, metadata, serialized_output_length, output_hash)
+    }
+
+    pub fn compute_hash(
+        &self,
+        request_id: &[u8; 32],
+        metadata: &AttestationMetadata,
+        output: &[u8],
+    ) -> Result<[u8; 32], AttestationError> {
+        metadata.validate_output(output)?;
+        Ok(self.compute_digest(
+            request_id,
+            metadata,
+            output.len() as u64,
+            &self.compute_output_hash(output),
+        ))
+    }
 }
 
 #[cfg(test)]
