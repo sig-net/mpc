@@ -21,6 +21,7 @@ use mpc_chain_integration_core::ChainTelemetry;
 use mpc_primitives::{Chain, ChainEvent, SignId};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
 
 /// Shared, per-chain dependencies
 pub struct StreamContext {
@@ -33,6 +34,8 @@ pub struct StreamContext {
     pub node_client: NodeClient,
     pub checkpoints_rx: CheckpointWatcher,
     pub caught_up: bool,
+    /// Cancels the checkpoint votes sent since the node last rebased.
+    pub(crate) votes: CancellationToken,
     /// Failover deadlines count from here at the earliest: this process's first catch-up on the
     /// chain since starting or rebasing.
     pub failover_floor: Option<u64>,
@@ -71,6 +74,7 @@ impl StreamContext {
             node_client,
             checkpoints_rx,
             caught_up: false,
+            votes: CancellationToken::new(),
             failover_floor: None,
             local_records: Vec::new(),
             observe_lag,

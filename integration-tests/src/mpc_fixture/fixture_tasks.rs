@@ -97,9 +97,6 @@ pub(super) fn test_mock_network(
                         RpcAction::VoteCheckpoint { checkpoint, .. } => {
                             Some(format!("RpcAction::VoteCheckpoint({checkpoint:?})"))
                         },
-                        RpcAction::AbortCheckpoints(chain) => {
-                            Some(format!("RpcAction::AbortCheckpoints({chain:?})"))
-                        }
                     };
                     if let Some(action_str) = action_str {
                         tracing::info!(target: "mock_network", ?action_str, "Received RPC action");

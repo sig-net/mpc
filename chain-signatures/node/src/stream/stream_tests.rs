@@ -674,9 +674,6 @@ async fn test_stream_resumes_pending_publish_after_catchup() {
         RpcAction::VoteCheckpoint { checkpoint, .. } => {
             panic!("unexpected checkpoint vote: {checkpoint:?}");
         }
-        RpcAction::AbortCheckpoints(chain) => {
-            panic!("unexpected chain abort: {chain:?}");
-        }
     }
 
     run_handle.abort();

@@ -127,7 +127,7 @@ async fn resubmit_pending_checkpoint_votes(
     );
     for checkpoint in &pending {
         ctx.rpc
-            .vote_checkpoint(CheckpointDigest::from(checkpoint))
+            .vote_checkpoint(CheckpointDigest::from(checkpoint), ctx.votes.clone())
             .await?;
     }
     Ok(())
@@ -215,6 +215,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
             if rebased {
                 // Every node rebasing brings back old stamps, so count again.
                 ctx.failover_floor = None;
+                std::mem::take(&mut ctx.votes).cancel();
                 // Wait for the replacement backlog to catch up before resuming watches.
                 ctx.delay_monitor.suspend_chain(chain);
             }
@@ -327,7 +328,6 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                             // source catch-up at publish time.
                             ctx.backlog.set_caught_up(chain, false);
                             ctx.delay_monitor.suspend_chain(chain);
-                            ctx.rpc.abort_checkpoints(chain).await;
                             if let Err(err) =
                                 ctx.sign_tx.send(SignCommand::AbortChain(chain)).await
                             {
@@ -1084,7 +1084,7 @@ mod tests {
             first_cancel: first_cancel.clone(),
         };
         let (sign_tx, mut sign_rx) = mpsc::channel(8);
-        let (ctx, cp_tx, _mesh_tx, mut rpc_rx) = test_ctx(backlog, sign_tx);
+        let (ctx, cp_tx, _mesh_tx, _rpc_rx) = test_ctx(backlog, sign_tx);
         let monitor = ctx.delay_monitor.clone();
         let mut request = (*mock_sign_request(SignId::new([92; 32]), chain)).clone();
         request.unix_timestamp_indexed = Some(mpc_utils::time::current_unix_timestamp());
@@ -1108,22 +1108,6 @@ mod tests {
                 digest: [0xab; 32],
             }))
             .unwrap();
-        // Startup also resubmits the seeded pending checkpoint's vote, which may
-        // be delivered on either side of the abort.
-        let abort = tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                match rpc_rx.recv().await {
-                    Some(RpcAction::VoteCheckpoint { .. }) => continue,
-                    other => break other,
-                }
-            }
-        })
-        .await
-        .expect("regression should abort RPC work immediately");
-        assert!(matches!(
-            abort,
-            Some(RpcAction::AbortCheckpoints(Chain::Ethereum))
-        ));
         assert!(matches!(
             tokio::time::timeout(Duration::from_secs(1), sign_rx.recv())
                 .await
@@ -1168,8 +1152,9 @@ mod tests {
             first_cancel: first_cancel.clone(),
         };
         let (sign_tx, mut sign_rx) = mpsc::channel(8);
-        let (ctx, cp_tx, _mesh_tx, mut rpc_rx) = test_ctx(backlog.clone(), sign_tx);
+        let (ctx, cp_tx, _mesh_tx, _rpc_rx) = test_ctx(backlog.clone(), sign_tx);
 
+        let votes = ctx.votes.clone();
         let task = tokio::spawn(run_supervised_with_watchdog(
             indexer,
             ctx,
@@ -1189,12 +1174,6 @@ mod tests {
             .unwrap();
 
         assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(1), rpc_rx.recv())
-                .await
-                .expect("reset should abort RPC work immediately"),
-            Some(RpcAction::AbortCheckpoints(Chain::Ethereum))
-        ));
-        assert!(matches!(
             tokio::time::timeout(Duration::from_secs(1), sign_rx.recv())
                 .await
                 .expect("reset should abort sign tasks immediately"),
@@ -1211,6 +1190,7 @@ mod tests {
             .expect("recovery must not wait on peers for a reset")
             .expect("supervisor task should not panic")
             .expect("supervisor should exit cleanly");
+        assert!(votes.is_cancelled());
 
         assert_eq!(
             backlog.get_processed_block(chain).await,

@@ -855,7 +855,9 @@ pub(crate) async fn process_block_event<T: ChainTelemetry>(
         ?checkpoint_digest,
         "created checkpoint"
     );
-    ctx.rpc.vote_checkpoint(checkpoint_digest).await?;
+    ctx.rpc
+        .vote_checkpoint(checkpoint_digest, ctx.votes.clone())
+        .await?;
 
     Ok(())
 }

@@ -11,12 +11,11 @@ use enum_map::EnumMap;
 use std::collections::BTreeSet;
 use std::mem::DropGuard;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use near_governance::{CheckpointVoteOutcome, NearGovernanceClient};
 
 use cait_sith::protocol::Participant;
-use dashmap::{DashMap, DashSet, mapref::entry::Entry};
+use dashmap::DashSet;
 use k256::AffinePoint;
 use mpc_chain_integration_core::{
     ChainPublisher, PublishAction,
@@ -133,92 +132,13 @@ async fn publish_still_awaited(backlog: &Backlog, action: &PublishAction) -> any
     Ok(awaited)
 }
 
-/// Checkpoint votes admitted by the dispatch loop: each digest maps to the
-/// ticket of the one task voting it.
-///
-/// A digest is admitted at most once and only above the last observed
-/// consensus height; entries at or below that height are pruned. An entry is
-/// kept once the contract answers its vote, so the same digest is not
-/// submitted again, and released when its task stops without an answer.
-#[derive(Clone, Default)]
-struct CheckpointVotes {
-    tickets: Arc<DashMap<CheckpointDigest, u64>>,
-    next_ticket: Arc<AtomicU64>,
-}
-
-impl CheckpointVotes {
-    /// Admits `checkpoint` and returns its ticket, or `None` if the digest is
-    /// already admitted or at or below `settled_height`.
-    fn admit(&self, checkpoint: CheckpointDigest, settled_height: Option<u64>) -> Option<u64> {
-        if let Some(settled) = settled_height {
-            self.tickets.retain(|admitted, _| {
-                admitted.chain != checkpoint.chain || admitted.height > settled
-            });
-            if checkpoint.height <= settled {
-                return None;
-            }
-        }
-        match self.tickets.entry(checkpoint) {
-            Entry::Occupied(_) => None,
-            Entry::Vacant(vacant) => {
-                let ticket = self.next_ticket.fetch_add(1, Ordering::Relaxed);
-                vacant.insert(ticket);
-                Some(ticket)
-            }
-        }
-    }
-
-    /// Releases `checkpoint` for re-admission if `ticket` still holds it, so a
-    /// task outliving its entry cannot release a replacement's.
-    fn release(&self, checkpoint: &CheckpointDigest, ticket: u64) {
-        self.tickets
-            .remove_if(checkpoint, |_, held| *held == ticket);
-    }
-
-    /// Forgets every vote for `chain`; its tasks are cancelled separately.
-    fn abort(&self, chain: Chain) {
-        self.tickets.retain(|admitted, _| admitted.chain != chain);
-    }
-
-    #[cfg(test)]
-    fn ticket(&self, checkpoint: &CheckpointDigest) -> Option<u64> {
-        self.tickets.get(checkpoint).map(|ticket| *ticket)
-    }
-}
-
-/// A chain's checkpoint-vote cancellation state; both fields change together on abort.
-#[derive(Default)]
-struct CheckpointVoteScope {
-    /// Cancels every vote task spawned in this scope.
-    cancellation: CancellationToken,
-    /// When the previous scope was aborted.
-    aborted_at: Option<Instant>,
-}
-
-impl CheckpointVoteScope {
-    /// Whether a vote created at `created_at` predates the last abort.
-    fn is_stale(&self, created_at: Instant) -> bool {
-        self.aborted_at
-            .is_some_and(|aborted_at| aborted_at >= created_at)
-    }
-
-    /// Cancels this scope's vote tasks and starts a fresh scope.
-    fn abort(&mut self) {
-        self.cancellation.cancel();
-        *self = Self {
-            cancellation: CancellationToken::new(),
-            aborted_at: Some(Instant::now()),
-        };
-    }
-}
-
 pub enum RpcAction {
     Publish(PublishAction),
     VoteCheckpoint {
         checkpoint: CheckpointDigest,
-        created_at: Instant,
+        /// Cancelled once the node re-indexes, which votes again for what it builds then.
+        cancellation: CancellationToken,
     },
-    AbortCheckpoints(Chain),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,22 +158,20 @@ pub struct RpcChannel {
 
 impl RpcChannel {
     /// Enqueues a vote for `checkpoint`. Fails only if the dispatcher is gone.
-    pub async fn vote_checkpoint(&self, checkpoint: CheckpointDigest) -> anyhow::Result<()> {
+    pub async fn vote_checkpoint(
+        &self,
+        checkpoint: CheckpointDigest,
+        cancellation: CancellationToken,
+    ) -> anyhow::Result<()> {
         self.tx
             .send(RpcAction::VoteCheckpoint {
                 checkpoint,
-                created_at: Instant::now(),
+                cancellation,
             })
             .await
             .map_err(|_| {
                 anyhow::anyhow!("rpc channel closed; vote for {checkpoint:?} not enqueued")
             })
-    }
-
-    pub async fn abort_checkpoints(&self, chain: Chain) {
-        if let Err(err) = self.tx.send(RpcAction::AbortCheckpoints(chain)).await {
-            tracing::error!(%err, ?chain, "failed to send RPC chain abort");
-        }
     }
 
     pub fn publish(&self, entry: SignEntry<Publishing>) {
@@ -560,8 +478,6 @@ impl RpcExecutor {
         consensus: &EnumMap<Chain, CheckpointWatcher>,
         action_rx: &mut mpsc::Receiver<RpcAction>,
     ) {
-        let mut vote_scopes = EnumMap::<Chain, CheckpointVoteScope>::default();
-        let checkpoint_votes = CheckpointVotes::default();
         // Keep track of in-flight publish requests to avoid duplicate publishes.
         // Keyed by publish kind too: the two legs of a bidirectional request share
         // a sign id, and a first leg still retrying must not block its second.
@@ -604,42 +520,18 @@ impl RpcExecutor {
                 }
                 RpcAction::VoteCheckpoint {
                     checkpoint,
-                    created_at,
+                    cancellation,
                 } => {
-                    let chain = checkpoint.chain;
-                    if vote_scopes[chain].is_stale(created_at) {
-                        tracing::info!(?chain, ?checkpoint, "discarding stale checkpoint vote");
-                        continue;
-                    }
-
                     let Some(near) = near.clone() else {
                         tracing::error!(?checkpoint, "checkpoint vote has no governance client");
                         continue;
                     };
-
-                    let settled_height = consensus[chain].borrow().map(|latest| latest.height);
-                    let Some(ticket) = checkpoint_votes.admit(checkpoint, settled_height) else {
-                        tracing::debug!(
-                            ?checkpoint,
-                            ?settled_height,
-                            "skipping checkpoint vote: already admitted or settled by consensus"
-                        );
-                        continue;
-                    };
-
                     tokio::spawn(run_checkpoint_vote(
-                        checkpoint_votes.clone(),
                         checkpoint,
-                        ticket,
-                        vote_scopes[chain].cancellation.clone(),
-                        consensus[chain].clone(),
+                        cancellation,
+                        consensus[checkpoint.chain].clone(),
                         execute_vote_checkpoint(near, checkpoint),
                     ));
-                }
-                RpcAction::AbortCheckpoints(chain) => {
-                    vote_scopes[chain].abort();
-                    checkpoint_votes.abort(chain);
-                    tracing::info!(?chain, "cancelled checkpoint vote tasks");
                 }
             }
         }
@@ -792,32 +684,26 @@ pub async fn execute_publish(
     }
 }
 
-/// Runs one admitted checkpoint vote until the contract answers it, it is
-/// cancelled, or consensus reaches its height. Only an answer keeps the digest
-/// admitted; any other ending releases it.
+/// Runs one checkpoint vote until the contract answers it, the node re-indexes, or a
+/// checkpoint at or above its height settles.
 async fn run_checkpoint_vote<Fut>(
-    votes: CheckpointVotes,
     checkpoint: CheckpointDigest,
-    ticket: u64,
     cancellation: CancellationToken,
     consensus: CheckpointWatcher,
     vote: Fut,
 ) where
     Fut: std::future::Future<Output = anyhow::Result<CheckpointVoteOutcome>>,
 {
-    let answered = tokio::select! {
+    tokio::select! {
+        // A vote that is already pointless must not be sent.
+        biased;
         _ = cancellation.cancelled() => {
             tracing::info!(?checkpoint, "cancelled checkpoint vote");
-            false
         }
         _ = consensus_reaches(consensus, checkpoint.height) => {
             tracing::info!(?checkpoint, "consensus reached checkpoint height; dropping vote");
-            false
         }
-        outcome = vote => outcome.is_ok(),
-    };
-    if !answered {
-        votes.release(&checkpoint, ticket);
+        _ = vote => {}
     }
 }
 
@@ -1105,74 +991,6 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_votes_admit_each_digest_once() {
-        let votes = CheckpointVotes::default();
-        let checkpoint = checkpoint_digest(Chain::Ethereum, 10, 1);
-
-        let ticket = votes.admit(checkpoint, None).expect("first admission");
-        assert_eq!(
-            votes.admit(checkpoint, None),
-            None,
-            "duplicate is not admitted"
-        );
-
-        // A vote that stops without an answer releases the digest for a later retry.
-        votes.release(&checkpoint, ticket);
-        assert!(votes.admit(checkpoint, None).is_some());
-    }
-
-    #[test]
-    fn checkpoint_votes_reject_and_prune_settled_heights() {
-        let votes = CheckpointVotes::default();
-        let settled = checkpoint_digest(Chain::Ethereum, 10, 1);
-        let pending = checkpoint_digest(Chain::Ethereum, 20, 2);
-        let other_chain = checkpoint_digest(Chain::Solana, 5, 3);
-        votes.admit(settled, None).unwrap();
-        votes.admit(pending, None).unwrap();
-        votes.admit(other_chain, None).unwrap();
-
-        let behind = checkpoint_digest(Chain::Ethereum, 10, 4);
-        assert_eq!(votes.admit(behind, Some(10)), None);
-        assert_eq!(votes.ticket(&settled), None, "settled height is pruned");
-        assert!(
-            votes.ticket(&pending).is_some(),
-            "height above consensus is kept"
-        );
-        assert!(
-            votes.ticket(&other_chain).is_some(),
-            "other chains are unaffected"
-        );
-    }
-
-    #[test]
-    fn checkpoint_votes_admit_a_replacement_digest_at_the_same_height() {
-        let votes = CheckpointVotes::default();
-        assert!(
-            votes
-                .admit(checkpoint_digest(Chain::Ethereum, 10, 1), None)
-                .is_some()
-        );
-        assert!(
-            votes
-                .admit(checkpoint_digest(Chain::Ethereum, 10, 2), None)
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn stale_vote_task_cannot_release_its_replacement() {
-        let votes = CheckpointVotes::default();
-        let checkpoint = checkpoint_digest(Chain::Ethereum, 10, 1);
-
-        let stale = votes.admit(checkpoint, None).unwrap();
-        votes.abort(Chain::Ethereum);
-        let replacement = votes.admit(checkpoint, None).unwrap();
-
-        votes.release(&checkpoint, stale);
-        assert_eq!(votes.ticket(&checkpoint), Some(replacement));
-    }
-
-    #[test]
     fn consensus_reaches_resolves_only_at_or_above_the_height() {
         use futures_util::FutureExt as _;
 
@@ -1215,52 +1033,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vote_task_releases_its_digest_once_consensus_reaches_it() {
-        let votes = CheckpointVotes::default();
-        let checkpoint = checkpoint_digest(Chain::Ethereum, 10, 1);
-        let ticket = votes.admit(checkpoint, None).unwrap();
-        let (_consensus_tx, consensus_rx) =
-            watch::channel(Some(checkpoint_digest(Chain::Ethereum, 10, 9)));
-
-        run_checkpoint_vote(
-            votes.clone(),
-            checkpoint,
-            ticket,
-            CancellationToken::new(),
-            consensus_rx,
-            std::future::pending::<anyhow::Result<CheckpointVoteOutcome>>(),
-        )
-        .await;
-        assert_eq!(votes.ticket(&checkpoint), None);
-    }
-
-    #[tokio::test]
-    async fn vote_task_keeps_its_digest_after_either_submitted_outcome() {
-        for threshold_reached in [false, true] {
-            let votes = CheckpointVotes::default();
-            let checkpoint = checkpoint_digest(Chain::Ethereum, 10, 1);
-            let ticket = votes.admit(checkpoint, None).unwrap();
-
-            run_checkpoint_vote(
-                votes.clone(),
-                checkpoint,
-                ticket,
-                CancellationToken::new(),
-                watch::channel(None).1,
-                async move { Ok(CheckpointVoteOutcome::Submitted { threshold_reached }) },
-            )
-            .await;
-
-            assert_eq!(votes.ticket(&checkpoint), Some(ticket));
-            assert_eq!(
-                votes.admit(checkpoint, None),
-                None,
-                "an answered vote is not resubmitted"
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn dispatcher_skips_votes_consensus_already_settled() {
         let mut server = mockito::Server::new_async().await;
         let mock = server
@@ -1280,7 +1052,7 @@ mod tests {
         for height in [10, 20] {
             tx.send(RpcAction::VoteCheckpoint {
                 checkpoint: checkpoint_digest(Chain::Ethereum, height, 1),
-                created_at: Instant::now(),
+                cancellation: CancellationToken::new(),
             })
             .await
             .unwrap();
@@ -1766,7 +1538,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn executor_aborts_checkpoint_vote_on_abort_checkpoints() {
+    async fn a_cancelled_checkpoint_vote_is_not_retried() {
         let mut server = mockito::Server::new_async().await;
         let mock = server
             .mock("POST", "/")
@@ -1785,20 +1557,19 @@ mod tests {
                 .await;
         });
 
+        let votes = CancellationToken::new();
         tx.send(RpcAction::VoteCheckpoint {
             checkpoint: CheckpointDigest {
                 chain: Chain::Ethereum,
                 height: 10,
                 digest: [7; 32],
             },
-            created_at: Instant::now(),
+            cancellation: votes.clone(),
         })
         .await
         .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
-        tx.send(RpcAction::AbortCheckpoints(Chain::Ethereum))
-            .await
-            .unwrap();
+        votes.cancel();
         tokio::time::sleep(Duration::from_secs(2)).await;
 
         drop(tx);
