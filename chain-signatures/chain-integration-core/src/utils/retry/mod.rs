@@ -45,7 +45,8 @@ impl RetryConfig {
 /// Retries `poll` at a fixed `delay` until it returns `Ok(Some(T))`,
 /// `cancel` fires, or it fails with a typed terminal verdict
 /// ([`is_retryable_typed`]). Terminal errors are returned to the caller;
-/// cancel resolves to `Ok(None)`.
+/// cancel resolves to `Ok(None)` ahead of a poll that is already ready or
+/// completes as the token fires.
 ///
 /// Companion to [`retry_rpc!`] for supervisor loops: one work item (a
 /// block, a page) instead of a single call. Identify the item in the warn
@@ -61,10 +62,15 @@ where
     Fut: Future<Output = anyhow::Result<Option<T>>>,
 {
     loop {
+        // Cancellation takes precedence over a ready result.
         tokio::select! {
+            biased;
             _ = cancel.cancelled() => return Ok(None),
             result = poll() => match result {
-                Ok(Some(value)) => return Ok(Some(value)),
+                Ok(Some(value)) => {
+                    // A poll completing as the token fires is a cancelled run.
+                    return if cancel.is_cancelled() { Ok(None) } else { Ok(Some(value)) };
+                }
                 Ok(None) => {},
                 Err(err) if !is_retryable_typed(&err) => return Err(err),
                 Err(err) => tracing::warn!(
@@ -74,7 +80,10 @@ where
                 ),
             },
         }
+        // TODO: escalate `delay` across consecutive failures (double to a cap, with
+        // jitter) so every caller inherits backoff instead of a fixed poll.
         tokio::select! {
+            biased;
             _ = cancel.cancelled() => return Ok(None),
             _ = tokio::time::sleep(delay) => {}
         }
@@ -525,5 +534,83 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn retry_until_ok_or_terminal_prefers_a_precancel_over_a_ready_poll() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let calls = Arc::new(AtomicU32::new(0));
+        let calls_clone = calls.clone();
+
+        retry_until_ok_or_terminal(&cancel, Duration::from_millis(1), "test_op", move || {
+            let calls = calls_clone.clone();
+            async move {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Err(anyhow::Error::new(RpcFailure::read_status(
+                    StatusCode::UNAUTHORIZED,
+                    "terminal read rejection".to_string(),
+                )))
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn retry_until_some_or_terminal_prefers_cancel_over_an_in_flight_poll() {
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+
+        let result =
+            retry_until_some_or_terminal(&cancel, Duration::from_millis(1), "test_op", move || {
+                let token = token.clone();
+                async move {
+                    token.cancel();
+                    Ok::<_, anyhow::Error>(Some(1))
+                }
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result, None);
+    }
+
+    #[tokio::test]
+    async fn retry_until_some_or_terminal_resolves_ok_when_cancelled_during_the_retry_sleep() {
+        let cancel = CancellationToken::new();
+        let delay = Duration::from_secs(60);
+        let (polled_tx, polled_rx) = tokio::sync::oneshot::channel();
+        let polled_tx = std::cell::Cell::new(Some(polled_tx));
+
+        let canceller = tokio::spawn({
+            let token = cancel.clone();
+            async move {
+                polled_rx.await.expect("the poll reports its first call");
+                // Lands inside `sleep(delay)`: the poll has returned and the
+                // helper's 60s park has just begun.
+                tokio::time::sleep(delay / 10).await;
+                token.cancel();
+            }
+        });
+
+        let started = std::time::Instant::now();
+        let result = retry_until_some_or_terminal(&cancel, delay, "test_op", move || {
+            let polled_tx = polled_tx.take();
+            async move {
+                if let Some(tx) = polled_tx {
+                    let _ = tx.send(());
+                }
+                Ok::<Option<()>, anyhow::Error>(None)
+            }
+        })
+        .await
+        .unwrap();
+        canceller.await.unwrap();
+
+        assert_eq!(result, None);
+        assert!(started.elapsed() < delay);
     }
 }

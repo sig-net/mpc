@@ -81,6 +81,8 @@ pub struct NodeConfig {
 pub struct TronNodeConfig {
     /// The node's `--tron-endpoint`: a java-tron HTTP API base URL.
     pub endpoint: url::Url,
+    /// The node's `--tron-network`, verified against block 0 at startup.
+    pub network: mpc_chain_tron::TronNetwork,
 }
 
 impl Default for NodeConfig {
@@ -300,6 +302,7 @@ pub async fn setup(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
                 .external_http_endpoint
                 .parse()
                 .context("invalid TRE endpoint")?,
+            network: mpc_chain_tron::TronNetwork::Tre,
         });
         tron = Some(sandbox);
     }
