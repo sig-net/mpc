@@ -160,7 +160,19 @@ mod tests {
 
     #[test]
     fn the_cli_rejects_an_invalid_endpoint() {
-        assert!(TronArgs::try_parse_from(["test", "--tron-endpoint", "not a url"]).is_err());
+        let err = TronArgs::try_parse_from([
+            "test",
+            "--tron-endpoint",
+            "not a url",
+            "--tron-network",
+            "mainnet",
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("--tron-endpoint"),
+            "unexpected endpoint error: {err}"
+        );
     }
 
     /// `validate` gates what `spawn_indexers` builds the watcher from.
