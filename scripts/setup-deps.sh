@@ -7,9 +7,10 @@
 #   ./scripts/setup-deps.sh --install-act   # act CI runner only (never part of --check/--install)
 #   SETUP_DEPS_SKIP=1 ./scripts/setup-deps.sh --install  # no-op for fast loops
 #
-# scope is "" (core) or "all" / "extended" (core + Solana, Anchor, Java,
-# dpm/Canton SDK, Node.js/npm, Compact). Core covers building the workspace,
-# unit tests, fixture/cluster integration tests, and Anvil EVM tests.
+# scope is "" (core), "midnight" (--check only: Node.js/npm + Compact), or
+# "all" / "extended" (core + Solana, Anchor, Java, dpm/Canton SDK, Node.js/npm,
+# Compact). Core covers building the workspace, unit tests, fixture/cluster
+# integration tests, and Anvil EVM tests.
 
 set -u
 
@@ -87,11 +88,7 @@ check_core() {
     if anvil --version 2>/dev/null | grep -qF "${FOUNDRY_VERSION#v}"; then ok "anvil ${FOUNDRY_VERSION}"; else miss "anvil (foundry ${FOUNDRY_VERSION})"; hint "curl -L https://foundry.paradigm.xyz | bash && foundryup --install ${FOUNDRY_VERSION}"; fi
 }
 
-check_extended() {
-    if have solana && solana --version 2>/dev/null | grep -q "$SOLANA_VERSION"; then ok "solana $(solana --version)"; else miss "solana ${SOLANA_VERSION}"; hint "sh -c \"\$(curl -sSfL https://release.anza.xyz/v${SOLANA_VERSION}/install)\""; fi
-    if have anchor && anchor --version 2>/dev/null | grep -q "$ANCHOR_VERSION"; then ok "anchor $(anchor --version)"; else miss "anchor ${ANCHOR_VERSION}"; hint "cargo install --git https://github.com/solana-foundation/anchor --tag v${ANCHOR_VERSION} avm --locked && avm install ${ANCHOR_VERSION} && avm use ${ANCHOR_VERSION}"; fi
-    if java -version 2>&1 | grep -q "21"; then ok "java 21"; else miss "java 21 (temurin)"; fi
-    if have dpm; then ok "dpm $(dpm --version 2>/dev/null | head -n 1)"; else miss "dpm (Canton SDK ${CANTON_SDK})"; hint "curl -fsSL https://get.digitalasset.com/install/install.sh | sh && dpm install ${CANTON_SDK}"; fi
+check_node() {
     if node_meets_min; then
         ok "node $(node -v)"
     elif have node; then
@@ -101,8 +98,20 @@ check_extended() {
         miss "node >= 22.13"
         hint "install Node.js >= 22.13 (https://nodejs.org/) or run: just setup \"\" all"
     fi
+}
+
+check_midnight() {
+    check_node
     if have npm; then ok "npm $(npm -v 2>/dev/null)"; else miss "npm (ships with node)"; fi
     if have compact; then ok "compact"; else miss "compact launcher 0.5.3 + compactc ${COMPACTC_VERSION}"; hint "see .github/workflows/test-chain-midnight.yml (Linux pins)"; fi
+}
+
+check_extended() {
+    if have solana && solana --version 2>/dev/null | grep -q "$SOLANA_VERSION"; then ok "solana $(solana --version)"; else miss "solana ${SOLANA_VERSION}"; hint "sh -c \"\$(curl -sSfL https://release.anza.xyz/v${SOLANA_VERSION}/install)\""; fi
+    if have anchor && anchor --version 2>/dev/null | grep -q "$ANCHOR_VERSION"; then ok "anchor $(anchor --version)"; else miss "anchor ${ANCHOR_VERSION}"; hint "cargo install --git https://github.com/solana-foundation/anchor --tag v${ANCHOR_VERSION} avm --locked && avm install ${ANCHOR_VERSION} && avm use ${ANCHOR_VERSION}"; fi
+    if java -version 2>&1 | grep -q "21"; then ok "java 21"; else miss "java 21 (temurin)"; fi
+    if have dpm; then ok "dpm $(dpm --version 2>/dev/null | head -n 1)"; else miss "dpm (Canton SDK ${CANTON_SDK})"; hint "curl -fsSL https://get.digitalasset.com/install/install.sh | sh && dpm install ${CANTON_SDK}"; fi
+    check_midnight
 }
 
 apt_install() {
@@ -173,7 +182,13 @@ ensure_act() {
 ensure_node() {
     if node_meets_min && have npm; then return 0; fi
     case "$OS" in
-        Darwin) brew install node ;;
+        Darwin)
+            if brew list --formula node >/dev/null 2>&1; then
+                brew upgrade node
+            else
+                brew install node
+            fi
+            ;;
         Linux) curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs ;;
         *) return 1 ;;
     esac
@@ -245,11 +260,30 @@ ensure_extended() {
 
 case "$MODE" in
     --check)
-        printf 'checking %s dependencies on %s...\n' "$([ "$EXTENDED" = 1 ] && echo core+extended || echo core)" "$OS"
-        check_core
-        [ "$EXTENDED" = 1 ] && check_extended
+        case "$SCOPE" in
+            "")
+                printf 'checking core dependencies on %s...\n' "$OS"
+                check_core
+                ;;
+            all|extended|--extended)
+                printf 'checking core+extended dependencies on %s...\n' "$OS"
+                check_core
+                check_extended
+                ;;
+            midnight)
+                printf 'checking midnight dependencies on %s...\n' "$OS"
+                check_midnight
+                ;;
+            node)
+                check_node
+                ;;
+            *)
+                printf 'unknown --check scope: %s (expected "", "all", "extended", "midnight", or "node")\n' "$SCOPE" >&2
+                exit 2
+                ;;
+        esac
         if [ "$FAIL" -gt 0 ]; then printf '%d missing requirement(s)\n' "$FAIL"; exit 1; fi
-        printf 'all requirements met\n'
+        [ "$SCOPE" = "node" ] || printf 'all requirements met\n'
         ;;
     --install)
         if [ "${SETUP_DEPS_SKIP:-0}" = "1" ]; then printf 'skipping dependency install (SETUP_DEPS_SKIP=1)\n'; exit 0; fi
@@ -286,7 +320,7 @@ case "$MODE" in
         exit 1
         ;;
     *)
-        printf 'usage: %s --check|--install [all|extended]|--install-act\n' "$0"
+        printf 'usage: %s --check [all|extended|midnight|node]|--install [all|extended]|--install-act\n' "$0"
         exit 2
         ;;
 esac

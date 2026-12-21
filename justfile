@@ -6,7 +6,7 @@ default:
     @just --list
 
 # Check system dependencies without installing (Linux/macOS)
-# Usage: just setup-check [scope] (scope="" core, or "all" for Solana/Anchor/Java/dpm/Node.js/npm/Compact too)
+# Usage: just setup-check [scope] (scope="" core, "midnight" for Midnight build tools, or "all" for Solana/Anchor/Java/dpm/Node.js/npm/Compact too)
 setup-check scope="":
     ./scripts/setup-deps.sh --check {{scope}}
 alias sc := setup-check
@@ -114,7 +114,7 @@ build target="":
     elif [ "{{target}}" = "test-node" ]; then \
       cargo build -p mpc-node --release --features test-feature,debug-page; \
     elif [ "{{target}}" = "midnight" ]; then \
-      just _check-midnight-tools && cd chain-signatures/midnight-devtools && npm ci && npm run compile:real-stack-caller && npm run compile:real-stack-vault && npm run compile:real-stack-tron-vault && npm run typecheck:real-stack; \
+      ./scripts/setup-deps.sh --check midnight && cd chain-signatures/midnight-devtools && npm ci && npm run compile:real-stack-caller && npm run compile:real-stack-vault && npm run compile:real-stack-tron-vault && npm run typecheck:real-stack; \
     elif [ "{{target}}" = "tests" ]; then \
       cargo build -p integration-tests --tests; \
     elif [ "{{target}}" = "compat" ]; then \
@@ -175,52 +175,29 @@ test-tron-tre:
     TRON_DEADLINE_SECS=60 \
     cargo test -p mpc-chain-tron --test live_gate -- --ignored --nocapture --test-threads 1
 
-_check-midnight-tools:
+_check-midnight-fixtures $test="":
     #!/usr/bin/env sh
     set -eu
-    miss=0
-    ver="$(node -v 2>/dev/null || true)"
-    major="$(printf '%s\n' "$ver" | sed -n 's/^v\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1/p')"
-    minor="$(printf '%s\n' "$ver" | sed -n 's/^v\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\2/p')"
-    if [ -z "$major" ] || [ -z "$minor" ] || [ "$major" -lt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -lt 13 ]; }; then
-        printf 'missing - node >= 22.13%s\n' "${ver:+ (found $ver)}" >&2
-        miss=1
-    fi
-    if ! command -v npm >/dev/null 2>&1; then
-        printf 'missing - npm\n' >&2
-        miss=1
-    fi
-    if ! command -v compact >/dev/null 2>&1; then
-        printf 'missing - compact (launcher 0.5.3 + compactc 0.36.0)\n' >&2
-        miss=1
-    fi
-    if [ "$miss" -ne 0 ]; then
-        printf 'Midnight fixture build requires Node.js >= 22.13, npm, and compact (see integration-tests/README.md or run: just setup "" all)\n' >&2
-        exit 1
-    fi
-
-_check-midnight-fixtures:
-    #!/usr/bin/env sh
-    set -eu
-    ver="$(node -v 2>/dev/null || true)"
-    major="$(printf '%s\n' "$ver" | sed -n 's/^v\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1/p')"
-    minor="$(printf '%s\n' "$ver" | sed -n 's/^v\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\2/p')"
-    if [ -z "$major" ] || [ -z "$minor" ] || [ "$major" -lt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -lt 13 ]; }; then
-        printf 'missing - node >= 22.13%s (Midnight tests run the TypeScript fixture driver via Node.js)\n' "${ver:+ (found $ver)}" >&2
-        exit 1
-    fi
+    out="$(./scripts/setup-deps.sh --check node 2>&1)" || { printf '%s\n' "$out" >&2; exit 1; }
     pkg="chain-signatures/midnight-devtools"
     miss=0
-    for path in \
-        "$pkg/node_modules/.bin/tsx" \
-        "$pkg/node_modules/@sig-net/midnight-responder/dist/managed/keys/respond.prover" \
-        "$pkg/devtools/real-stack/managed/caller/contract/index.js" \
-        "$pkg/devtools/real-stack/managed/erc20-vault/contract/index.js" \
-        "$pkg/devtools/real-stack/managed/tron-vault/contract/index.js"; do
-        if [ ! -e "$path" ]; then
-            printf 'missing - %s\n' "$path" >&2
+    check_path() {
+        if [ ! -e "$1" ]; then
+            printf 'missing - %s\n' "$1" >&2
             miss=1
         fi
+    }
+    check_path "$pkg/node_modules/.bin/tsx"
+    check_path "$pkg/node_modules/@sig-net/midnight-responder/dist/managed/keys/respond.prover"
+    check_path "$pkg/devtools/real-stack/managed/SignetSigner/contract/index.js"
+    contracts="caller erc20-vault"
+    # driver.ts loads tron-vault on demand only for the Tron vault test.
+    if [ -z "$test" ] || [ "$test" = "midnight_vault_tron_withdraw_with_real_mpc" ]; then
+        contracts="$contracts tron-vault"
+    fi
+    for contract in $contracts; do
+        check_path "$pkg/devtools/real-stack/managed/$contract/contract/index.js"
+        check_path "$pkg/devtools/real-stack/managed/$contract/keys"
     done
     if [ "$miss" -ne 0 ]; then
         printf 'Midnight fixtures are missing; run `just build midnight` first.\n' >&2
@@ -231,7 +208,7 @@ _check-midnight-fixtures:
 # and an MPC cluster, with Anvil or, for the Tron vault test, a TRE chain). Runs one named test
 # from cases::midnight_stream, or all of them.
 # Usage: just test-midnight [test]
-test-midnight test="": _check-midnight-fixtures (setup "")
+test-midnight test="": (_check-midnight-fixtures test) (setup "")
     cargo nextest run -p integration-tests --test lib --run-ignored only --no-capture -E '{{ if test == "" { "test(/^cases::midnight_stream::/)" } else { "test(=cases::midnight_stream::" + test + ")" } }}'
 
 # Midnight real-stack test of the Tron vault's deposit and withdraw (ignored by default);
