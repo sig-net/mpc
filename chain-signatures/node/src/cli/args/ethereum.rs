@@ -59,6 +59,7 @@ pub struct EthArgs {
     #[arg(
         long,
         env("MPC_ETH_NETWORK"),
+        requires = "eth_account_sk",
         value_parser = PossibleValuesParser::new(EthNetwork::ALL.map(EthNetwork::as_str))
             .try_map(|name| name.parse::<EthNetwork>()),
     )]
