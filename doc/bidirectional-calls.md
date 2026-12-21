@@ -802,10 +802,10 @@ a path from B48 through A15; the first at A12 has none.
   is answered Unviable at `expiry_block(req.tx)`, but it can execute on a
   network that holds that block. This is harmless: every MPC deployment
   has its own root key, so the derived address holds nothing elsewhere.
-  A Zcash transaction that has not executed is likewise answered Unviable
-  at `expiry_block(req.tx)` (Section 7.6), but it can execute on a network
-  where it is valid. The network is fixed by each deployment's
-  configuration, not by the request.
+  A Zcash transaction that has not executed is answered Unviable at
+  `expiry_block(req.tx)` when M6 establishes non-inclusion (Section 7.6),
+  but it can execute on a network where it is valid. The network is fixed
+  by each deployment's configuration, not by the request.
 * Future enhancement: indexed Tron expiry. An authoritative negative
   result from a full-history transaction-ID index synchronized through a
   final head past expiry could replace the packable walk while still
@@ -1297,9 +1297,10 @@ NU6.2 `0x5437f330` (ZIP-257), NU6.3 `0x37a5165b` (ZIP-258) and NU7
 `0x77190ad9` (ZIP-259). A later id joins the accepted set only from a
 Final deployment ZIP under which version 5 remains valid. A request whose id goes
 stale at an upgrade before it is included can never execute. It is
-answered Unviable at `expiry_block(req.tx)` through M6 or earlier when
-another request from the same key spends its outpoint (Section 7.6.2),
-which a resubmission under the new id that keeps the outpoint does.
+answered Unviable at `expiry_block(req.tx)` when M6 establishes
+non-inclusion, or earlier when another request from the same key spends
+its outpoint (Section 7.6.2), which a resubmission under the new id that
+keeps the outpoint does.
 
 At a coordinated source height before Zcash activation, admission switches
 from the outgoing id to the new id. Already admitted outgoing-id requests
@@ -1336,7 +1337,10 @@ differs. Same-source requests with an identical
 carrier are refused at admission. A same-source request with the same
 transaction ID but a different carrier is admitted and conflicts as above,
 so a corrected retry settles the earlier request as the loser.
-Cross-source txid aliases and unknown or unwatched spenders stay pending.
+This rule does not resolve cross-source txid matches or spends by unknown
+or unwatched transactions. A spent or unknown outpoint is also inconclusive
+for `gettxout` at expiry, so these requests stay pending unless another
+rule resolves them.
 
 #### 7.6.3 Authorizing an execution (M3)
 
@@ -1383,3 +1387,6 @@ Still to change:
 * Transparent Zcash: implement Section 7.6, activating admission at a
   coordinated source height after the MPC network upgrade, with enough
 correct nodes watching it to meet the response threshold.
+* Transparent Zcash: expiry settlement needs a fallback for requests whose
+  input outpoint is spent or unknown, because `gettxout` then cannot prove
+  non-inclusion (Section 7.6.2).
