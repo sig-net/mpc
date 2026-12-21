@@ -34,6 +34,7 @@ use crate::storage::presignature_storage::PresignatureStorage;
 use crate::storage::triple_storage::TripleStorage;
 
 use anyhow::Context as _;
+use cait_sith::protocol::Participant;
 use near_account_id::AccountId;
 use semver::Version;
 use std::path::Path;
@@ -54,6 +55,26 @@ pub(crate) fn should_generate(
     max_mine_generations: usize,
 ) -> bool {
     stock.mine < min && mine_generations < max_mine_generations
+}
+
+/// Next message in a generation run's `inbox` from one of its `participants`;
+/// messages from other nodes are skipped.
+pub(crate) async fn recv_from_participants<M>(
+    inbox: &mut mpsc::Receiver<M>,
+    participants: &[Participant],
+    sender: impl Fn(&M) -> Participant,
+    log_key: &'static str,
+) -> Option<M> {
+    while let Some(msg) = inbox.recv().await {
+        let from = sender(&msg);
+        if participants.contains(&from) {
+            return Some(msg);
+        }
+        if let Some(count) = mpc_utils::throttle::check(log_key) {
+            tracing::warn!(count, log_key, ?from, "skipped non-participant messages");
+        }
+    }
+    None
 }
 
 /// Bounds a deliberator applies to a PROPOSE, from counts it already caches.
@@ -279,6 +300,18 @@ pub async fn spawn_system_metrics() -> tokio::task::JoinHandle<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn recv_from_participants_skips_other_senders() {
+        let participants = [0u32, 1].map(Participant::from);
+        let (tx, mut inbox) = mpsc::channel(2);
+        for from in [2u32, 1] {
+            tx.send(Participant::from(from)).await.unwrap();
+        }
+
+        let msg = recv_from_participants(&mut inbox, &participants, |from| *from, "test").await;
+        assert_eq!(msg, Some(participants[1]));
+    }
 
     #[test]
     fn test_parse_node_version() {

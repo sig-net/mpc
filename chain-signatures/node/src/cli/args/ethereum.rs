@@ -58,6 +58,8 @@ pub struct EthArgs {
     #[arg(
         long,
         env("MPC_ETH_NETWORK"),
+        // TODO: drop the default and `requires = "eth_network"` on
+        // the endpoint as `TronArgs` does.
         default_value_t = EthNetwork::Sepolia,
         value_parser = PossibleValuesParser::new(EthNetwork::ALL.map(EthNetwork::as_str))
             .try_map(|name| name.parse::<EthNetwork>()),

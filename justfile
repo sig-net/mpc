@@ -114,7 +114,7 @@ build target="":
     elif [ "{{target}}" = "test-node" ]; then \
       cargo build -p mpc-node --release --features test-feature,debug-page; \
     elif [ "{{target}}" = "midnight" ]; then \
-      cd chain-signatures/midnight-devtools && npm ci && npm run compile:real-stack-caller && npm run compile:real-stack-vault && npm run typecheck:real-stack; \
+      cd chain-signatures/midnight-devtools && npm ci && npm run compile:real-stack-caller && npm run compile:real-stack-vault && npm run compile:real-stack-tron-vault && npm run typecheck:real-stack; \
     elif [ "{{target}}" = "tests" ]; then \
       cargo build -p integration-tests --tests; \
     elif [ "{{target}}" = "compat" ]; then \
@@ -169,16 +169,23 @@ test-tron-tre:
     # deterministic key; concurrent builds share a TRE block window and
     # produce identical bytes (AlreadyKnown), spread builds do not.
     TRON_ENDPOINT=http://127.0.0.1:{{tre-port}} \
+    TRON_NETWORK=tre \
     TRON_PRIVATE_KEY=0000000000000000000000000000000000000000000000000000000000000001 \
     TRON_TOKEN_ARTIFACT=tests/fixtures/tre/gate-token.json \
     TRON_DEADLINE_SECS=60 \
     cargo test -p mpc-chain-tron --test live_gate -- --ignored --nocapture --test-threads 1
 
-# Midnight real-stack tests (ignored by default; each starts a Midnight node/indexer/proof-server,
-# Anvil and an MPC cluster). Runs one named test from cases::midnight_stream, or all of them.
+# Midnight real-stack tests (ignored by default; each starts a Midnight node/indexer/proof-server
+# and an MPC cluster, with Anvil or, for the Tron vault test, a TRE chain). Runs one named test
+# from cases::midnight_stream, or all of them.
 # Usage: just test-midnight [test]
 test-midnight test="": (setup "")
     cargo nextest run -p integration-tests --test lib --run-ignored only --no-capture -E '{{ if test == "" { "test(/^cases::midnight_stream::/)" } else { "test(=cases::midnight_stream::" + test + ")" } }}'
+
+# Midnight real-stack test of the Tron vault's deposit and withdraw (ignored by default);
+# the cluster starts a TRE chain (tronbox/tre:2.0.0) in place of Anvil and points every MPC node at it.
+# Usage: just test-midnight-tron
+test-midnight-tron: (test-midnight "midnight_vault_tron_withdraw_with_real_mpc")
 
 # Canton tests (default: stream; e2e via `just test-canton cases::canton`)
 test-canton filter="canton_stream": (setup "")
