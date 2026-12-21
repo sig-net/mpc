@@ -17,7 +17,7 @@ use alloy::transports::{
 use http::StatusCode;
 use k256::elliptic_curve::{point::AffineCoordinates, sec1::ToEncodedPoint};
 use mpc_chain_integration_core::{
-    ChainPublisher, PublishAction, PublisherTelemetry,
+    AlwaysAwaited, ChainPublisher, PublishAction, PublisherTelemetry, ResponseAwaiter,
     utils::retry::{RpcFailure, SharedBackoff, retry_rpc},
 };
 use mpc_primitives::{SignId, Signature};
@@ -92,6 +92,8 @@ struct BatchPublisher {
     config: PublisherConfig,
     /// Node-wide 429 cooldown gate shared with the indexer's read client
     shared_backoff: SharedBackoff,
+    /// Drops queued actions already answered on chain before spending gas on them
+    awaiter: Arc<dyn ResponseAwaiter>,
 }
 
 impl EthClient {
@@ -100,11 +102,20 @@ impl EthClient {
         telemetry: Arc<dyn PublisherTelemetry>,
         shared_backoff: SharedBackoff,
     ) -> Self {
+        Self::new_with_awaiter(eth, telemetry, shared_backoff, Arc::new(AlwaysAwaited))
+    }
+
+    pub fn new_with_awaiter(
+        eth: &EthConfig,
+        telemetry: Arc<dyn PublisherTelemetry>,
+        shared_backoff: SharedBackoff,
+        awaiter: Arc<dyn ResponseAwaiter>,
+    ) -> Self {
         let (batch_tx, batch_rx) = mpsc::channel(eth.publisher.channel_capacity);
 
         // Spawn the background batching loop; it owns no sender, so it can shut
         // down once every EthClient is dropped.
-        let batcher = BatchPublisher::new(eth, telemetry, shared_backoff);
+        let batcher = BatchPublisher::new_with_awaiter(eth, telemetry, shared_backoff, awaiter);
         tokio::spawn(async move {
             batcher.run_batch_respond(batch_rx).await;
         });
@@ -114,10 +125,20 @@ impl EthClient {
 }
 
 impl BatchPublisher {
+    #[cfg(test)]
     fn new(
         eth: &EthConfig,
         telemetry: Arc<dyn PublisherTelemetry>,
         shared_backoff: SharedBackoff,
+    ) -> Self {
+        Self::new_with_awaiter(eth, telemetry, shared_backoff, Arc::new(AlwaysAwaited))
+    }
+
+    fn new_with_awaiter(
+        eth: &EthConfig,
+        telemetry: Arc<dyn PublisherTelemetry>,
+        shared_backoff: SharedBackoff,
+        awaiter: Arc<dyn ResponseAwaiter>,
     ) -> Self {
         let wallet = EthereumWallet::from(eth.account_sk.clone());
         let provider = ProviderBuilder::new()
@@ -130,6 +151,7 @@ impl BatchPublisher {
             gas: eth.gas.clone(),
             config: eth.publisher.clone(),
             shared_backoff,
+            awaiter,
         }
     }
 
@@ -198,6 +220,27 @@ impl BatchPublisher {
     /// transient failures (one retried tx, not one tx per action); unbounded liveness
     /// retries and duplicate suppression belong to the node-level publish loop.
     async fn execute_batch_publish(&self, mut actions: Vec<QueuedAction>) {
+        let mut awaited = Vec::with_capacity(actions.len());
+        for queued in actions.drain(..) {
+            match self.awaiter.still_awaited(&queued.action).await {
+                Ok(true) => awaited.push(queued),
+                Ok(false) => {
+                    tracing::debug!(
+                        sign_id = ?queued.action.request.id,
+                        "dropping queued ethereum publish already answered on chain"
+                    );
+                    let _ = queued.done.send(Ok(()));
+                }
+                Err(err) => {
+                    let _ = queued.done.send(Err(err));
+                }
+            }
+        }
+        if awaited.is_empty() {
+            return;
+        }
+        let mut actions = awaited;
+
         tracing::info!(
             num_requests = actions.len(),
             "publishing batch of ethereum signatures",
@@ -1663,5 +1706,32 @@ mod tests {
         }
         // 1 failed send + 1 successful send: all 3 responses shared one tx.
         assert_eq!(sends.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn execute_batch_publish_skips_actions_no_longer_awaited() {
+        struct NeverAwaited;
+
+        #[async_trait::async_trait]
+        impl ResponseAwaiter for NeverAwaited {
+            async fn still_awaited(&self, _action: &PublishAction) -> anyhow::Result<bool> {
+                Ok(false)
+            }
+        }
+
+        // Port 1 is unreachable: if execute_batch_publish tried any RPC call it would fail.
+        let mut batcher = test_publisher("http://127.0.0.1:1");
+        batcher.awaiter = Arc::new(NeverAwaited);
+
+        let (q1, r1) = queue(mock_publish_action(1));
+        let (q2, r2) = queue(mock_publish_action(2));
+        batcher.execute_batch_publish(vec![q1, q2]).await;
+
+        r1.await
+            .unwrap()
+            .expect("unawaited action resolves cleanly");
+        r2.await
+            .unwrap()
+            .expect("unawaited action resolves cleanly");
     }
 }

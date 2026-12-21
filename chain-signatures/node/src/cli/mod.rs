@@ -565,7 +565,8 @@ impl ChainStack {
     /// Build the registry of chain publishers, keyed by chain. NEAR is always present;
     /// each other chain is added only when configured. A configured chain whose client
     /// cannot be built fails startup: a node must not sign for a chain it cannot reach.
-    /// `backlog` lets publishers that queue (Midnight) re-check a response before spending on it.
+    /// `backlog` lets publishers that queue or batch (Ethereum, Midnight) re-check a
+    /// response before spending on it.
     async fn publishers(
         &self,
         near: NearClient,
@@ -573,13 +574,16 @@ impl ChainStack {
     ) -> anyhow::Result<HashMap<Chain, Arc<dyn ChainPublisher>>> {
         let mut publishers: HashMap<Chain, Arc<dyn ChainPublisher>> = HashMap::new();
         publishers.insert(Chain::NEAR, Arc::new(near));
+        let awaiter: Arc<dyn mpc_chain_integration_core::ResponseAwaiter> =
+            Arc::new(rpc::BacklogAwaiter::new(backlog));
 
         if let Some(eth) = &self.configs.eth {
             let telemetry = Arc::new(NodeTelemetry::new(Chain::Ethereum));
-            let client = Arc::new(publisher::EthClient::new(
+            let client = Arc::new(publisher::EthClient::new_with_awaiter(
                 eth,
                 telemetry,
                 self.gate(Chain::Ethereum),
+                awaiter.clone(),
             ));
             publishers.insert(Chain::Ethereum, client);
         }
@@ -600,7 +604,6 @@ impl ChainStack {
         }
         if let Some(midnight) = &self.configs.midnight {
             let telemetry = Arc::new(NodeTelemetry::new(Chain::Midnight));
-            let awaiter = Arc::new(rpc::BacklogAwaiter::new(backlog));
             let client = RecoveringMidnightPublisher::start(
                 midnight,
                 telemetry,
