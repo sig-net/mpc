@@ -141,13 +141,14 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
             block_time_ms,
             proof_seed,
             candidates,
-        }) = source
-            .block_emissions(
+        }) = Self::reattempt_throttle(|| {
+            source.block_emissions(
                 block,
                 &self.config.central_address,
                 &self.config.responder_address,
             )
-            .await?
+        })
+        .await?
         else {
             return Ok(Vec::new());
         };
@@ -404,7 +405,9 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
 
         // Authority: the caller's own ledger at the SAME finalized hash the
         // notification was read at.
-        let caller_tree = match source.contract_state_tree(&notified, at_hash).await {
+        let caller_state =
+            Self::reattempt_throttle(|| source.contract_state_tree(&notified, at_hash)).await;
+        let caller_tree = match caller_state {
             Ok(ContractState::Tree(tree)) => tree,
             Ok(ContractState::Absent) => {
                 return Ok(drop_entry(
@@ -469,7 +472,11 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         // transaction wrote. Only a record new in this block was written by a committed
         // segment of this block.
         if let Some(parent_hash) = rolled_back_parent {
-            let parent_tree = match source.contract_state_tree(&notified, parent_hash).await {
+            let parent_tree = match Self::reattempt_throttle(|| {
+                source.contract_state_tree(&notified, parent_hash)
+            })
+            .await
+            {
                 Ok(ContractState::Tree(tree)) => Some(tree),
                 Ok(ContractState::Absent) => None,
                 Ok(ContractState::Undecodable(err)) => {
@@ -601,6 +608,21 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                         return Ok(None);
                     }
                 }
+            }
+        }
+    }
+
+    /// Re-runs `read` while its verdict is a throttle, so the failing read — not the
+    /// block prefix — re-attempts.
+    async fn reattempt_throttle<V, F, Fut>(mut read: F) -> anyhow::Result<V>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<V>>,
+    {
+        loop {
+            match read().await {
+                Err(err) if read_verdict(&err).is_throttled() => tokio::task::yield_now().await,
+                other => return other,
             }
         }
     }
@@ -815,7 +837,7 @@ mod tests {
     use mpc_primitives::SignId;
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::sync::Mutex;
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use subxt::ext::subxt_rpcs::Error as RawRpcError;
     use tracing_subscriber::layer::SubscriberExt;
 
@@ -969,12 +991,14 @@ mod tests {
     struct FixtureSource {
         head: u64,
         sampled_heads: Mutex<VecDeque<HeadSample>>,
-        successful_head_calls: Arc<std::sync::atomic::AtomicUsize>,
+        successful_head_calls: Arc<AtomicUsize>,
         emissions: HashMap<u64, Option<BlockEmissions>>,
         emission_errors: Mutex<HashMap<u64, (String, usize)>>,
         emission_holds: HashMap<u64, &'static str>,
         states: HashMap<(MidnightAddress, BlockHash), crate::reader::Node>,
         state_errors: HashMap<(MidnightAddress, BlockHash), String>,
+        state_throttle_at_read: Mutex<Option<(AtomicUsize, usize)>>,
+        state_reads: AtomicUsize,
         oversized_states: HashSet<(MidnightAddress, BlockHash)>,
         undecodable_states: HashMap<(MidnightAddress, BlockHash), String>,
         transient_head_errors: Mutex<usize>,
@@ -1020,6 +1044,10 @@ mod tests {
                 (MidnightAddress::from_bytes(address), hash_of(height)),
                 message.to_string(),
             );
+        }
+
+        fn set_state_throttle_at(&mut self, nth_read: usize) {
+            self.state_throttle_at_read = Mutex::new(Some((Default::default(), nth_read)));
         }
 
         fn set_oversized_state(&mut self, address: [u8; 32], height: u64) {
@@ -1159,6 +1187,16 @@ mod tests {
             at_hash: &BlockHash,
         ) -> anyhow::Result<ContractState> {
             let key = (*address, *at_hash);
+            self.state_reads.fetch_add(1, Ordering::SeqCst);
+            if let Some((seen, nth)) = self
+                .state_throttle_at_read
+                .lock()
+                .expect("state throttle")
+                .as_ref()
+                && seen.fetch_add(1, Ordering::SeqCst) + 1 == *nth
+            {
+                return Err(throttled_403("midnight_contractState failed"));
+            }
             if self.oversized_states.contains(&key) {
                 return Err(crate::rpc::reads::oversized_contract_state(
                     "fixture oversized contract state",
@@ -1448,6 +1486,53 @@ mod tests {
                 hash_payload(&[hash_bytes(9), rid].concat())
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_throttled_state_read_reattempts_in_place_without_rereading_the_block_prefix() {
+        let (record, rid) = named_record_and_rid(7);
+        let mut source = FixtureSource::default();
+        source.set_emissions(
+            9,
+            vec![ContractCallEmissions {
+                phase: crate::emissions::TranscriptPhase::Guaranteed,
+                physical_segment: 1,
+                call_index: 1,
+                caller: Some(CALLER),
+                emissions: vec![
+                    Emission {
+                        kind: EmissionKind::SignBidirectional,
+                        payload: notification(rid),
+                    },
+                    Emission {
+                        kind: EmissionKind::SignBidirectional,
+                        payload: notification(rid),
+                    },
+                    Emission {
+                        kind: EmissionKind::SignBidirectional,
+                        payload: notification(rid),
+                    },
+                ],
+            }],
+        );
+        source.set_state(CALLER, 9, caller_state(&record, rid));
+        source.set_state_throttle_at(3);
+
+        let events = direct_indexer()
+            .await
+            .process_block_retrying(&source, &block_ref(9), &CancellationToken::new())
+            .await
+            .expect("the block processes through the throttle")
+            .expect("not cancelled");
+
+        assert_eq!(events.len(), 3, "every entry signs: {events:?}");
+        // Four reads, not six: entry 3's throttle costs one re-read of that entry,
+        // never a replay of the two reads before it.
+        assert_eq!(
+            source.state_reads.load(Ordering::SeqCst),
+            4,
+            "a throttle must not re-read the block prefix"
+        );
     }
 
     #[tokio::test]
