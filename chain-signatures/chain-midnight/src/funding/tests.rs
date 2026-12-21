@@ -1013,7 +1013,7 @@ async fn a_checkpoint_the_indexer_disagrees_with_is_replayed_from_the_first_even
     assert_fully_replayed(&wallet);
     assert_eq!(
         *restarts.0.lock().unwrap(),
-        vec!["checkpoint_mismatch"],
+        vec![WalletReplayRestartCause::CheckpointMismatch],
         "a checkpoint the indexer disagrees with is reported as a replay restart"
     );
 }
@@ -1087,13 +1087,13 @@ async fn a_checkpoint_past_the_indexers_newest_event_is_replayed_from_the_first_
 /// Replay-restart causes persist until the test reads them; Vec order matches
 /// restart order.
 #[derive(Default)]
-struct RestartCauses(Mutex<Vec<String>>);
+struct RestartCauses(Mutex<Vec<WalletReplayRestartCause>>);
 
 impl PublisherTelemetry for RestartCauses {
     fn record_publish_metrics(&self, _action: &PublishAction) {}
 
     fn funding_wallet_replay_restarted(&self, cause: WalletReplayRestartCause) {
-        self.0.lock().unwrap().push(cause.as_str().to_owned());
+        self.0.lock().unwrap().push(cause);
     }
 }
 
@@ -1208,7 +1208,7 @@ async fn restored_wallets_struck_three_times_forget_the_checkpoint() {
     );
     assert_eq!(
         *restarts.0.lock().unwrap(),
-        vec!["strikes"],
+        vec![WalletReplayRestartCause::Strikes],
         "only the strike that forgets the checkpoint is reported"
     );
     assert_fully_replayed(&wallet);
@@ -1255,14 +1255,20 @@ async fn a_restored_wallet_stuck_for_fifteen_minutes_forgets_the_checkpoint_once
     settle(&wallet).await;
     assert_eq!(source.froms().last(), Some(&None));
     assert_eq!(store.clears(), 1);
-    assert_eq!(*restarts.0.lock().unwrap(), vec!["stuck"]);
+    assert_eq!(
+        *restarts.0.lock().unwrap(),
+        vec![WalletReplayRestartCause::Stuck]
+    );
     assert_fully_replayed(&wallet);
 
     // Drop-once: nothing is restored anymore.
     wallet.stuck();
     settle(&wallet).await;
     assert_eq!(store.clears(), 1);
-    assert_eq!(*restarts.0.lock().unwrap(), vec!["stuck"]);
+    assert_eq!(
+        *restarts.0.lock().unwrap(),
+        vec![WalletReplayRestartCause::Stuck]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1329,7 +1335,7 @@ async fn a_replay_that_cannot_absorb_an_event_is_reported_as_replay_failed() {
     tokio::time::sleep(Duration::from_secs(70)).await;
     assert_eq!(
         *restarts.0.lock().unwrap(),
-        vec!["replay_failed"],
+        vec![WalletReplayRestartCause::ReplayFailed],
         "an event the replay cannot absorb is reported as a replay restart"
     );
 }
@@ -1357,7 +1363,10 @@ async fn a_wallet_that_never_held_a_checkpoint_still_reports_its_replay_restarts
     );
     let recorded = restarts.0.lock().unwrap().clone();
     assert!(
-        !recorded.is_empty() && recorded.iter().all(|cause| cause == "replay_failed"),
+        !recorded.is_empty()
+            && recorded
+                .iter()
+                .all(|cause| *cause == WalletReplayRestartCause::ReplayFailed),
         "a never-checkpointed wallet's restarts are reported by their cause: {recorded:?}"
     );
 }
@@ -3211,7 +3220,7 @@ async fn a_failure_after_a_resume_timeout_does_not_resume_the_checkpoint_again()
     assert_eq!(source.froms(), vec![Some(resumed_at), None]);
     assert_eq!(
         *restarts.0.lock().unwrap(),
-        vec!["resume_timeout"],
+        vec![WalletReplayRestartCause::ResumeTimeout],
         "a checkpoint the indexer never served in time is reported as a replay restart"
     );
     wallet.struck();

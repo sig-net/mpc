@@ -188,11 +188,11 @@ mod tests {
             let counter =
                 FUNDING_WALLET_REPLAY_RESTARTS.with_label_values(&[chain, cause.as_str()]);
             assert_eq!(counter.get(), 1.0);
-            assert!(
-                counter.desc()[0].help.contains(cause.as_str()),
-                "{}",
-                counter.desc()[0].help
-            );
         }
+
+        assert_eq!(
+            FUNDING_WALLET_REPLAY_RESTARTS.desc()[0].help,
+            "Funding wallet replay restarts from the first event, by cause (strikes, stuck, resume_timeout, checkpoint_mismatch, replay_failed — first-event replays by other paths are not counted); each drops the wallet's checkpoint where it held one, and strikes and stuck also clear the stored one"
+        );
     }
 }

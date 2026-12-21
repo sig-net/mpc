@@ -124,14 +124,29 @@ pub trait PublisherTelemetry: Send + Sync + 'static {
 
 /// Closed family of causes that restart a funding wallet's event replay from
 /// the first event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, enum_map::Enum)]
 pub enum WalletReplayRestartCause {
+    /// Repeated state-conflict failures on a restored wallet with no landing
+    /// in between; discards both the in-memory and stored checkpoint.
     Strikes,
+    /// A restored wallet kept failing as unfunded or internal past the stuck
+    /// timeout with no landing; discards both the in-memory and stored
+    /// checkpoint.
     Stuck,
+    /// The event source did not serve the restored checkpoint's event before
+    /// the resume deadline; drops the checkpoint in memory.
     ResumeTimeout,
+    /// The event source's first event at the resume cursor did not match the
+    /// checkpoint; drops the checkpoint in memory.
     CheckpointMismatch,
+    /// An event failed to decode or could not be absorbed by local wallet
+    /// state; drops any checkpoint held in memory.
     ReplayFailed,
 }
+
+const _: () = assert!(
+    WalletReplayRestartCause::ALL.len() == <WalletReplayRestartCause as enum_map::Enum>::LENGTH,
+);
 
 impl WalletReplayRestartCause {
     /// Enumerates the complete closed family that the metric's `cause` label admits.
@@ -143,13 +158,22 @@ impl WalletReplayRestartCause {
         Self::ReplayFailed,
     ];
 
-    pub fn as_str(&self) -> &'static str {
+    pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Strikes => "strikes",
             Self::Stuck => "stuck",
             Self::ResumeTimeout => "resume_timeout",
             Self::CheckpointMismatch => "checkpoint_mismatch",
             Self::ReplayFailed => "replay_failed",
+        }
+    }
+
+    /// Whether this cause also clears the persisted checkpoint in addition to
+    /// dropping any checkpoint held in memory.
+    pub const fn clears_stored_checkpoint(&self) -> bool {
+        match self {
+            Self::Strikes | Self::Stuck => true,
+            Self::ResumeTimeout | Self::CheckpointMismatch | Self::ReplayFailed => false,
         }
     }
 }
@@ -160,4 +184,20 @@ pub struct NoopPublisherTelemetry;
 
 impl PublisherTelemetry for NoopPublisherTelemetry {
     fn record_publish_metrics(&self, _action: &PublishAction) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wallet_replay_restart_cause_all_covers_every_variant_once() {
+        let mut seen = enum_map::EnumMap::<WalletReplayRestartCause, usize>::default();
+        for cause in WalletReplayRestartCause::ALL {
+            seen[cause] += 1;
+        }
+        for (cause, &count) in &seen {
+            assert_eq!(count, 1, "{cause:?} must appear in ALL exactly once");
+        }
+    }
 }

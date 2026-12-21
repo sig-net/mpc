@@ -37,8 +37,18 @@ pub(crate) static FUNDING_WALLET_REPLAY_RESTARTS: LazyLock<CounterVec> = LazyLoc
     let causes = WalletReplayRestartCause::ALL
         .map(|cause| cause.as_str())
         .join(", ");
+    let clearing_stored: Vec<&str> = WalletReplayRestartCause::ALL
+        .into_iter()
+        .filter(|cause| cause.clears_stored_checkpoint())
+        .map(|cause| cause.as_str())
+        .collect();
+    let clearing_stored = match clearing_stored.as_slice() {
+        [] => "none".to_owned(),
+        [only] => (*only).to_owned(),
+        [head @ .., last] => format!("{} and {last}", head.join(", ")),
+    };
     let help = format!(
-        "Funding wallet replay restarts from the first event, by cause ({causes} — first-event replays by other paths are not counted); each drops the wallet's checkpoint where it held one, and strikes and stuck also clear the stored one"
+        "Funding wallet replay restarts from the first event, by cause ({causes} — first-event replays by other paths are not counted); each drops the wallet's checkpoint where it held one, and {clearing_stored} also clear the stored one"
     );
     try_create_counter_vec_with_node_account_id(
         "multichain_funding_wallet_replay_restarts",
