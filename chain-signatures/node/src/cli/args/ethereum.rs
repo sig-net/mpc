@@ -177,6 +177,14 @@ mod tests {
     }
 
     #[test]
+    fn a_network_without_an_account_is_rejected() {
+        let err = EthArgs::try_parse_from(["test", "--eth-network", "mainnet"])
+            .err()
+            .expect("a network requires an account");
+        assert!(err.to_string().contains("--eth-account-sk"), "{err}");
+    }
+
+    #[test]
     fn the_cli_accepts_every_network_name() {
         assert_eq!(EthNetwork::ALL.len(), EthNetwork::VARIANT_COUNT);
         for network in EthNetwork::ALL {
