@@ -8,8 +8,8 @@
 #   SETUP_DEPS_SKIP=1 ./scripts/setup-deps.sh --install  # no-op for fast loops
 #
 # scope is "" (core) or "all" / "extended" (core + Solana, Anchor, Java,
-# dpm/Canton SDK, Compact). Core covers building the workspace, unit tests,
-# fixture/cluster integration tests, and Anvil EVM tests.
+# dpm/Canton SDK, Node.js/npm, Compact). Core covers building the workspace,
+# unit tests, fixture/cluster integration tests, and Anvil EVM tests.
 
 set -u
 
@@ -53,6 +53,18 @@ note_path_dir() {
     fi
 }
 
+# Matches chain-signatures/midnight-devtools/package.json ("node": ">=22.13.0").
+node_meets_min() {
+    have node || return 1
+    VER="$(node -v 2>/dev/null || true)"
+    MAJOR="$(printf '%s\n' "$VER" | sed -n 's/^v\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1/p')"
+    MINOR="$(printf '%s\n' "$VER" | sed -n 's/^v\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\2/p')"
+    if [ -z "$MAJOR" ] || [ -z "$MINOR" ]; then
+        return 1
+    fi
+    [ "$MAJOR" -gt 22 ] || { [ "$MAJOR" -eq 22 ] && [ "$MINOR" -ge 13 ]; }
+}
+
 check_core() {
     if have rustup; then ok "rustup $(rustup --version 2>/dev/null | head -n 1)"; else miss "rustup"; hint "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal"; fi
     if have cargo; then ok "cargo $(cargo --version)"; else miss "cargo (via rustup)"; fi
@@ -72,13 +84,6 @@ check_core() {
     if have docker && docker info >/dev/null 2>&1; then
         if docker image inspect "$REDIS_IMAGE" >/dev/null 2>&1; then ok "${REDIS_IMAGE} image"; else printf 'note - %s image not cached; testcontainers pulls it on first run\n' "$REDIS_IMAGE"; fi
     fi
-    if have node; then
-        MAJOR="$(node -v 2>/dev/null | sed 's/^v\([0-9]*\).*/\1/')"
-        if [ -n "$MAJOR" ] && [ "$MAJOR" -ge 22 ]; then ok "node $(node -v)"; else miss "node >= 22 (found $(node -v))"; fi
-    else
-        miss "node >= 22"
-    fi
-    if have npm; then ok "npm"; else miss "npm (ships with node)"; fi
     if anvil --version 2>/dev/null | grep -qF "${FOUNDRY_VERSION#v}"; then ok "anvil ${FOUNDRY_VERSION}"; else miss "anvil (foundry ${FOUNDRY_VERSION})"; hint "curl -L https://foundry.paradigm.xyz | bash && foundryup --install ${FOUNDRY_VERSION}"; fi
 }
 
@@ -87,6 +92,16 @@ check_extended() {
     if have anchor && anchor --version 2>/dev/null | grep -q "$ANCHOR_VERSION"; then ok "anchor $(anchor --version)"; else miss "anchor ${ANCHOR_VERSION}"; hint "cargo install --git https://github.com/solana-foundation/anchor --tag v${ANCHOR_VERSION} avm --locked && avm install ${ANCHOR_VERSION} && avm use ${ANCHOR_VERSION}"; fi
     if java -version 2>&1 | grep -q "21"; then ok "java 21"; else miss "java 21 (temurin)"; fi
     if have dpm; then ok "dpm $(dpm --version 2>/dev/null | head -n 1)"; else miss "dpm (Canton SDK ${CANTON_SDK})"; hint "curl -fsSL https://get.digitalasset.com/install/install.sh | sh && dpm install ${CANTON_SDK}"; fi
+    if node_meets_min; then
+        ok "node $(node -v)"
+    elif have node; then
+        miss "node >= 22.13 (found $(node -v))"
+        hint "install Node.js >= 22.13 (https://nodejs.org/) or run: just setup \"\" all"
+    else
+        miss "node >= 22.13"
+        hint "install Node.js >= 22.13 (https://nodejs.org/) or run: just setup \"\" all"
+    fi
+    if have npm; then ok "npm $(npm -v 2>/dev/null)"; else miss "npm (ships with node)"; fi
     if have compact; then ok "compact"; else miss "compact launcher 0.5.3 + compactc ${COMPACTC_VERSION}"; hint "see .github/workflows/test-chain-midnight.yml (Linux pins)"; fi
 }
 
@@ -156,10 +171,7 @@ ensure_act() {
 }
 
 ensure_node() {
-    if have node; then
-        MAJOR="$(node -v 2>/dev/null | sed 's/^v\([0-9]*\).*/\1/')"
-        if [ -n "$MAJOR" ] && [ "$MAJOR" -ge 22 ]; then return 0; fi
-    fi
+    if node_meets_min && have npm; then return 0; fi
     case "$OS" in
         Darwin) brew install node ;;
         Linux) curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs ;;
@@ -216,6 +228,7 @@ ensure_extended() {
         "$HOME/.dpm/bin/dpm" install "$CANTON_SDK" || dpm install "$CANTON_SDK"
         note_path_dir "$HOME/.dpm/bin"
     fi
+    ensure_node
     if [ "$OS" = "Linux" ] && ! have compact; then
         curl --proto '=https' --tlsv1.2 -LsSf --retry 4 -o /tmp/compact-installer.sh https://github.com/midnightntwrk/compact/releases/download/compact-v0.5.3/compact-installer.sh
         sh /tmp/compact-installer.sh
@@ -253,7 +266,6 @@ case "$MODE" in
         ensure_nextest
         ensure_cargo_near
         ensure_cargo_deny
-        ensure_node
         ensure_foundry
         ensure_docker || true
         [ "$EXTENDED" = 1 ] && ensure_extended
