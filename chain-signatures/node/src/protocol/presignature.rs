@@ -6,7 +6,7 @@ use crate::mesh::MeshState;
 use crate::protocol::MpcSignProtocol;
 use crate::protocol::contract::primitives::intersect_vec;
 use crate::protocol::posit::{PositInternalAction, PositRejectReason};
-use crate::protocol::{AcceptLimits, should_generate};
+use crate::protocol::{AcceptLimits, recv_from_participants, should_generate};
 use crate::storage::TripleStorage;
 use crate::storage::presignature_storage::{PresignatureSlot, PresignatureStorage};
 use crate::storage::protocol_storage::StockCounts;
@@ -141,7 +141,12 @@ impl PresignatureGenerator {
     async fn recv(&mut self) -> Option<PresignatureMessage> {
         match tokio::time::timeout(
             self.timeout.saturating_sub(self.created.elapsed()),
-            self.inbox.recv(),
+            recv_from_participants(
+                &mut self.inbox,
+                &self.participants,
+                |msg| msg.from,
+                "presignature:sender-outside-run",
+            ),
         )
         .await
         {
@@ -616,7 +621,7 @@ impl PresignatureSpawner {
                         id.pair_id
                     )));
                 };
-                PendingTriples::Available(taken)
+                PendingTriples::Available(Box::new(taken))
             }
             Positor::Deliberator(_) => PendingTriples::InStorage(id.pair_id, self.triples.clone()),
         };
@@ -902,9 +907,8 @@ impl Drop for PresignatureSpawnerTask {
 
 /// Represents a triple pair that is either available immediately or will eventually be available within
 /// the storage, in which case the `fetch` method will block until they are available alongside a timeout.
-#[allow(clippy::large_enum_variant)]
 enum PendingTriples {
-    Available(TriplesTaken),
+    Available(Box<TriplesTaken>),
     InStorage(TripleId, TripleStorage),
 }
 
@@ -912,7 +916,7 @@ impl PendingTriples {
     async fn fetch(self, owner: Participant, timeout: Duration) -> Option<TriplesTaken> {
         let (pair_id, storage) = match self {
             Self::InStorage(pair_id, storage) => (pair_id, storage),
-            Self::Available(triples) => return Some(triples),
+            Self::Available(triples) => return Some(*triples),
         };
 
         let triples = tokio::time::timeout(timeout, async {

@@ -17,7 +17,7 @@ use crate::tx::{AuthDigest, SigDigest, Tx, TxId, TxIn, TxOut};
 pub const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
 
 /// At most two destinations per request
-/// (doc/bidirectional-calls.md §7.6); widening it is a versioned
+/// (doc/bidirectional-zcash.md §2); widening it is a versioned
 /// protocol change, not a parser tweak.
 pub const MAX_OUTPUTS: usize = 2;
 
@@ -57,10 +57,9 @@ impl OutPoint {
 }
 
 /// An unsigned single-input transparent v5 transaction plus its signing
-/// trailer (doc/bidirectional-calls.md §7.6), built only by
-/// [`ZcashCarrier::parse`]. `parse` checks only that the trailer script is
-/// P2PKH: matching it to the requester's derived key needs the request's
-/// key, so it is node admission's check.
+/// trailer (doc/bidirectional-zcash.md §2), built only by
+/// [`ZcashCarrier::parse`]. `parse` checks only the trailer script's P2PKH
+/// shape, not its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZcashCarrier {
     consensus_branch_id: ConsensusBranchId,
@@ -101,7 +100,7 @@ impl ZcashCarrier {
         ensure!(input.sequence == u32::MAX, "nSequence must be 0xffffffff");
         let outpoint = OutPoint::new(input.prevout_txid, input.prevout_n)?;
         ensure!(tx.lock_time == 0, "nLockTime must be zero");
-        // TODO: `D_zcashUnshielded` in doc/bidirectional-calls.md §7.6 requires
+        // TODO: `D_zcashUnshielded` in doc/bidirectional-zcash.md §2 requires
         // nonzero nExpiryHeight, make this check conformant.
         ensure!(tx.expiry_height == 0, "nExpiryHeight must be zero");
         ensure!(
@@ -152,7 +151,8 @@ impl ZcashCarrier {
         );
 
         // No fee floor here: the ZIP-317 minimum is relay policy, not
-        // consensus, and admission checks neither (§7.6).
+        // consensus, and admission checks neither
+        // (doc/bidirectional-zcash.md §2).
 
         Ok(ZcashCarrier {
             consensus_branch_id: tx.consensus_branch_id,

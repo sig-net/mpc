@@ -767,7 +767,7 @@ mod tests {
     fn respond_action() -> PublishAction {
         make_publish_action(
             Chain::Midnight,
-            SignKind::SignBidirectional(sign_event(Chain::Midnight)),
+            SignKind::SignBidirectional(Box::new(sign_event(Chain::Midnight))),
             SignId::new(REQUEST_ID),
         )
     }
@@ -1191,7 +1191,7 @@ mod tests {
             (
                 make_publish_action(
                     Chain::Canton,
-                    SignKind::SignBidirectional(sign_event(Chain::Canton)),
+                    SignKind::SignBidirectional(Box::new(sign_event(Chain::Canton))),
                     SignId::new(REQUEST_ID),
                 ),
                 "Canton",
@@ -1199,7 +1199,7 @@ mod tests {
             (
                 make_publish_action(
                     Chain::Midnight,
-                    SignKind::SignBidirectional(sign_event(Chain::Canton)),
+                    SignKind::SignBidirectional(Box::new(sign_event(Chain::Canton))),
                     SignId::new(REQUEST_ID),
                 ),
                 "Canton",

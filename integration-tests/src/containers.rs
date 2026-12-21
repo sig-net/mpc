@@ -569,6 +569,91 @@ impl EthereumSandbox {
     }
 }
 
+/// A TRE (Tron Runtime Environment) chain: a single-witness java-tron that packs a block
+/// only when it has a transaction to pack, and solidifies each block at once.
+/// Its genesis block 0 ID is `TronNetwork::Tre`'s pinned constant.
+pub struct TronSandbox {
+    pub container: Container,
+    pub external_http_endpoint: String,
+    /// Hex private key of the account `useDefaultPrivateKey` funds with TRX.
+    pub funder_private_key: String,
+}
+
+impl TronSandbox {
+    const HTTP_PORT: u16 = 9090;
+    /// Same image as `just test-tron-tre`.
+    const IMAGE: (&'static str, &'static str) = (
+        "tronbox/tre",
+        "2.0.0@sha256:f4332e11df12a9f360639a4546fd046593909630fda48af00b30410c144342f0",
+    );
+    const FUNDER_PRIVATE_KEY: &'static str =
+        "0000000000000000000000000000000000000000000000000000000000000001";
+
+    pub async fn run(spawner: &ClusterSpawner) -> anyhow::Result<Self> {
+        let container = start_container_with_network_retry(
+            || {
+                GenericImage::new(Self::IMAGE.0, Self::IMAGE.1)
+                    .with_exposed_port(Self::HTTP_PORT.tcp())
+                    .with_wait_for(WaitFor::Nothing)
+                    .with_env_var("useDefaultPrivateKey", "true")
+                    .with_network(&spawner.network)
+            },
+            &spawner.network,
+        )
+        .await
+        .context("starting the TRE container")?;
+        let external_port = container
+            .get_host_port_ipv4(Self::HTTP_PORT)
+            .await
+            .context("TRE port mapping")?;
+        let external_http_endpoint = format!("http://127.0.0.1:{external_port}");
+        wait_for_tre(&external_http_endpoint).await?;
+        Ok(Self {
+            container,
+            external_http_endpoint,
+            funder_private_key: Self::FUNDER_PRIVATE_KEY.to_string(),
+        })
+    }
+}
+
+/// Each TRE probe gives up after this long, as in `just test-tron-tre`.
+const TRE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn tre_client() -> reqwest::Result<Client> {
+    Client::builder().timeout(TRE_PROBE_TIMEOUT).build()
+}
+
+/// One probe of TRE's accounts list: its HTTP API answers before the accounts are generated.
+async fn tre_accounts_listed(client: &Client, endpoint: &str) -> Result<(), String> {
+    let response = client
+        .get(format!("{endpoint}/admin/accounts"))
+        .send()
+        .await
+        .map_err(|err| err.to_string())?;
+    let body = response.text().await.map_err(|err| err.to_string())?;
+    if body.contains("Available Accounts") {
+        Ok(())
+    } else {
+        Err(format!("accounts not listed yet: {body:.80}"))
+    }
+}
+
+async fn wait_for_tre(endpoint: &str) -> anyhow::Result<()> {
+    const MAX_ATTEMPTS: usize = 180;
+    let client = tre_client()?;
+    let mut last_err = None;
+    for _ in 0..MAX_ATTEMPTS {
+        match tre_accounts_listed(&client, endpoint).await {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = Some(err),
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+    Err(anyhow!(
+        "TRE at '{endpoint}' did not become ready: {last_err:?}"
+    ))
+}
+
 async fn wait_for_rpc(endpoint: &str) -> anyhow::Result<()> {
     const MAX_ATTEMPTS: usize = 120;
     let client = Client::new();
@@ -1363,7 +1448,10 @@ impl Solana {
         anyhow::bail!("failed sign tx was not confirmed in time")
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "test helper mirroring the publish inputs it signs for."
+    )]
     pub async fn sign_bidirectional(
         &self,
         serialized_transaction: &[u8],
@@ -1455,7 +1543,58 @@ impl Drop for Solana {
 
 #[cfg(test)]
 mod tests {
-    use super::derive_secret_key;
+    use super::{derive_secret_key, tre_accounts_listed, tre_client};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Serves `body` to every request, or holds each connection open without answering.
+    async fn tre_stub(body: Option<&'static str>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut silent = Vec::new();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let Some(body) = body else {
+                    silent.push(stream);
+                    continue;
+                };
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        endpoint
+    }
+
+    #[tokio::test]
+    async fn a_tre_probe_is_ready_only_once_the_accounts_are_listed() {
+        let client = tre_client().unwrap();
+        let starting = tre_stub(Some("Accounts not generated yet.")).await;
+        assert_eq!(
+            tre_accounts_listed(&client, &starting).await,
+            Err("accounts not listed yet: Accounts not generated yet.".to_string())
+        );
+        let listed = tre_stub(Some("Available Accounts\n==================")).await;
+        assert_eq!(tre_accounts_listed(&client, &listed).await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_tre_probe_gives_up_on_a_server_that_never_answers() {
+        let silent = tre_stub(None).await;
+        let client = tre_client().unwrap();
+        let probe = tre_accounts_listed(&client, &silent);
+        let outcome = tokio::time::timeout(Duration::from_secs(10), probe).await;
+        assert!(
+            matches!(outcome, Ok(Err(_))),
+            "the probe must fail by its own timeout, got {outcome:?}"
+        );
+    }
 
     #[test]
     fn derive_secret_key_matches_hardhat_default_account() {

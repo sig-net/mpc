@@ -13,7 +13,10 @@ pub struct PositPhase {
 
 impl PositPhase {
     /// Deliberator: wait for the proposer's Propose, reply Accept.
-    #[allow(clippy::result_large_err)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "the boxed phase error is built once per posit round, not per message."
+    )]
     async fn wait_for_propose(
         ctx: &mut SignTask,
         state: &mut SignState,
@@ -473,7 +476,6 @@ pub(crate) mod tests {
             msg: msg_channel,
             rpc: RpcChannel { tx: rpc_tx },
             signature_timeout: crate::config::Timeouts::default().signature_generation,
-            is_proposer: Arc::new(AtomicBool::new(false)),
             round: Arc::new(AtomicUsize::new(0)),
             limiter: SignLimiter::new(1),
             node_account_id: account_id,

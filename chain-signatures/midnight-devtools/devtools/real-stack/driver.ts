@@ -191,6 +191,14 @@ interface RunVaultPartialSendRequest extends Omit<RunVaultRequest, "op"> {
   op: "runVaultPartialSend";
 }
 
+interface RunVaultTronRequest {
+  op: "runVaultTron";
+  mpcPublicKey: string;
+  tronRpcUrl: string;
+  tronFunderKey: string;
+  tronTokenArtifact: string;
+}
+
 interface ShutdownRequest {
   op: "shutdown";
 }
@@ -208,6 +216,7 @@ type Request =
   | FireTwinRequest
   | RunVaultRequest
   | RunVaultPartialSendRequest
+  | RunVaultTronRequest
   | ShutdownRequest;
 
 interface Session {
@@ -714,6 +723,23 @@ async function dispatch(request: Request): Promise<unknown> {
       deployerSeed: active.roleSeeds.deployer,
       userSeed: active.roleSeeds.invoker,
       userFacade: active.facade,
+    });
+  }
+  if (request.op === "runVaultTron") {
+    // Loaded on demand, so the other tests run without the Tron vault compiled.
+    const { runVaultTron } = await import("./tron-vault.js");
+    return runVaultTron({
+      config: active.config,
+      artifactDir: active.artifactDir,
+      centralAddress: active.centralAddress,
+      responderAddress: active.responderAddress,
+      mpcPublicKey: request.mpcPublicKey,
+      deployerSeed: active.roleSeeds.deployer,
+      userSeed: active.roleSeeds.invoker,
+      userFacade: active.facade,
+      tronRpcUrl: request.tronRpcUrl,
+      tronFunderKey: request.tronFunderKey,
+      tronTokenArtifact: request.tronTokenArtifact,
     });
   }
   if (request.op === "submitPlacement") {

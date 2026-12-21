@@ -4,7 +4,13 @@
 //! `Midnight::send_mn_transaction` dispatched in `Phase::Initialization` is outside
 //! this scanner's discovery surface.
 
-#![cfg_attr(test, allow(clippy::disallowed_methods))]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::disallowed_methods,
+        reason = "tests may read the environment (see clippy.toml)"
+    )
+)]
 
 mod attestation;
 #[cfg(test)]

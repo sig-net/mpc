@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "compile:real-stack-caller": "node devtools/real-stack/compile.mjs caller",
     "compile:real-stack-vault": "node devtools/real-stack/compile.mjs erc20-vault",
+    "compile:real-stack-tron-vault": "node devtools/real-stack/compile.mjs tron-vault",
     "typecheck:real-stack": "tsc --noEmit -p devtools/real-stack/tsconfig.json",
     "gen:initial-state": "tsx devtools/gen-initial-state.ts",
     "gen:midnight-respond-vectors": "tsx devtools/generate-midnight-respond-vectors.ts",
@@ -25,9 +26,9 @@
   },
   "dependencies": {
     "@midnight-ntwrk/compact-runtime": "0.21.0",
-    "@sig-net/midnight-contract-deploy": "0.26.0",
-    "@sig-net/midnight-responder": "0.26.0",
-    "@sig-net/midnight-signer": "0.26.0"
+    "@sig-net/midnight-contract-deploy": "0.27.0",
+    "@sig-net/midnight-responder": "0.27.0",
+    "@sig-net/midnight-signer": "0.27.0"
   },
   "devDependencies": {
     "@effect/platform-node": "0.108.4",
@@ -38,7 +39,7 @@
     "@midnight-ntwrk/midnight-js-level-private-state-provider": "5.0.0",
     "@midnight-ntwrk/midnight-js-node-zk-config-provider": "5.0.0",
     "@midnightntwrk/wallet-sdk-facade": "5.0.0",
-    "@sig-net/midnight": "0.26.0",
+    "@sig-net/midnight": "0.27.0",
     "@sig-net/midnight-respond-oracle": "npm:@sig-net/midnight@0.24.0-rc.10",
     "@types/node": "^22.20.1",
     "eslint": "^10.8.0",

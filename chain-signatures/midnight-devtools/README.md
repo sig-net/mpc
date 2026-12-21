@@ -9,7 +9,7 @@ TypeScript test tooling for the MPC node's Midnight integration. Nothing here sh
 - `devtools/generate-midnight-respond-vectors.ts`: writes the `midnight-respond-codec` test vectors.
 - `devtools/gen-initial-state.ts`: writes `chain-midnight/fixtures/initial-responder-state.mn`, the responder's initial state with the installed package's verifier keys.
 - `devtools/bootstrap-live.ts`: funds a deployer wallet and deploys a fresh responder on a live network.
-- `devtools/real-stack/vault.ts` and its `vault-*.ts` helpers: drive `erc20-vault.compact`, a copy of the example vault; `provenance.json` records its source commit, compiler, the Signet library it was written against, and SHA-256. The copy differs from that source only in `completeDeposit` and `completeWithdraw`, which read the attested Boolean byte directly because compactc 0.36.0 fails with an internal error on their `deserialize`. Here it is compiled against the pinned `@sig-net/midnight`, like the caller.
+- `devtools/real-stack/vault.ts` and `tron-vault.ts`, with their `vault-*.ts` and `tron-*.ts` helpers: drive `erc20-vault.compact` and `tron-vault.compact`, unmodified copies of the example vaults; `provenance.json` records their source commit, compiler, the Signet library they were written against, and each SHA-256. Here they are compiled against the pinned `@sig-net/midnight`, like the caller.
 - `devtools/real-stack/fallible.ts` and `adversarial.ts`: build the transactions that place singleton notifications in guaranteed and fallible transcripts, and the partially successful shapes from the partial-success review; `placement.ts` reads where the ledger will run each call.
 
 The installed `@sig-net/midnight-responder` package is also where local runs and the real-stack tests read the responder's proving artifacts from (`node_modules/@sig-net/midnight-responder/dist/managed`).
@@ -25,4 +25,4 @@ npm run lint
 npm run typecheck
 ```
 
-`npm run compile:real-stack-caller` compiles the real-stack caller and the API parity oracle, and `npm run compile:real-stack-vault` the vault; run both before `npm run typecheck:real-stack`. `npm run gen:api-parity-vectors`, `npm run gen:midnight-respond-vectors` and `npm run gen:initial-state` regenerate the fixtures above.
+`npm run compile:real-stack-caller` compiles the real-stack caller and the API parity oracle, `npm run compile:real-stack-vault` the ERC20 vault and `npm run compile:real-stack-tron-vault` the Tron vault; run all three before `npm run typecheck:real-stack`. `npm run gen:api-parity-vectors`, `npm run gen:midnight-respond-vectors` and `npm run gen:initial-state` regenerate the fixtures above.
