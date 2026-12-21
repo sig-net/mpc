@@ -27,7 +27,7 @@ pub use backlog::{
 pub use bidirectional::{
     BidirectionalTx, RespondBidirectionalEvent, RespondBidirectionalTx, SignBidirectionalEvent,
 };
-pub use chain::{ChainConfig, SerDeserFormat};
+pub use chain::{ChainConfig, RespondEncoding, SerDeserFormat};
 pub use crypto::{SignArgs, cbor_scalar};
 pub use events::{ChainEvent, ExecutionOutcome, SignatureRespondedEvent};
 pub use requests::{IndexedSignRequest, RequestKind, SignKind};

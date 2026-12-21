@@ -2,13 +2,10 @@ use alloy::dyn_abi::{DynSolType, DynSolValue};
 use alloy::primitives::{Address, B256, Bytes, I256, U256};
 use borsh::BorshSerialize;
 use mpc_midnight_respond_codec::{TracedReturn, executed_output, validate_output_schema};
-use mpc_primitives::SerDeserFormat;
+use mpc_primitives::{RespondEncoding, SerDeserFormat};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Write;
-
-// Use Abi as this is what we are using for ethereum
-const OUTPUT_DESERIALIZATION_FORMAT: SerDeserFormat = SerDeserFormat::Abi;
 
 /// Whether a transaction's calldata represents a contract call: the
 /// same predicate on every EVM-family target.
@@ -50,9 +47,6 @@ impl Output {
         let encode: fn(&Output, &[AbiField]) -> anyhow::Result<Vec<u8>> = match format {
             SerDeserFormat::Abi => encode_abi,
             SerDeserFormat::Borsh => encode_borsh,
-            SerDeserFormat::Fab => anyhow::bail!(
-                "Midnight responses derive from the output schema; use build_serialized_output"
-            ),
         };
         let schema = parse_schema_fields(schema_json_bytes)?;
         let data_owned;
@@ -136,58 +130,55 @@ impl From<TraceOutput> for TracedReturn {
 /// plain-transfer behavior and synthesizes response defaults from
 /// `respond_serialization_schema` (for example, `bool true`).
 ///
-/// Midnight responses derive their encoding from the output schema alone and
-/// ignore `respond_serialization_schema`; plain transfers and void calls attest
-/// an empty output.
+/// [`RespondEncoding::OutputSchemaBorsh`] responses derive their Borsh encoding
+/// from the output schema alone and ignore `respond_serialization_schema`;
+/// plain transfers and void calls attest an empty output.
 pub fn build_serialized_output(
     is_contract_call: bool,
     output_deserialization_schema: &[u8],
     trace_output: TraceOutput,
-    respond_serialization_format: SerDeserFormat,
+    respond_encoding: RespondEncoding,
     respond_serialization_schema: &[u8],
 ) -> anyhow::Result<Vec<u8>> {
-    if respond_serialization_format == SerDeserFormat::Fab {
-        return executed_output(
-            is_contract_call,
-            output_deserialization_schema,
-            trace_output.into(),
-        );
-    }
-    let transaction_output = match OUTPUT_DESERIALIZATION_FORMAT {
-        SerDeserFormat::Abi if is_contract_call => {
-            let expects_no_output = output_schema_is_empty(output_deserialization_schema)?;
-            match trace_output {
-                TraceOutput::Output(trace_output)
-                    if trace_output.is_empty() && expects_no_output =>
-                {
-                    TransactionOutput::non_contract_call_output()
-                }
-                TraceOutput::Output(_) if expects_no_output => anyhow::bail!(
-                    "contract-call trace returned output but output schema declares no return values"
-                ),
-                TraceOutput::Output(trace_output) => TransactionOutput::from_call_result(
-                    output_deserialization_schema,
-                    &trace_output,
-                )?,
-                TraceOutput::NoReturnData if expects_no_output => {
-                    TransactionOutput::non_contract_call_output()
-                }
-                TraceOutput::NoReturnData => {
-                    anyhow::bail!(
-                        "contract-call trace has no return data for non-empty output schema"
-                    )
-                }
-                TraceOutput::NotTraced => {
-                    anyhow::bail!("contract-call output extraction requires trace output")
-                }
+    let format = match respond_encoding {
+        RespondEncoding::OutputSchemaBorsh => {
+            return executed_output(
+                is_contract_call,
+                output_deserialization_schema,
+                trace_output.into(),
+            );
+        }
+        RespondEncoding::RespondSchema(format) => format,
+    };
+    let transaction_output = if is_contract_call {
+        let expects_no_output = output_schema_is_empty(output_deserialization_schema)?;
+        match trace_output {
+            TraceOutput::Output(trace_output) if trace_output.is_empty() && expects_no_output => {
+                TransactionOutput::non_contract_call_output()
+            }
+            TraceOutput::Output(_) if expects_no_output => anyhow::bail!(
+                "contract-call trace returned output but output schema declares no return values"
+            ),
+            TraceOutput::Output(trace_output) => {
+                TransactionOutput::from_call_result(output_deserialization_schema, &trace_output)?
+            }
+            TraceOutput::NoReturnData if expects_no_output => {
+                TransactionOutput::non_contract_call_output()
+            }
+            TraceOutput::NoReturnData => {
+                anyhow::bail!("contract-call trace has no return data for non-empty output schema")
+            }
+            TraceOutput::NotTraced => {
+                anyhow::bail!("contract-call output extraction requires trace output")
             }
         }
-        _ => TransactionOutput::non_contract_call_output(),
+    } else {
+        TransactionOutput::non_contract_call_output()
     };
 
     transaction_output
         .output
-        .serialize(respond_serialization_format, respond_serialization_schema)
+        .serialize(format, respond_serialization_schema)
 }
 
 /// Refuse, before signing, what [`build_serialized_output`] refuses on the schemas
@@ -198,11 +189,11 @@ pub fn build_serialized_output(
 pub fn validate_schemas(
     calldata: &[u8],
     output_deserialization_schema: &[u8],
-    respond_serialization_format: SerDeserFormat,
+    respond_encoding: RespondEncoding,
     respond_serialization_schema: &[u8],
 ) -> anyhow::Result<()> {
     let is_contract_call = is_contract_call(calldata);
-    if respond_serialization_format == SerDeserFormat::Fab {
+    if respond_encoding == RespondEncoding::OutputSchemaBorsh {
         return validate_output_schema(is_contract_call, output_deserialization_schema);
     }
     let trace = if is_contract_call && !output_schema_is_empty(output_deserialization_schema)? {
@@ -216,7 +207,7 @@ pub fn validate_schemas(
         is_contract_call,
         output_deserialization_schema,
         trace,
-        respond_serialization_format,
+        respond_encoding,
         respond_serialization_schema,
     )
     .map(drop)
@@ -472,7 +463,9 @@ mod tests {
     /// as long as that data has no empty array.
     #[test]
     fn validate_schemas_agrees_with_extraction() {
-        use SerDeserFormat::{Abi, Borsh, Fab};
+        let abi = RespondEncoding::RespondSchema(SerDeserFormat::Abi);
+        let borsh = RespondEncoding::RespondSchema(SerDeserFormat::Borsh);
+        let output_borsh = RespondEncoding::OutputSchemaBorsh;
         let call = [0xa9, 0x05, 0x9c, 0xbb];
         let bool_schema: &[u8] = br#"[{"name":"ok","type":"bool"}]"#;
         let string_schema: &[u8] = br#"[{"name":"s","type":"string"}]"#;
@@ -489,34 +482,34 @@ mod tests {
             DynSolValue::Tuple(vec![DynSolValue::String("hi".into())]).abi_encode_params(),
         );
         let traced = |data: Bytes| TraceOutput::Output(data);
-        // Calldata, output schema, format, respond schema, trace, accepted.
+        // Calldata, output schema, encoding, respond schema, trace, accepted.
         type Case<'a> = (
             &'a [u8],
             &'a [u8],
-            SerDeserFormat,
+            RespondEncoding,
             &'a [u8],
             TraceOutput,
             bool,
         );
         #[rustfmt::skip]
         let cases: [Case; 17] = [
-            (&call, bool_schema, Abi, bool_schema, traced(abi_bool(true)), true),
-            (&call, string_schema, Abi, string_schema, traced(string_output), true),
-            (&call, uint256_array_schema, Abi, uint256_array_schema, traced(uint256_array_output()), true),
-            (&call, uint256_array_schema, Abi, uint8_array_schema, traced(uint256_array_output()), false),
-            (&call, b"{", Abi, bool_schema, traced(abi_bool(true)), false),
-            (&call, bool_schema, Abi, string_schema, traced(abi_bool(true)), false),
-            (&[], b"{", Abi, bool_schema, TraceOutput::NotTraced, true),
-            (&[], b"", Abi, UINT256_SCHEMA, TraceOutput::NotTraced, false),
-            (&call, uint64_schema, Borsh, uint64_schema, traced(abi_uint256(7)), true),
-            (&call, b"[]", Borsh, bool_schema, TraceOutput::NoReturnData, true),
-            (&call, function_schema, Borsh, function_schema, traced(abi_uint256(0)), false),
-            (&[], b"", Borsh, b"", TraceOutput::NotTraced, false),
-            (&call, bool_schema, Borsh, b"{", traced(abi_bool(true)), false),
-            (&call, bool_schema, Fab, b"", traced(abi_bool(true)), true),
-            (&[], b"", Fab, b"", TraceOutput::NotTraced, true),
-            (&call, string_schema, Fab, b"", traced(abi_bool(true)), false),
-            (&[], bool_schema, Fab, b"", TraceOutput::NotTraced, false),
+            (&call, bool_schema, abi, bool_schema, traced(abi_bool(true)), true),
+            (&call, string_schema, abi, string_schema, traced(string_output), true),
+            (&call, uint256_array_schema, abi, uint256_array_schema, traced(uint256_array_output()), true),
+            (&call, uint256_array_schema, abi, uint8_array_schema, traced(uint256_array_output()), false),
+            (&call, b"{", abi, bool_schema, traced(abi_bool(true)), false),
+            (&call, bool_schema, abi, string_schema, traced(abi_bool(true)), false),
+            (&[], b"{", abi, bool_schema, TraceOutput::NotTraced, true),
+            (&[], b"", abi, UINT256_SCHEMA, TraceOutput::NotTraced, false),
+            (&call, uint64_schema, borsh, uint64_schema, traced(abi_uint256(7)), true),
+            (&call, b"[]", borsh, bool_schema, TraceOutput::NoReturnData, true),
+            (&call, function_schema, borsh, function_schema, traced(abi_uint256(0)), false),
+            (&[], b"", borsh, b"", TraceOutput::NotTraced, false),
+            (&call, bool_schema, borsh, b"{", traced(abi_bool(true)), false),
+            (&call, bool_schema, output_borsh, b"", traced(abi_bool(true)), true),
+            (&[], b"", output_borsh, b"", TraceOutput::NotTraced, true),
+            (&call, string_schema, output_borsh, b"", traced(abi_bool(true)), false),
+            (&[], bool_schema, output_borsh, b"", TraceOutput::NotTraced, false),
         ];
         for (calldata, output, format, respond, trace, accepted) in cases {
             let case = format!("{format:?} {calldata:?} {output:?} {respond:?}");
@@ -606,7 +599,7 @@ mod tests {
                 true,
                 output_schema,
                 TraceOutput::Output(return_data.clone()),
-                SerDeserFormat::Abi,
+                RespondEncoding::RespondSchema(SerDeserFormat::Abi),
                 respond_schema,
             )
         };
@@ -627,19 +620,19 @@ mod tests {
             true,
             output_schema,
             TraceOutput::Output(trace.clone()),
-            SerDeserFormat::Abi,
+            RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             output_schema,
         );
-        let fab_result = build_serialized_output(
+        let output_borsh_result = build_serialized_output(
             true,
             output_schema,
             TraceOutput::Output(trace),
-            SerDeserFormat::Fab,
+            RespondEncoding::OutputSchemaBorsh,
             b"",
         );
 
         assert!(abi_result.is_ok());
-        let err = fab_result.expect_err("Midnight responses carry no string outputs");
+        let err = output_borsh_result.expect_err("Midnight responses carry no string outputs");
         assert!(format!("{err}").contains("unsupported ABI output types"));
     }
 
@@ -650,7 +643,7 @@ mod tests {
             true,
             bool_schema,
             TraceOutput::Output(abi_bool(true)),
-            SerDeserFormat::Fab,
+            RespondEncoding::OutputSchemaBorsh,
             b"",
         )
         .unwrap();
@@ -666,7 +659,7 @@ mod tests {
                 true,
                 output_schema,
                 TraceOutput::Output(abi_bool(true)),
-                SerDeserFormat::Fab,
+                RespondEncoding::OutputSchemaBorsh,
                 respond_schema,
             )
             .unwrap();
@@ -680,7 +673,7 @@ mod tests {
             false,
             b"[]",
             TraceOutput::NotTraced,
-            SerDeserFormat::Fab,
+            RespondEncoding::OutputSchemaBorsh,
             br#"[{"name":"ok","type":"bool"}]"#,
         )
         .unwrap();
@@ -690,7 +683,7 @@ mod tests {
             false,
             br#"[{"name":"ok","type":"bool"}]"#,
             TraceOutput::NotTraced,
-            SerDeserFormat::Fab,
+            RespondEncoding::OutputSchemaBorsh,
             br#"[{"name":"ok","type":"bool"}]"#,
         )
         .expect_err("a plain transfer cannot fill a non-empty output schema");
@@ -703,7 +696,7 @@ mod tests {
             true,
             b"[]",
             TraceOutput::NoReturnData,
-            SerDeserFormat::Fab,
+            RespondEncoding::OutputSchemaBorsh,
             br#"[{"name":"ok","type":"bool"}]"#,
         )
         .unwrap();
@@ -727,7 +720,7 @@ mod tests {
             true,
             schema,
             TraceOutput::Output(trace.clone()),
-            SerDeserFormat::Abi,
+            RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             schema,
         )
         .unwrap();
@@ -742,7 +735,7 @@ mod tests {
             false,
             bool_schema,
             TraceOutput::NotTraced,
-            SerDeserFormat::Abi,
+            RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             bool_schema,
         )
         .unwrap();
@@ -762,7 +755,7 @@ mod tests {
                 is_contract_call(calldata),
                 bool_schema,
                 TraceOutput::Output(abi_bool(false)),
-                SerDeserFormat::Abi,
+                RespondEncoding::RespondSchema(SerDeserFormat::Abi),
                 bool_schema,
             )
             .unwrap();
@@ -776,7 +769,7 @@ mod tests {
             true,
             UINT256_SCHEMA,
             TraceOutput::NotTraced,
-            SerDeserFormat::Abi,
+            RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             UINT256_SCHEMA,
         );
         assert!(
@@ -793,7 +786,7 @@ mod tests {
             true,
             empty_schema,
             TraceOutput::NoReturnData,
-            SerDeserFormat::Abi,
+            RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             bool_schema,
         )
         .unwrap();
@@ -809,7 +802,7 @@ mod tests {
             true,
             b"",
             TraceOutput::NoReturnData,
-            SerDeserFormat::Abi,
+            RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             bool_schema,
         )
         .unwrap();
@@ -825,7 +818,7 @@ mod tests {
             true,
             b"",
             TraceOutput::NoReturnData,
-            SerDeserFormat::Borsh,
+            RespondEncoding::RespondSchema(SerDeserFormat::Borsh),
             bool_schema,
         )
         .unwrap();
@@ -869,7 +862,7 @@ mod tests {
                 true,
                 schema.as_bytes(),
                 TraceOutput::Output(trace),
-                SerDeserFormat::Borsh,
+                RespondEncoding::RespondSchema(SerDeserFormat::Borsh),
                 schema.as_bytes(),
             )
             .unwrap();
@@ -885,7 +878,7 @@ mod tests {
             true,
             b"",
             TraceOutput::Output(trace),
-            SerDeserFormat::Abi,
+            RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             bool_schema,
         )
         .unwrap();
@@ -900,7 +893,7 @@ mod tests {
             true,
             UINT256_SCHEMA,
             TraceOutput::NoReturnData,
-            SerDeserFormat::Abi,
+            RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             UINT256_SCHEMA,
         )
         .expect_err("missing trace output should fail for non-empty schema");
@@ -913,7 +906,7 @@ mod tests {
             true,
             b"",
             TraceOutput::NoReturnData,
-            SerDeserFormat::Borsh,
+            RespondEncoding::RespondSchema(SerDeserFormat::Borsh),
             b"[]",
         )
         .expect_err("empty borsh response schema should fail");
@@ -926,7 +919,7 @@ mod tests {
             true,
             b"",
             TraceOutput::NoReturnData,
-            SerDeserFormat::Abi,
+            RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             b"",
         )
         .expect_err("empty response schema bytes should fail");
@@ -940,7 +933,7 @@ mod tests {
             true,
             b"",
             TraceOutput::Output(trace),
-            SerDeserFormat::Abi,
+            RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             UINT256_SCHEMA,
         )
         .expect_err("output with an empty output schema should fail");

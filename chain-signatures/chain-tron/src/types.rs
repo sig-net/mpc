@@ -122,7 +122,7 @@ impl TronReceipt {
                     is_contract_call(&calldata),
                     &tx.output_deserialization_schema,
                     trace,
-                    tx.source_chain.respond_serialization_format(),
+                    tx.source_chain.respond_encoding(),
                     &tx.respond_serialization_schema,
                 )
             })
