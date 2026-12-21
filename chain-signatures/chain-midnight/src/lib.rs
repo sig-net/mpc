@@ -42,7 +42,6 @@ pub use attestation::validate_attestation_response;
 pub use config::{IndexerConfig, MidnightConfig, OutputStorageConfig, PublisherConfig, RpcConfig};
 pub use funding::DustCheckpointStore;
 pub use indexer::MidnightIndexer;
-pub use mpc_chain_integration_core::ResponseAwaiter;
 pub use output_storage::OUTPUT_OBJECT_PREFIX;
 pub use publisher::RecoveringMidnightPublisher;
 #[cfg(feature = "sandbox")]

@@ -80,6 +80,17 @@ impl MidnightPublisher {
         checkpoints: Option<Arc<dyn DustCheckpointStore>>,
     ) -> anyhow::Result<Self> {
         terminal_setup(config.publisher.validate_output_storage())?;
+        // Local artifacts and key derivation do not depend on the node: check them
+        // first so missing packaged circuits or an invalid seed fail immediately
+        // without waiting on RPC or starting background tasks.
+        let provers = Arc::new(terminal_setup(Provers::new(
+            &config.publisher.contract_artifacts_dir,
+            &config.publisher.zk_params_dir,
+        ))?);
+        let key = terminal_setup(
+            parse_seed(config.publisher.funding_seed.expose_secret())
+                .and_then(|seed| dust_secret_key(&seed)),
+        )?;
         // The refusal an unsupported network meets: connect() fails on the id the
         // node reports, before anything starts.
         let rpc = Arc::new(
@@ -93,15 +104,6 @@ impl MidnightPublisher {
             config.central_address,
         ))?
         .map(|store| Arc::new(store) as Arc<dyn OutputStore>);
-        // Before the wallet starts: a failed connect leaves nothing replaying.
-        let provers = Arc::new(terminal_setup(Provers::new(
-            &config.publisher.contract_artifacts_dir,
-            &config.publisher.zk_params_dir,
-        ))?);
-        let key = terminal_setup(
-            parse_seed(config.publisher.funding_seed.expose_secret())
-                .and_then(|seed| dust_secret_key(&seed)),
-        )?;
         let wallet = FundingWallet::start(
             key,
             Arc::new(IndexerDustEvents::new(
@@ -302,9 +304,6 @@ impl ChainPublisher for MidnightPublisher {
     }
 }
 
-/// Keeps Midnight publishing recoverable when the node is unreachable or the provers
-/// cannot load at startup: a background task connects with backoff, and until it has,
-/// each publish fails retryably instead of the chain going unpublished until a restart.
 fn terminal_setup<T>(result: anyhow::Result<T>) -> anyhow::Result<T> {
     result.map_err(|error| anyhow::Error::new(RpcFailure::terminal(format!("{error:#}"))))
 }
@@ -319,6 +318,10 @@ fn classify_connect_error(error: anyhow::Error) -> anyhow::Error {
     error
 }
 
+/// Keeps Midnight publishing recoverable when the node is unreachable at startup:
+/// a background task connects with backoff (stopping if setup or network validation
+/// fails terminally), and while connecting each publish fails retryably instead of
+/// blocking node startup.
 pub struct RecoveringMidnightPublisher {
     inner: RecoveringPublisher<MidnightPublisher>,
 }
@@ -1841,6 +1844,58 @@ mod tests {
             attempts.load(Ordering::SeqCst),
             1,
             "unsupported network must not retry in background"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_prover_artifacts_stop_retrying_before_dialing_rpc() {
+        let missing_dir = std::env::temp_dir().join(format!(
+            "signet-missing-midnight-artifacts-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&missing_dir);
+
+        let config = MidnightConfig {
+            // Unreachable port: local prover setup must fail terminally before dialing RPC.
+            node_url: "http://127.0.0.1:1".parse().unwrap(),
+            central_address: MidnightAddress::from_hex(CENTRAL)
+                .expect("CENTRAL is a 32-byte hex address"),
+            responder_address: MidnightAddress::from_hex(RESPONDER)
+                .expect("RESPONDER is a 32-byte hex address"),
+            publisher: PublisherConfig {
+                funding_seed: "ab".repeat(32).into(),
+                indexer_ws_url: "ws://127.0.0.1:1/api/v3/graphql/ws".parse().unwrap(),
+                contract_artifacts_dir: missing_dir.clone(),
+                zk_params_dir: missing_dir,
+                ..Default::default()
+            },
+            rpc: Default::default(),
+            indexer: Default::default(),
+        };
+
+        let recovering = RecoveringMidnightPublisher::start(
+            &config,
+            Arc::new(NoopPublisherTelemetry),
+            ScriptedAwaiter::new(&[]),
+            None,
+        )
+        .expect("syntactically valid config passes start()");
+
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+
+        let error = recovering
+            .publish_signature(&respond_action())
+            .await
+            .expect_err("missing prover artifacts must fail publish");
+        assert!(
+            !is_retryable(&error),
+            "missing prover artifacts must fail terminally: {error:#}"
+        );
+        assert!(
+            format!("{error:#}").contains("packaged contract artifact"),
+            "{error:#}"
         );
     }
 }

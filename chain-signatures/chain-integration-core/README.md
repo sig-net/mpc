@@ -80,6 +80,7 @@ Concrete components the `chain-*` crates reuse instead of reimplementing:
 [`ChainIndexer`]: src/indexer.rs
 [`ChainPublisher`]: src/publish.rs
 [`PublishAction`]: src/publish.rs
+[`ResponseAwaiter`]: src/publish.rs
 [`StateManager`]: src/state.rs
 [`ChainTelemetry`]: src/telemetry.rs
 [`PublisherTelemetry`]: src/telemetry.rs

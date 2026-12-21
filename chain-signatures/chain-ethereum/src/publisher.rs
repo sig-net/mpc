@@ -1734,4 +1734,133 @@ mod tests {
             .unwrap()
             .expect("unawaited action resolves cleanly");
     }
+
+    #[tokio::test]
+    async fn execute_batch_publish_filters_mixed_awaiter_verdicts() {
+        #[derive(Debug)]
+        struct HeldError;
+
+        impl std::fmt::Display for HeldError {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("source chain not caught up")
+            }
+        }
+
+        impl std::error::Error for HeldError {}
+
+        struct MixedAwaiter;
+
+        #[async_trait::async_trait]
+        impl ResponseAwaiter for MixedAwaiter {
+            async fn still_awaited(&self, action: &PublishAction) -> anyhow::Result<bool> {
+                match action.request.id.request_id[0] {
+                    1 => Ok(false),
+                    2 => Err(HeldError.into()),
+                    3 => Ok(true),
+                    other => panic!("unexpected action id {other}"),
+                }
+            }
+        }
+
+        #[derive(Default)]
+        struct RecordingTelemetry {
+            published: std::sync::Mutex<Vec<SignId>>,
+        }
+
+        impl PublisherTelemetry for RecordingTelemetry {
+            fn record_publish_metrics(&self, action: &PublishAction) {
+                self.published.lock().unwrap().push(action.request.id);
+            }
+        }
+
+        let mut server = Server::new_async().await;
+        mock_alloy_background_rpcs(&mut server).await;
+        let tx_hash = B256::repeat_byte(0xcd);
+
+        server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_getTransactionCount"}),
+            ))
+            .with_status(200)
+            .with_body(json!({"jsonrpc": "2.0", "id": 1, "result": "0x1"}).to_string())
+            .expect(1)
+            .create_async()
+            .await;
+
+        let raw_bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = raw_bodies.clone();
+        let send_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_sendRawTransaction"}),
+            ))
+            .with_status(200)
+            .with_body_from_request(move |req| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(req.body().unwrap()).into_owned());
+                json!({"jsonrpc": "2.0", "id": 1, "result": format!("{tx_hash:#x}")})
+                    .to_string()
+                    .into_bytes()
+            })
+            .expect(1)
+            .create_async()
+            .await;
+
+        server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_getTransactionReceipt"}),
+            ))
+            .with_status(200)
+            .with_body(
+                json!({"jsonrpc": "2.0", "id": 1, "result": mock_receipt_json(tx_hash, "0x1")})
+                    .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let telemetry = Arc::new(RecordingTelemetry::default());
+        let batcher = BatchPublisher::new_with_awaiter(
+            &mock_config(&server.url()),
+            telemetry.clone(),
+            SharedBackoff::new(),
+            Arc::new(MixedAwaiter),
+        );
+
+        let (q1, r1) = queue(mock_publish_action(1));
+        let (q2, r2) = queue(mock_publish_action(2));
+        let (q3, r3) = queue(mock_publish_action(3));
+        batcher.execute_batch_publish(vec![q1, q2, q3]).await;
+
+        r1.await
+            .unwrap()
+            .expect("already-answered action resolves Ok");
+        let held_err = r2
+            .await
+            .unwrap()
+            .expect_err("awaiter error must propagate to caller");
+        assert!(
+            held_err.chain().any(|cause| cause.is::<HeldError>()),
+            "typed awaiter error must survive channel delivery: {held_err:#}"
+        );
+        r3.await
+            .unwrap()
+            .expect("still-awaited action publishes cleanly");
+
+        send_mock.assert_async().await;
+        assert_eq!(
+            *telemetry.published.lock().unwrap(),
+            vec![SignId::new([3u8; 32])],
+            "metrics must only record the action actually published"
+        );
+        let bodies = raw_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        assert!(bodies[0].contains(&hex::encode([3u8; 32])));
+        assert!(!bodies[0].contains(&hex::encode([1u8; 32])));
+        assert!(!bodies[0].contains(&hex::encode([2u8; 32])));
+    }
 }
