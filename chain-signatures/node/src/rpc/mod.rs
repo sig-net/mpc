@@ -673,6 +673,14 @@ async fn update_contract_data(
         }
     }
 
+    // Before the state: a stream waits for the state, and must find the settled checkpoints
+    // of the same read when it starts (doc/checkpoints.md, Section 4).
+    for (chain, tx) in checkpoints {
+        if let Some(settled) = checkpoints_view.as_ref().and_then(|view| view.get(&chain)) {
+            raise_settled(tx, *settled);
+        }
+    }
+
     if let Some(state) = state_view
         && let Ok(protocol_state) = ProtocolState::try_from(state)
     {
@@ -690,19 +698,18 @@ async fn update_contract_data(
     if let Some(contract_config) = config_view {
         config.send_if_modified(|c| c.update(contract_config));
     }
+}
 
-    if let Some(signed_checkpoints) = checkpoints_view {
-        for (chain, tx) in checkpoints {
-            let new_digest = signed_checkpoints.get(&chain).copied();
-            tx.send_if_modified(|old| {
-                if *old == new_digest {
-                    return false;
-                }
-                *old = new_digest;
-                true
-            });
+/// Reports a settled checkpoint unless it is at or below the last one: the settled height never
+/// decreases, so such a read comes from a replica that lags.
+fn raise_settled(tx: &watch::Sender<Option<CheckpointDigest>>, settled: CheckpointDigest) {
+    tx.send_if_modified(|last| {
+        let newer = last.is_none_or(|last| settled.height > last.height);
+        if newer {
+            *last = Some(settled);
         }
-    }
+        newer
+    });
 }
 
 /// Publish the signature and retry if it fails, logging the error and retry attempt. Shared by all chain publishers.
@@ -1188,6 +1195,23 @@ mod tests {
         let mut reached = Box::pin(consensus_reaches(consensus_rx, 10));
         drop(consensus_tx);
         assert!((&mut reached).now_or_never().is_none());
+    }
+
+    #[test]
+    fn only_a_greater_height_replaces_the_settled_checkpoint() {
+        let (tx, mut rx) = watch::channel(None);
+        let current = checkpoint_digest(Chain::Ethereum, 10, 1);
+        raise_settled(&tx, current);
+        assert_eq!(*rx.borrow_and_update(), Some(current));
+
+        for (height, digest) in [(10, 1), (10, 2), (9, 3)] {
+            raise_settled(&tx, checkpoint_digest(Chain::Ethereum, height, digest));
+            assert!(!rx.has_changed().unwrap());
+        }
+
+        let newer = checkpoint_digest(Chain::Ethereum, 11, 4);
+        raise_settled(&tx, newer);
+        assert_eq!(*rx.borrow_and_update(), Some(newer));
     }
 
     #[tokio::test]
