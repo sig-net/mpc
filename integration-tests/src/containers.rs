@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 use crate::NodeConfig;
+use crate::cluster::spawner::ClusterSpawner;
 use crate::utils::{pick_preferred_or_unused_port, pick_preferred_or_unused_port_block};
 
 use anchor_client::anchor_lang::{InstructionData, ToAccountMetas, solana_program::system_program};
