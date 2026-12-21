@@ -24,9 +24,9 @@ The node builds `EthConfig` from its `--eth-*` parameters, which
 `mpc-node start --help` lists.
 
 `network` is the network the RPC must serve. `--eth-account-sk` requires
-`--eth-network` (or `MPC_ETH_NETWORK`): there is no default, so a Sepolia
-deployment that upgrades without it fails to start rather than silently
-running against another network. `run()` fails unless the RPC
+`--eth-network` (or `MPC_ETH_NETWORK`). There is no default: a Sepolia
+deployment that relied on the old one must set it before upgrading, or the
+node does not start. `run()` fails unless the RPC
 serves this network's chain id. Every node of a deployment must name the same
 network, since admission checks transactions against it. It decides finality
 handling too: `sepolia` and `mainnet` wait for finalized blocks; `anvil` emits
