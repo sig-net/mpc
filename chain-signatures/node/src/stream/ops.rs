@@ -10,7 +10,7 @@ use crate::metrics::requests::{
 };
 use crate::protocol::publish_failover::{observe_lag, publish_deadline};
 use crate::respond_bidirectional::{
-    UnobservedResponse, published_event_payload, published_failure,
+    PublishedEventPayload, UnobservedResponse, published_event_payload, published_failure,
     validate_response_signing_request, verify_unobserved_published_response,
 };
 use crate::sign_bidirectional::{
@@ -355,8 +355,8 @@ pub(crate) async fn process_respond_bidirectional_event(
 
     // Only a verified, applied response reaches here, after the entry is removed (so a
     // destination stream cannot register leg two late) and before the queue send can block.
-    // Midnight marks nonce siblings first; if that blocks on a full queue past the deadline,
-    // this leg counts as delayed.
+    // Attested responses mark nonce siblings first; if that blocks on a full queue past the
+    // deadline, this leg counts as delayed.
     ctx.delay_monitor
         .responded(source_chain, sign_id, RequestKind::RespondBidirectional);
     // Sent even during catchup: unlike a request, nothing requeues it later.
@@ -381,20 +381,25 @@ async fn settle_observed_response(
 
     // Check the response the event publishes, not this node's own: then every node removes the
     // request on this event, whatever it computed itself.
-    let payload = published_event_payload(event, entry.request().args.key_version)?;
-    match payload {
-        Some(payload) => {
-            let request = entry.request();
-            if payload != request.args.payload {
-                tracing::warn!(?sign_id, "published response differs from this node's");
-            }
-            mpc_crypto::verify_signature(root_pk, request.args.epsilon, payload, &event.signature)
-                .context("respond event carried invalid signature")?;
-            if let Some(published) = &event.attestation {
-                mark_nonce_siblings(event, published, ctx, root_pk).await;
-            }
+    let verify_payload = |payload: k256::Scalar| -> anyhow::Result<()> {
+        let request = entry.request();
+        if payload != request.args.payload {
+            tracing::warn!(?sign_id, "published response differs from this node's");
         }
-        None => entry.verify_signature(root_pk, &event.signature)?,
+        mpc_crypto::verify_signature(root_pk, request.args.epsilon, payload, &event.signature)
+            .context("respond event carried invalid signature")
+    };
+    match published_event_payload(event, entry.request().args.key_version)? {
+        PublishedEventPayload::Attested { payload, published } => {
+            verify_payload(payload)?;
+            mark_nonce_siblings(event, &published, ctx, root_pk).await;
+        }
+        PublishedEventPayload::InlineOutput(Some(payload)) => {
+            verify_payload(payload)?;
+        }
+        PublishedEventPayload::InlineOutput(None) => {
+            entry.verify_signature(root_pk, &event.signature)?;
+        }
     }
 
     // The whole round trip, measured against when the initial request was
@@ -591,8 +596,8 @@ pub(crate) async fn answer_unviable(
     }
 }
 
-/// Mark what a verified Response saying Executed or Failed leaves unexecutable (#1430).
-/// Only Midnight's Response carries the height so far (#1429), so only Midnight gets here.
+/// Mark what a verified V1 attestation response saying Executed or Failed leaves unexecutable (#1430).
+/// Only attested-digest responses carry the target block height (#1429), so only they reach here.
 async fn mark_nonce_siblings(
     event: &RespondBidirectionalEvent,
     published: &mpc_primitives::PublishedAttestation,

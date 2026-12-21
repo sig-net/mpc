@@ -39,33 +39,31 @@ pub(crate) fn response_policy(source_chain: Chain) -> anyhow::Result<ResponsePol
     }
 }
 
-/// Recovered final responses on attested-digest chains must bind their stored
-/// metadata to the signing payload.
+/// Recovered final responses must match their source chain's [`ResponsePolicy`]:
+/// attested-digest chains bind stored metadata and output to the signed payload,
+/// while inline-output chains carry no attestation metadata.
 pub(crate) fn validate_response_signing_request(
     request: &IndexedSignRequest,
 ) -> anyhow::Result<()> {
     let SignKind::RespondBidirectional(response) = &request.kind else {
         return Ok(());
     };
-    let ResponsePolicy::AttestedDigest(hasher) = response_policy(request.chain)? else {
-        return Ok(());
-    };
-    let metadata = response
-        .attestation
-        .as_ref()
-        .with_context(|| format!("{} attestation metadata is missing", request.chain))?;
-    anyhow::ensure!(
-        metadata.key_version == request.args.key_version,
-        "{} attestation key version does not match the signing request",
-        request.chain
-    );
-    let digest = hasher.compute_hash(&request.id.request_id, metadata, &response.output)?;
-    anyhow::ensure!(
-        request.args.payload.to_bytes().as_slice() == digest,
-        "{} attestation digest does not match the signed payload",
-        request.chain
-    );
-    Ok(())
+    match response_policy(request.chain)? {
+        ResponsePolicy::AttestedDigest(hasher) => {
+            hasher
+                .validate_response(request)
+                .with_context(|| format!("invalid {} attestation response", request.chain))?;
+            Ok(())
+        }
+        ResponsePolicy::InlineOutput => {
+            anyhow::ensure!(
+                response.attestation.is_none(),
+                "{} inline-output response carries unexpected attestation metadata",
+                request.chain
+            );
+            Ok(())
+        }
+    }
 }
 
 fn is_failed_execution_response(response: &RespondBidirectionalTx) -> bool {
@@ -78,14 +76,15 @@ fn is_failed_execution_response(response: &RespondBidirectionalTx) -> bool {
     }
 }
 
-/// Whether a non-Midnight response output whose outcome is not recorded reports a failed
+/// Whether an inline-output response whose outcome is not recorded reports a failed
 /// execution. A successful output may also begin with the prefix.
 fn is_failed_output(output: &[u8]) -> bool {
     output.starts_with(&MAGIC_ERROR_PREFIX)
 }
 
-/// Whether the response `event` publishes reports a failed execution. Outside Midnight the
-/// event carries only the output, so an output equal to this node's `own` takes its outcome.
+/// Whether the response `event` publishes reports a failed execution. On inline-output
+/// chains the event carries only the output, so an output equal to this node's `own`
+/// takes its recorded outcome.
 pub(crate) fn published_failure(
     event: &RespondBidirectionalEvent,
     own: &RespondBidirectionalTx,
@@ -111,7 +110,7 @@ pub(crate) fn published_attested_signing_args(
 /// recomputed from the event alone: the digest covers the output's length and hash, both
 /// carried by the event, so a node that never observed the outcome still binds the response
 /// to this request. The digest does not cover the key version; epsilon binds it.
-pub(crate) fn published_attested_payload(
+fn published_attested_payload(
     hasher: AttestationHasher,
     request_id: &[u8; 32],
     key_version: KeyVersion,
@@ -140,30 +139,41 @@ pub(crate) fn published_attested_payload(
     Scalar::from_bytes(digest).ok_or_else(|| anyhow::anyhow!("attestation digest is not a scalar"))
 }
 
+/// Recomputed signing payload of a `RespondBidirectionalEvent` under its source chain's
+/// [`ResponsePolicy`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PublishedEventPayload {
+    /// V1 attestation event whose `published` digest was recomputed and matched.
+    Attested {
+        payload: Scalar,
+        published: PublishedAttestation,
+    },
+    /// Legacy inline-output event carrying `output`, or `None` when the event omits output.
+    InlineOutput(Option<Scalar>),
+}
+
 /// Recompute the signed payload a `RespondBidirectionalEvent` publishes under its source
-/// chain's [`ResponsePolicy`], or `None` when a legacy event carries no output bytes.
+/// chain's [`ResponsePolicy`].
 pub(crate) fn published_event_payload(
     event: &RespondBidirectionalEvent,
     key_version: KeyVersion,
-) -> anyhow::Result<Option<Scalar>> {
+) -> anyhow::Result<PublishedEventPayload> {
     match response_policy(event.chain)? {
         ResponsePolicy::AttestedDigest(hasher) => {
             let published = event
                 .attestation
-                .as_ref()
                 .with_context(|| format!("{} response lacks attestation metadata", event.chain))?;
-            Ok(Some(published_attested_payload(
-                hasher,
-                &event.request_id,
-                key_version,
-                published,
-            )?))
+            let payload =
+                published_attested_payload(hasher, &event.request_id, key_version, &published)?;
+            Ok(PublishedEventPayload::Attested { payload, published })
         }
-        ResponsePolicy::InlineOutput => event
-            .output
-            .as_deref()
-            .map(|output| published_output_payload(event.chain, &event.request_id, output))
-            .transpose(),
+        ResponsePolicy::InlineOutput => Ok(PublishedEventPayload::InlineOutput(
+            event
+                .output
+                .as_deref()
+                .map(|output| published_output_payload(event.chain, &event.request_id, output))
+                .transpose()?,
+        )),
     }
 }
 
@@ -182,8 +192,14 @@ pub(crate) fn verify_unobserved_published_response(
     event: &RespondBidirectionalEvent,
     root_pk: PublicKey,
 ) -> anyhow::Result<UnobservedResponse> {
+    anyhow::ensure!(
+        event.chain == tx.source_chain,
+        "response event chain {} does not match request source chain {}",
+        event.chain,
+        tx.source_chain
+    );
     let sign_id = tx.sign_id();
-    match response_policy(event.chain)? {
+    match response_policy(tx.source_chain)? {
         ResponsePolicy::AttestedDigest(hasher) => {
             let published = event
                 .attestation
@@ -382,9 +398,9 @@ fn response_key(tx: &BidirectionalTx) -> anyhow::Result<Scalar> {
     )?)
 }
 
-/// The payload a response with `output` is signed with, on source chains other than Midnight.
+/// The payload an inline-output response with `output` is signed with.
 /// This won't be necessary once those chains sign the digest of
-/// bidirectional-wire.md and no request signed the old way is left.
+/// `doc/bidirectional-wire.md` and no request signed the old way is left.
 pub(crate) fn published_output_payload(
     chain: Chain,
     request_id: &[u8; 32],
@@ -393,9 +409,8 @@ pub(crate) fn published_output_payload(
     response_payload(chain, request_id, output, None)
 }
 
-/// The epsilon and payload a response for `tx` with `output` is signed with, on source
-/// chains other than Midnight.
-pub(crate) fn published_output_signing_args(
+/// The epsilon and payload an inline-output response for `tx` with `output` is signed with.
+fn published_output_signing_args(
     tx: &BidirectionalTx,
     output: &[u8],
 ) -> anyhow::Result<(Scalar, Scalar)> {
@@ -1034,5 +1049,66 @@ mod tests {
                 "{outcome_kind:?}"
             );
         }
+    }
+
+    #[test]
+    fn response_policy_enforces_attestation_invariants_across_source_chains() {
+        let tx_solana = sample_bidirectional_tx(Chain::Solana, [0x31; 32]);
+        let mut solana_req = CompletedTx::new(Arc::clone(&tx_solana), None, None, 100, [0; 32])
+            .create_sign_request_from_serialized_output(vec![1])
+            .unwrap();
+        assert!(validate_response_signing_request(&solana_req).is_ok());
+
+        // An inline-output request carrying unexpected attestation metadata is refused.
+        let SignKind::RespondBidirectional(resp) = &mut solana_req.kind else {
+            unreachable!()
+        };
+        resp.attestation = Some(AttestationMetadata {
+            key_version: solana_req.args.key_version,
+            block_height: 100,
+            outcome_kind: AttestationOutcomeKind::Executed,
+        });
+        assert!(validate_response_signing_request(&solana_req).is_err());
+
+        // Tron is not a valid source chain.
+        let mut tron_req = solana_req;
+        tron_req.chain = Chain::Tron;
+        assert!(validate_response_signing_request(&tron_req).is_err());
+
+        // Inline-output events never yield an unverified PublishedAttestation, even if
+        // `event.attestation` is populated.
+        let bogus_attestation = PublishedAttestation {
+            block_height: 999,
+            outcome_kind: AttestationOutcomeKind::Executed,
+            serialized_output_length: 1,
+            output_hash: [0xaa; 32],
+            digest: [0xbb; 32],
+        };
+        let solana_event = RespondBidirectionalEvent {
+            request_id: tx_solana.request_id,
+            output: Some(vec![1]),
+            signature: mpc_primitives::Signature::new(
+                k256::AffinePoint::GENERATOR,
+                k256::Scalar::ONE,
+                0,
+            ),
+            chain: Chain::Solana,
+            attestation: Some(bogus_attestation),
+        };
+        assert!(matches!(
+            published_event_payload(&solana_event, tx_solana.key_version).unwrap(),
+            PublishedEventPayload::InlineOutput(Some(_))
+        ));
+
+        // Mismatched `event.chain` and `tx.source_chain` are rejected before signature checks.
+        let tx_midnight = sample_bidirectional_tx(Chain::Midnight, tx_solana.request_id);
+        assert!(
+            verify_unobserved_published_response(
+                &tx_midnight,
+                &solana_event,
+                k256::AffinePoint::GENERATOR
+            )
+            .is_err()
+        );
     }
 }
