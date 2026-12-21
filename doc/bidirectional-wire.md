@@ -15,8 +15,8 @@ Shared vocabulary (`RequestId`, `OutputKind`, `Signature`, the enums, the
 transaction parameter structures) carries none, nor do the signet
 contract's entry points.
 
-`OutputKind` and `HashDomain` are hashed by position. Their variant indices
-are permanent, and variants may only be appended.
+`OutputKind`, `HashDomain` and `TxParamType` are hashed by position. Their
+variant indices are permanent, and variants may only be appended.
 
 Types: `u8` to `u128` unsigned integers, `bool`, `bytes(N)`, `address` (a
 source-chain contract), `enum`, `T[n]` a vector of capacity n, `hash` the
@@ -37,6 +37,8 @@ The single append-only enum has at most 256 variants and assigns these indices:
 | `attestedOutput` | 6 |
 | `tronTriggerSmartContractTxHeader` | 7 |
 | `tronTriggerSmartContractTxWord` | 8 |
+| `zcashUnshieldedTxHeader` | 9 |
+| `zcashUnshieldedTxOutput` | 10 |
 
 `E` must preserve the leading tag: inputs with different tags must have
 different encodings, including when their remaining tuple shapes differ.
@@ -71,15 +73,16 @@ execution and enter the request id (Section 2).
 | `path` | `bytes(32)` | yes | key derivation path |
 | `algo` | `enum MPCSignatureAlgorithm` | yes | [signing scheme](glossary.md#signing-scheme) |
 | `txParamType` | `enum TxParamType` | yes | which transaction structure `txParams` holds |
-| `txParams` | per `txParamType` ([EVM](bidirectional-evm.md#2-evm-type-2-transaction-evmtype2txparams), [Tron](bidirectional-tron.md#3-tron-transaction)) | as its digest | the transaction |
-| `executionDest` | `bytes(64)` | yes | CAIP-2 id of the target chain family in ASCII, zero padded, matched exactly; one fixed id per family, `eip155:1` for every Ethereum network and `tron:728126428` for every Tron network. Which network the MPC executes on is set per deployment. An id contains no zero byte, so the padding is unambiguous |
+| `txParams` | per `txParamType` ([EVM](bidirectional-evm.md#2-evm-type-2-transaction-evmtype2txparams), [Tron](bidirectional-tron.md#3-tron-transaction), [transparent Zcash](bidirectional-zcash.md#2-transparent-zcash-transaction)) | as its digest | the transaction |
+| `executionDest` | `bytes(64)` | yes | CAIP-2 id of the target chain family in ASCII, zero padded, matched exactly; one fixed id per family, `eip155:1` for every Ethereum network, `tron:728126428` for every Tron network and `bip122:00040fe8ec8471911baa1db1266ea15d` for every Zcash network. Which network the MPC executes on is set per deployment. An id contains no zero byte, so the padding is unambiguous |
 | `signatureDest` | `enum MPCDestination` | no | reserved, request construction refuses any value except `unused` |
 | `params` | `bytes(64)` | no | reserved, request construction refuses any non-zero byte |
 | `outputDeserializationSchema` | `bytes` | no | how the MPC decodes the execution output |
 | `respondSerializationSchema` | `bytes` | no | no longer used where the MPC derives the response encoding from `outputDeserializationSchema` and the source chain's types; integrations not yet migrated still read it |
 
 Enums: `MPCSignatureAlgorithm { ecdsa, reserved }`,
-`MPCDestination { unused, reserved }`, `TxParamType { evmType2, tronTriggerSmartContract }`.
+`MPCDestination { unused, reserved }`, `TxParamType { evmType2,
+tronTriggerSmartContract, zcashUnshielded }`.
 
 `RequestId` is `bytes(32)`. `Signature` is the MPC's ECDSA signature:
 `bigR`, an affine point `{ x: bytes(32), y: bytes(32) }`, `s: bytes(32)`
@@ -104,7 +107,8 @@ rid = bytes32(H(E[
 
 `D` is defined with each transaction type
 ([EVM](bidirectional-evm.md#2-evm-type-2-transaction-evmtype2txparams),
-[Tron](bidirectional-tron.md#3-tron-transaction)). It covers the entries up
+[Tron](bidirectional-tron.md#3-tron-transaction),
+[transparent Zcash](bidirectional-zcash.md#2-transparent-zcash-transaction)). It covers the entries up
 to their declared counts and nothing else, so one transaction has one rid
 whatever capacities the requester compiled its structure with and whatever
 bytes sit in unused slots.
@@ -185,7 +189,8 @@ re-serializes it in the source chain's encoding, which that schema
 determines. Events are not read: a contract that reports a result only
 through an event has no output. Each target chain says how the MPC reads the
 return data ([EVM](bidirectional-evm.md#4-output-recovery),
-[Tron](bidirectional-tron.md#5-output-recovery)). On Midnight, a node may
+[Tron](bidirectional-tron.md#5-output-recovery),
+[transparent Zcash](bidirectional-zcash.md#6-output-recovery)). On Midnight, a node may
 also serve the output from a public cache
 ([midnight-publisher.md](midnight-publisher.md#output-cache)).
 
