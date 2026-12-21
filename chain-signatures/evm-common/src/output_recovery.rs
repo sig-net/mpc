@@ -193,24 +193,29 @@ pub fn validate_schemas(
     respond_serialization_schema: &[u8],
 ) -> anyhow::Result<()> {
     let is_contract_call = is_contract_call(calldata);
-    if respond_encoding == RespondEncoding::OutputSchemaBorsh {
-        return validate_output_schema(is_contract_call, output_deserialization_schema);
+    match respond_encoding {
+        RespondEncoding::OutputSchemaBorsh => {
+            validate_output_schema(is_contract_call, output_deserialization_schema)
+        }
+        RespondEncoding::RespondSchema(_) => {
+            let trace =
+                if is_contract_call && !output_schema_is_empty(output_deserialization_schema)? {
+                    let schema = parse_output_schema_fields(output_deserialization_schema)?;
+                    let sample = sample_value(&parse_schema_type(&schema)?)?;
+                    TraceOutput::Output(sample.abi_encode_params().into())
+                } else {
+                    TraceOutput::NoReturnData
+                };
+            build_serialized_output(
+                is_contract_call,
+                output_deserialization_schema,
+                trace,
+                respond_encoding,
+                respond_serialization_schema,
+            )
+            .map(drop)
+        }
     }
-    let trace = if is_contract_call && !output_schema_is_empty(output_deserialization_schema)? {
-        let schema = parse_output_schema_fields(output_deserialization_schema)?;
-        let sample = sample_value(&parse_schema_type(&schema)?)?;
-        TraceOutput::Output(sample.abi_encode_params().into())
-    } else {
-        TraceOutput::NoReturnData
-    };
-    build_serialized_output(
-        is_contract_call,
-        output_deserialization_schema,
-        trace,
-        respond_encoding,
-        respond_serialization_schema,
-    )
-    .map(drop)
 }
 
 /// A value of `ty` with zero scalars and one element in every dynamic array, so that

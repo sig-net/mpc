@@ -1,5 +1,4 @@
 use crate::sign_bidirectional::BidirectionalTxExt;
-use alloy::primitives::Bytes;
 use k256::Scalar;
 use mpc_crypto::ScalarExt;
 use mpc_primitives::{
@@ -160,7 +159,7 @@ impl CompletedTx {
                         output.extend_from_slice(&encoded);
                     }
                 }
-                Bytes::from(output).into()
+                output
             }
         };
         self.create_respond_bidirectional_sign_request(

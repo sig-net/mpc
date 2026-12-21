@@ -14,7 +14,8 @@ pub enum RespondEncoding {
     RespondSchema(SerDeserFormat),
     /// V1 mode (`doc/bidirectional-wire.md` §1, §3.2.2): Borsh derived from
     /// `output_deserialization_schema` alone (empty output for plain transfers,
-    /// void calls, and failures).
+    /// void calls, and failures), enforcing Compact's canonical single-word ABI
+    /// type subset (`bool`, `uint256`, `address`, `bytes1` to `bytes32`).
     OutputSchemaBorsh,
 }
 
@@ -40,6 +41,7 @@ pub trait ChainConfig {
     /// Per-leg SLI deadline from local indexing to observation of a verified response.
     /// Bidirectional legs use the source chain, where their responses are published.
     fn sli_response_budget_secs(&self) -> u64;
+    /// How this source chain encodes bidirectional execution outputs.
     fn respond_encoding(&self) -> RespondEncoding;
     /// Whether bidirectional requests can target this chain.
     fn supports_bidirectional_signing(&self) -> bool;
@@ -122,8 +124,14 @@ impl ChainConfig for Chain {
         match self {
             Chain::Midnight => RespondEncoding::OutputSchemaBorsh,
             Chain::Canton => RespondEncoding::RespondSchema(SerDeserFormat::Abi),
-            // Solana and Hydration use Borsh for bidirectional responses.
-            _ => RespondEncoding::RespondSchema(SerDeserFormat::Borsh),
+            // Solana and Hydration use Borsh for bidirectional responses;
+            // non-bidirectional source variants keep the legacy Borsh default.
+            Chain::Solana
+            | Chain::Hydration
+            | Chain::NEAR
+            | Chain::Ethereum
+            | Chain::Bitcoin
+            | Chain::Tron => RespondEncoding::RespondSchema(SerDeserFormat::Borsh),
         }
     }
 
