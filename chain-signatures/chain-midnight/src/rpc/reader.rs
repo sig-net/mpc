@@ -63,6 +63,39 @@ impl MidnightRpc {
         })
     }
 
+    /// Connects to the midnight node using an offline setup with preloaded metadata.
+    #[cfg(test)]
+    pub(crate) fn connect_offline(
+        config: &MidnightConfig,
+        gate: SharedBackoff,
+    ) -> anyhow::Result<Self> {
+        use subxt::ext::codec::DecodeAll as _;
+        let metadata = subxt::Metadata::decode_all(
+            &mut &include_bytes!("../../fixtures/fallible-block-432-metadata.scale")[..],
+        )?;
+        let transport = connect_http(config)?;
+        let client = OnlineClient::<SubstrateConfig>::from_rpc_client_with(
+            H256([0x11; 32]),
+            subxt::client::RuntimeVersion {
+                spec_version: 1,
+                transaction_version: 1,
+            },
+            metadata,
+            transport.clone(),
+        )?;
+        Ok(Self {
+            client,
+            reads: Reads::new(
+                transport,
+                config.rpc.request_timeout,
+                config.rpc.retry,
+                gate,
+            ),
+            head: Default::default(),
+            walked: Default::default(),
+        })
+    }
+
     /// Raw contract state of `address` at `at_block_hash`, via the
     /// `midnight_contractState` JSON-RPC.
     pub async fn contract_state(

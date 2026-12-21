@@ -553,16 +553,15 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
     }
 
     /// Processes a block until success, cancellation, BlockHold, or a non-throttle
-    /// failure exhausts [`RETRY_BUDGET`]. Throttles yield straight back to the next
-    /// attempt: the gate owns the only timed throttle park, so the loop never adds
-    /// a second sleep the window could expire inside.
+    /// failure exhausts [`RETRY_BUDGET`]. The budget starts at the first non-throttle
+    /// failure, so a cooldown park before the first response never spends it.
     async fn process_block_retrying<C: ChainSource>(
         &self,
         source: &C,
         block: &BlockRef,
         cancel: &CancellationToken,
     ) -> anyhow::Result<Option<Vec<ChainEvent>>> {
-        let deadline = tokio::time::Instant::now() + RETRY_BUDGET;
+        let mut deadline = None;
         loop {
             let result = tokio::select! {
                 _ = cancel.cancelled() => return Ok(None),
@@ -581,7 +580,8 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                         return Err(err);
                     }
                     let throttled = read_verdict(&err).is_throttled();
-                    if !throttled && tokio::time::Instant::now() >= deadline {
+                    let now = tokio::time::Instant::now();
+                    if !throttled && now >= *deadline.get_or_insert(now + RETRY_BUDGET) {
                         return Err(err.context(format!(
                             "midnight block {} still failing after {RETRY_BUDGET:?}",
                             block.number
@@ -800,6 +800,8 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for MidnightIndexer<S, T> 
 mod tests {
     use super::*;
     use crate::emissions::{DecodedTransaction, Emission, EmissionKind, emissions_in};
+    use crate::rpc::reader::MidnightRpc;
+    use crate::rpc::support::http_status_server;
     use crate::source::{BlockProofSeed, CandidateTransactionEmissions};
     use crate::test_utils::{
         EventRecorder, array_of, ascii_padded, cell_from_record, hex_32, key_of, map_of,
@@ -977,6 +979,7 @@ mod tests {
         undecodable_states: HashMap<(MidnightAddress, BlockHash), String>,
         transient_head_errors: Mutex<usize>,
         block_errors: HashSet<u64>,
+        emissions_via_rpc: Option<MidnightRpc>,
         throttled_block_errors: Mutex<HashSet<u64>>,
         emission_throttles: Mutex<HashMap<u64, usize>>,
         live: tokio::sync::Mutex<Option<mpsc::Receiver<BlockRef>>>,
@@ -1106,6 +1109,9 @@ mod tests {
             singleton: &MidnightAddress,
             responder: &MidnightAddress,
         ) -> anyhow::Result<Option<BlockEmissions>> {
+            if let Some(rpc) = &self.emissions_via_rpc {
+                return rpc.block_emissions(block, singleton, responder).await;
+            }
             assert_eq!(
                 singleton,
                 &MidnightAddress::from_bytes(SINGLETON),
@@ -2536,6 +2542,58 @@ mod tests {
         let rendered = format!("{err:#}");
         assert!(rendered.contains("still failing after"), "{rendered}");
         assert!(rendered.contains("connection reset by peer"), "{rendered}");
+        drop(live_tx);
+    }
+
+    /// A cooldown park before the first response must not spend the block retry
+    /// budget: with a real gate pre-engaged, the run returns to the wire after the
+    /// park and keeps retrying the persistent 500 instead of failing on the first
+    /// post-park response. Real time: `SharedBackoff` reads `SystemTime`.
+    #[tokio::test]
+    async fn a_gate_park_does_not_spend_the_block_retry_budget() {
+        let (address, calls, server) = http_status_server(500, "Internal Server Error").await;
+        let mut config = test_config();
+        config.node_url = format!("http://{address}").parse().unwrap();
+        // One wire call per outer attempt: the block budget under test owns the count.
+        config.rpc.retry = mpc_chain_integration_core::utils::retry::RetryConfig {
+            min_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(2),
+            max_times: 0,
+            jitter: false,
+        };
+        // One extension at a 300 ms base: a real park the old entry-time deadline
+        // would charge against RETRY_BUDGET, short enough for a real-time test.
+        let gate =
+            SharedBackoff::with_cooldowns(Duration::from_millis(300), Duration::from_secs(60));
+        gate.extend_cooldown();
+        let rpc = MidnightRpc::connect_offline(&config, gate).expect("offline rpc builds");
+
+        let (mut source, live_tx) = with_live(8);
+        source.emissions_via_rpc = Some(rpc);
+        let mut harness = RunFixture::spawn(source, 8).await;
+        assert!(matches!(
+            harness.next_event().await,
+            ChainEvent::CatchupCompleted
+        ));
+        live_tx.send(block_ref(9)).await.expect("send live block");
+        // The old entry-time deadline failed the run on the first post-park response:
+        // exactly one wire call, then the channel closes.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while calls.load(Ordering::SeqCst) < 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the run never returned to the wire after the parked failure"
+            );
+            assert!(
+                !harness.handle.is_finished(),
+                "the run failed on the first post-park response instead of retrying"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!harness.handle.is_finished(), "the run must keep retrying");
+        harness.cancel_and_join().await;
+        server.abort();
+        let _ = server.await;
         drop(live_tx);
     }
 
