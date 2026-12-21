@@ -22,7 +22,7 @@ through these traits; a chain crate can add its own (Midnight's
 | trait | role |
 |---|---|
 | [`ChainIndexer`] | runs one source chain's catchup and live loop. Emits events in order (catchup events, then `CatchupCompleted`, then live events) on `events_tx`, resuming from the chain's saved progress and its current tip. `cancel` lets the supervisor stop and restart it on regression or watchdog |
-| [`ChainPublisher`] | publishes one [`PublishAction`] (an indexed sign request, its signature, and the signing participants) to a destination chain in a **single attempt**. Retries and duplicate suppression belong to the caller. `GatedPublisher` is a temporary adapter for publishers that do not gate themselves: every attempt waits out the shared cooldown gate (`SharedBackoff`), a throttled error (429/402) makes everyone sharing the gate wait longer, and a successful publish clears the penalty |
+| [`ChainPublisher`] | publishes one [`PublishAction`] (an indexed sign request, its signature, and the signing participants) to a destination chain in a **single attempt**. Retries and duplicate suppression belong to the caller. `GatedPublisher` is a temporary adapter for publishers that do not gate themselves: every attempt waits out the shared cooldown gate (`SharedBackoff`), a throttled error makes everyone sharing the gate wait longer, and a successful publish clears the penalty |
 | [`StateManager`] | the node state an indexer or watcher reads and writes: the processed height per chain, the pending bidirectional executions (the authoritative `Executing` set), and the watches derived from them. `MockStateManager` is for tests |
 | [`ChainTelemetry`] / [`PublisherTelemetry`] | metric hooks the node records: blocks indexed and finalized, checkpoints, request indexing latency, extraction failures, publish metrics, wallet funding events. No-op impls for tests |
 
@@ -43,12 +43,12 @@ error-message matching:
   every node derives it the same way; anything that depends on this
   node's RPC endpoint is `Retryable`.
 - **`RpcFailure`** (`utils::retry`): classifies HTTP status and JSON-RPC
-  error codes into `Retryable` or `Terminal`, carries `Retry-After`, and
+  error codes into `Retryable`, `Terminal` or `Throttled`, carries `Retry-After`, and
   feeds `is_retryable` (the retry macros), `is_retryable_typed` (the
   supervisor loops) and `is_provider_throttled` (the cooldown gate).
 
 The chain-specific half of the classification lives in the chain crates:
-each maps its own error taxonomy onto these two classes, so the verdicts
+each maps its own error taxonomy onto these classes, so the verdicts
 stay shared while the mapping stays with the chain's own errors (a Solana
 `TransactionError`, a Tron `receipt.result`, a provider's JSON-RPC codes).
 

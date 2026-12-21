@@ -46,6 +46,8 @@ jobs:
             test: midnight_vault_operations_complete_with_real_mpc
           - name: Midnight Partial Success Tests
             test: midnight_partial_success_review_shapes
+          - name: Midnight Tron Withdraw Tests
+            test: midnight_vault_tron_withdraw_with_real_mpc
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -114,6 +116,7 @@ jobs:
           path: |
             chain-signatures/midnight-devtools/devtools/real-stack/managed/caller
             chain-signatures/midnight-devtools/devtools/real-stack/managed/erc20-vault
+            chain-signatures/midnight-devtools/devtools/real-stack/managed/tron-vault
           key: real-stack-contracts-compactc0.36.0-${{ hashFiles('chain-signatures/midnight-devtools/devtools/real-stack/*.compact', 'chain-signatures/midnight-devtools/devtools/real-stack/compile.mjs', 'chain-signatures/midnight-devtools/package-lock.json') }}
 
       - name: Build real-stack TypeScript fixtures
@@ -135,6 +138,7 @@ jobs:
           path: |
             chain-signatures/midnight-devtools/devtools/real-stack/managed/caller
             chain-signatures/midnight-devtools/devtools/real-stack/managed/erc20-vault
+            chain-signatures/midnight-devtools/devtools/real-stack/managed/tron-vault
           key: ${{ steps.real-stack-contracts.outputs.cache-primary-key }}
 
       - name: Install Rust (1.100.0)

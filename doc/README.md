@@ -31,6 +31,7 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 ## Chains
 
 - [Midnight publisher](midnight-publisher.md): how the node builds, proves, pays for and posts its Midnight responses, and which events the reader supports.
+- [Midnight API conformance](midnight-api-conformance.md): the pinned Midnight interface the node follows, and the tests that show it for each requirement.
 
 ## Operations
 

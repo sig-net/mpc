@@ -322,7 +322,9 @@ mod tests {
         // Every read's own wrapper against a real transport: the carrier must
         // land on the wire shape, not just the synthetic one.
         for (status, reason, retryable, throttled) in [
-            (403u16, "Forbidden", false, false),
+            // 403 is Midnight's rate limiter
+            (403u16, "Forbidden", true, true),
+            (404, "Not Found", false, false),
             (409, "Conflict", true, false),
             (402, "Payment Required", true, true),
             (429, "Too Many Requests", true, true),

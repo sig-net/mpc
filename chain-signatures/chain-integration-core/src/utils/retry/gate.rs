@@ -85,11 +85,12 @@ impl SharedBackoff {
         self.inner.penalty_level.store(0, Ordering::Relaxed);
     }
 
-    /// Extends the cooldown if `err` looks like provider throttling (429/402).
-    /// An advertised pause (`Retry-After`) extends the window to at least
-    /// it, clamped by policy — the ladder rung still applies underneath.
-    /// Returns the applied cooldown, or `None` when the error is not a
-    /// throttle
+    /// Extends the cooldown if `err` is a provider throttle per
+    /// [`is_provider_throttled`] — the [`RpcFailure`] carrier's verdict,
+    /// seeded from the 429/402 status table. An advertised pause
+    /// (`Retry-After`) extends the window to at least it, clamped by policy
+    /// — the ladder rung still applies underneath. Returns the applied
+    /// cooldown, or `None` when the error is not a throttle.
     pub fn engage_if_throttled(&self, err: &anyhow::Error) -> Option<Duration> {
         if !is_provider_throttled(err) {
             return None;
@@ -143,8 +144,9 @@ impl SharedBackoff {
 }
 
 /// Runs a single call under `gate`: waits out any engaged cooldown, resets the
-/// penalty level on success, and extends the window when the error looks like
-/// provider throttling (429/402). Single attempt — the caller owns retries.
+/// penalty level on success, and extends the window when the error is a
+/// provider throttle per [`SharedBackoff::engage_if_throttled`]. Single
+/// attempt — the caller owns retries.
 pub async fn run_gated<T, F>(
     gate: &SharedBackoff,
     operation: &'static str,
@@ -173,7 +175,7 @@ where
                     operation,
                     error = %format_args!("{err:#}"),
                     ?cooldown,
-                    "provider throttled (429/402), engaging shared cooldown"
+                    "provider throttled, engaging shared cooldown"
                 );
             }
             Err(err)
@@ -294,6 +296,24 @@ mod tests {
         let applied = gate.engage_if_throttled(&err).unwrap();
         assert_eq!(applied, Duration::from_millis(600));
         assert!(gate.remaining() <= Duration::from_millis(600));
+    }
+
+    #[test]
+    fn chain_throttle_override_engages_the_gate() {
+        let gate = SharedBackoff::new();
+        let overridden = anyhow::Error::new(RpcFailure::throttled_with_status(
+            http::StatusCode::FORBIDDEN,
+            "node answers 403".into(),
+        ))
+        .context("publishing");
+        assert!(gate.engage_if_throttled(&overridden).is_some());
+
+        let plain = anyhow::Error::new(RpcFailure::read_status(
+            http::StatusCode::FORBIDDEN,
+            "forbidden".into(),
+        ))
+        .context("publishing");
+        assert!(gate.engage_if_throttled(&plain).is_none());
     }
 
     #[test]

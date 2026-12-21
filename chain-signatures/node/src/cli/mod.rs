@@ -1271,7 +1271,13 @@ mod tests {
             SolArgs::parse_from(["test"]),
             CantonArgs::parse_from(["test"]),
             MidnightArgs::parse_from(["test"]),
-            TronArgs::parse_from(["test", "--tron-endpoint", "https://api.trongrid.io"]),
+            TronArgs::parse_from([
+                "test",
+                "--tron-endpoint",
+                "https://api.trongrid.io",
+                "--tron-network",
+                "mainnet",
+            ]),
         )
         .unwrap();
 
@@ -1279,6 +1285,7 @@ mod tests {
             .tron
             .expect("configured TronArgs must produce a TronConfig");
         assert_eq!(tron.endpoint.as_str(), "https://api.trongrid.io/");
+        assert_eq!(tron.network, mpc_chain_tron::TronNetwork::Mainnet);
     }
 
     /// A Midnight node that is unreachable at startup must not leave the node without a

@@ -57,6 +57,22 @@ impl TronHttp {
         )
     }
 
+    /// `POST /wallet/getblockbynum` — block 0's ID, final on every Tron network.
+    /// Retries with `TronConfig::retry` backoff; callers own the unbounded-until-cancel loop.
+    pub async fn get_genesis_block_id(&self) -> anyhow::Result<B256> {
+        let response: NowBlockResponse = retry_rpc!(
+            self.request_timeout,
+            self.retry,
+            self.gate,
+            "get_genesis_block_id",
+            {
+                self.post_json("wallet/getblockbynum", &serde_json::json!({ "num": 0 }))
+                    .await
+            }
+        )?;
+        Ok(response.into_now_block()?.block_id)
+    }
+
     /// `POST /walletsolidity/getnowblock` — the solidified head as a
     /// [`SolidifiedBlock`] with empty `txids` (the response carries no
     /// transactions; the head only gates the expiry scan). `Ok(None)`

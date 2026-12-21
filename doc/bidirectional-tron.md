@@ -97,7 +97,9 @@ is the *packable span*.
 `expiry_scan(tx)` returns Included on finding tx's ID, Absent only after
 reading every block in the packable span with its complete transaction list
 and finding no inclusion, and Deferred when a required read is unavailable
-or incomplete.
+or incomplete. Absent is sound only against a provider serving the
+configured network; startup verifies this via block 0's ID against
+`TronNetwork::genesis_block_id` ([bidirectional-calls.md §3.4](bidirectional-calls.md#34-what-a-target-chain-provides)).
 
 Catch-up resumes the scan. The head only gates it, and the attestation
 always carries `expiry_block(tx)`.
@@ -125,7 +127,7 @@ frame yields on EVM. A client then follows
   the MPC signs without reading either. A transaction whose reference
   block is not on the watched network never executes there and is answered
   Unviable at `expiry_block(req.tx)`, but it can execute on a network that
-  holds that block. This is harmless: every MPC
+  holds that block. This direction is harmless: every MPC
   deployment has its own root key, so the derived address holds nothing
   elsewhere.
 * Future enhancement: indexed Tron expiry. An authoritative negative
