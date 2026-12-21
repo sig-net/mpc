@@ -482,7 +482,7 @@ fn report_submit<W: FeePayer>(wallet: &W, submitted: &Result<Submitted, SubmitEr
         Err(error) if error.stuck_restored_state() => wallet.stuck(),
         // TODO: a throttled exit implicates neither wallet nor chain; give it
         // a no-report arm instead of `failed`, which restarts the replay for
-        // nothing. 
+        // nothing.
         // Tracked in https://github.com/sig-net/mpc/issues/1968.
         Err(_) => wallet.failed(),
     }

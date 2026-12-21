@@ -78,7 +78,7 @@ fn classify_submit_reply(
         ))),
         // TODO: a transport 403 here is the limiter too, but this arm carries
         // no carrier, so the resend retries unpaced by the gate. Carry the
-        // throttle verdict (status kept). 
+        // throttle verdict (status kept).
         // Tracked in https://github.com/sig-net/mpc/issues/1967.
         Err(error) => Err(SubmitRefusal::Unanswered(
             anyhow::Error::new(error).context("author_submitExtrinsic failed"),
