@@ -8,7 +8,7 @@ use subxt::client::OnlineClient;
 use subxt::ext::codec::Encode as _;
 use subxt::utils::H256;
 
-use super::reads::{Reads, retry_read};
+use super::reads::{Reads, read_verdict, retry_read};
 use super::statics::{
     AppliedStatus, SendMnTransaction, TimestampSet, applied_status, decode_applied_transaction,
 };
@@ -118,6 +118,7 @@ impl MidnightRpc {
                 )));
             }
             Ok(None) => "the node has no block for it".to_owned(),
+            Err(error) if read_verdict(&error).is_throttled() => return Err(error),
             Err(error) => format!("{error:#}"),
         };
         if let Some(count) = mpc_utils::throttle::check("midnight:block-unread") {
@@ -365,8 +366,10 @@ mod tests {
 
     use crate::config::RpcConfig;
     use crate::emissions::DecodedTransaction;
+    use crate::rpc::reads::rejected_http_status;
     use crate::rpc::statics::TxApplied;
     use crate::types::LedgerTxHash;
+    use http::StatusCode;
 
     async fn read_fallible_capture(events: Vec<u8>) -> anyhow::Result<Option<BlockEmissions>> {
         read_fallible_transaction(
@@ -1581,5 +1584,60 @@ mod tests {
             [hash_of_byte(0x43), hash_of_byte(0x43), hash_of_byte(0x46)]
         );
         assert_eq!(heads.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_throttled_block_read_returns_the_throttle_without_the_header_fallback() {
+        let gate = SharedBackoff::new();
+        let (address, calls, server) = http_status_server(403, "Forbidden").await;
+        let config = http_config(address);
+        let transport = connect_http(&config).unwrap();
+        let client = OnlineClient::<SubstrateConfig>::from_rpc_client_with(
+            H256([0x11; 32]),
+            subxt::client::RuntimeVersion {
+                spec_version: 1,
+                transaction_version: 1,
+            },
+            captured_metadata(),
+            transport.clone(),
+        )
+        .unwrap();
+        let rpc = MidnightRpc {
+            client,
+            reads: Reads::new(
+                transport,
+                config.rpc.request_timeout,
+                config.rpc.retry,
+                gate.clone(),
+            ),
+            head: Default::default(),
+            walked: Default::default(),
+        };
+
+        let err = tokio::time::timeout(
+            Duration::from_secs(2),
+            rpc.block_or_header(H256([0x43; 32])),
+        )
+        .await
+        .expect("the throttled read is bounded")
+        .expect_err("a throttled block read fails the head resolution");
+        server.abort();
+        let _ = server.await;
+
+        assert!(read_verdict(&err).is_throttled(), "{err:#}");
+        assert_eq!(
+            rejected_http_status(&err),
+            Some(StatusCode::FORBIDDEN),
+            "the wire status must survive the carrier: {err:#}"
+        );
+        assert!(
+            gate.remaining() > Duration::ZERO,
+            "the block read must engage the shared gate"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "the header fallback must not run for a throttle"
+        );
     }
 }

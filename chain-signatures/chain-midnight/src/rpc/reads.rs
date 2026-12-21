@@ -8,7 +8,7 @@ use http::StatusCode;
 use jsonrpsee::core::client::Error as JsonrpseeClientError;
 use jsonrpsee::types::error::{INVALID_PARAMS_CODE, OVERSIZED_RESPONSE_CODE};
 use mpc_chain_integration_core::utils::retry::{
-    RetryConfig, RpcFailure, SharedBackoff, exhausted, is_provider_throttled, run_gated,
+    RetryConfig, RpcFailure, SharedBackoff, exhausted, run_gated,
 };
 use subxt::SubstrateConfig;
 use subxt::backend::legacy::LegacyRpcMethods;
@@ -300,11 +300,14 @@ pub(super) struct Reads {
     pub(super) gate: SharedBackoff,
 }
 
-/// The HTTP status a transport rejection in `error`'s chain carries, if any.
+/// The HTTP status a read carrier or raw transport rejection carries, if any.
 /// jsonrpsee stores a parsed `StatusCode` as u16 (jsonrpsee-http-client 0.24.10
 /// src/transport.rs:337), so `from_u16` cannot fail on what it produces.
 pub fn rejected_http_status(error: &anyhow::Error) -> Option<StatusCode> {
     error.chain().find_map(|cause| {
+        if let Some(failure) = cause.downcast_ref::<RpcFailure>() {
+            return failure.status();
+        }
         let RawRpcError::Client(client_error) = cause.downcast_ref::<RawRpcError>()? else {
             return None;
         };
@@ -345,11 +348,20 @@ pub fn read_verdict(error: &anyhow::Error) -> RpcFailure {
 /// `context` values): reachable only via `downcast_ref::<ReadFailed>`, the
 /// field preserves the typed cause beyond the carrier's render.
 #[derive(Debug, thiserror::Error)]
-#[error("a publisher read failed")]
+#[error("a midnight read failed")]
 struct ReadFailed(#[source] anyhow::Error);
 
 pub fn attach_read_carrier(error: anyhow::Error) -> anyhow::Error {
     anyhow::Error::new(read_verdict(&error)).context(ReadFailed(error))
+}
+
+/// Returns throttled reads with a typed carrier for [`run_gated`], preserving other errors.
+fn attach_throttle_carrier(error: anyhow::Error) -> anyhow::Error {
+    let verdict = read_verdict(&error);
+    if !verdict.is_throttled() {
+        return error;
+    }
+    anyhow::Error::new(verdict).context(ReadFailed(error))
 }
 
 /// Terminal and throttled reads leave the indexer ladder after one wire request.
@@ -373,25 +385,13 @@ where
     let operation_call = || {
         let future = attempt();
         async move {
-            let outcome = run_gated(gate, operation, async {
+            run_gated(gate, operation, async {
                 tokio::time::timeout(timeout, future)
                     .await
                     .map_err(|_| anyhow::anyhow!("operation timed out after {timeout:?}"))?
+                    .map_err(attach_throttle_carrier)
             })
-            .await;
-            if let Err(error) = &outcome
-                && read_verdict(error).is_throttled()
-                && !is_provider_throttled(error)
-            {
-                let cooldown = gate.extend_cooldown();
-                tracing::warn!(
-                    operation,
-                    error = %format_args!("{error:#}"),
-                    ?cooldown,
-                    "provider throttled, engaging shared cooldown"
-                );
-            }
-            outcome
+            .await
         }
     };
     use mpc_chain_integration_core::backon::Retryable as _;
@@ -664,6 +664,27 @@ mod tests {
             rejected_http_status(&err),
             Some(StatusCode::FORBIDDEN),
             "the attempt must run after the wait, not inside the request timeout: {err:#}"
+        );
+    }
+
+    /// Only a throttled verdict may wrap a carrier: a read-retryable error keeps
+    /// the raw error it was given, and the carried throttle keeps its wire status
+    /// readable through the carrier.
+    #[test]
+    fn a_non_throttled_read_error_is_returned_without_a_carrier() {
+        let err = attach_throttle_carrier(rejected_read(409));
+        assert!(
+            err.chain()
+                .all(|cause| cause.downcast_ref::<RpcFailure>().is_none()),
+            "no carrier may ride a non-throttle error: {err:#}"
+        );
+        assert_eq!(rejected_http_status(&err), Some(StatusCode::CONFLICT));
+
+        let throttled = attach_throttle_carrier(rejected_read(403));
+        assert!(read_verdict(&throttled).is_throttled(), "{throttled:#}");
+        assert_eq!(
+            rejected_http_status(&throttled),
+            Some(StatusCode::FORBIDDEN)
         );
     }
 
