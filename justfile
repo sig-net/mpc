@@ -169,6 +169,7 @@ test-tron-tre:
     # deterministic key; concurrent builds share a TRE block window and
     # produce identical bytes (AlreadyKnown), spread builds do not.
     TRON_ENDPOINT=http://127.0.0.1:{{tre-port}} \
+    TRON_NETWORK=tre \
     TRON_PRIVATE_KEY=0000000000000000000000000000000000000000000000000000000000000001 \
     TRON_TOKEN_ARTIFACT=tests/fixtures/tre/gate-token.json \
     TRON_DEADLINE_SECS=60 \

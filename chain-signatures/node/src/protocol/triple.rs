@@ -3,7 +3,7 @@ use super::message::{MessageChannel, PositProtocolId, TripleMessage};
 use super::posit::{PositAction, PositInternalAction, Posits};
 use crate::config::Config;
 use crate::mesh::MeshState;
-use crate::protocol::{AcceptLimits, should_generate};
+use crate::protocol::{AcceptLimits, recv_from_participants, should_generate};
 use crate::storage::protocol_storage::StockCounts;
 
 use crate::protocol::posit::{PositRejectReason, Positor};
@@ -107,7 +107,12 @@ impl TripleGenerator {
     async fn recv(&mut self) -> Option<TripleMessage> {
         match tokio::time::timeout(
             self.timeout.saturating_sub(self.created.elapsed()),
-            self.inbox.recv(),
+            recv_from_participants(
+                &mut self.inbox,
+                &self.participants,
+                |msg| msg.from,
+                "triple:sender-outside-run",
+            ),
         )
         .await
         {

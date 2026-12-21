@@ -6,6 +6,7 @@ use near_fetch::result::ExecutionFinalResult;
 use near_jsonrpc_client::errors::{JsonRpcError, JsonRpcServerError};
 use near_jsonrpc_client::methods::send_tx::RpcTransactionError;
 use near_primitives::errors::InvalidTxError;
+use near_primitives::views::TxExecutionStatus;
 
 /// First pause after a signer error; doubles on each repeat.
 const SIGNER_PAUSE_BASE: Duration = Duration::from_secs(30);
@@ -42,14 +43,16 @@ impl NearRpcGates {
         }
     }
 
-    /// Submits `call` once, honoring the signer pause. Retries belong to the
-    /// caller, so each attempt is one send and its error reaches the caller.
+    /// Submits `call` once, honoring the signer pause, and waits until it is final.
+    /// Retries belong to the caller, so each attempt's error reaches the caller.
     pub async fn transact(
         &self,
         call: FunctionCallTransaction<'_>,
     ) -> anyhow::Result<ExecutionFinalResult> {
         self.check_signer()?;
-        let result = call.transact().await;
+        // Accepted risk: a timeout before final can still land, and a caller's retry
+        // signs a new transaction, which costs gas (and a deposit for `join`).
+        let result = call.wait_until(TxExecutionStatus::Final).transact().await;
         self.observe_transaction(&result);
         Ok(result?)
     }

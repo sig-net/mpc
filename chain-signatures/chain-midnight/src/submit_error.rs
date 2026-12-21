@@ -317,6 +317,14 @@ mod tests {
         assert!(is_retryable(&throttled), "{throttled:#}");
         assert!(is_provider_throttled(&throttled), "{throttled:#}");
 
+        // 403 is Midnight's rate limiter, so it throttles too.
+        let limiter = SubmitError::Node {
+            source: rejected_http(403).context("reading the node's runtime"),
+        }
+        .into_publish_error();
+        assert!(is_retryable(&limiter), "{limiter:#}");
+        assert!(is_provider_throttled(&limiter), "{limiter:#}");
+
         // A shared provider's transient conflict retries, like midnight's other
         // reads — the send table would hand the publish to failover here.
         let conflict = SubmitError::Node {

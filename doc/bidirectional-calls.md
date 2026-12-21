@@ -303,7 +303,9 @@ Every target chain provides:
   it includes the transaction
   (M6, [bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network));
 * output recovery: how the MPC reads a call's return data
-  ([bidirectional-wire.md §3.2.2](bidirectional-wire.md#322-output-recovery)).
+  ([bidirectional-wire.md §3.2.2](bidirectional-wire.md#322-output-recovery));
+* provider network identity: Ethereum's chain ID or Tron's genesis block ID.
+  A node verifies it before watching to reject startup misconfiguration.
 
 [bidirectional-evm.md](bidirectional-evm.md) and
 [bidirectional-tron.md](bidirectional-tron.md) give them for EVM and Tron.
@@ -319,9 +321,9 @@ Still to change:
 * Unviable from another request's response, on Solana and Canton.
 * Refusing non-canonical request fields.
 * A root key of its own for each key version after 2.
-* Tron: apply target-state-independent admission ([bidirectional-design.md
-  §1.3](bidirectional-design.md#13-mpc-network)) on every node before
-  enabling requests, with emission gated throughout rollout. No activation
-  height is needed without existing requests.
+* Tron: enable requests only after every node has target-state-independent
+  admission ([bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network))
+  and startup provider identity verification. Emission stays gated throughout
+  rollout; no activation height is needed without existing requests.
 * Solana and Canton: structures of
   [bidirectional-wire.md](bidirectional-wire.md), and Unviable.

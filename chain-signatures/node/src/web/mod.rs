@@ -195,20 +195,18 @@ pub struct CheckpointResponse {
 }
 
 impl CheckpointResponse {
-    /// Peers ask by digest and get what it covers; an old-format digest needs the whole body.
+    /// Peers ask by digest and get what it covers; an old-format body's facts hash differently.
     pub(crate) fn insert(&mut self, chain: Chain, by_digest: bool, checkpoint: Checkpoint) {
-        if by_digest && checkpoint.legacy_digest.is_none() {
-            self.facts.insert(chain, checkpoint.facts());
-        } else {
+        if !by_digest {
             self.checkpoints.insert(chain, checkpoint);
+        } else if checkpoint.legacy_digest.is_none() {
+            self.facts.insert(chain, checkpoint.facts());
         }
     }
 
-    /// The body to adopt for `chain`. A peer sends only an old-format one whole.
+    /// The body to adopt for `chain`.
     pub(crate) fn adoptable(mut self, chain: Chain) -> Option<Checkpoint> {
-        let facts = self.facts.remove(&chain).map(Checkpoint::from);
-        let whole = self.checkpoints.remove(&chain);
-        facts.or(whole.filter(|checkpoint| checkpoint.legacy_digest.is_some()))
+        self.facts.remove(&chain).map(Checkpoint::from)
     }
 }
 
