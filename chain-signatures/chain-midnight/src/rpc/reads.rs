@@ -77,7 +77,11 @@ pub fn oversized_contract_state(detail: impl Into<String>) -> anyhow::Error {
 pub fn is_oversized_contract_state(err: &anyhow::Error) -> bool {
     err.chain()
         .any(|cause| cause.is::<OversizedContractState>())
+        || err
+            .downcast_ref::<ReadFailed>()
+            .is_some_and(|read| is_oversized_contract_state(&read.0))
 }
+
 fn decode_network_id(answer: &[u8]) -> anyhow::Result<NetworkId> {
     let mut payload = answer;
     let reported = String::decode_all(&mut payload)
@@ -346,22 +350,19 @@ pub fn read_verdict(error: &anyhow::Error) -> RpcFailure {
 
 /// The failed read above its carrier at the root (anyhow's `chain()` skips
 /// `context` values): reachable only via `downcast_ref::<ReadFailed>`, the
-/// field preserves the typed cause beyond the carrier's render.
+/// field preserves the typed cause beyond the carrier's render, and
+/// [`is_oversized_contract_state`] recurses into it for the size marker.
 #[derive(Debug, thiserror::Error)]
 #[error("a midnight read failed")]
 struct ReadFailed(#[source] anyhow::Error);
 
+/// Attaches `error`'s computed [`RpcFailure`] verdict as the root carrier over
+/// [`ReadFailed`]`(error)`, so [`run_gated`] classifies reads by the typed verdict
+/// and never re-decides one from rendered text (a node 4000 error saying "429"
+/// stays a non-throttle). An upstream carrier is returned verbatim by
+/// [`read_verdict`], so re-wrapping a carried error keeps the first verdict.
 pub fn attach_read_carrier(error: anyhow::Error) -> anyhow::Error {
     anyhow::Error::new(read_verdict(&error)).context(ReadFailed(error))
-}
-
-/// Returns throttled reads with a typed carrier for [`run_gated`], preserving other errors.
-fn attach_throttle_carrier(error: anyhow::Error) -> anyhow::Error {
-    let verdict = read_verdict(&error);
-    if !verdict.is_throttled() {
-        return error;
-    }
-    anyhow::Error::new(verdict).context(ReadFailed(error))
 }
 
 /// Terminal and throttled reads leave the indexer ladder after one wire request.
@@ -389,7 +390,7 @@ where
                 tokio::time::timeout(timeout, future)
                     .await
                     .map_err(|_| anyhow::anyhow!("operation timed out after {timeout:?}"))?
-                    .map_err(attach_throttle_carrier)
+                    .map_err(attach_read_carrier)
             })
             .await
         }
@@ -667,25 +668,95 @@ mod tests {
         );
     }
 
-    /// Only a throttled verdict may wrap a carrier: a read-retryable error keeps
-    /// the raw error it was given, and the carried throttle keeps its wire status
-    /// readable through the carrier.
-    #[test]
-    fn a_non_throttled_read_error_is_returned_without_a_carrier() {
-        let err = attach_throttle_carrier(rejected_read(409));
-        assert!(
-            err.chain()
-                .all(|cause| cause.downcast_ref::<RpcFailure>().is_none()),
-            "no carrier may ride a non-throttle error: {err:#}"
-        );
-        assert_eq!(rejected_http_status(&err), Some(StatusCode::CONFLICT));
+    /// The structured RPC cause under a carried read failure.
+    fn carried_rpc_cause(error: &anyhow::Error) -> Option<&RawRpcError> {
+        error.downcast_ref::<ReadFailed>().and_then(|read| {
+            read.0
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<RawRpcError>())
+        })
+    }
 
-        let throttled = attach_throttle_carrier(rejected_read(403));
-        assert!(read_verdict(&throttled).is_throttled(), "{throttled:#}");
-        assert_eq!(
-            rejected_http_status(&throttled),
-            Some(StatusCode::FORBIDDEN)
+    #[tokio::test]
+    async fn a_text_429_node_error_retries_its_budget_without_engaging_the_gate() {
+        let server = ServerBuilder::default()
+            .build("127.0.0.1:0")
+            .await
+            .expect("bind HTTP rpc server");
+        let address = server.local_addr().expect("HTTP rpc server address");
+        let mut module = RpcModule::new(());
+        module
+            .register_method("chain_getFinalizedHead", |_, _, _| {
+                Err::<String, _>(jsonrpsee::types::ErrorObjectOwned::owned(
+                    4000,
+                    "429 Too Many Requests".to_owned(),
+                    None::<serde_json::Value>,
+                ))
+            })
+            .expect("register finalized-head method");
+        let _handle = server.start(module);
+
+        // A long base makes any gate engagement observable as a non-zero
+        // remaining window at the end of the ladder.
+        let gate = SharedBackoff::with_cooldowns(Duration::from_secs(60), Duration::from_secs(300));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = CountingRpc {
+            inner: connect_http(&http_config(address)).expect("build transport"),
+            calls: calls.clone(),
+        };
+        let reads = Reads::new(
+            RpcClient::new(counted),
+            READ_TIMEOUT,
+            attempts(2),
+            gate.clone(),
         );
+
+        let err = tokio::time::timeout(Duration::from_secs(5), reads.finalized_head())
+            .await
+            .expect("the statusless read is bounded")
+            .expect_err("the node's 4000 error fails the read");
+
+        // (a) the ordinary retry budget is spent: 1 + max_times wire calls.
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "a statusless 4000 error must climb the whole ladder"
+        );
+        // (b) the shared cooldown never engaged: the typed verdict, not the
+        // rendered "429", decides at the gate.
+        assert_eq!(
+            gate.remaining(),
+            Duration::ZERO,
+            "a rendered 429 must not engage the gate: {err:#}"
+        );
+        let verdict = read_verdict(&err);
+        assert!(!verdict.is_terminal(), "{err:#}");
+        assert!(!verdict.is_throttled(), "{err:#}");
+        assert!(!is_provider_throttled(&err), "{err:#}");
+        assert_eq!(
+            rejected_http_status(&err),
+            None,
+            "a node 4000 error carries no HTTP status"
+        );
+        let cause = carried_rpc_cause(&err).expect("retry must retain the structured RPC cause");
+        let RawRpcError::User(user) = cause else {
+            panic!("unexpected structured cause: {cause:?}");
+        };
+        assert_eq!(user.code, 4000);
+        assert_eq!(user.message, "429 Too Many Requests");
+    }
+
+    #[test]
+    fn an_oversized_marker_under_the_read_carrier_is_still_found() {
+        let carried = attach_read_carrier(oversized_contract_state("42 bytes").context("a read"));
+        assert!(is_oversized_contract_state(&carried), "{carried:#}");
+        assert!(read_verdict(&carried).is_terminal(), "{carried:#}");
+
+        // The submit boundary re-attaches over retry_read's carried errors;
+        // the descent is recursive, so the marker survives both layers.
+        let twice = attach_read_carrier(carried);
+        assert!(is_oversized_contract_state(&twice), "{twice:#}");
+        assert!(read_verdict(&twice).is_terminal(), "{twice:#}");
     }
 
     /// jsonrpsee's `Rejected` wire shape (jsonrpsee-http-client 0.24.10
@@ -1001,10 +1072,8 @@ mod tests {
                 .expect_err("the canned node answer is a failure");
 
             assert_eq!(is_oversized_contract_state(&err), expected_class, "{err:#}");
-            let cause = err
-                .chain()
-                .find_map(|cause| cause.downcast_ref::<RawRpcError>())
-                .expect("retry must retain the structured RPC cause");
+            let cause = carried_rpc_cause(&err)
+                .expect("retry must retain the structured RPC cause under the carrier");
             match (reply, cause) {
                 (Canned::UserWithData(code, message, data), RawRpcError::User(user)) => {
                     assert_eq!(user.code, code);
