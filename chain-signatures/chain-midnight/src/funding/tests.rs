@@ -13,7 +13,9 @@ use midnight_ledger_v9::structure::{
 };
 use midnight_storage::DefaultDB;
 use midnight_transient_crypto::commitment::PedersenRandomness;
-use mpc_chain_integration_core::{NoopPublisherTelemetry, PublishAction, PublisherTelemetry};
+use mpc_chain_integration_core::{
+    NoopPublisherTelemetry, PublishAction, PublisherTelemetry, WalletReplayRestartCause,
+};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use std::collections::VecDeque;
@@ -1090,8 +1092,8 @@ struct RestartCauses(Mutex<Vec<String>>);
 impl PublisherTelemetry for RestartCauses {
     fn record_publish_metrics(&self, _action: &PublishAction) {}
 
-    fn funding_wallet_replay_restarted(&self, cause: &str) {
-        self.0.lock().unwrap().push(cause.to_owned());
+    fn funding_wallet_replay_restarted(&self, cause: WalletReplayRestartCause) {
+        self.0.lock().unwrap().push(cause.as_str().to_owned());
     }
 }
 
@@ -1368,7 +1370,7 @@ async fn a_replay_started_over_carries_no_strikes() {
         settle(&wallet).await;
     }
     assert_eq!(wallet.shared.snapshots().strikes, RESTORE_STRIKES - 1);
-    start_over(&wallet.shared, "replay_failed");
+    start_over(&wallet.shared, WalletReplayRestartCause::ReplayFailed);
     assert_eq!(
         wallet.shared.snapshots().strikes,
         0,
@@ -2808,7 +2810,7 @@ async fn a_restart_racing_the_third_strike_still_forgets() {
     }
     wallet.struck();
     // No await in between: the spawned clear has not run yet.
-    start_over(&wallet.shared, "replay_failed");
+    start_over(&wallet.shared, WalletReplayRestartCause::ReplayFailed);
     tokio::time::sleep(Duration::from_secs(10)).await;
     let forget_pending = wallet.shared.snapshots().forget;
     let stored_after_strikes = store.decoded().map(|checkpoint| checkpoint.applied);
@@ -3055,7 +3057,7 @@ async fn nothing_is_kept_while_a_forget_is_pending() {
     }
     wallet.struck();
     // No await until the keep below: the spawned clear has not run.
-    start_over(&wallet.shared, "replay_failed");
+    start_over(&wallet.shared, WalletReplayRestartCause::ReplayFailed);
     apply(
         &wallet.shared,
         fixture_updates().into_iter().map(Ok).collect(),

@@ -119,11 +119,39 @@ pub trait PublisherTelemetry: Send + Sync + 'static {
     /// Counts restarts, not drops: only the wallet's own causes report,
     /// even one with no checkpoint held; first-event replays by other
     /// paths do not.
-    // TODO: `cause` is a Midnight-only closed family as string literals at five call
-    // sites (funding/sync.rs ×3, funding/wallet.rs ×2), restated in the node metric
-    // help text; a new cause needs edits in three crates. Replace with a cause enum
-    // in core to pin the family at compile time.
-    fn funding_wallet_replay_restarted(&self, _cause: &str) {}
+    fn funding_wallet_replay_restarted(&self, _cause: WalletReplayRestartCause) {}
+}
+
+/// Closed family of causes that restart a funding wallet's event replay from
+/// the first event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WalletReplayRestartCause {
+    Strikes,
+    Stuck,
+    ResumeTimeout,
+    CheckpointMismatch,
+    ReplayFailed,
+}
+
+impl WalletReplayRestartCause {
+    /// Enumerates the complete closed family that the metric's `cause` label admits.
+    pub const ALL: [Self; 5] = [
+        Self::Strikes,
+        Self::Stuck,
+        Self::ResumeTimeout,
+        Self::CheckpointMismatch,
+        Self::ReplayFailed,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Strikes => "strikes",
+            Self::Stuck => "stuck",
+            Self::ResumeTimeout => "resume_timeout",
+            Self::CheckpointMismatch => "checkpoint_mismatch",
+            Self::ReplayFailed => "replay_failed",
+        }
+    }
 }
 
 /// No-op implementation for tests

@@ -19,7 +19,7 @@ use midnight_ledger_v9::dust::{DustLocalState, DustSecretKey};
 use midnight_ledger_v9::events::Event;
 use midnight_ledger_v9::structure::INITIAL_PARAMETERS;
 use midnight_storage::DefaultDB;
-use mpc_chain_integration_core::PublisherTelemetry;
+use mpc_chain_integration_core::{PublisherTelemetry, WalletReplayRestartCause};
 use sha2::Digest as _;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -200,7 +200,7 @@ impl Shared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub(super) fn replay_restarted(&self, cause: &str) {
+    pub(super) fn replay_restarted(&self, cause: WalletReplayRestartCause) {
         self.telemetry.funding_wallet_replay_restarted(cause);
     }
 }
@@ -370,7 +370,7 @@ async fn subscribe_once(shared: Arc<Shared>, source: Arc<dyn DustEventSource>) -
                             "midnight funding wallet: the indexer does not serve the DUST \
                              checkpoint's event; replaying from the first event"
                         );
-                        start_over(&shared, "resume_timeout");
+                        start_over(&shared, WalletReplayRestartCause::ResumeTimeout);
                         return Ended::Restarted { caught_up };
                     }
                 };
@@ -411,7 +411,7 @@ async fn subscribe_once(shared: Arc<Shared>, source: Arc<dyn DustEventSource>) -
 
 /// Drops the replayed state and the latest checkpoint it may have come from, so the
 /// next subscription replays from the first event.
-pub(crate) fn start_over(shared: &Shared, cause: &str) {
+pub(crate) fn start_over(shared: &Shared, cause: WalletReplayRestartCause) {
     shared.replay_restarted(cause);
     shared.state().restart();
     let mut snapshots = shared.snapshots();
@@ -553,7 +553,7 @@ pub(crate) fn apply(
     if let (Some((id, hash)), Some(first)) = (state.resume, updates.first()) {
         if first.id != id || event_hash(&first.raw) != hash {
             drop(state);
-            start_over(shared, "checkpoint_mismatch");
+            start_over(shared, WalletReplayRestartCause::CheckpointMismatch);
             return Err(anyhow::Error::new(Restarted).context(format!(
                 "the DUST checkpoint at event {id} does not match the indexer, which served \
                  event {} first",
@@ -593,7 +593,7 @@ pub(crate) fn apply(
             }
             Err(error) => {
                 drop(state);
-                start_over(shared, "replay_failed");
+                start_over(shared, WalletReplayRestartCause::ReplayFailed);
                 return Err(anyhow::Error::new(Restarted).context(format!("{error:#}")));
             }
         }

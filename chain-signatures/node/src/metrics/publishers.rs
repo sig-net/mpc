@@ -1,3 +1,4 @@
+use mpc_chain_integration_core::WalletReplayRestartCause;
 use prometheus::{CounterVec, GaugeVec};
 use std::sync::LazyLock;
 
@@ -27,14 +28,21 @@ pub(crate) static PUBLISH_REFUSALS: LazyLock<CounterVec> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Counts restarts, not drops: reported whenever one of the five causes below
-/// restarts the replay from the first event, including when the wallet never
-/// held a checkpoint; first-event replays by other paths report nothing. Only
-/// Midnight's wallet (`mpc_chain_midnight::funding`) reports these today.
+/// Counts restarts, not drops: reported whenever one of the causes in
+/// [`WalletReplayRestartCause`] restarts the replay from the first event,
+/// including when the wallet never held a checkpoint; first-event replays by
+/// other paths report nothing. Only Midnight's wallet
+/// (`mpc_chain_midnight::funding`) reports these today.
 pub(crate) static FUNDING_WALLET_REPLAY_RESTARTS: LazyLock<CounterVec> = LazyLock::new(|| {
+    let causes = WalletReplayRestartCause::ALL
+        .map(|cause| cause.as_str())
+        .join(", ");
+    let help = format!(
+        "Funding wallet replay restarts from the first event, by cause ({causes} — first-event replays by other paths are not counted); each drops the wallet's checkpoint where it held one, and strikes and stuck also clear the stored one"
+    );
     try_create_counter_vec_with_node_account_id(
         "multichain_funding_wallet_replay_restarts",
-        "Funding wallet replay restarts from the first event, by cause (strikes, stuck, resume_timeout, checkpoint_mismatch, replay_failed — first-event replays by other paths are not counted); each drops the wallet's checkpoint where it held one, and strikes and stuck also clear the stored one",
+        &help,
         &["chain", "cause"],
     )
     .unwrap()

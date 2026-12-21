@@ -18,7 +18,7 @@ use midnight_ledger_v9::structure::{
 use midnight_storage::DefaultDB;
 use midnight_storage::arena::Sp;
 use midnight_transient_crypto::commitment::PedersenRandomness;
-use mpc_chain_integration_core::PublisherTelemetry;
+use mpc_chain_integration_core::{PublisherTelemetry, WalletReplayRestartCause};
 use rand::rngs::StdRng;
 use rand::{CryptoRng, Rng};
 use tokio::sync::watch;
@@ -342,7 +342,7 @@ impl FeePayer for FundingWallet {
             // telemetry (safe to defer: logs cover strikes 1–2 meanwhile).
             if snapshots.strikes >= RESTORE_STRIKES {
                 tracing::warn!(
-                    cause = "strikes",
+                    cause = WalletReplayRestartCause::Strikes.as_str(),
                     strikes = RESTORE_STRIKES,
                     class = "state_conflict",
                     "midnight funding wallet: discarding the DUST checkpoint; \
@@ -350,7 +350,8 @@ impl FeePayer for FundingWallet {
                 );
                 snapshots.discard();
                 forget = true;
-                self.shared.replay_restarted("strikes");
+                self.shared
+                    .replay_restarted(WalletReplayRestartCause::Strikes);
             }
         }
         self.restart_replay(forget);
@@ -364,7 +365,7 @@ impl FeePayer for FundingWallet {
             let since = snapshots.stuck_since.get_or_insert_with(Instant::now);
             if since.elapsed() >= RESTORE_STUCK_TIMEOUT {
                 tracing::warn!(
-                    cause = "stuck",
+                    cause = WalletReplayRestartCause::Stuck.as_str(),
                     stuck_for = ?RESTORE_STUCK_TIMEOUT,
                     "midnight funding wallet: a restored wallet kept failing as \
                      unfunded/internal with none landing; discarding the DUST \
@@ -372,7 +373,8 @@ impl FeePayer for FundingWallet {
                 );
                 snapshots.discard();
                 forget = true;
-                self.shared.replay_restarted("stuck");
+                self.shared
+                    .replay_restarted(WalletReplayRestartCause::Stuck);
             }
         }
         self.restart_replay(forget);

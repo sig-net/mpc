@@ -1,5 +1,6 @@
 use mpc_chain_integration_core::{
     ChainTelemetry, ExpiryDeferralKind, ExtractionFailureKind, PublishAction, PublisherTelemetry,
+    WalletReplayRestartCause,
 };
 use mpc_primitives::{Chain, RequestKind};
 
@@ -47,9 +48,9 @@ impl PublisherTelemetry for NodeTelemetry {
             .inc();
     }
 
-    fn funding_wallet_replay_restarted(&self, cause: &str) {
+    fn funding_wallet_replay_restarted(&self, cause: WalletReplayRestartCause) {
         FUNDING_WALLET_REPLAY_RESTARTS
-            .with_label_values(&[self.chain.as_str(), cause])
+            .with_label_values(&[self.chain.as_str(), cause.as_str()])
             .inc();
     }
 }
@@ -164,23 +165,34 @@ mod tests {
 
     #[test]
     fn replay_restarts_are_labelled_by_chain_and_cause() {
+        use prometheus::core::Collector;
+
+        assert_eq!(
+            WalletReplayRestartCause::ALL.map(|cause| cause.as_str()),
+            [
+                "strikes",
+                "stuck",
+                "resume_timeout",
+                "checkpoint_mismatch",
+                "replay_failed",
+            ],
+            "the metric's label values, and no others"
+        );
+
         let telemetry = NodeTelemetry::new(Chain::Midnight);
         let chain = Chain::Midnight.as_str();
 
-        telemetry.funding_wallet_replay_restarted("strikes");
-        telemetry.funding_wallet_replay_restarted("resume_timeout");
+        for cause in WalletReplayRestartCause::ALL {
+            telemetry.funding_wallet_replay_restarted(cause);
 
-        assert_eq!(
-            FUNDING_WALLET_REPLAY_RESTARTS
-                .with_label_values(&[chain, "strikes"])
-                .get(),
-            1.0
-        );
-        assert_eq!(
-            FUNDING_WALLET_REPLAY_RESTARTS
-                .with_label_values(&[chain, "resume_timeout"])
-                .get(),
-            1.0
-        );
+            let counter =
+                FUNDING_WALLET_REPLAY_RESTARTS.with_label_values(&[chain, cause.as_str()]);
+            assert_eq!(counter.get(), 1.0);
+            assert!(
+                counter.desc()[0].help.contains(cause.as_str()),
+                "{}",
+                counter.desc()[0].help
+            );
+        }
     }
 }
