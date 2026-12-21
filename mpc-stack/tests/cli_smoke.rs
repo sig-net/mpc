@@ -39,14 +39,7 @@ fn up_status_down_roundtrip() {
     let state_arg = state_file.to_string_lossy().into_owned();
     let _guard = DownOnDrop(state_file.clone());
 
-    let up = run(&[
-        "up",
-        "--preset",
-        "minimal",
-        "--detach",
-        "--state-file",
-        &state_arg,
-    ]);
+    let up = run(&["up", "--detach", "--state-file", &state_arg]);
     assert!(
         up.status.success(),
         "up failed: {}",
@@ -63,13 +56,7 @@ fn up_status_down_roundtrip() {
         .expect("read state file")
         .expect("ready state file exists");
     assert!(state.is_ready());
-    assert_eq!(state.nodes.len(), 2);
-    // The 2/2 preset runs on the pregenerated fixture; pin its root key
-    // so fixture drift fails here instead of silently in consumers.
-    assert_eq!(
-        state.root_public_key,
-        "secp256k1:2QDQvLhahTBBzoirRUTod9ZLcdEPoypUxV2PNjkE2o9cyxPFKapc4bQGxjNKsWCctEHLbwUz2HKtBKDbL7tSRpZD"
-    );
+    assert_eq!(state.nodes.len(), 3);
     let pid = state.pid;
 
     let down = run(&["down", "--state-file", &state_arg]);

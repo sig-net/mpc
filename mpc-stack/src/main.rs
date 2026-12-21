@@ -372,13 +372,18 @@ async fn spawn_detached(args: &UpArgs, state_file: &Path) -> anyhow::Result<()> 
 
     let deadline = tokio::time::Instant::now() + DETACH_READY_TIMEOUT;
     loop {
-        if let Some(status) = child.try_wait()? {
-            bail!(
+        match child.try_wait() {
+            Ok(Some(status)) => bail!(
                 "detached mpc-stack exited early with status {status}; check logs at {}",
                 log_path.display()
-            );
+            ),
+            Ok(None) => {}
+            Err(error) => {
+                terminate_child_group(&mut child, child_pid);
+                return Err(error).context("failed to check detached mpc-stack status");
+            }
         }
-        if let Some(state) = read_state(state_file)?
+        if let Some(state) = read_state(state_file).ok().flatten()
             && state.pid == child_pid
             && state.is_ready()
         {
