@@ -960,6 +960,72 @@ mod tests {
         }
     }
 
+    /// Asserts that within `window`, `call` sends one request whose JSON body contains
+    /// `body`, and no other request besides the signer's access key lookup.
+    async fn assert_sends(
+        body: serde_json::Value,
+        window: Duration,
+        call: impl AsyncFnOnce(&NearGovernanceClient),
+    ) {
+        let mut server = mockito::Server::new_async().await;
+        let others = server
+            .mock("POST", "/")
+            .with_status(500)
+            .expect(0)
+            .create_async()
+            .await;
+        let _access_key = server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "params": { "request_type": "view_access_key" }
+            })))
+            .with_body(
+                r#"{"jsonrpc":"2.0","id":"dontcare","result":{"nonce":1,"permission":"FullAccess","block_height":1,"block_hash":"11111111111111111111111111111111"}}"#,
+            )
+            .create_async()
+            .await;
+        let mock = server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::PartialJson(body))
+            .with_status(500)
+            .expect(1)
+            .create_async()
+            .await;
+        let near = test_governance_client(&server.url());
+
+        let _ = tokio::time::timeout(window, call(&near)).await;
+        mock.assert_async().await;
+        others.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn contract_calls_are_final_and_join_is_sent_once() {
+        use crate::protocol::Governance as _;
+        // Shorter than the first retry delay, so a read retried on error sends once.
+        let window = near_governance::NEAR_GOVERNANCE_RETRY.min_delay / 2;
+        let final_query = serde_json::json!({ "params": { "finality": "final" } });
+        assert_sends(final_query.clone(), window, async |near| {
+            let _ = near.read(vec![Read::Config]).await;
+        })
+        .await;
+        assert_sends(final_query, window, async |near| {
+            let _ = near.candidate_info(&"node.testnet".parse().unwrap()).await;
+        })
+        .await;
+        let final_send =
+            serde_json::json!({ "method": "send_tx", "params": { "wait_until": "FINAL" } });
+        assert_sends(final_send.clone(), window, async |near| {
+            let _ = near.vote_reshared(1).await;
+        })
+        .await;
+        // Jitter at most doubles the first retry delay; a resent join is a new deposit.
+        let retry_window = near_governance::NEAR_GOVERNANCE_RETRY.min_delay * 3;
+        assert_sends(final_send, retry_window, async |near| {
+            let _ = near.propose_join().await;
+        })
+        .await;
+    }
+
     fn test_governance_client(url: &str) -> NearGovernanceClient {
         let account_id: AccountId = "node.testnet".parse().unwrap();
         let sign_sk = near_crypto::SecretKey::from_seed(
