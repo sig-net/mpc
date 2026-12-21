@@ -22,7 +22,7 @@ Protocol upgrades, committee and threshold changes are out of scope of this doc.
 
 A correct node is told the truth by its RPC provider, and keeps up: it indexes faster than the chain produces blocks, so it reaches the head from wherever it starts.
 Its provider serves the blocks back to the node's base, and the state processing them needs, since a process start re-indexes from there.
-While settlement stalls that is up to `MAX_PENDING` intervals behind the head, more than a Substrate node keeps by default.
+While settlement stalls the base falls ever further behind the head.
 A node whose provider misleads it is faulty, one of the f.
 So a provider that misleads makes every node it serves faulty, and the model holds only if no single provider serves more than f nodes, for any source chain and for the governance chain.
 The governance chain is assumed live and readable throughout.
@@ -150,8 +150,8 @@ Described for one node, one source chain; `backlog` is the node's backlog.
 
 * The node indexes finalized blocks in order.
   At every boundary it passes, not only the next one above its base, it creates a checkpoint at the height it reached, stores it beside any other digests stored at that height, and votes for it.
-  When another digest is already stored at that height it alerts (a bug or a release that changed the digest); when `MAX_BODIES_PER_HEIGHT` other digests are, it also neither stores nor votes for the new one.
-  `MAX_BODIES_PER_HEIGHT` is more than one, so that a release fixing a digest bug can still vote where the buggy digest is stored.
+  Other digests are there only after a bug or a release that changed the digest, and do not keep it from voting for the one it builds now.
+  It logs a warning when it stores more than `EXPECTED_CHECKPOINTS_PER_HEIGHT` there.
 * It polls the contract, and a newly settled checkpoint becomes the base, from its own store or, while indexing stops, from a peer.
 * On a process start the node re-indexes from its base and handles a first poll before it indexes any block, voting again at every boundary it passes.
   An indexer that restarts inside the process, after a provider error or a stall, keeps the backlog and processed height and resumes at the next block.
@@ -207,10 +207,9 @@ on the next finalized block b above processed_height:
   if passed:
     d = digest(processed_height, backlog)
     c = (processed_height, d, backlog)
-    built[c.height] = d                   // counts toward the cap either way
-    if stored[c.height] holds d, or fewer than MAX_BODIES_PER_HEIGHT digests:
-      stored[c.height][d] = c ; persist
-      vote(c)                             // again if already stored
+    built[c.height] = d                   // counts toward the cap
+    stored[c.height][d] = c ; persist
+    vote(c)                               // again if already stored
   if processed_height >= caught_up_at:   // caught up
     delete local[rid] where rid not in backlog
     act on backlog
@@ -366,8 +365,6 @@ Where no node can produce a checkpoint at all there is no recovery here (Section
   There is no in-band way out.
   A process start re-indexes from the base, so a release with the fix rebuilds the checkpoints and the next settlement realigns the nodes.
 * A node that wrongly takes a request for finished deletes its record, with the signatures it issued.
-* A node that already stores `MAX_BODIES_PER_HEIGHT` other digests at a height does not vote for the one it builds now.
-  When more than n - f - t correct nodes are in that state, one at t = n - f, the digest they build cannot settle there on correct votes alone; only a settlement above it moves the nodes on.
 * Every copy of a settled checkpoint may be lost.
   Retention (Section 5, L2) makes it unlikely; rebuilding it by indexing (Options) is the way out.
 
@@ -431,5 +428,5 @@ The interval is `checkpoint_interval`, a per-chain constant with no per-node ove
 9. Store (§4).
    Now: `latest` holds the base and `pending` one checkpoint per height, which the cap counts; a restart resumes from `pending`, and a rebase onto a checkpoint the node did not build drops all of it.
    A restart only votes again for `pending`.
-   Design: the checkpoints the node voted for, by height and digest, up to `MAX_BODIES_PER_HEIGHT` digests per height, and a cap on the heights built since the last re-index; in memory, the digest built at each height since the last re-index; a process start re-indexes from the base and polls once before the first block.
+   Design: the checkpoints the node voted for, by height and digest, and a cap on the heights built since the last re-index; in memory, the digest built at each height since the last re-index; a process start re-indexes from the base and polls once before the first block.
    After the wait at the cap the indexer reads again from the next block, which a restart of the indexer does.
