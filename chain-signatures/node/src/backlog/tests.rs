@@ -484,7 +484,7 @@ async fn an_old_format_body_keeps_its_digest() {
 async fn adopting_an_old_format_body_stores_it_rebuilt() {
     let body = old_format_body().await;
     let backlog = Backlog::new();
-    backlog.regress(&body, mock_root_pk()).await.unwrap();
+    backlog.rebase(&body, mock_root_pk()).await;
 
     let stored = backlog
         .checkpoints()
@@ -512,7 +512,7 @@ async fn an_old_format_body_that_cannot_be_rebuilt_is_stored_as_sent() {
     entry.request = Arc::new(request);
 
     let backlog = Backlog::new();
-    backlog.regress(&body, mock_root_pk()).await.unwrap();
+    backlog.rebase(&body, mock_root_pk()).await;
 
     let stored = backlog
         .checkpoints()
@@ -548,7 +548,7 @@ async fn loading_an_old_format_body_rebuilds_its_progress() {
     answered.request = Arc::new(request);
 
     let backlog = Backlog::new();
-    backlog.regress(&body, mock_root_pk()).await.unwrap();
+    backlog.rebase(&body, mock_root_pk()).await;
     assert_eq!(
         backlog
             .checkpoints()
@@ -1679,7 +1679,7 @@ async fn live_regress_preserves_only_matching_execution_wait_starts() {
         .await
         .respond_observed_at();
 
-    backlog.regress(&checkpoint, mock_root_pk()).await.unwrap();
+    backlog.rebase(&checkpoint, mock_root_pk()).await;
 
     let entry = backlog
         .unwatch_execution(WatchKey::of(&retained))
@@ -1732,7 +1732,7 @@ async fn twin_wait_starts_survive_recovery_and_re_registration() {
     backlog.watch_execution(&twin_entry).await;
 
     let checkpoint = backlog.checkpoint(Chain::Solana).await.unwrap();
-    backlog.regress(&checkpoint, mock_root_pk()).await.unwrap();
+    backlog.rebase(&checkpoint, mock_root_pk()).await;
 
     let first = backlog
         .unwatch_execution(WatchKey::of(&first_tx))
@@ -1897,9 +1897,8 @@ async fn restarting_on_an_old_format_body_keeps_its_indexing_times() {
     let storage = crate::storage::checkpoint_storage::CheckpointStorage::in_memory();
     let body = old_format_body().await;
     Backlog::persisted(storage.clone())
-        .regress(&body, mock_root_pk())
-        .await
-        .unwrap();
+        .rebase(&body, mock_root_pk())
+        .await;
 
     let restarted = Backlog::persisted(storage);
     restarted
@@ -2070,7 +2069,7 @@ async fn a_rebased_node_publishes_what_it_stored() {
         .await
         .unwrap();
 
-    backlog.regress(&consensus, mock_root_pk()).await.unwrap();
+    backlog.rebase(&consensus, mock_root_pk()).await;
     let records = storage.load_local(Chain::Solana).await.unwrap();
     backlog.claim_local(Chain::Solana, records).await;
 

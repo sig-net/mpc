@@ -15,12 +15,14 @@ use crate::sign_bidirectional::{
     transaction_nonce,
 };
 use crate::storage::checkpoint_storage::CheckpointStorage;
+pub(crate) use checkpoints::retry_storage;
 pub use checkpoints::{Checkpoint, CheckpointError, CheckpointFacts, Checkpoints, EntryFacts};
 
 use enum_map::EnumMap;
 use mpc_chain_integration_core::{ExecutionWatchIndex, StateManager, WatchKey, WatchedExecution};
 use mpc_primitives::{
-    BidirectionalTx, BidirectionalTxId, Chain, IndexedSignRequest, PublicKey, SignId, SignKind,
+    BidirectionalTx, BidirectionalTxId, Chain, CheckpointDigest, IndexedSignRequest, PublicKey,
+    SignId, SignKind,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -793,25 +795,39 @@ impl Backlog {
         Ok(Some(checkpoint))
     }
 
-    /// Replace the local backlog with a consensus checkpoint after divergence:
+    /// Whether the backlog descends from the newest settled checkpoint, which is then confirmed.
+    /// Returns that checkpoint if the node has to rebase onto it.
+    pub async fn settle(&self, settled: Option<CheckpointDigest>) -> Option<CheckpointDigest> {
+        let settled = settled?;
+        let confirm = || self.checkpoints.confirm(settled.chain, settled.digest);
+        if retry_storage(settled.chain, confirm).await {
+            return None;
+        }
+        let processed = self.get_processed_block(settled.chain).await;
+        if processed.is_some_and(|processed| processed >= settled.height) {
+            tracing::warn!(
+                ?settled,
+                ?processed,
+                "backlog diverged from the settled checkpoint"
+            );
+        }
+        Some(settled)
+    }
+
+    /// Replace the local backlog with a settled checkpoint it does not descend from:
     /// resets durable storage to consensus, zeroes pending counts, and restores in-memory state.
     /// A peer's body is only vouched for by the digest, which leaves out each entry's progress,
     /// so that is rebuilt here. A body from an earlier version hashes each entry's phase, so one
     /// whose rebuild changes a phase is stored as sent.
-    pub async fn regress(
-        &self,
-        checkpoint: &Checkpoint,
-        root_pk: PublicKey,
-    ) -> Result<(), CheckpointError> {
+    pub async fn rebase(&self, checkpoint: &Checkpoint, root_pk: PublicKey) {
         let adopted = checkpoint.without_progress(root_pk);
         let durable = if adopted.digest() == checkpoint.digest() {
             &adopted
         } else {
             checkpoint
         };
-        self.checkpoints.regress(durable).await?;
+        retry_storage(checkpoint.chain, || self.checkpoints.regress(durable)).await;
         self.recover_by_checkpoint(&adopted).await;
-        Ok(())
     }
 
     /// Access the checkpoint subsystem.
@@ -820,7 +836,7 @@ impl Backlog {
     }
 
     /// Recover backlog state from a checkpoint into memory.
-    /// This is called when a node restarts (via `hydrate`) or regresses to consensus (via `regress`).
+    /// This is called when a node restarts (via `hydrate`) or rebases (via `rebase`).
     pub async fn recover_by_checkpoint(&self, checkpoint: &Checkpoint) {
         let restored = PendingRequests::from_checkpoint(checkpoint);
         let chain = checkpoint.chain;

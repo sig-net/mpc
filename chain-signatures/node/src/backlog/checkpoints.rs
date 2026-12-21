@@ -7,6 +7,7 @@ use sha3::Digest;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 /// One request as nodes send it to each other. The digest hashes every field.
 /// A new field breaks the build until `digest_bytes` hashes it too.
@@ -200,6 +201,10 @@ impl From<&Checkpoint> for mpc_primitives::CheckpointDigest {
     }
 }
 
+/// Delay before a failed read or write is retried; doubles up to `MAX_STORE_RETRY_DELAY`.
+const STORE_RETRY_DELAY: Duration = Duration::from_secs(1);
+const MAX_STORE_RETRY_DELAY: Duration = Duration::from_secs(30);
+
 #[derive(Debug, Clone)]
 pub struct Checkpoints {
     storage: CheckpointStorage,
@@ -340,14 +345,6 @@ impl Checkpoints {
             .map_err(|source| CheckpointError::Storage { chain, source })
     }
 
-    /// Returns whether a pending or confirmed checkpoint is stored for `chain`.
-    pub(crate) async fn has_checkpoint(&self, chain: Chain) -> Result<bool, CheckpointError> {
-        self.storage
-            .has_checkpoint(chain)
-            .await
-            .map_err(|source| CheckpointError::Storage { chain, source })
-    }
-
     /// Loads the durable unconfirmed checkpoints for `chain`, ordered by height.
     pub(crate) async fn load_pending(
         &self,
@@ -377,6 +374,27 @@ impl Checkpoints {
     /// Returns the backing storage.
     pub(crate) fn storage(&self) -> &CheckpointStorage {
         &self.storage
+    }
+}
+
+/// Retries a storage read or write until it succeeds, so the node never goes on without it.
+pub(crate) async fn retry_storage<T, E: std::fmt::Display, F: Future<Output = Result<T, E>>>(
+    chain: Chain,
+    operation: impl Fn() -> F,
+) -> T {
+    let mut retry_delay = STORE_RETRY_DELAY;
+    loop {
+        match operation().await {
+            Ok(value) => return value,
+            Err(err) => tracing::error!(
+                %chain,
+                error = %format_args!("{err:#}"),
+                ?retry_delay,
+                "checkpoint storage failed; retrying"
+            ),
+        }
+        tokio::time::sleep(retry_delay).await;
+        retry_delay = (retry_delay * 2).min(MAX_STORE_RETRY_DELAY);
     }
 }
 

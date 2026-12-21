@@ -1300,7 +1300,7 @@ async fn adopting_a_body_ignores_its_progress() {
 
     let adopter = Backlog::new();
     let fetched = crate::backlog::Checkpoint::from(answered.facts());
-    adopter.regress(&fetched, test_root_pk()).await.unwrap();
+    adopter.rebase(&fetched, test_root_pk()).await;
 
     let entry = adopter.get(Chain::Solana, &request.id).await.unwrap();
     assert_matches!(
@@ -3790,7 +3790,7 @@ async fn catchup_watches_an_adopted_request_from_then() {
     let body = crate::backlog::Checkpoint::from(peer.checkpoint(chain).await.unwrap().facts());
     let (sign_tx, _sign_rx) = mpsc::channel(8);
     let mut ctx = make_test_stream_context_with_generator_pk(Backlog::new(), sign_tx, false);
-    ctx.backlog.regress(&body, test_root_pk()).await.unwrap();
+    ctx.backlog.rebase(&body, test_root_pk()).await;
     let adopted = ctx.backlog.get(chain, &request.id).await.unwrap();
     assert_eq!(adopted.request().unix_timestamp_indexed, None);
 
@@ -4221,7 +4221,7 @@ async fn rebase_and_catch_up(ctx: &mut StreamContext, chain: Chain) {
     ctx.caught_up = false;
     ctx.backlog.set_caught_up(chain, false);
     ctx.delay_monitor.suspend_chain(chain);
-    ctx.backlog.regress(&body, test_root_pk()).await.unwrap();
+    ctx.backlog.rebase(&body, test_root_pk()).await;
     crate::stream::handle_chain_event(
         mpc_primitives::ChainEvent::CatchupCompleted,
         ctx,
