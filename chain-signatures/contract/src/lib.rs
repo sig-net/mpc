@@ -22,7 +22,7 @@ use near_sdk::json_types::U128;
 use near_sdk::store::IterableMap;
 use near_sdk::{
     AccountId, CryptoHash, Gas, GasWeight, NearToken, Promise, PromiseError, PublicKey, env, log,
-    near,
+    near, require,
 };
 use primitives::{
     CandidateEntry, CandidateInfo, Candidates, CheckpointReset, CheckpointVotes,
@@ -1213,11 +1213,11 @@ impl MpcContract {
     /// empty backlog just before `height`.
     ///
     /// Its digest is derived from `(chain, height - 1)` alone, so every node
-    /// can rebuild it locally and regress onto it through the ordinary
-    /// divergence path. Votes for the chain are dropped, since they describe
-    /// the abandoned history.
+    /// can rebuild it locally and rebase onto it as onto any settled checkpoint.
+    /// Votes for the chain are dropped, since they describe the abandoned history.
     ///
-    /// `height` is inclusive: indexing resumes at `height` itself.
+    /// `height` is inclusive: indexing resumes at `height` itself. Panics unless the
+    /// reset settles above the settled height, which never decreases.
     ///
     /// The resulting checkpoint is deliberately indistinguishable from one the
     /// network settled with an empty backlog at the same height, because it
@@ -1230,6 +1230,11 @@ impl MpcContract {
         let mut chains = HashSet::new();
         for CheckpointReset { chain, height } in resets {
             let resume_after = height.saturating_sub(1);
+            let settled = self.latest_checkpoint(chain).map(|settled| settled.height);
+            require!(
+                settled.is_none_or(|settled| resume_after > settled),
+                "a reset must settle above the settled height"
+            );
             chains.insert(chain);
             self.insert_checkpoint(CheckpointDigest::new(
                 chain,
@@ -1461,25 +1466,25 @@ mod tests {
 
         contract.reset_checkpoints(vec![CheckpointReset {
             chain: Chain::Solana,
-            height: 6,
+            height: 12,
         }]);
 
-        // `height` is inclusive: indexing resumes at 6 itself, whose empty
-        // checkpoint lives at 5.
+        // `height` is inclusive: indexing resumes at 12 itself, whose empty
+        // checkpoint lives at 11.
         // The reset is an ordinary settled checkpoint whose digest is derived
         // from the pair, which is what every node re-derives locally.
         assert_eq!(
             contract.latest_checkpoint(Chain::Solana),
             Some(&CheckpointDigest::new(
                 Chain::Solana,
-                5,
-                mpc_primitives::reset_checkpoint_digest(Chain::Solana, 5),
+                11,
+                mpc_primitives::reset_checkpoint_digest(Chain::Solana, 11),
             ))
         );
         assert!(contract.checkpoint_votes(Chain::Solana).is_empty());
         assert_eq!(contract.checkpoint_votes(Chain::Ethereum).len(), 1);
 
-        // Reissuable, including backwards — it's just another settled checkpoint.
+        // Reissuable at a greater height: it's just another settled checkpoint.
         contract.reset_checkpoints(vec![CheckpointReset {
             chain: Chain::Solana,
             height: 31,
@@ -1492,6 +1497,18 @@ mod tests {
                 mpc_primitives::reset_checkpoint_digest(Chain::Solana, 30),
             ))
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "a reset must settle above the settled height")]
+    fn reset_never_lowers_the_settled_height() {
+        let mut contract = running_contract(1);
+        contract.insert_checkpoint(CheckpointDigest::new(Chain::Solana, 10, [1u8; 32]));
+        // Resuming at 11 would settle 10 a second time.
+        contract.reset_checkpoints(vec![CheckpointReset {
+            chain: Chain::Solana,
+            height: 11,
+        }]);
     }
 
     #[test]

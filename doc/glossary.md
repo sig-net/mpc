@@ -356,8 +356,9 @@ timeout](posit-state-machine.md#6-the-round-timeout). See
 ## Settled
 
 A [digest](#digest) the [governance contract](#governance-contract) has fixed
-for a height, once [threshold](#threshold) t nodes voted for it. A settled
-digest never changes. See [checkpoints.md §1](checkpoints.md#1-background).
+for a height, once [threshold](#threshold) t nodes voted for it or through a
+reset. A settled digest never changes. See
+[checkpoints.md §1](checkpoints.md#1-background).
 
 ## Signet contract
 
