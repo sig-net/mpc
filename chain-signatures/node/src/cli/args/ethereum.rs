@@ -179,8 +179,7 @@ mod tests {
     #[test]
     fn a_network_without_an_account_is_rejected() {
         let err = EthArgs::try_parse_from(["test", "--eth-network", "mainnet"])
-            .err()
-            .expect("a network requires an account");
+            .expect_err("a network requires an account");
         assert!(err.to_string().contains("--eth-account-sk"), "{err}");
     }
 
