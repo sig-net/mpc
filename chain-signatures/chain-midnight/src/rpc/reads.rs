@@ -7,7 +7,9 @@ use anyhow::Context as _;
 use http::StatusCode;
 use jsonrpsee::core::client::Error as JsonrpseeClientError;
 use jsonrpsee::types::error::{INVALID_PARAMS_CODE, OVERSIZED_RESPONSE_CODE};
-use mpc_chain_integration_core::utils::retry::{RetryConfig, RpcFailure, exhausted};
+use mpc_chain_integration_core::utils::retry::{
+    RetryConfig, RpcFailure, SharedBackoff, exhausted, is_provider_throttled, run_gated,
+};
 use subxt::SubstrateConfig;
 use subxt::backend::legacy::LegacyRpcMethods;
 use subxt::backend::legacy::rpc_methods::{BlockDetails, NumberOrHex};
@@ -295,6 +297,7 @@ pub(super) struct Reads {
     legacy: LegacyRpcMethods<SubstrateConfig>,
     pub(super) request_timeout: Duration,
     pub(super) retry: RetryConfig,
+    pub(super) gate: SharedBackoff,
 }
 
 /// The HTTP status a transport rejection in `error`'s chain carries, if any.
@@ -358,6 +361,7 @@ fn is_read_retryable(error: &anyhow::Error) -> bool {
 pub(super) async fn retry_read<T, F, Fut>(
     timeout: Duration,
     retry: RetryConfig,
+    gate: &SharedBackoff,
     operation: &'static str,
     mut attempt: F,
 ) -> anyhow::Result<T>
@@ -369,10 +373,25 @@ where
     let operation_call = || {
         let future = attempt();
         async move {
-            match tokio::time::timeout(timeout, future).await {
-                Ok(result) => result,
-                Err(_) => Err(anyhow::anyhow!("operation timed out after {timeout:?}")),
+            let outcome = run_gated(gate, operation, async {
+                tokio::time::timeout(timeout, future)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("operation timed out after {timeout:?}"))?
+            })
+            .await;
+            if let Err(error) = &outcome
+                && read_verdict(error).is_throttled()
+                && !is_provider_throttled(error)
+            {
+                let cooldown = gate.extend_cooldown();
+                tracing::warn!(
+                    operation,
+                    error = %format_args!("{error:#}"),
+                    ?cooldown,
+                    "provider throttled, engaging shared cooldown"
+                );
             }
+            outcome
         }
     };
     use mpc_chain_integration_core::backon::Retryable as _;
@@ -394,12 +413,18 @@ where
 }
 
 impl Reads {
-    pub(super) fn new(rpc: RpcClient, request_timeout: Duration, retry: RetryConfig) -> Self {
+    pub(super) fn new(
+        rpc: RpcClient,
+        request_timeout: Duration,
+        retry: RetryConfig,
+        gate: SharedBackoff,
+    ) -> Self {
         Self {
             legacy: LegacyRpcMethods::<SubstrateConfig>::new(rpc.clone()),
             rpc,
             request_timeout,
             retry,
+            gate,
         }
     }
 
@@ -407,6 +432,7 @@ impl Reads {
         retry_read(
             self.request_timeout,
             self.retry,
+            &self.gate,
             "midnight_finalized_head",
             || async {
                 self.legacy
@@ -426,6 +452,7 @@ impl Reads {
         retry_read(
             self.request_timeout,
             self.retry,
+            &self.gate,
             "midnight_header",
             || async {
                 self.legacy
@@ -463,13 +490,19 @@ impl Reads {
         hash: H256,
         retry: RetryConfig,
     ) -> anyhow::Result<Option<BlockDetails<SubstrateConfig>>> {
-        retry_read(self.request_timeout, retry, "midnight_block", || async {
-            self.legacy
-                .chain_get_block(Some(hash))
-                .await
-                .map_err(anyhow::Error::new)
-                .context("failed to fetch a midnight block")
-        })
+        retry_read(
+            self.request_timeout,
+            retry,
+            &self.gate,
+            "midnight_block",
+            || async {
+                self.legacy
+                    .chain_get_block(Some(hash))
+                    .await
+                    .map_err(anyhow::Error::new)
+                    .context("failed to fetch a midnight block")
+            },
+        )
         .await
     }
 
@@ -477,6 +510,7 @@ impl Reads {
         retry_read(
             self.request_timeout,
             self.retry,
+            &self.gate,
             "midnight_block_hash_at",
             || async {
                 self.legacy
@@ -497,6 +531,7 @@ impl Reads {
         retry_read(
             self.request_timeout,
             self.retry,
+            &self.gate,
             "midnight_contractState",
             || async {
                 let response: Result<String, _> = self
@@ -555,6 +590,7 @@ mod tests {
                 connect_http(&config).expect("build request-only client"),
                 Duration::from_secs(1),
                 attempts(2),
+                SharedBackoff::new(),
             );
 
             let err = tokio::time::timeout(Duration::from_secs(1), reads.finalized_head())
@@ -575,6 +611,60 @@ mod tests {
                 "HTTP {status} used the wrong retry policy"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_throttled_read_engages_the_supplied_gate_and_paces_the_next_read() {
+        let (address, calls, server) = http_status_server(403, "Forbidden").await;
+        let mut config = http_config(address);
+        config.rpc.request_timeout = Duration::from_millis(100);
+        let gate = SharedBackoff::with_cooldowns(Duration::from_secs(1), Duration::from_secs(2));
+        let reads = Reads::new(
+            connect_http(&config).expect("build request-only client"),
+            config.rpc.request_timeout,
+            attempts(2),
+            gate.clone(),
+        );
+
+        let err = tokio::time::timeout(Duration::from_secs(3), reads.finalized_head())
+            .await
+            .expect("the throttled read is bounded")
+            .expect_err("a 403 read fails without climbing the ladder");
+        assert_eq!(rejected_http_status(&err), Some(StatusCode::FORBIDDEN));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "a throttle must exit the ladder after one wire call"
+        );
+        assert!(
+            gate.remaining() > Duration::from_millis(500),
+            "the read must engage the supplied gate, remaining {:?}",
+            gate.remaining()
+        );
+
+        let started = std::time::Instant::now();
+        let err = tokio::time::timeout(Duration::from_secs(3), reads.finalized_head())
+            .await
+            .expect("the paced read is bounded")
+            .expect_err("the limiter refuses the attempt after the wait too");
+        let waited = started.elapsed();
+        server.abort();
+        let _ = server.await;
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "the paced read must reach the node once the cooldown has elapsed"
+        );
+        assert!(
+            waited >= Duration::from_millis(250),
+            "the gate must delay the second read, waited {waited:?}"
+        );
+        assert_eq!(
+            rejected_http_status(&err),
+            Some(StatusCode::FORBIDDEN),
+            "the attempt must run after the wait, not inside the request timeout: {err:#}"
+        );
     }
 
     /// jsonrpsee's `Rejected` wire shape (jsonrpsee-http-client 0.24.10
@@ -683,7 +773,12 @@ mod tests {
                 inner: connect_http(&config).expect("build transport"),
                 calls: calls.clone(),
             };
-            let reads = Reads::new(RpcClient::new(counted), READ_TIMEOUT, attempts(2));
+            let reads = Reads::new(
+                RpcClient::new(counted),
+                READ_TIMEOUT,
+                attempts(2),
+                SharedBackoff::new(),
+            );
             let err = reads
                 .contract_state(&test_address(), &test_at_hash())
                 .await
@@ -723,7 +818,12 @@ mod tests {
             inner: connect_http(&http_config(address)).expect("build transport"),
             calls: calls.clone(),
         };
-        let reads = Reads::new(RpcClient::new(counted), READ_TIMEOUT, attempts(2));
+        let reads = Reads::new(
+            RpcClient::new(counted),
+            READ_TIMEOUT,
+            attempts(2),
+            SharedBackoff::new(),
+        );
         let err = reads
             .contract_state(&test_address(), &test_at_hash())
             .await
@@ -754,7 +854,10 @@ mod tests {
 
     fn stub_reads(reply: Canned, retry: RetryConfig) -> (Reads, Arc<AtomicUsize>) {
         let (rpc, calls) = stub_rpc(reply);
-        (Reads::new(rpc, READ_TIMEOUT, retry), calls)
+        (
+            Reads::new(rpc, READ_TIMEOUT, retry, SharedBackoff::new()),
+            calls,
+        )
     }
 
     /// Pins the wire pair both transports send: the address bare 64-hex, the block
@@ -780,7 +883,7 @@ mod tests {
         let _handle = server.start(module);
 
         let rpc = connect_http(&http_config(address)).expect("build transport");
-        let reads = Reads::new(rpc.clone(), READ_TIMEOUT, attempts(1));
+        let reads = Reads::new(rpc.clone(), READ_TIMEOUT, attempts(1), SharedBackoff::new());
         reads
             .contract_state(&test_address(), &test_at_hash())
             .await

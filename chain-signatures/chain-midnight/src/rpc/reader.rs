@@ -18,6 +18,7 @@ use crate::emissions::{emissions_in, partial_success_emissions_in};
 use crate::indexer::BlockHold;
 use crate::source::{BlockEmissions, BlockProofSeed, CandidateTransactionEmissions};
 use crate::types::{BlockHash, MidnightAddress};
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 
 /// One finalized block as plain data: the number plus the hashes of the block and
 /// its parent, detached from any subxt handle so fixtures can mint them.
@@ -44,7 +45,7 @@ struct FinalizedHead {
 
 impl MidnightRpc {
     /// Builds Subxt over the request-only HTTP client named by `config.node_url`.
-    pub async fn connect(config: &MidnightConfig) -> anyhow::Result<Self> {
+    pub async fn connect(config: &MidnightConfig, gate: SharedBackoff) -> anyhow::Result<Self> {
         let rpc = connect_http(config)?;
         let client = tokio::time::timeout(
             config.rpc.connect_timeout,
@@ -56,7 +57,7 @@ impl MidnightRpc {
 
         Ok(Self {
             client,
-            reads: Reads::new(rpc, config.rpc.request_timeout, config.rpc.retry),
+            reads: Reads::new(rpc, config.rpc.request_timeout, config.rpc.retry, gate),
             head: Default::default(),
             walked: Default::default(),
         })
@@ -237,6 +238,7 @@ impl MidnightRpc {
         let block_events = retry_read(
             self.reads.request_timeout,
             self.reads.retry,
+            &self.reads.gate,
             "midnight_block_events",
             || async {
                 self.client
@@ -487,7 +489,12 @@ mod tests {
         let handle = server.start(module);
         let rpc = MidnightRpc {
             client,
-            reads: Reads::new(transport, config.rpc.request_timeout, config.rpc.retry),
+            reads: Reads::new(
+                transport,
+                config.rpc.request_timeout,
+                config.rpc.retry,
+                SharedBackoff::new(),
+            ),
             head: Default::default(),
             walked: Default::default(),
         };
@@ -1035,7 +1042,7 @@ mod tests {
             rpc: Default::default(),
             indexer: Default::default(),
         };
-        let rpc = MidnightRpc::connect(&config)
+        let rpc = MidnightRpc::connect(&config, SharedBackoff::new())
             .await
             .expect("connect to capture node");
         let block_ref = rpc
@@ -1202,7 +1209,12 @@ mod tests {
         let handle = server.start(module);
         let rpc = MidnightRpc {
             client,
-            reads: Reads::new(transport, config.rpc.request_timeout, config.rpc.retry),
+            reads: Reads::new(
+                transport,
+                config.rpc.request_timeout,
+                config.rpc.retry,
+                SharedBackoff::new(),
+            ),
             head: Default::default(),
             walked: Default::default(),
         };
@@ -1287,6 +1299,7 @@ mod tests {
                 transport,
                 Duration::from_secs(5),
                 RpcConfig::default().retry,
+                SharedBackoff::new(),
             ),
             head: Default::default(),
             walked: Default::default(),
@@ -1422,7 +1435,12 @@ mod tests {
         let _handle = server.start(module);
         let rpc = MidnightRpc {
             client,
-            reads: Reads::new(transport, config.rpc.request_timeout, config.rpc.retry),
+            reads: Reads::new(
+                transport,
+                config.rpc.request_timeout,
+                config.rpc.retry,
+                SharedBackoff::new(),
+            ),
             head: Default::default(),
             walked: Default::default(),
         };
@@ -1511,7 +1529,12 @@ mod tests {
         let _handle = server.start(module);
         let rpc = MidnightRpc {
             client,
-            reads: Reads::new(transport, config.rpc.request_timeout, config.rpc.retry),
+            reads: Reads::new(
+                transport,
+                config.rpc.request_timeout,
+                config.rpc.retry,
+                SharedBackoff::new(),
+            ),
             head: Default::default(),
             walked: Default::default(),
         };

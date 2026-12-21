@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use async_trait::async_trait;
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 use mpc_chain_integration_core::{ChainIndexer, ChainTelemetry, StateManager};
 use mpc_primitives::{
     Chain, ChainEvent, IndexedSignRequest, PublicKey, RespondBidirectionalEvent,
@@ -75,6 +76,7 @@ pub struct MidnightIndexer<S: StateManager, T: ChainTelemetry> {
     state_manager: S,
     telemetry: T,
     root_pk: PublicKey,
+    gate: SharedBackoff,
 }
 
 impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
@@ -83,6 +85,7 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         state_manager: S,
         telemetry: T,
         root_pk: PublicKey,
+        gate: SharedBackoff,
     ) -> anyhow::Result<Self> {
         config.validate()?;
         Ok(Self {
@@ -90,6 +93,7 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
             state_manager,
             telemetry,
             root_pk,
+            gate,
         })
     }
 }
@@ -753,7 +757,7 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for MidnightIndexer<S, T> 
         events_tx: mpsc::Sender<ChainEvent>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        let source = LiveSource::connect(&self.config).await?;
+        let source = LiveSource::connect(&self.config, self.gate.clone()).await?;
         self.run_with_source(&source, events_tx, cancel).await
     }
 }
@@ -1095,6 +1099,7 @@ mod tests {
             MockStateManager::new(),
             NoopChainTelemetry,
             test_root_pk(),
+            SharedBackoff::new(),
         )
         .await
         .expect("indexer constructs")
@@ -1125,10 +1130,15 @@ mod tests {
             state: MockStateManager,
             config: MidnightConfig,
         ) -> Self {
-            let indexer =
-                MidnightIndexer::new(config, state.clone(), NoopChainTelemetry, test_root_pk())
-                    .await
-                    .expect("indexer constructs");
+            let indexer = MidnightIndexer::new(
+                config,
+                state.clone(),
+                NoopChainTelemetry,
+                test_root_pk(),
+                SharedBackoff::new(),
+            )
+            .await
+            .expect("indexer constructs");
             let (events_tx, events_rx) = chain_event_channel();
             let cancel = CancellationToken::new();
             let handle = tokio::spawn({
@@ -2682,9 +2692,15 @@ mod tests {
         let state = MockStateManager::new();
         state.set_processed_block(Chain::Midnight, 8).await;
         let counted = CountingTelemetry::default();
-        let indexer = MidnightIndexer::new(test_config(), state, counted.clone(), test_root_pk())
-            .await
-            .expect("indexer constructs");
+        let indexer = MidnightIndexer::new(
+            test_config(),
+            state,
+            counted.clone(),
+            test_root_pk(),
+            SharedBackoff::new(),
+        )
+        .await
+        .expect("indexer constructs");
         let (events_tx, mut events_rx) = chain_event_channel();
         let cancel = CancellationToken::new();
         let handle = tokio::spawn({
@@ -2711,6 +2727,7 @@ mod tests {
             MockStateManager::new(),
             NoopChainTelemetry,
             test_root_pk(),
+            SharedBackoff::new(),
         )
         .await
         {
