@@ -90,7 +90,15 @@ impl SolanaSignEvent {
                         path: &ev.path,
                     },
                 )
-                .inspect_err(|err| tracing::info!(?sign_id, %err, "dropping sign request"))
+                .inspect_err(|err| {
+                    tracing::info!(
+                        ?sign_id,
+                        sender = %ev.sender,
+                        key_version = ev.key_version,
+                        %err,
+                        "dropping sign request"
+                    )
+                })
                 .ok()?;
                 Some(IndexedSignRequest::sign(
                     sign_id,
@@ -485,6 +493,29 @@ mod tests {
             hex::encode(SolanaSignEvent::SignatureRequested(event).generate_request_id()),
             "7f7aee49c2a994cc17f85058f7e0b19a44603d619a7e738522f9aa329e457879"
         );
+    }
+
+    #[test]
+    fn sign_requests_below_the_minimum_key_version_are_dropped() {
+        let event_at = |key_version| {
+            SolanaSignEvent::SignatureRequested(SignatureRequestedEvent {
+                sender: Pubkey::new_from_array([0x11; 32]),
+                payload: [0x22; 32],
+                key_version,
+                deposit: 12345,
+                chain_id: "solana-test-chain".to_string(),
+                path: "path".to_string(),
+                algo: "secp256k1".to_string(),
+                dest: String::new(),
+                params: "{}".to_string(),
+                fee_payer: None,
+            })
+        };
+
+        let refused = event_at(mpc_primitives::MIN_MPC_KEY_VERSION - 1);
+        assert!(refused.generate_sign_request([0; 32]).is_none());
+        let accepted = event_at(mpc_primitives::MIN_MPC_KEY_VERSION);
+        assert!(accepted.generate_sign_request([0; 32]).is_some());
     }
 
     #[test]
