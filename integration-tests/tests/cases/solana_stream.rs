@@ -171,6 +171,7 @@ async fn spawn_supervised_stream(
                 .checkpoints_rx(checkpoints_rx)
                 .build(),
             NoopChainTelemetry,
+            SharedBackoff::new(),
         )
         .await
     });
@@ -605,6 +606,7 @@ async fn test_solana_stream_republishes_pending_publish_after_checkpoint_recover
                 .checkpoints_rx(checkpoints_rx.clone())
                 .build(),
             NoopChainTelemetry,
+            SharedBackoff::new(),
         )
         .await
     });

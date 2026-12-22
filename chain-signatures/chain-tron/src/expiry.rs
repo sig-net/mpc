@@ -518,7 +518,7 @@ mod tests {
     use crate::config::TronConfig;
     use crate::test_utils::*;
     use mockito::Matcher;
-    use mpc_chain_integration_core::utils::retry::RpcFailure;
+    use mpc_chain_integration_core::utils::retry::{RpcFailure, SharedBackoff};
     use mpc_primitives::{Chain, ExecutionOutcome};
     use mpc_tron_wire::pb::{Message as _, RawTransaction};
 
@@ -580,7 +580,7 @@ mod tests {
             endpoint: server.url().parse().unwrap(),
             ..TronConfig::default()
         };
-        let client = TronHttp::new(&config).unwrap();
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
         let view = SolidityView::new(&client, 1, SolidityCache::default());
 
         for _ in 0..2 {
@@ -632,7 +632,7 @@ mod tests {
                 .create();
         }
 
-        let client = TronHttp::new(&config).unwrap();
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
         let view = SolidityView::new(&client, 41, cache.clone());
         let targets = vec![
             (tx_a.id, tx_window(&tx_a).unwrap()),
@@ -772,7 +772,7 @@ mod tests {
         tx: &BidirectionalTx,
         head: u64,
     ) -> anyhow::Result<ExpiryVerdict> {
-        let client = TronHttp::new(config).unwrap();
+        let client = TronHttp::new(config, SharedBackoff::new()).unwrap();
         let view = SolidityView::new(&client, head, SolidityCache::default());
         single_verdict(view, tx).await
     }
@@ -816,7 +816,7 @@ mod tests {
     async fn membership_writes_stay_within_the_walked_span() {
         let (mut server, config, _) = expiry_stack().await;
         solid_block_ladder(&mut server, &[]);
-        let client = TronHttp::new(&config).unwrap();
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
         let cache = SolidityCache::default();
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
 
@@ -995,7 +995,7 @@ mod tests {
             .create();
         solid_block_ladder(&mut server, &[]);
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, ladder_ts(41) as u64);
-        let client = TronHttp::new(&config).unwrap();
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
         let view = SolidityView::new(&client, 41, SolidityCache::default());
 
         let err = format!("{:#}", single_verdict(view, &tx).await.unwrap_err());
@@ -1049,7 +1049,7 @@ mod tests {
             .create();
         solid_block_ladder(&mut server, &[]);
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
-        let client = TronHttp::new(&config).unwrap();
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
         let view = SolidityView::new(&client, LADDER_TOP, SolidityCache::default());
 
         let stream = view.verdicts(vec![(tx.id, tx_window(&tx).unwrap())]);
@@ -1096,7 +1096,7 @@ mod tests {
             .with_body(r#"{ "block_header": { "raw_data": {} }, "transactions": [] }"#)
             .create();
 
-        let client = TronHttp::new(&config).unwrap();
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
         let cache = SolidityCache::default();
         let view = SolidityView::new(&client, BOUNDARY, cache.clone());
         let verdict = single_verdict(view, &tx).await.unwrap();

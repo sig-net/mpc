@@ -14,6 +14,7 @@ use cait_sith::protocol::Participant;
 use k256::{AffinePoint, ProjectivePoint, Scalar};
 use mockito::Server;
 use mpc_chain_canton::CantonChainCtx;
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 use mpc_chain_integration_core::{ChainIndexer, NoopChainTelemetry};
 use mpc_primitives::{
     BidirectionalTx, BidirectionalTxId, Chain, CheckpointDigest, IndexedSignRequest,
@@ -262,6 +263,7 @@ pub async fn run_stream_with_two_node_mesh<I: ChainIndexer>(
             .checkpoints_rx(cp_rx)
             .build(),
         NoopChainTelemetry,
+        SharedBackoff::new(),
     )
     .await
     .expect("supervisor should exit cleanly");
