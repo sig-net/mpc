@@ -1,5 +1,8 @@
 //! The node reads the indexer consumes: the [`ChainSource`] seam and its subxt implementation.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+
 use crate::config::MidnightConfig;
 use crate::emissions::ContractCallEmissions;
 use crate::reader::Node;
@@ -80,9 +83,10 @@ impl LiveSource {
     pub(crate) async fn connect(
         config: &MidnightConfig,
         gate: SharedBackoff,
+        parked_ms: Arc<AtomicU64>,
     ) -> anyhow::Result<Self> {
         Ok(Self {
-            rpc: MidnightRpc::connect(config, gate).await?,
+            rpc: MidnightRpc::connect(config, gate, parked_ms).await?,
         })
     }
 }

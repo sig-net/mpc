@@ -78,8 +78,8 @@ pub struct MidnightIndexer<S: StateManager, T: ChainTelemetry> {
     telemetry: T,
     root_pk: PublicKey,
     gate: SharedBackoff,
-    /// Gate window the throttle site armed this attempt (ms).
-    parked_ms: AtomicU64,
+    /// Gate windows armed by fixture and live reads, in milliseconds.
+    parked_ms: Arc<AtomicU64>,
 }
 
 impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
@@ -97,7 +97,7 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
             telemetry,
             root_pk,
             gate,
-            parked_ms: AtomicU64::new(0),
+            parked_ms: Arc::new(AtomicU64::new(0)),
         })
     }
 }
@@ -565,9 +565,8 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
     }
 
     /// Processes a block until success, cancellation, BlockHold, or a failure exhausts
-    /// [`RETRY_BUDGET`]. Parks never spend it: the budget starts at the first failure and
-    /// moves by each later attempt's gate window. Throttles never reach this loop — every
-    /// read in [`process_block`](Self::process_block) re-attempts in place.
+    /// [`RETRY_BUDGET`]. Parks never spend it. Live and fixture reads reattempt
+    /// throttles below this loop.
     async fn process_block_retrying<C: ChainSource>(
         &self,
         source: &C,
@@ -616,8 +615,8 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         }
     }
 
-    /// Re-runs `read` while its verdict is a throttle, so the failing read — not the
-    /// block prefix — re-attempts. Charges `parked_ms` the armed window.
+    /// Re-runs fixture reads on throttles and charges `parked_ms`.
+    /// Live reads retry inside `retry_read`.
     async fn reattempt_throttle<V, F, Fut>(&self, mut read: F) -> anyhow::Result<V>
     where
         F: FnMut() -> Fut,
@@ -635,9 +634,9 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         }
     }
 
-    /// Returns completed lookups, retrying only throttles; cancellation returns
-    /// `Ok(None)`. A throttle yields without a timed sleep — the next source call
-    /// parks in the gate, which owns the only timed throttle park.
+    /// Returns completed lookups, retrying fixture and connect throttles.
+    /// Live reads retry inside `retry_read`. Cancellation returns `Ok(None)`.
+    /// The gate owns the only timed throttle park.
     async fn through_throttle<V, L, F>(
         cancel: &CancellationToken,
         mut lookup: L,
@@ -825,7 +824,7 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for MidnightIndexer<S, T> 
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
         let Some(source) = Self::through_throttle(&cancel, || {
-            LiveSource::connect(&self.config, self.gate.clone())
+            LiveSource::connect(&self.config, self.gate.clone(), self.parked_ms.clone())
         })
         .await?
         else {
@@ -839,7 +838,8 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for MidnightIndexer<S, T> 
 mod tests {
     use super::*;
     use crate::emissions::{DecodedTransaction, Emission, EmissionKind, emissions_in};
-    use crate::rpc::support::http_status_server;
+    use crate::rpc::reader::MidnightRpc;
+    use crate::rpc::support::{http_config, http_status_server, scripted_rpc_node};
     use crate::source::{BlockProofSeed, CandidateTransactionEmissions};
     use crate::test_utils::{
         EventRecorder, array_of, ascii_padded, cell_from_record, hex_32, key_of, map_of,
@@ -2832,6 +2832,61 @@ mod tests {
             .expect("cancel returns Ok");
         server.abort();
         let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn a_cancel_cuts_a_live_read_parked_by_a_standing_throttle() {
+        let node = scripted_rpc_node(&[("chain_getFinalizedHead", vec![Err(403)])]).await;
+        let parked_ms = Arc::new(AtomicU64::new(0));
+        let rpc = MidnightRpc::fixture_rpc(
+            &http_config(node.address),
+            SharedBackoff::with_cooldowns(Duration::from_secs(5), Duration::from_secs(60)),
+            parked_ms.clone(),
+        )
+        .expect("fixture client");
+
+        let cancel = CancellationToken::new();
+        let handle = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { TestIndexer::through_throttle(&cancel, || rpc.finalized_block_ref()).await }
+        });
+
+        // Wait until retry_read has charged the gate park.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while node.calls("chain_getFinalizedHead") == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the read never reached the node"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            parked_ms.load(Ordering::SeqCst) > 0,
+            "the refused read must have charged its park before the cancel"
+        );
+
+        let started = std::time::Instant::now();
+        cancel.cancel();
+        let outcome = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("cancel must cut the parked read promptly")
+            .expect("the wrapper task joins")
+            .expect("the wrapper succeeds");
+        assert!(
+            outcome.is_none(),
+            "cancellation returns the wrapper's Ok(None): {outcome:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "cancel must cut the 5 s park, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            node.calls("chain_getFinalizedHead"),
+            1,
+            "the node must see exactly the refused call, not uncontrolled reattempts"
+        );
     }
 
     #[tokio::test]

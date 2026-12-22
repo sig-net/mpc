@@ -1,6 +1,8 @@
 //! Finalized reads with retry: the read-partition verdict, the contract-state
 //! wire policy, and the network-id decode boundary.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -299,9 +301,11 @@ pub(super) fn unwrap_runtime_api_result(answer: &[u8]) -> anyhow::Result<Option<
 pub(super) struct Reads {
     rpc: RpcClient,
     legacy: LegacyRpcMethods<SubstrateConfig>,
-    pub(super) request_timeout: Duration,
-    pub(super) retry: RetryConfig,
-    pub(super) gate: SharedBackoff,
+    request_timeout: Duration,
+    retry: RetryConfig,
+    gate: SharedBackoff,
+    /// Receives gate windows armed by throttled reads, in milliseconds.
+    parked_ms: Option<Arc<AtomicU64>>,
 }
 
 /// The HTTP status a read carrier or raw transport rejection carries, if any.
@@ -365,52 +369,11 @@ pub fn attach_read_carrier(error: anyhow::Error) -> anyhow::Error {
     anyhow::Error::new(read_verdict(&error)).context(ReadFailed(error))
 }
 
-/// Terminal and throttled reads leave the indexer ladder after one wire request.
+/// Ordinary retryables climb the ladder. Terminal reads and throttles do not.
+/// [`Reads::retry_read`] reattempts throttles outside that budget.
 fn is_read_retryable(error: &anyhow::Error) -> bool {
     let verdict = read_verdict(error);
     !(verdict.is_terminal() || verdict.is_throttled())
-}
-
-pub(super) async fn retry_read<T, F, Fut>(
-    timeout: Duration,
-    retry: RetryConfig,
-    gate: &SharedBackoff,
-    operation: &'static str,
-    mut attempt: F,
-) -> anyhow::Result<T>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<T>>,
-{
-    let mut retry_count = 0u32;
-    let operation_call = || {
-        let future = attempt();
-        async move {
-            run_gated(gate, operation, async {
-                tokio::time::timeout(timeout, future)
-                    .await
-                    .map_err(|_| anyhow::anyhow!("operation timed out after {timeout:?}"))?
-                    .map_err(attach_read_carrier)
-            })
-            .await
-        }
-    };
-    use mpc_chain_integration_core::backon::Retryable as _;
-    operation_call
-        .retry(&retry.build())
-        .when(is_read_retryable)
-        .notify(|error, retry_in| {
-            retry_count += 1;
-            tracing::warn!(
-                operation,
-                attempt = retry_count,
-                error = %format_args!("{error:#}"),
-                ?retry_in,
-                "RPC call failed, retrying"
-            );
-        })
-        .await
-        .map_err(|error| exhausted(error, retry_count))
 }
 
 impl Reads {
@@ -426,23 +389,93 @@ impl Reads {
             request_timeout,
             retry,
             gate,
+            parked_ms: None,
+        }
+    }
+
+    pub(super) fn with_park_register(mut self, parked_ms: Arc<AtomicU64>) -> Self {
+        self.parked_ms = Some(parked_ms);
+        self
+    }
+
+    pub(super) async fn retry_read<T, F, Fut>(
+        &self,
+        operation: &'static str,
+        attempt: F,
+    ) -> anyhow::Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<T>>,
+    {
+        self.retry_read_with(self.retry, operation, attempt).await
+    }
+
+    // TODO: make the read layer own cancellation and park
+    // accounting, then remove reattempt_throttle and through_throttle for reads.
+    // Keep a separate cancellation-aware connect retry.
+    async fn retry_read_with<T, F, Fut>(
+        &self,
+        retry: RetryConfig,
+        operation: &'static str,
+        mut attempt: F,
+    ) -> anyhow::Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<T>>,
+    {
+        let mut retry_count = 0u32;
+        // Throttles reuse the ordinary retry ladder without consuming a rung.
+        use mpc_chain_integration_core::backon::BackoffBuilder as _;
+        let mut backoff = retry.build().build();
+        loop {
+            let future = attempt();
+            let result = run_gated(&self.gate, operation, async {
+                tokio::time::timeout(self.request_timeout, future)
+                    .await
+                    .map_err(|_| {
+                        anyhow::anyhow!("operation timed out after {:?}", self.request_timeout)
+                    })?
+                    .map_err(attach_read_carrier)
+            })
+            .await;
+            match result {
+                Ok(value) => return Ok(value),
+                Err(error) if read_verdict(&error).is_throttled() => {
+                    // Credit the window the next run_gated waits out.
+                    if let Some(parked_ms) = self.parked_ms.as_deref() {
+                        parked_ms
+                            .fetch_add(self.gate.remaining().as_millis() as u64, Ordering::Relaxed);
+                    }
+                }
+                Err(error) => {
+                    if !is_read_retryable(&error) {
+                        return Err(exhausted(error, retry_count));
+                    }
+                    let Some(retry_in) = backoff.next() else {
+                        return Err(exhausted(error, retry_count));
+                    };
+                    retry_count += 1;
+                    tracing::warn!(
+                        operation,
+                        attempt = retry_count,
+                        error = %format_args!("{error:#}"),
+                        ?retry_in,
+                        "RPC call failed, retrying"
+                    );
+                    tokio::time::sleep(retry_in).await;
+                }
+            }
         }
     }
 
     pub(super) async fn finalized_head(&self) -> anyhow::Result<H256> {
-        retry_read(
-            self.request_timeout,
-            self.retry,
-            &self.gate,
-            "midnight_finalized_head",
-            || async {
-                self.legacy
-                    .chain_get_finalized_head()
-                    .await
-                    .map_err(anyhow::Error::new)
-                    .context("failed to fetch the midnight finalized head")
-            },
-        )
+        self.retry_read("midnight_finalized_head", || async {
+            self.legacy
+                .chain_get_finalized_head()
+                .await
+                .map_err(anyhow::Error::new)
+                .context("failed to fetch the midnight finalized head")
+        })
         .await
     }
 
@@ -450,19 +483,13 @@ impl Reads {
         &self,
         hash: H256,
     ) -> anyhow::Result<Option<<SubstrateConfig as subxt::Config>::Header>> {
-        retry_read(
-            self.request_timeout,
-            self.retry,
-            &self.gate,
-            "midnight_header",
-            || async {
-                self.legacy
-                    .chain_get_header(Some(hash))
-                    .await
-                    .map_err(anyhow::Error::new)
-                    .context("failed to fetch a block header")
-            },
-        )
+        self.retry_read("midnight_header", || async {
+            self.legacy
+                .chain_get_header(Some(hash))
+                .await
+                .map_err(anyhow::Error::new)
+                .context("failed to fetch a block header")
+        })
         .await
     }
 
@@ -491,36 +518,24 @@ impl Reads {
         hash: H256,
         retry: RetryConfig,
     ) -> anyhow::Result<Option<BlockDetails<SubstrateConfig>>> {
-        retry_read(
-            self.request_timeout,
-            retry,
-            &self.gate,
-            "midnight_block",
-            || async {
-                self.legacy
-                    .chain_get_block(Some(hash))
-                    .await
-                    .map_err(anyhow::Error::new)
-                    .context("failed to fetch a midnight block")
-            },
-        )
+        self.retry_read_with(retry, "midnight_block", || async {
+            self.legacy
+                .chain_get_block(Some(hash))
+                .await
+                .map_err(anyhow::Error::new)
+                .context("failed to fetch a midnight block")
+        })
         .await
     }
 
     pub(super) async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<H256>> {
-        retry_read(
-            self.request_timeout,
-            self.retry,
-            &self.gate,
-            "midnight_block_hash_at",
-            || async {
-                self.legacy
-                    .chain_get_block_hash(Some(NumberOrHex::Number(number)))
-                    .await
-                    .map_err(anyhow::Error::new)
-                    .context("failed to fetch a block hash by number")
-            },
-        )
+        self.retry_read("midnight_block_hash_at", || async {
+            self.legacy
+                .chain_get_block_hash(Some(NumberOrHex::Number(number)))
+                .await
+                .map_err(anyhow::Error::new)
+                .context("failed to fetch a block hash by number")
+        })
         .await
     }
 
@@ -529,29 +544,23 @@ impl Reads {
         address: &MidnightAddress,
         at_block_hash: &BlockHash,
     ) -> anyhow::Result<Option<Vec<u8>>> {
-        retry_read(
-            self.request_timeout,
-            self.retry,
-            &self.gate,
-            "midnight_contractState",
-            || async {
-                let response: Result<String, _> = self
-                    .rpc
-                    .request(
-                        "midnight_contractState",
-                        contract_state_params(address, at_block_hash),
-                    )
-                    .await;
+        self.retry_read("midnight_contractState", || async {
+            let response: Result<String, _> = self
+                .rpc
+                .request(
+                    "midnight_contractState",
+                    contract_state_params(address, at_block_hash),
+                )
+                .await;
 
-                match classify_contract_state_reply(response)? {
-                    ContractStateReply::State(state) => admit_caller_state(state),
-                    ContractStateReply::TooLarge(err) => Err(anyhow::Error::new(err)),
-                    ContractStateReply::Other(err) => {
-                        Err(anyhow::Error::new(err).context("midnight_contractState failed"))
-                    }
+            match classify_contract_state_reply(response)? {
+                ContractStateReply::State(state) => admit_caller_state(state),
+                ContractStateReply::TooLarge(err) => Err(anyhow::Error::new(err)),
+                ContractStateReply::Other(err) => {
+                    Err(anyhow::Error::new(err).context("midnight_contractState failed"))
                 }
-            },
-        )
+            }
+        })
         .await
     }
 }
@@ -568,21 +577,17 @@ mod tests {
     use mpc_chain_integration_core::utils::retry::RpcFailure;
     use mpc_chain_integration_core::utils::retry::{is_provider_throttled, is_retryable};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use subxt::backend::rpc::RawValue;
     use subxt::ext::codec::Encode as _;
     use subxt::ext::subxt_rpcs::UserError;
 
     #[tokio::test]
     async fn real_http_statuses_follow_the_read_partition() {
-        // Exiting locally on throttles avoids an exponential ladder under a
-        // standing provider refusal, transient responses retain the retry budget.
+        // Terminal reads fail immediately and ordinary retryables spend the ladder.
         for (status, reason, expected_attempts) in [
-            (403, "Forbidden", 1),
             (404, "Not Found", 1),
             (409, "Conflict", 3),
-            (429, "Too Many Requests", 1),
-            (402, "Payment Required", 1),
             (500, "Internal Server Error", 3),
         ] {
             let (address, calls, server) = http_status_server(status, reason).await;
@@ -612,59 +617,84 @@ mod tests {
                 "HTTP {status} used the wrong retry policy"
             );
         }
+
+        // Standing throttles stay parked rather than returning an error.
+        for (status, reason) in [
+            (403, "Forbidden"),
+            (429, "Too Many Requests"),
+            (402, "Payment Required"),
+        ] {
+            let (address, calls, server) = http_status_server(status, reason).await;
+            let config = http_config(address);
+            let reads = Reads::new(
+                connect_http(&config).expect("build request-only client"),
+                Duration::from_secs(1),
+                attempts(2),
+                SharedBackoff::new(),
+            );
+            let read = tokio::spawn(async move { reads.finalized_head().await });
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while calls.load(Ordering::SeqCst) == 0 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the throttled read never reached the node"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(
+                !read.is_finished(),
+                "a standing {status} must keep the read parked, not return"
+            );
+            read.abort();
+            server.abort();
+            let _ = server.await;
+
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "HTTP {status} must park after one wire call, not climb the ladder"
+            );
+        }
     }
 
     #[tokio::test]
-    async fn a_throttled_read_engages_the_supplied_gate_and_paces_the_next_read() {
-        let (address, calls, server) = http_status_server(403, "Forbidden").await;
-        let mut config = http_config(address);
+    async fn a_throttled_read_reattempts_in_place_paced_by_the_gate() {
+        let head = format!("0x{}", hex::encode([0x43u8; 32]));
+        let node = scripted_rpc_node(&[(
+            "chain_getFinalizedHead",
+            vec![Err(403), Err(403), Ok(serde_json::Value::String(head))],
+        )])
+        .await;
+        let mut config = http_config(node.address);
         config.rpc.request_timeout = Duration::from_millis(100);
-        let gate = SharedBackoff::with_cooldowns(Duration::from_secs(1), Duration::from_secs(2));
+        let gate =
+            SharedBackoff::with_cooldowns(Duration::from_millis(200), Duration::from_millis(400));
+        let parked_ms = Arc::new(AtomicU64::new(0));
         let reads = Reads::new(
             connect_http(&config).expect("build request-only client"),
             config.rpc.request_timeout,
             attempts(2),
             gate.clone(),
-        );
+        )
+        .with_park_register(parked_ms.clone());
 
-        let err = tokio::time::timeout(Duration::from_secs(3), reads.finalized_head())
+        let head = tokio::time::timeout(Duration::from_secs(5), reads.finalized_head())
             .await
-            .expect("the throttled read is bounded")
-            .expect_err("a 403 read fails without climbing the ladder");
-        assert_eq!(rejected_http_status(&err), Some(StatusCode::FORBIDDEN));
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            1,
-            "a throttle must exit the ladder after one wire call"
-        );
-        assert!(
-            gate.remaining() > Duration::from_millis(500),
-            "the read must engage the supplied gate, remaining {:?}",
-            gate.remaining()
-        );
+            .expect("the gate-paced reattempts stay bounded")
+            .expect("the throttled read reattempts until it succeeds");
 
-        let started = std::time::Instant::now();
-        let err = tokio::time::timeout(Duration::from_secs(3), reads.finalized_head())
-            .await
-            .expect("the paced read is bounded")
-            .expect_err("the limiter refuses the attempt after the wait too");
-        let waited = started.elapsed();
-        server.abort();
-        let _ = server.await;
-
+        assert_eq!(head, H256::from([0x43u8; 32]));
+        // Two throttles must not exhaust the ordinary retry budget.
         assert_eq!(
-            calls.load(Ordering::SeqCst),
-            2,
-            "the paced read must reach the node once the cooldown has elapsed"
+            node.calls("chain_getFinalizedHead"),
+            3,
+            "each throttle reattempts once, outside the ladder's budget"
         );
+        let parked = Duration::from_millis(parked_ms.load(Ordering::SeqCst));
         assert!(
-            waited >= Duration::from_millis(250),
-            "the gate must delay the second read, waited {waited:?}"
-        );
-        assert_eq!(
-            rejected_http_status(&err),
-            Some(StatusCode::FORBIDDEN),
-            "the attempt must run after the wait, not inside the request timeout: {err:#}"
+            parked >= Duration::from_millis(500),
+            "each reattempt charges the window the gate armed, charged {parked:?}"
         );
     }
 

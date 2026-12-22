@@ -2,13 +2,15 @@
 //! block-emission extraction the indexer consumes.
 
 use anyhow::Context as _;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use subxt::SubstrateConfig;
 use subxt::backend::legacy::rpc_methods::BlockDetails;
 use subxt::client::OnlineClient;
 use subxt::ext::codec::Encode as _;
 use subxt::utils::H256;
 
-use super::reads::{Reads, attach_read_carrier, read_verdict, retry_read};
+use super::reads::{Reads, attach_read_carrier};
 use super::statics::{
     AppliedStatus, SendMnTransaction, TimestampSet, applied_status, decode_applied_transaction,
 };
@@ -47,7 +49,11 @@ impl MidnightRpc {
     /// The handshake runs under [`run_gated`] with its verdict carried like any read, so
     /// a throttling 403 engages `gate`: every `run()` restart passes through here, and an
     /// ungated handshake restart-loops under a standing limiter window.
-    pub async fn connect(config: &MidnightConfig, gate: SharedBackoff) -> anyhow::Result<Self> {
+    pub async fn connect(
+        config: &MidnightConfig,
+        gate: SharedBackoff,
+        parked_ms: Arc<AtomicU64>,
+    ) -> anyhow::Result<Self> {
         let rpc = connect_http(config)?;
         let client = run_gated(&gate, "midnight_connect", async {
             tokio::time::timeout(
@@ -63,7 +69,39 @@ impl MidnightRpc {
 
         Ok(Self {
             client,
-            reads: Reads::new(rpc, config.rpc.request_timeout, config.rpc.retry, gate),
+            reads: Reads::new(rpc, config.rpc.request_timeout, config.rpc.retry, gate)
+                .with_park_register(parked_ms),
+            head: Default::default(),
+            walked: Default::default(),
+        })
+    }
+
+    /// Builds a captured-metadata client without a handshake.
+    #[cfg(test)]
+    pub(crate) fn fixture_rpc(
+        config: &MidnightConfig,
+        gate: SharedBackoff,
+        parked_ms: Arc<AtomicU64>,
+    ) -> anyhow::Result<Self> {
+        let transport = connect_http(config)?;
+        let client = OnlineClient::<SubstrateConfig>::from_rpc_client_with(
+            H256([0x11; 32]),
+            subxt::client::RuntimeVersion {
+                spec_version: 1,
+                transaction_version: 1,
+            },
+            crate::rpc::support::captured_metadata(),
+            transport.clone(),
+        )?;
+        Ok(Self {
+            client,
+            reads: Reads::new(
+                transport,
+                crate::rpc::support::READ_TIMEOUT,
+                crate::rpc::support::attempts(2),
+                gate,
+            )
+            .with_park_register(parked_ms),
             head: Default::default(),
             walked: Default::default(),
         })
@@ -106,11 +144,9 @@ impl MidnightRpc {
         Ok(block_ref)
     }
 
-    /// Block `hash`'s number and parent from its block, which comes back for processing,
-    /// or, when one attempt cannot read the block, from its header on the ordinary
-    /// retry budget, as the block is fetched again under the per-block budget when it
-    /// is processed; `None` when the node has neither. A throttled block read returns
-    /// at once instead — before the header fallback — for gate-paced retry.
+    /// Returns a block's number, parent, and optionally its body for later processing.
+    /// Ordinary body-read failures fall back to the header. Throttles retry inside
+    /// [`Reads::retry_read`] without reaching that fallback. `None` means neither read found it.
     async fn block_or_header(
         &self,
         hash: H256,
@@ -125,7 +161,6 @@ impl MidnightRpc {
                 )));
             }
             Ok(None) => "the node has no block for it".to_owned(),
-            Err(error) if read_verdict(&error).is_throttled() => return Err(error),
             Err(error) => format!("{error:#}"),
         };
         if let Some(count) = mpc_utils::throttle::check("midnight:block-unread") {
@@ -243,21 +278,17 @@ impl MidnightRpc {
             .next()
             .and_then(Result::ok)
             .map(|found| found.value.now);
-        let block_events = retry_read(
-            self.reads.request_timeout,
-            self.reads.retry,
-            &self.reads.gate,
-            "midnight_block_events",
-            || async {
+        let block_events = self
+            .reads
+            .retry_read("midnight_block_events", || async {
                 self.client
                     .events()
                     .at(hash)
                     .await
                     .map_err(anyhow::Error::new)
                     .context("failed to fetch midnight block events")
-            },
-        )
-        .await?;
+            })
+            .await?;
         let mut decoded_candidates = Vec::with_capacity(candidates.len());
         for found in candidates {
             let events = subxt::blocks::ExtrinsicEvents::new(
@@ -367,13 +398,13 @@ mod tests {
     use std::io::Write as _;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
     use subxt::ext::codec::DecodeAll as _;
 
     use crate::config::RpcConfig;
     use crate::emissions::DecodedTransaction;
-    use crate::rpc::reads::rejected_http_status;
+    use crate::rpc::reads::{read_verdict, rejected_http_status};
     use crate::rpc::statics::TxApplied;
     use crate::types::LedgerTxHash;
     use http::StatusCode;
@@ -415,59 +446,20 @@ mod tests {
         responder: [u8; 32],
         timestamp: FixtureTimestamp,
     ) -> anyhow::Result<Option<BlockEmissions>> {
-        let metadata = subxt::Metadata::decode_all(
-            &mut &include_bytes!("../../fixtures/fallible-block-432-metadata.scale")[..],
-        )?;
         let server = ServerBuilder::default().build("127.0.0.1:0").await?;
         let mut config = http_config(server.local_addr()?);
         config.rpc.retry = attempts(0);
         let transport = connect_http(&config)?;
-        // The header and extrinsic wrappers are synthetic, encoded against captured
-        // metadata. Most cases use unchanged captured transaction/status bytes;
-        // variants explicitly alter them. This is not an inclusion proof.
         let client = OnlineClient::<SubstrateConfig>::from_rpc_client_with(
             H256([0x11; 32]),
             subxt::client::RuntimeVersion {
                 spec_version: 1,
                 transaction_version: 1,
             },
-            metadata,
+            captured_metadata(),
             transport.clone(),
         )?;
-        let filler = client.tx().create_unsigned(&subxt::dynamic::tx(
-            "System",
-            "remark",
-            vec![subxt::dynamic::Value::from_bytes([])],
-        ))?;
-        let candidate = client.tx().create_unsigned(&subxt::dynamic::tx(
-            "Midnight",
-            "send_mn_transaction",
-            vec![subxt::dynamic::Value::from_bytes(transaction)],
-        ))?;
-        // Preserve the captured candidate's extrinsic index, including preceding
-        // unrelated calls, so status association is exercised by Subxt itself.
-        let mut body = vec![format!("0x{}", hex::encode(filler.encoded())); 4];
-        body.push(format!("0x{}", hex::encode(candidate.encoded())));
-        let set_call = client.tx().create_unsigned(&subxt::dynamic::tx(
-            "Timestamp",
-            "set",
-            vec![subxt::dynamic::Value::from(FIXTURE_BLOCK_TIME_MS)],
-        ))?;
-        match timestamp {
-            FixtureTimestamp::Set => {
-                body.push(format!("0x{}", hex::encode(set_call.encoded())));
-            }
-            FixtureTimestamp::Corrupted => {
-                let encoded = set_call.encoded();
-                let (prefix, payload) = encoded.split_first().expect("encoded extrinsic");
-                assert!(payload.len() < 62, "single-byte compact prefix");
-                let mut corrupted = vec![prefix + 4];
-                corrupted.extend_from_slice(payload);
-                corrupted.push(0x00);
-                body.push(format!("0x{}", hex::encode(corrupted)));
-            }
-            FixtureTimestamp::Absent => {}
-        }
+        let body = fallible_block_body(&client, transaction, timestamp)?;
         let header = json!({
             "parentHash": hash_of_byte(0x42),
             "number": "0x1b0",
@@ -1052,7 +1044,7 @@ mod tests {
             rpc: Default::default(),
             indexer: Default::default(),
         };
-        let rpc = MidnightRpc::connect(&config, SharedBackoff::new())
+        let rpc = MidnightRpc::connect(&config, SharedBackoff::new(), Arc::new(AtomicU64::new(0)))
             .await
             .expect("connect to capture node");
         let block_ref = rpc
@@ -1593,12 +1585,100 @@ mod tests {
         assert_eq!(heads.load(Ordering::SeqCst), 3);
     }
 
+    fn block_fixture(hash: u8) -> serde_json::Value {
+        json!({
+            "block": { "header": {
+                "parentHash": hash_of_byte(hash - 1),
+                "number": format!("0x{:x}", 0x1b0 + u32::from(hash) - 0x43),
+                "stateRoot": hash_of_byte(0x44),
+                "extrinsicsRoot": hash_of_byte(0x45),
+                "digest": { "logs": [] }
+            }, "extrinsics": [] },
+            "justifications": null
+        })
+    }
+
+    #[derive(Clone, Copy)]
+    enum BlockLookup {
+        Head,
+        Height,
+    }
+
+    async fn throttled_block_read_reattempts_at_the_block(lookup: BlockLookup) -> BlockRef {
+        let (script, prefix) = match lookup {
+            BlockLookup::Head => (
+                vec![
+                    (
+                        "chain_getFinalizedHead",
+                        vec![Ok(json!(hash_of_byte(0x43)))],
+                    ),
+                    ("chain_getBlock", vec![Err(403), Ok(block_fixture(0x43))]),
+                ],
+                "chain_getFinalizedHead",
+            ),
+            BlockLookup::Height => (
+                vec![
+                    ("chain_getBlockHash", vec![Ok(json!(hash_of_byte(0x43)))]),
+                    ("chain_getBlock", vec![Err(403), Ok(block_fixture(0x43))]),
+                ],
+                "chain_getBlockHash",
+            ),
+        };
+        let node = scripted_rpc_node(&script).await;
+        let gate =
+            SharedBackoff::with_cooldowns(Duration::from_millis(100), Duration::from_millis(200));
+        let rpc = MidnightRpc::fixture_rpc(
+            &http_config(node.address),
+            gate,
+            Arc::new(AtomicU64::new(0)),
+        )
+        .expect("fixture client");
+
+        let block_ref = tokio::time::timeout(Duration::from_secs(5), async {
+            match lookup {
+                BlockLookup::Head => rpc.finalized_block_ref().await,
+                BlockLookup::Height => rpc.block_ref_at(0x1b0).await,
+            }
+        })
+        .await
+        .expect("the gate-paced reattempt stays bounded")
+        .expect("the throttled block read reattempts until it succeeds");
+
+        assert_eq!(
+            node.calls(prefix),
+            1,
+            "the prefix lookup must not repeat for the block read's throttle"
+        );
+        assert_eq!(
+            node.calls("chain_getBlock"),
+            2,
+            "only the refused block read reattempts"
+        );
+        assert_eq!(
+            node.calls("chain_getHeader"),
+            0,
+            "the throttle must not reach the header fallback"
+        );
+        block_ref
+    }
+
     #[tokio::test]
-    async fn a_throttled_block_read_returns_the_throttle_without_the_header_fallback() {
-        let gate = SharedBackoff::new();
-        let (address, calls, server) = http_status_server(403, "Forbidden").await;
-        let config = http_config(address);
-        let transport = connect_http(&config).unwrap();
+    async fn a_throttled_block_read_reattempts_at_the_block_not_the_head() {
+        let block_ref = throttled_block_read_reattempts_at_the_block(BlockLookup::Head).await;
+        assert_eq!(block_ref, numbered_block_ref(0x43));
+    }
+
+    #[tokio::test]
+    async fn a_throttled_block_read_reattempts_at_the_block_not_the_hash_lookup() {
+        let block_ref = throttled_block_read_reattempts_at_the_block(BlockLookup::Height).await;
+        assert_eq!(block_ref, numbered_block_ref(0x43));
+    }
+
+    async fn fallible_block_script(
+        node: &ScriptedRpcNode,
+        transaction: &[u8],
+    ) -> anyhow::Result<()> {
+        let config = http_config(node.address);
         let client = OnlineClient::<SubstrateConfig>::from_rpc_client_with(
             H256([0x11; 32]),
             subxt::client::RuntimeVersion {
@@ -1606,45 +1686,148 @@ mod tests {
                 transaction_version: 1,
             },
             captured_metadata(),
-            transport.clone(),
-        )
-        .unwrap();
-        let rpc = MidnightRpc {
-            client,
-            reads: Reads::new(
-                transport,
-                config.rpc.request_timeout,
-                config.rpc.retry,
-                gate.clone(),
-            ),
-            head: Default::default(),
-            walked: Default::default(),
-        };
+            connect_http(&config)?,
+        )?;
+        let mut block = block_fixture(0x43);
+        block["block"]["extrinsics"] = json!(fallible_block_body(
+            &client,
+            transaction,
+            FixtureTimestamp::Set
+        )?);
+        node.script("chain_getBlock", vec![Ok(block)]);
+        Ok(())
+    }
 
-        let err = tokio::time::timeout(
-            Duration::from_secs(2),
-            rpc.block_or_header(H256([0x43; 32])),
+    async fn fallible_emissions(rpc: &MidnightRpc) -> anyhow::Result<Option<BlockEmissions>> {
+        let block_ref = numbered_block_ref(0x43);
+        let singleton = MidnightAddress::from_bytes(crate::test_utils::hex_32(CAPTURE_SINGLETON));
+        let responder = MidnightAddress::from_bytes(ABSENT_RESPONDER);
+        rpc.block_emissions(&block_ref, &singleton, &responder)
+            .await
+    }
+
+    #[tokio::test]
+    async fn an_events_throttle_reattempts_at_the_events_read_alone() {
+        let events = include_bytes!("../../fixtures/fallible-block-432-events.scale").to_vec();
+        let node = scripted_rpc_node(&[]).await;
+        fallible_block_script(
+            &node,
+            include_bytes!("../../fixtures/fallible-deposit-tx-432.mn"),
         )
         .await
-        .expect("the throttled read is bounded")
-        .expect_err("a throttled block read fails the head resolution");
-        server.abort();
-        let _ = server.await;
+        .expect("seed the fallible block");
+        node.script(
+            "state_getStorage",
+            vec![Err(403), Ok(json!(format!("0x{}", hex::encode(&events))))],
+        );
+        let parked_ms = Arc::new(AtomicU64::new(0));
+        let rpc = MidnightRpc::fixture_rpc(
+            &http_config(node.address),
+            SharedBackoff::new(),
+            parked_ms.clone(),
+        )
+        .expect("fixture client");
 
-        assert!(read_verdict(&err).is_throttled(), "{err:#}");
+        let block = tokio::time::timeout(Duration::from_secs(10), fallible_emissions(&rpc))
+            .await
+            .expect("the gate-paced reattempt stays bounded")
+            .expect("the events throttle reattempts until it succeeds")
+            .expect("the block holds a singleton candidate");
+
         assert_eq!(
-            rejected_http_status(&err),
-            Some(StatusCode::FORBIDDEN),
-            "the wire status must survive the carrier: {err:#}"
+            block.proof_seed.scale_system_events, events,
+            "the reattempted events read served the result"
+        );
+        assert!(!block.candidates.is_empty());
+        assert_eq!(
+            node.calls("chain_getBlock"),
+            1,
+            "the block RPC must not repeat for the events throttle"
+        );
+        assert_eq!(
+            node.calls("state_getStorage"),
+            2,
+            "only the refused events read reattempts"
+        );
+        let parked = Duration::from_millis(parked_ms.load(Ordering::SeqCst));
+        assert!(
+            parked >= Duration::from_millis(500),
+            "the reattempt charges the armed window, charged {parked:?}"
+        );
+    }
+
+    async fn exhausted_events(script: Vec<ScriptedReply>) -> (ScriptedRpcNode, anyhow::Error) {
+        let node = scripted_rpc_node(&[]).await;
+        fallible_block_script(
+            &node,
+            include_bytes!("../../fixtures/fallible-deposit-tx-432.mn"),
+        )
+        .await
+        .expect("seed the fallible block");
+        node.script("state_getStorage", script);
+        let rpc = MidnightRpc::fixture_rpc(
+            &http_config(node.address),
+            SharedBackoff::new(),
+            Arc::new(AtomicU64::new(0)),
+        )
+        .expect("fixture client");
+
+        let err = tokio::time::timeout(Duration::from_secs(10), fallible_emissions(&rpc))
+            .await
+            .expect("the exhausted ladder stays bounded")
+            .expect_err("the standing 500s exhaust the ladder");
+        (node, err)
+    }
+
+    /// A leading 403 leaves all three ordinary attempts available.
+    #[tokio::test]
+    async fn an_events_throttle_does_not_spend_the_events_retry_budget() {
+        let (node, err) = exhausted_events(vec![Err(403), Err(500), Err(500), Err(500)]).await;
+
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("exhausted after 3 attempts"),
+            "{rendered}"
         );
         assert!(
-            gate.remaining() > Duration::ZERO,
-            "the block read must engage the shared gate"
+            rendered.contains("failed to fetch midnight block events"),
+            "{rendered}"
         );
         assert_eq!(
-            calls.load(Ordering::SeqCst),
+            node.calls("state_getStorage"),
+            4,
+            "the throttle reattempt must not consume a ladder slot"
+        );
+        assert_eq!(
+            node.calls("chain_getBlock"),
             1,
-            "the header fallback must not run for a throttle"
+            "the block RPC must not repeat for the events throttle"
+        );
+    }
+
+    /// Ordinary failures before and after a 403 share one retry ladder.
+    #[tokio::test]
+    async fn an_events_throttle_does_not_reset_the_events_retry_budget() {
+        let (node, err) = exhausted_events(vec![Err(500), Err(403), Err(500), Err(500)]).await;
+
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("exhausted after 3 attempts"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("failed to fetch midnight block events"),
+            "{rendered}"
+        );
+        assert_eq!(
+            node.calls("state_getStorage"),
+            4,
+            "the throttle between ordinary failures must keep the same ladder"
+        );
+        assert_eq!(
+            node.calls("chain_getBlock"),
+            1,
+            "the block RPC must not repeat for the events throttle"
         );
     }
 
@@ -1656,7 +1839,7 @@ mod tests {
 
         let err = tokio::time::timeout(
             Duration::from_secs(3),
-            MidnightRpc::connect(&config, gate.clone()),
+            MidnightRpc::connect(&config, gate.clone(), Arc::new(AtomicU64::new(0))),
         )
         .await
         .expect("the throttled handshake is bounded")
