@@ -29,14 +29,16 @@ stateDiagram-v2
 A task enters `Organizing` when `SignatureSpawner` spawns it for a request, at
 round 0. That is usually a newly indexed request, but not always: on restart or
 after catchup, `requeue_pending_sign_requests` re-sends every backlog entry
-for which `signs_at_catchup` holds, and each is spawned the same way. If governance is
+for which `signs_at_catchup` holds (no signature yet, source-chain response still
+outstanding), and each is spawned the same way. A restored Midnight request that
+fails validation is skipped and stays pending. If governance is
 not `Running`, the request is retained and `spawn_tasks` starts it once
 governance is; a respawn on a governance change re-enters `Organizing` at the
 round carried in `SignEntry.round`, not 0.
 
 Every recoverable failure calls `state.reorganize()`: bump the round, reset the
 round timeout, release the proposer's permit if held, re-enter `Organizing`.
-That is the only back edge; a closed proposer semaphore or a failed hand-off (§4) ends the task instead. The detail
+Within a task, nothing else returns to an earlier phase; a closed proposer semaphore or a failed hand-off (§4) ends the task instead. The detail
 diagrams below say what triggers each one.
 
 ### State each node keeps
@@ -237,8 +239,9 @@ stateDiagram-v2
 
 `Recording` has no exit to a new round. `SignEntry::advance` reconstructs the
 signature and marks the backlog in one step. If that fails, nothing is
-submitted and the task ends in `Complete(Err(Aborted))`; the
-entry stays pending generation until a restart or catchup requeues it.
+submitted and the task ends in `Complete(Err(Aborted))`. An entry still pending
+generation, as after an invalid signature, waits for a restart or catchup to requeue
+it. The entry may also be gone or already advanced; this attempt then needs no requeue.
 
 Only the proposer submits, though every node reconstructs the signature and
 marks the backlog. Any participant may later republish a marked entry through
@@ -252,7 +255,7 @@ generation-wide deadline, not a per-round one.
 ## 5. Bumping rounds
 
 A node in `Posit` at round `r` runs every incoming posit message, carrying its sender's
-round `r'`, through a three-way test; `Generating` answers only a late `PROPOSE` (§4).
+round `r'`, through a three-way test, except a `REJECT` as in rule 3 below; `Generating` answers only a late `PROPOSE` (§4).
 
 ```mermaid
 stateDiagram-v2
@@ -273,7 +276,9 @@ Three rules make this work:
    finishes its own round first and only catches up at the next bump.
 2. A `StaleRound` REJECT carries the rejector's round, so the lagging node
    catches up in one bump instead of one round at a time.
-3. A REJECT is never answered with a REJECT, otherwise two nodes ping-pong.
+3. A REJECT is never answered with a REJECT, otherwise two nodes ping-pong. In
+   `Waiting for PROPOSE` a REJECT skips the test: the node records the round a
+   `StaleRound` carries, then drops the message.
 
 Buffering keeps one slot per sender, and a message above `highest_seen_round`
 clears the whole buffer and raises `highest_seen_round` to `r'`; one below it is
@@ -335,9 +340,9 @@ different times.
 | Acquiring, Signing | the generation protocol's own timeouts |
 
 `Waiting for START` is the only state with a floor under its wait. That floor
-keeps an `ACCEPT` binding through the proposer's `ACCEPT_POSIT_TIMEOUT` wait,
-but not longer: a later `START` can find the accepter gone, and the generation
-then waits for it until it times out.
+outlasts the proposer's `ACCEPT_POSIT_TIMEOUT` wait, which keeps an `ACCEPT` binding.
+A `START` that arrives after the accepter's own wait has expired finds it gone, and
+the generation then waits for it until it times out.
 
 ## 7. Invariants
 
@@ -362,7 +367,7 @@ then waits for it until it times out.
 1. **No way to leave the state machine except by generating.** No round cap, no
    cross-round deadline, and `round_timeout` saturates at 600s. The one failure
    terminal (`Complete(Err(Aborted))`) needs a closed proposer semaphore, which
-   nothing closes, or a failed hand-off (§4), which leaves the entry for the
+   nothing closes, or a failed hand-off (§4), which leaves a still-generating entry for the
    next requeue, so no request ever fails from inside the machine. This is
    the desired behavior.
 2. **A late accepter burns a full round.** A node that catches up mid-round
@@ -373,8 +378,9 @@ then waits for it until it times out.
 4. **One slot per sender assumes an ordering which is not guaranteed.**
    Buffers are overwritten on arrival, so the later of two messages for one
    round wins and the other is dropped silently. Causality makes this unlikely
-   (§5). Redelivery is not an exposure: `MessageInbox` drops a resent batch
-   while its signature is among the last `MAX_CACHE_SIZE` seen.
+   (§5). Redelivery is mostly covered: `MessageInbox` drops a resent batch
+   while its signature is among the last `MAX_CACHE_SIZE` seen. That cache is in
+   memory, so after eviction or a restart a resent batch is processed again.
 5. **`Done` overstates completion.** `Complete(Ok)` fires once the publish is
    queued, before any on-chain confirmation. The publish/confirm lifecycle, publish
    failover included, lives in the backlog and the chain streams, not in this
@@ -391,7 +397,8 @@ expiry tick. On the stockpile tick, the owner of the new artifact proposes at
 most one generation, while it owns fewer than its floor: `min_mine_triple_pairs`
 triple pairs or `min_mine_presignatures` presignatures. The counts that decide this are read from storage on the
 expiry tick, and cached; the stockpile tick itself touches storage only when it
-tries to propose (for presignatures, every tick below the floor), so a node at its CPU quota is not starved of the loop by its own
+tries to propose (for presignatures, every tick below the floor with at least t active nodes
+and room under the cap), so a node at its CPU quota is not starved of the loop by its own
 bookkeeping. Generations in flight count only toward the cap, which is checked live, not toward the floor,
 so a node can overshoot its floor by up to `max_mine_generations`, and further when slots free up before
 the next expiry tick refreshes the count. A triple is proposed to all active nodes. A
@@ -413,8 +420,9 @@ the same pair reuses the id.
   from the owner of a live entry starts the generation; without one it is
   answered with a `REJECT`, which the owner, already generating, cannot act on.
 - **Checks.** Only a `PROPOSE` is answered after checks, in this order: id (presignatures);
-  already generating; load (more generations running or accepted than the network's cap allows,
-  or more in the pool than its floors need; skipped for a repeated `PROPOSE`); already stored;
+  already generating; load (generations running or accepted have reached `AcceptLimits::ongoing`,
+  or the cached pool count has reached `AcceptLimits::generated`, both set with headroom above
+  the network's cap and floors; skipped for a repeated `PROPOSE`); already stored;
   pair known (presignatures). A `REJECT` answers the first that fails. `START` relies on the generation-start refusal below.
   `ACCEPT` and `REJECT` are never answered.
 
@@ -427,7 +435,7 @@ its entry until it expires.
 
 Every node listed in `START` must contribute. If one does not, the generation runs
 to its generation timeout (a node constant) and its inputs are consumed. A node
-refuses to start a generation for an id that is already running; only the
+refuses to start a generation for an id that is already running or in use (taken from storage by a running protocol); only the
 `PROPOSE` checks look at storage. On start, the presignature owner removes its
 reserved pair from storage; a deliberator takes its share, polling until the
 generation timeout if it has not arrived yet.
