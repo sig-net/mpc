@@ -94,6 +94,7 @@ Every second Tuesday is a **release day**. On it, in this order:
    gh pr create --base mainnet --title "chore: release X.Y.Z to mainnet" --body "Promotes X.Y.Z to mainnet after N days on testnet with no open regression issue. Release notes: https://github.com/sig-net/mpc/releases/tag/X.Y.Z"
    ```
    Never promote from `develop` or open the PR from `testnet` directly, so `mainnet` gets exactly what was soaked.
+3. [Deploy](#deploying) to mainnet.
 
 ### Step 2: Cut the release
 
@@ -117,6 +118,7 @@ Every second Tuesday is a **release day**. On it, in this order:
    gh pr create --base testnet --title "chore: release X.Y.Z to testnet" --body "Promotes X.Y.Z to testnet. Release notes: https://github.com/sig-net/mpc/releases/tag/X.Y.Z"
    ```
    Don't open it from `develop`: the PR would pick up anything merged to `develop` while it is open.
+3. [Deploy](#deploying) to testnet.
 
 ### Step 4: Update dependencies
 
@@ -127,6 +129,29 @@ Open the routine dependency update PR ([U2](dependencies.md#updating)) against `
 The release stays on testnet until the next release day, at least 7 days. It is ready for mainnet when no open issue labeled `regression` points at it. Anyone who sees a regression on testnet, from alerts, dashboards or reports, opens such an issue. A [hotfix](#hotfixes) closes it. A hotfix that changes what runs on testnet, the node binary or the contract, restarts the 7 days. A hotfix that changes only CI, tests, tooling or docs does not touch what is running, so the soak continues from the original promotion and the testnet image is not rebuilt. The promotion PR to mainnet still names the hotfix version, since `mainnet` gets the branch.
 
 Out-of-schedule releases to `testnet` are possible but discouraged. If a feature cannot wait, cut a release and promote it to `testnet`; it replaces the soaking release, which never reaches `mainnet`. This restarts the 7 days and can postpone the mainnet promotion by up to 7 days.
+
+## Deploying
+
+A merge to `testnet` or `mainnet` changes only the branch; nothing runs it until it is deployed. After each promotion or hotfix merge, with `<network>` being `testnet` or `mainnet`:
+
+1. Upgrade the contract, `v1.sig-net.testnet` or `v1.sig-net.near`, before any node, see [Rolling upgrades](#rolling-upgrades-and-compatibility). _To be documented: the upgrade command and who signs it._
+2. Build and push the node image from the branch. A reviewer of the `prod` environment approves the run:
+   ```sh
+   gh workflow run deploy-prod-nodes.yml -R sig-net/mpc --ref <network> -f network=<network>
+   ```
+   It pushes `multichain-<network>:latest` and `multichain-<network>:<commit>` to `europe-west1-docker.pkg.dev/near-cs-<network>/multichain-public/`.
+3. Roll out the nodes:
+   - **testnet**: the nodes in `sig-kustomize` follow `:latest` through Keel and restart on their own.
+   - **mainnet**: the nodes, ours in `sig-kustomize` and the partner VMs from `mpc-infrastructure`, run the image pinned by the signed release manifest `gs://chain-signatures-mainnet/channels/stable/manifest.json`, not `:latest`. Pushing the image changes nothing until a manifest for it is published with [Publish Release](https://github.com/sig-net/chain-signatures-publisher/actions/workflows/publish-release.yml):
+     ```sh
+     image=europe-west1-docker.pkg.dev/near-cs-mainnet/multichain-public/multichain-mainnet
+     digest=$(gcloud artifacts docker images list $image --include-tags --filter="tags:$(git rev-parse origin/mainnet)" --format='value(version)')
+     gh workflow run publish-release.yml -R sig-net/chain-signatures-publisher -f environment=mainnet -f channel=stable -f container_image=$image@$digest -f promote=true
+     ```
+     The manifest also carries the nodes' managed env: if the release adds or changes an env var or secret, update `env/mainnet.env` in `chain-signatures-publisher` first; `env/mainnet.k8s.env` overrides it for our Kubernetes node only.
+4. Check the rollout:
+   - **mainnet**: the manifest pins the new digest: `gcloud storage cat gs://chain-signatures-mainnet/channels/stable/manifest.json | grep -o 'multichain-mainnet@sha256:[0-9a-f]*' | sort -u`.
+   - Every node reports the new version in `multichain_node_version`, e.g. `1025000000` for 1.25.0.
 
 ## Hotfixes
 
@@ -167,6 +192,7 @@ For example, `testnet` has 1.21.0:
    ```
 5. Complete the template and merge it with a merge commit.
 6. Tag the merge commit and publish the GitHub release, see [Versioning](#versioning).
+7. [Deploy](#deploying), unless the hotfix changes only CI, tests, tooling or docs.
 
 If `mainnet` has the same bug and it cannot wait for the next release day, hotfix it too, as below.
 
