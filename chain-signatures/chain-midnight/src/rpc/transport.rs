@@ -132,8 +132,9 @@ fn build_http_client(
 ) -> anyhow::Result<HttpClient> {
     let mut headers = HeaderMap::new();
     if let Some(bypass) = &config.rate_limit_bypass {
-        // The parse error is dropped so the value cannot reach it; sensitive
-        // keeps the header out of HPACK tables and the client's `Debug`.
+        // The parse error is dropped so the value cannot reach it; `set_sensitive`
+        // redacts the client's `Debug` and, on HTTP/2 only, keeps the value out of
+        // HPACK tables.
         let mut value = HeaderValue::from_str(bypass.expose_secret()).map_err(|_| {
             anyhow::anyhow!("midnight rate-limit bypass is not a valid HTTP header value")
         })?;
