@@ -215,8 +215,8 @@ mod tests {
     use super::*;
     use crate::rpc::support::*;
     use std::net::SocketAddr;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -238,8 +238,12 @@ mod tests {
     /// out of sync: every request on that connection fails as such a node fails, and
     /// every later connection answers like a healthy node. A load balancer keeps one
     /// connection on one backend, as this server does.
-    async fn stale_first_backend_server()
-    -> (SocketAddr, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    async fn stale_first_backend_server() -> (
+        SocketAddr,
+        Arc<AtomicUsize>,
+        Arc<Mutex<Vec<Option<String>>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind keep-alive HTTP server");
@@ -248,17 +252,23 @@ mod tests {
             .expect("keep-alive HTTP server address");
         let connections = Arc::new(AtomicUsize::new(0));
         let accepted = connections.clone();
+        let bypass_seen = Arc::new(Mutex::new(Vec::new()));
+        let recorder = bypass_seen.clone();
         let server = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.expect("accept HTTP connection");
                 let stale = accepted.fetch_add(1, Ordering::SeqCst) == 0;
-                tokio::spawn(serve_keep_alive(stream, stale));
+                tokio::spawn(serve_keep_alive(stream, stale, bypass_seen.clone()));
             }
         });
-        (address, connections, server)
+        (address, connections, recorder, server)
     }
 
-    async fn serve_keep_alive(mut stream: tokio::net::TcpStream, stale: bool) {
+    async fn serve_keep_alive(
+        mut stream: tokio::net::TcpStream,
+        stale: bool,
+        bypass_seen: Arc<Mutex<Vec<Option<String>>>>,
+    ) {
         let mut buffer = Vec::new();
         loop {
             let body_start = loop {
@@ -271,7 +281,18 @@ mod tests {
                     Ok(read) => buffer.extend_from_slice(&chunk[..read]),
                 }
             };
-            let headers = String::from_utf8_lossy(&buffer[..body_start]).to_ascii_lowercase();
+            let raw_headers = String::from_utf8_lossy(&buffer[..body_start]);
+            // The name is sent lowercase (`HeaderName::from_static`); taking the
+            // value from the raw block keeps its case, which the lowercased copy loses.
+            let bypass = raw_headers
+                .lines()
+                .find_map(|line| line.strip_prefix("x-shielded-ratelimit-bypass:"))
+                .map(|value| value.trim().to_owned());
+            bypass_seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(bypass);
+            let headers = raw_headers.to_ascii_lowercase();
             let length: usize = headers
                 .lines()
                 .find_map(|line| line.strip_prefix("content-length:"))
@@ -313,7 +334,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_request_moves_off_the_backend_its_connection_reached() {
-        let (address, connections, server) = stale_first_backend_server().await;
+        let (address, connections, _, server) = stale_first_backend_server().await;
         let reads = Reads::new(
             connect_http(&http_config(address)).expect("build request-only client"),
             Duration::from_secs(1),
@@ -339,8 +360,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_client_rebuilt_after_a_failure_keeps_the_rate_limit_bypass() {
+        let (address, connections, bypass_seen, server) = stale_first_backend_server().await;
+        let bypass = "Bypass-0123456789abcdef";
+        let mut config = http_config(address);
+        config.rpc.rate_limit_bypass = Some(bypass.into());
+        let reads = Reads::new(
+            connect_http(&config).expect("build request-only client"),
+            Duration::from_secs(1),
+            attempts(0),
+        );
+
+        let stale = reads.finalized_head().await;
+        let recovered = reads.finalized_head().await;
+        let kept = reads.finalized_head().await;
+        server.abort();
+
+        stale.expect_err("the first connection reaches the stale backend");
+        for read in [recovered, kept] {
+            read.expect("a request after the failure reaches a healthy backend");
+        }
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            2,
+            "the failure must have rebuilt the client"
+        );
+        let seen = bypass_seen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(
+            seen,
+            [
+                Some(bypass.to_owned()),
+                Some(bypass.to_owned()),
+                Some(bypass.to_owned())
+            ],
+            "every request on both connections must carry the bypass"
+        );
+    }
+
+    #[tokio::test]
     async fn a_retried_read_recovers_from_the_backend_its_connection_reached() {
-        let (address, connections, server) = stale_first_backend_server().await;
+        let (address, connections, _, server) = stale_first_backend_server().await;
         let reads = Reads::new(
             connect_http(&http_config(address)).expect("build request-only client"),
             Duration::from_secs(1),
@@ -613,7 +675,8 @@ mod tests {
             rate_limit_bypass: Some(bypass.into()),
             ..RpcConfig::default()
         };
-        let client = HttpRpcClient::new("http://127.0.0.1:9944", &config).expect("build HTTP client");
+        let client =
+            HttpRpcClient::new("http://127.0.0.1:9944", &config).expect("build HTTP client");
         let rendered = format!("{:?}", client.current().1);
         assert!(
             !rendered.contains(bypass),
