@@ -656,9 +656,7 @@ mod tests {
         ContractAction, ContractCall, INITIAL_PARAMETERS, Intent, ProofPreimageMarker, Signature,
     };
     use midnight_transient_crypto::commitment::PedersenRandomness;
-    use mpc_chain_integration_core::utils::retry::{
-        RpcFailure, SharedBackoff, is_provider_throttled, is_retryable,
-    };
+    use mpc_chain_integration_core::utils::retry::{RpcFailure, SharedBackoff, is_retryable};
 
     use super::*;
     use crate::chain_mock::scan_read_rejected;
@@ -1530,6 +1528,36 @@ mod tests {
         gate.engage_if_throttled(published).is_some() && gate.remaining() > Duration::ZERO
     }
 
+    /// The throttled exit end to end: `Node` holding its reservation and striking nothing,
+    /// retryable as `internal`, its carrier keeping `status` and engaging the gate.
+    fn assert_throttled_exit(wallet: &RecordingWallet, error: SubmitError, status: u16) {
+        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
+        assert!(
+            wallet.released.lock().unwrap().is_empty(),
+            "the reservation is held: {error:#}"
+        );
+        assert!(
+            wallet.reports.lock().unwrap().is_empty(),
+            "a throttle strikes nothing: {error:#}"
+        );
+        let published = SubmitError::into_publish_error(error);
+        assert!(is_retryable(&published), "{published:#}");
+        assert!(
+            engages_the_gate(&published),
+            "the exit engages the gate: {published:#}"
+        );
+        assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
+        let carrier = published
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<RpcFailure>())
+            .unwrap_or_else(|| panic!("the exit carries its carrier: {published:#}"));
+        assert_eq!(
+            carrier.status(),
+            StatusCode::from_u16(status).ok(),
+            "{published:#}"
+        );
+    }
+
     /// The gaps between consecutive submits.
     fn gaps(submits: &[Instant]) -> Vec<Duration> {
         submits.windows(2).map(|pair| pair[1] - pair[0]).collect()
@@ -2196,28 +2224,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
-        assert!(
-            client.wallet.released.lock().unwrap().is_empty(),
-            "the reservation is held"
-        );
-        assert!(
-            client.wallet.reports.lock().unwrap().is_empty(),
-            "post strikes nothing and reports nothing"
-        );
-        let published = SubmitError::into_publish_error(error);
-        assert!(is_retryable(&published), "{published:#}");
-        assert!(is_provider_throttled(&published), "{published:#}");
-        assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
-        let carrier = published
-            .chain()
-            .find_map(|cause| cause.downcast_ref::<RpcFailure>())
-            .unwrap_or_else(|| panic!("the exit carries its carrier: {published:#}"));
-        assert_eq!(
-            carrier.status(),
-            StatusCode::from_u16(403).ok(),
-            "{published:#}"
-        );
+        assert_throttled_exit(&client.wallet, error, 403);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2241,35 +2248,11 @@ mod tests {
                 )
                 .await
                 .unwrap_err();
-            assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
-            assert!(
-                client.wallet.released.lock().unwrap().is_empty(),
-                "the reservation is held: {error:#}"
-            );
             assert!(
                 client.chain.landing_reads.lock().unwrap().is_empty(),
                 "the watch never scanned: {error:#}"
             );
-            assert!(
-                client.wallet.reports.lock().unwrap().is_empty(),
-                "a throttle strikes nothing: {error:#}"
-            );
-            let published = SubmitError::into_publish_error(error);
-            assert!(is_retryable(&published), "{published:#}");
-            assert!(
-                engages_the_gate(&published),
-                "the exit engages the gate: {published:#}"
-            );
-            assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
-            let carrier = published
-                .chain()
-                .find_map(|cause| cause.downcast_ref::<RpcFailure>())
-                .unwrap_or_else(|| panic!("the exit carries its carrier: {published:#}"));
-            assert_eq!(
-                carrier.status(),
-                StatusCode::from_u16(status).ok(),
-                "{published:#}"
-            );
+            assert_throttled_exit(&client.wallet, error, status);
             tokio::time::sleep(Duration::from_secs(20)).await;
             assert_eq!(client.chain.submits().len(), 1, "no resend ran");
         }
@@ -2343,35 +2326,11 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
         assert!(
             !client.chain.landing_reads.lock().unwrap().is_empty(),
             "the watch scanned until the resend's throttle"
         );
-        assert!(
-            client.wallet.released.lock().unwrap().is_empty(),
-            "the reservation is held: {error:#}"
-        );
-        assert!(
-            client.wallet.reports.lock().unwrap().is_empty(),
-            "nothing struck: {error:#}"
-        );
-        let published = SubmitError::into_publish_error(error);
-        assert!(is_retryable(&published), "{published:#}");
-        assert!(
-            engages_the_gate(&published),
-            "the exit engages the gate: {published:#}"
-        );
-        assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
-        let carrier = published
-            .chain()
-            .find_map(|cause| cause.downcast_ref::<RpcFailure>())
-            .unwrap_or_else(|| panic!("the exit carries its carrier: {published:#}"));
-        assert_eq!(
-            carrier.status(),
-            StatusCode::from_u16(403).ok(),
-            "{published:#}"
-        );
+        assert_throttled_exit(&client.wallet, error, 403);
         tokio::time::sleep(Duration::from_secs(20)).await;
         assert_eq!(
             client.chain.submits().len(),
@@ -2431,21 +2390,11 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
+        assert_throttled_exit(&client.wallet, error, 403);
         assert_eq!(
             client.chain.submits().len(),
             3,
             "two resends ran, the second throttled"
-        );
-        assert!(
-            client.wallet.released.lock().unwrap().is_empty(),
-            "the reservation is held: {error:#}"
-        );
-        let published = SubmitError::into_publish_error(error);
-        assert!(is_retryable(&published), "{published:#}");
-        assert!(
-            engages_the_gate(&published),
-            "the exit engages the gate: {published:#}"
         );
     }
 
