@@ -1,6 +1,7 @@
+use crate::KeyVersion;
 use borsh::{BorshDeserialize, BorshSerialize};
 use k256::elliptic_curve::{
-    bigint::ArrayEncoding, sec1::ToEncodedPoint, CurveArithmetic, PrimeField,
+    CurveArithmetic, PrimeField, bigint::ArrayEncoding, sec1::ToEncodedPoint,
 };
 use k256::{AffinePoint, Scalar, Secp256k1, U256};
 use serde::{Deserialize, Serialize};
@@ -74,7 +75,7 @@ impl SignId {
         Self { request_id }
     }
 
-    pub fn from_parts(id: &str, payload: &[u8; 32], path: &str, key_version: u32) -> Self {
+    pub fn from_parts(id: &str, payload: &[u8; 32], path: &str, key_version: KeyVersion) -> Self {
         let mut hasher = sha3::Sha3_256::new();
         hasher.update(id.as_bytes());
         hasher.update(payload);
@@ -173,7 +174,7 @@ pub mod borsh_affine_point {
 mod tests {
     use super::*;
     use borsh::{BorshDeserialize, BorshSerialize};
-    use k256::{elliptic_curve::PrimeField, AffinePoint, Scalar};
+    use k256::{AffinePoint, Scalar, elliptic_curve::PrimeField};
     use serde::{Deserialize, Serialize};
 
     #[test]

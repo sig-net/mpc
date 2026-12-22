@@ -5,7 +5,7 @@ use crate::daml::{
     SignatureRespondedEventPayload,
 };
 use crate::ledger_api;
-use crate::signing::{parse_canton_signature, CantonSignBidirectionalRequestedEvent};
+use crate::signing::{CantonSignBidirectionalRequestedEvent, parse_canton_signature};
 use mpc_primitives::{Chain, ChainEvent, RespondBidirectionalEvent, SignatureRespondedEvent};
 use mpc_utils::time::current_unix_timestamp;
 use std::collections::HashSet;
@@ -239,7 +239,7 @@ mod tests {
             sig_network: "testnet".to_string(),
             tx_params: sample_tx_params(),
             caip2_id: Chain::Ethereum.caip2_chain_id().to_string(),
-            key_version: 0,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
             path: "m/0".to_string(),
             algo: "secp256k1".to_string(),
             dest: Chain::Ethereum.to_string(),
@@ -325,7 +325,7 @@ mod tests {
             .expect_err("tx_params assemble for ethereum, not the named family")
             .to_string();
         assert!(
-            err.contains("caip2_id") && err.contains("tron:mainnet"),
+            err.contains("caip2_id") && err.contains("tron:728126428"),
             "{err}"
         );
     }

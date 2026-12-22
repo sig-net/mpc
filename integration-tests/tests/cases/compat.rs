@@ -16,8 +16,14 @@ async fn test_latest_release_compatibility() -> anyhow::Result<()> {
 
     assert_eq!(nodes.len(), 2, "should have 2 nodes total");
 
-    nodes.wait().signable().await?;
-    let _ = nodes.sign().await?;
+    // A change both versions run differently can still agree on some requests,
+    // as a different proposer election does on half of them. Ten requests catch
+    // it almost surely, where one catches it half the time.
+    for idx in 0..10 {
+        tracing::info!(idx, "producing signature");
+        nodes.wait().signable().await?;
+        nodes.sign().await?;
+    }
     tracing::info!("latest release successfully cooperates with current code");
 
     Ok(())

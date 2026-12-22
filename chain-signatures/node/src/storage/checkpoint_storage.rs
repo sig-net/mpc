@@ -443,8 +443,8 @@ impl CheckpointStorage {
                 // checkpoint and wipes both pending storage hashes, clearing diverged history.
                 const RESET: &str = r#"
                     redis.call('SET', KEYS[1], ARGV[1])
-                    redis.call('DEL', KEYS[2])
-                    redis.call('DEL', KEYS[3])
+                    redis.call('UNLINK', KEYS[2])
+                    redis.call('UNLINK', KEYS[3])
                 "#;
                 let _: () = redis::Script::new(RESET)
                     .key(self.checkpoint_key(checkpoint.chain))
@@ -836,10 +836,12 @@ mod tests {
         assert_eq!(storage.persist_pending(&checkpoint).await?, Some(1));
         assert_eq!(storage.persist_pending(&checkpoint).await?, Some(1));
         assert_eq!(storage.persist_pending(&conflicting).await?, None);
-        assert!(storage
-            .promote_pending(Chain::Solana, [99; 32])
-            .await?
-            .is_none());
+        assert!(
+            storage
+                .promote_pending(Chain::Solana, [99; 32])
+                .await?
+                .is_none()
+        );
         assert_eq!(storage.load_pending(Chain::Solana).await?, vec![checkpoint]);
         Ok(())
     }

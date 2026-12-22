@@ -1,7 +1,7 @@
 use elliptic_curve::ops::Reduce;
 use integration_tests::cluster;
 use mpc_crypto::kdf::check_ec_signature;
-use mpc_crypto::{derive_epsilon, derive_key, near_public_key_to_affine_point, KeyPurpose};
+use mpc_crypto::{KeyPurpose, derive_epsilon, derive_key, near_public_key_to_affine_point};
 use mpc_primitives::Chain;
 use test_log::test;
 
@@ -10,7 +10,7 @@ async fn test_solana_signature_basic() -> anyhow::Result<()> {
     let cluster = cluster::spawn().solana().await?;
     let payload = [42u8; 32];
     let path = "test/integration/path";
-    let key_version = 0;
+    let key_version = mpc_primitives::LATEST_MPC_KEY_VERSION;
 
     let outcome = cluster
         .sign()

@@ -1,4 +1,5 @@
 use crate::{
+    CantonChainCtx,
     auth::CantonAuthProvider,
     config::CantonConfig,
     daml::{CantonSignature, EcdsaSigData},
@@ -9,9 +10,8 @@ use crate::{
         TemplateFilterValue,
     },
     signing::der_encode_signature,
-    CantonChainCtx,
 };
-use mpc_chain_integration_core::utils::retry::{retry_rpc, RetryConfig, RpcFailure, SharedBackoff};
+use mpc_chain_integration_core::utils::retry::{RetryConfig, RpcFailure, SharedBackoff, retry_rpc};
 use mpc_chain_integration_core::{ChainPublisher, PublishAction, PublisherTelemetry};
 use mpc_primitives::{Chain, SignKind};
 use std::{sync::Arc, time::Duration};
@@ -444,7 +444,7 @@ mod tests {
     use crate::config::{CantonAuthConfig, CantonConfig};
     use mockito::{Matcher, Server, ServerGuard};
     use mpc_chain_integration_core::utils::retry::{is_retryable, retry_op};
-    use mpc_chain_integration_core::{utils::test::make_publish_action, NoopPublisherTelemetry};
+    use mpc_chain_integration_core::{NoopPublisherTelemetry, utils::test::make_publish_action};
     use mpc_primitives::{Chain, RespondBidirectionalTx, SignBidirectionalEvent, SignId, SignKind};
     use serde_json::json;
 
@@ -465,7 +465,7 @@ mod tests {
             auth: CantonAuthConfig {
                 token_url: format!("{url}/token").parse().unwrap(),
                 client_id: "test-client".to_string(),
-                client_secret: "test-secret".to_string(),
+                client_secret: "test-secret".into(),
                 audience: "test-audience".to_string(),
                 scope: None,
             },
@@ -530,7 +530,7 @@ mod tests {
                 sender: [0; 32],
                 serialized_transaction: vec![],
                 caip2_id: "canton:global".to_string(),
-                key_version: 1,
+                key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
                 deposit: 0,
                 path: String::new(),
                 algo: String::new(),
@@ -765,20 +765,22 @@ mod tests {
         .unwrap()
         .with_retry_strategy(fast_retry_strategy());
 
-        assert!(client
-            .submit_and_wait(
-                JsCommands {
-                    command_id: "command".to_string(),
-                    user_id: "test-user".to_string(),
-                    act_as: vec!["test-party".to_string()],
-                    read_as: vec![],
-                    commands: vec![],
-                    disclosed_contracts: vec![],
-                },
-                "command"
-            )
-            .await
-            .is_err());
+        assert!(
+            client
+                .submit_and_wait(
+                    JsCommands {
+                        command_id: "command".to_string(),
+                        user_id: "test-user".to_string(),
+                        act_as: vec!["test-party".to_string()],
+                        read_as: vec![],
+                        commands: vec![],
+                        disclosed_contracts: vec![],
+                    },
+                    "command"
+                )
+                .await
+                .is_err()
+        );
         response.assert_async().await;
     }
 
@@ -812,7 +814,7 @@ mod tests {
             sender: [0; 32],
             serialized_transaction: vec![],
             caip2_id: "canton:global".to_string(),
-            key_version: 1,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
             deposit: 0,
             path: "".to_string(),
             algo: "".to_string(),

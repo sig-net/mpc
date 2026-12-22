@@ -2,19 +2,19 @@
 //! errors, fixture codecs, and the addresses every fixture mints.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use jsonrpsee::core::client::Error as JsonrpseeClientError;
 use mpc_chain_integration_core::utils::retry::RetryConfig;
+use subxt::SubstrateConfig;
 use subxt::backend::rpc::{RawRpcFuture, RawRpcSubscription, RawValue, RpcClient, RpcClientT};
 use subxt::ext::codec::{DecodeAll as _, Encode as _};
 use subxt::ext::scale_decode::DecodeAsType;
 use subxt::ext::subxt_rpcs::{Error as RawRpcError, UserError};
 use subxt::utils::H256;
-use subxt::SubstrateConfig;
 
 use crate::rpc::reader::BlockRef;
 use crate::rpc::statics::TxApplied;
@@ -47,14 +47,18 @@ impl subxt::events::StaticEvent for CaptureContractCall {
     const EVENT: &'static str = "ContractCall";
 }
 
+pub fn captured_metadata() -> subxt::Metadata {
+    subxt::Metadata::decode_all(
+        &mut &include_bytes!("../../fixtures/fallible-block-432-metadata.scale")[..],
+    )
+    .expect("captured node metadata")
+}
+
 pub fn captured_status_events(
     bytes: Vec<u8>,
     extrinsic: u32,
 ) -> subxt::blocks::ExtrinsicEvents<SubstrateConfig> {
-    let metadata = subxt::Metadata::decode_all(
-        &mut &include_bytes!("../../fixtures/fallible-block-432-metadata.scale")[..],
-    )
-    .expect("captured node metadata");
+    let metadata = captured_metadata();
     subxt::blocks::ExtrinsicEvents::new(
         H256::zero(),
         extrinsic,

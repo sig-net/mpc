@@ -72,7 +72,9 @@ sha2.workspace = true                                # M1
   workflows and the `Dockerfile` repeat it and change in the same PR. *(review)*
 - **T2. Exact versions.** A tool that a workflow downloads names an exact
   version, and `scripts/setup-deps.sh` installs the same ones. An image names
-  its tag and digest: `redis:7.4.12@sha256:…`. *(review)*
+  its tag and digest: `redis:7.4.12@sha256:…`. A runner label names its
+  Ubuntu release (`ubuntu-24.04`); `apt-get` packages come from that release
+  or the pinned base image. *(review)*
 - **T3. Actions by commit.** An action is referenced by its full commit SHA,
   with the version in a comment (`actions/checkout@<sha> # v6`). A tag can be
   moved to other code, a commit cannot. *(review)*
@@ -82,7 +84,9 @@ sha2.workspace = true                                # M1
 
 ## Checks
 
-The `Dependency Audit` job runs on every PR and merge-queue run. `just audit`
+The `Dependency Audit` job runs on every PR and merge-queue run, except
+promotion PRs (`promote/*` branches): they carry what `develop` already passed,
+and a new advisory must not block a release. Hotfix PRs run it. `just audit`
 runs the same locally.
 
 - **C1. [`cargo deny check`](https://embarkstudios.github.io/cargo-deny/)**,
@@ -99,15 +103,14 @@ runs the same locally.
 
 An update is a `chore(deps)` PR with nothing else in it.
 
-- **U1. Security first.** A new advisory fails C1 on every open PR, so its
-  fix goes before them: an update, or an entry on the `ignore` list in
-  `deny.toml` when no fixed version can be taken or our code cannot reach
-  the vulnerable part. The entry's `reason` says which, and what has to
-  change to drop it; the PR that removes the blocker removes the entry.
+- **U1. Security first.** A new advisory fails C1 on every open PR except
+  promotions, so its fix goes before them: an update, or an entry on the
+  `ignore` list in `deny.toml` when no fixed version can be taken or our code
+  cannot reach the vulnerable part. The entry's `reason` says which, and what
+  has to change to drop it; the PR that removes the blocker removes the entry.
   *(review)*
-- **U2. Routine, after each release.** Right after a release is cut, one PR
-  runs `cargo update` and moves images to their latest patch release.
-  *(review)*
+- **U2. Routine, once per release.** One PR runs `cargo update` and moves
+  images to their latest patch release. *(review)*
 - **U3. One major version per PR**, or one family that moves together, like
   the `near-*` crates. *(review)*
 - **U4. The rest when needed.** The toolchain, tools and actions are updated

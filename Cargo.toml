@@ -2,7 +2,6 @@
 members = [
     "chain-signatures/crypto",
     "chain-signatures/contract",
-    "chain-signatures/contract-sol",
     "chain-signatures/keys",
     "chain-signatures/node",
     "chain-signatures/primitives",
@@ -25,16 +24,18 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.24.0"
+version = "1.25.0"
+edition = "2024"
 publish = false
 
 [workspace.dependencies]
-alloy = { version = "=1.0.38", features = ["contract", "json"] }
+alloy = { version = "1.0.38", features = ["contract", "json"] }
 anyhow = { version = "1.0.95", features = ["backtrace"] }
 async-trait = "0.1"
 backon = "0.4"
 bip32 = { version = "0.5.3", default-features = false }
 borsh = { version = "1.6.1", features = ["derive"] }
+bon = "3.10.3"
 bs58 = "0.5.1"
 enum-map = "2.7.3"
 http = "1.5"
@@ -67,6 +68,7 @@ semver = "1.0.23"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_bytes = "0.11.15"
 serde_json = "1"
+secrecy = "0.10.3"
 sha2 = "0.11.0"
 sha3 = "0.10.8"
 subxt = { version = "0.44", default-features = false }
@@ -85,24 +87,28 @@ tracing-subscriber = { version = "0.3.20", default-features = false, features = 
     "fmt",
 ] }
 url = { version = "2.4.0", features = ["serde"] }
-anchor-client = { version = "1.2.0", features = ["async"] }
-anchor-lang = "1.2.0"
-solana-sdk = "3.0.0"
+anchor-client = { version = "1.2.2", default-features = false, features = ["async", "solana-v4"] }
+anchor-lang = { version = "1.2.2", default-features = false, features = ["solana-v4"] }
+solana-sdk = "4.0.1"
 solana-commitment-config = "3.1.1"
-solana-transaction-status = "3.1.14"
+# 4.3.x: from 4.4 these use solana-transaction 5, which anchor-client 1.2 does not support.
+solana-transaction-status-client-types = { version = "~4.3.2", features = ["agave-unstable-api"] }
+solana-rpc-client-api = "~4.3.2"
+solana-rpc-client = "~4.3.2"
+solana-pubsub-client = "~4.3.2"
 rlp = "0.5"
-solana-client = "3.1.14"
+base64 = "0.22"
 futures-util = "0.3.31"
 
-near-account-id = "2.6.0"
-near-crypto = "0.37"
-near-fetch = "0.12.0"
-near-primitives = "0.37"
-near-jsonrpc-client = { version = "0.22", default-features = false, features = [
+near-account-id = "3.0.0"
+near-crypto = "0.38"
+near-fetch = "0.13.0"
+near-primitives = "0.38"
+near-jsonrpc-client = { version = "0.23", default-features = false, features = [
     "rustls-tls",
 ] }
-near-sdk = { version = "5.29.0", features = ["unstable", "non-contract-usage"] }
-near-workspaces = "0.23.0"
+near-sdk = { version = "5.30.2", features = ["unstable", "non-contract-usage"] }
+near-workspaces = "0.24.0"
 
 memchr = "2"
 midnight-base-crypto = "1.1.1"
@@ -132,9 +138,11 @@ mpc-utils = { path = "./chain-signatures/utils" }
 mpc-node = { path = "./chain-signatures/node" }
 mpc-primitives = { path = "./chain-signatures/primitives" }
 signet-crypto = { path = "./signet-crypto" }
+# Pinned to the Midnight serialization the deployed contract was compiled with,
+# not the latest contract packages. midnight-respond-codec's
+# `replays_every_typescript_oracle_vector` fails if a bump changes the encoding.
 signet-midnight-serde = "=0.24.0"
 signet-primitives = { path = "./signet-primitives" }
-signet-program = { path = "./chain-signatures/contract-sol" }
 
 # big optimization even in test builds for math heavy crates
 [profile.dev.package.curve25519-dalek]

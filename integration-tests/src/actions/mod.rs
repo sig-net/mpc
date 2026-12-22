@@ -13,23 +13,37 @@ use k256::{AffinePoint, EncodedPoint, Scalar, Secp256k1};
 use mpc_contract::errors::SignError;
 use mpc_contract::primitives::SignRequest;
 use mpc_crypto::ScalarExt;
-use mpc_crypto::{derive_epsilon, derive_key, KeyPurpose};
+use mpc_crypto::{KeyPurpose, derive_epsilon, derive_key};
 use mpc_node::sign_bidirectional::public_key_to_address;
 use mpc_primitives::{Chain, LATEST_MPC_KEY_VERSION};
 use near_crypto::InMemorySigner;
 use near_fetch::ops::AsyncTransactionStatus;
 use near_fetch::ops::Function;
-use near_workspaces::types::NearToken;
 use near_workspaces::Account;
-use rand::Rng;
+use near_workspaces::types::NearToken;
 use wait_for::{SignatureError, WaitForError};
 
+use backon::{ConstantBuilder, Retryable as _};
 use std::time::Duration;
+
+/// Create a dev account and wait until its access key is visible at `Finality::Final`
+/// (which `near-fetch >= 0.13` queries before signing).
+pub async fn create_finalized_dev_account(nodes: &Cluster) -> anyhow::Result<Account> {
+    let account = nodes.worker().dev_create_account().await?;
+    let pk: near_crypto::PublicKey = account.secret_key().public_key().to_string().parse()?;
+    let strategy = ConstantBuilder::default()
+        .with_delay(Duration::from_millis(100))
+        .with_max_times(50);
+    (|| async { nodes.rpc_client.access_key(account.id(), &pk).await })
+        .retry(&strategy)
+        .await?;
+    Ok(account)
+}
 
 pub async fn request_batch_random_sign(
     nodes: &Cluster,
 ) -> anyhow::Result<(Vec<([u8; 32], [u8; 32])>, Account, AsyncTransactionStatus)> {
-    let account = nodes.worker().dev_create_account().await?;
+    let account = create_finalized_dev_account(nodes).await?;
     let signer = InMemorySigner {
         account_id: account.id().clone(),
         public_key: account.secret_key().public_key().to_string().parse()?,
@@ -39,7 +53,7 @@ pub async fn request_batch_random_sign(
     let mut payloads: Vec<([u8; 32], [u8; 32])> = vec![];
     let mut tx = nodes.rpc_client.batch(&signer, nodes.contract().id());
     for _ in 0..3 {
-        let payload: [u8; 32] = rand::thread_rng().gen();
+        let payload: [u8; 32] = rand::random();
         let payload_hashed: [u8; 32] = *alloy::primitives::keccak256(payload);
         payloads.push((payload, payload_hashed));
         let request = SignRequest {
@@ -64,7 +78,7 @@ pub async fn request_batch_random_sign(
 pub async fn request_batch_duplicate_sign(
     nodes: &Cluster,
 ) -> anyhow::Result<([u8; 32], u32, Account, AsyncTransactionStatus)> {
-    let account = nodes.worker().dev_create_account().await?;
+    let account = create_finalized_dev_account(nodes).await?;
     let signer = InMemorySigner {
         account_id: account.id().clone(),
         public_key: account.secret_key().public_key().to_string().parse()?,
@@ -72,7 +86,7 @@ pub async fn request_batch_duplicate_sign(
     };
 
     let mut tx = nodes.rpc_client.batch(&signer, nodes.contract().id());
-    let payload: [u8; 32] = rand::thread_rng().gen();
+    let payload: [u8; 32] = rand::random();
     let payload_hashed: [u8; 32] = *alloy::primitives::keccak256(payload);
     let sign_call_cnt = 2;
     for _ in 0..sign_call_cnt {
@@ -173,11 +187,11 @@ mod tests {
     use elliptic_curve::sec1::FromEncodedPoint as _;
     use elliptic_curve::sec1::ToEncodedPoint as _;
     use k256::ecdsa::VerifyingKey;
+    use k256::elliptic_curve::ProjectivePoint;
     use k256::elliptic_curve::ops::{Invert, Reduce};
     use k256::elliptic_curve::point::AffineCoordinates;
-    use k256::elliptic_curve::ProjectivePoint;
     use k256::{AffinePoint, EncodedPoint, Scalar};
-    use mpc_crypto::{derive_epsilon, derive_key, KeyPurpose, ScalarExt as _};
+    use mpc_crypto::{KeyPurpose, ScalarExt as _, derive_epsilon, derive_key};
     use mpc_primitives::LEGACY_MPC_KEY_VERSION_0;
 
     use super::{public_key_to_address, recover_eth_address};
@@ -334,11 +348,7 @@ mod tests {
 
         //println!("reduced {reduced:#?}");
 
-        if *r == reduced {
-            Ok(())
-        } else {
-            Err("error")
-        }
+        if *r == reduced { Ok(()) } else { Err("error") }
     }
 
     fn lincomb(

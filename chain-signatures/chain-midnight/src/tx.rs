@@ -2,13 +2,13 @@
 
 use alloy::consensus::{SignableTransaction as _, TxEip1559};
 use alloy::eips::eip2930::{AccessList, AccessListItem};
-use alloy::primitives::{Address, Bytes, TxKind, B256, U256};
+use alloy::primitives::{Address, B256, Bytes, TxKind, U256};
 
 use crate::records::SignBidirectionalRecord;
 use k256::Scalar;
 use mpc_chain_integration_core::utils::payload::derive_user_address;
 use mpc_primitives::{Calldata, CompactMaybe, EvmType2TxParams, TxParams};
-use mpc_tron_wire::{to_unsigned_tron_tx, TronAddress};
+use mpc_tron_wire::{TronAddress, to_unsigned_tron_tx};
 
 fn to_eip1559(params: &EvmType2TxParams) -> anyhow::Result<TxEip1559> {
     Ok(TxEip1559 {
@@ -28,8 +28,8 @@ fn to_eip1559(params: &EvmType2TxParams) -> anyhow::Result<TxEip1559> {
 pub fn to_unsigned_tx(record: &SignBidirectionalRecord) -> anyhow::Result<TxEip1559> {
     match &record.tx_params {
         TxParams::EvmType2(params) => to_eip1559(params),
-        TxParams::Tron(_) => anyhow::bail!(
-            "tx_params is tron, which assembles a TriggerSmartContract raw, not an EVM transaction"
+        TxParams::TronTriggerSmartContract(_) => anyhow::bail!(
+            "tx_params is tronTriggerSmartContract, which assembles a TriggerSmartContract raw, not an EVM transaction"
         ),
     }
 }
@@ -52,7 +52,7 @@ pub fn serialized_transaction(
 ) -> anyhow::Result<Vec<u8>> {
     match &record.tx_params {
         TxParams::EvmType2(_) => serialized_evm_tx(record),
-        TxParams::Tron(params) => {
+        TxParams::TronTriggerSmartContract(params) => {
             let owner = TronAddress::from_evm(derive_user_address(root_pk, epsilon));
             to_unsigned_tron_tx(params, owner)
         }

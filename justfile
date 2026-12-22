@@ -25,7 +25,7 @@ alias s := setup
 # Run GitHub workflows locally via act (needs Docker; pulls runner images on first run)
 # Usage: just run-ci [args] (e.g. just run-ci "-l" to list, just run-ci "-j lint-and-test")
 run-ci args="": (setup "act")
-    act -P warp-ubuntu-latest-x64-4x=catthehacker/ubuntu:act-latest-20261122@sha256:fc96e68f607a38291c8057b4280aeba5e7164994c7262c09b15dc81cd786f1f1 -P ubuntu-latest=catthehacker/ubuntu:act-latest-20261122@sha256:fc96e68f607a38291c8057b4280aeba5e7164994c7262c09b15dc81cd786f1f1 {{args}}
+    act -P warp-ubuntu-2404-x64-4x=catthehacker/ubuntu:act-24.04-20261122@sha256:ebfc2752875ebb29fbfa360db9dcd2f76bc160147ec6bd1b035bba0ef8b38fbe -P ubuntu-24.04=catthehacker/ubuntu:act-24.04-20261122@sha256:ebfc2752875ebb29fbfa360db9dcd2f76bc160147ec6bd1b035bba0ef8b38fbe {{args}}
 
 # Run all integration tests
 # Usage: just t [filter]

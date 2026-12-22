@@ -1,6 +1,7 @@
 use anyhow::Context as _;
 use oauth2::basic::{BasicClient, BasicTokenType};
 use oauth2::{ClientId, ClientSecret, EndpointNotSet, EndpointSet, Scope, TokenResponse, TokenUrl};
+use secrecy::ExposeSecret as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -31,7 +32,9 @@ impl CantonAuthProvider {
     pub fn new(config: CantonAuthConfig) -> anyhow::Result<Self> {
         let token_url = TokenUrl::from_url(config.token_url.clone());
         let oauth_client = BasicClient::new(ClientId::new(config.client_id))
-            .set_client_secret(ClientSecret::new(config.client_secret))
+            .set_client_secret(ClientSecret::new(
+                config.client_secret.expose_secret().to_string(),
+            ))
             .set_token_uri(token_url);
 
         Ok(Self {
@@ -46,10 +49,10 @@ impl CantonAuthProvider {
 
     pub async fn bearer_token(&self) -> anyhow::Result<String> {
         let mut cached_token = self.cached_token.lock().await;
-        if let Some(token) = cached_token.as_ref() {
-            if Instant::now() < token.refresh_after {
-                return Ok(token.access_token.clone());
-            }
+        if let Some(token) = cached_token.as_ref()
+            && Instant::now() < token.refresh_after
+        {
+            return Ok(token.access_token.clone());
         }
 
         let token = self.fetch_token().await?;
