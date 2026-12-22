@@ -91,6 +91,7 @@ secrecy.workspace = true
 
 [dev-dependencies]
 mockito.workspace = true
+mpc-chain-near = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 test-log.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
