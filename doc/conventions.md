@@ -1,6 +1,6 @@
 # Codebase Conventions
 
-Repository-wide Rust conventions and patterns used across `chain-signatures/`, `signet-crypto/`, `signet-primitives/`, and `integration-tests/`.
+Repository-wide Rust conventions and patterns used across `chain-signatures/`, `signet-crypto/`, `signet-primitives/`, `integration-tests/`, and `mpc-stack/`.
 
 Related policies:
 - General Rust style and readability: [style.md](style.md)
