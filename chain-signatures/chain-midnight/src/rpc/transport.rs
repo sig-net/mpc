@@ -211,6 +211,7 @@ mod tests {
     use jsonrpsee::server::ServerBuilder;
     use jsonrpsee::types::ErrorObjectOwned;
     use jsonrpsee::types::error::INVALID_PARAMS_CODE;
+    use mpc_chain_integration_core::utils::retry::SharedBackoff;
     use serde_json::json;
     use subxt::SubstrateConfig;
     use subxt::backend::legacy::LegacyRpcMethods;
@@ -302,6 +303,7 @@ mod tests {
             connect_http(&http_config(address)).expect("build request-only client"),
             Duration::from_secs(1),
             attempts(0),
+            SharedBackoff::new(),
         );
 
         let stale = reads.finalized_head().await;
@@ -328,6 +330,7 @@ mod tests {
             connect_http(&http_config(address)).expect("build request-only client"),
             Duration::from_secs(1),
             attempts(2),
+            SharedBackoff::new(),
         );
 
         let head = reads.finalized_head().await;
@@ -484,7 +487,7 @@ mod tests {
             )
             .expect("build capped transport"),
         );
-        let reads = Reads::new(capped_rpc, READ_TIMEOUT, attempts(2));
+        let reads = Reads::new(capped_rpc, READ_TIMEOUT, attempts(2), SharedBackoff::new());
         let capped_error = reads
             .contract_state(&test_address(), &test_at_hash())
             .await
@@ -529,7 +532,7 @@ mod tests {
             HttpRpcClient::with_response_cap(config.node_url.as_str(), &config.rpc, 128)
                 .expect("build capped transport"),
         );
-        let reads = Reads::new(rpc, READ_TIMEOUT, attempts(2));
+        let reads = Reads::new(rpc, READ_TIMEOUT, attempts(2), SharedBackoff::new());
         let err = reads
             .contract_state(&test_address(), &test_at_hash())
             .await

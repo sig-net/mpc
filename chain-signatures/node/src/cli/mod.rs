@@ -1013,8 +1013,6 @@ async fn spawn_indexers(
 
     if let Some(midnight_config) = midnight {
         let midnight_telemetry = NodeTelemetry::new(Chain::Midnight);
-        // TODO: read-side gating - this indexer's reads don't share the
-        // chain's cooldown gate yet
         // Waits for the network public key inside the task, so a stop signal or
         // a failed core task during the wait still ends the node.
         let mut contract_watcher = contract_watcher.clone();
@@ -1044,6 +1042,7 @@ async fn spawn_indexers(
                 backlog,
                 midnight_telemetry.clone(),
                 root_pk,
+                midnight_gate.clone(),
             )
             .await
             .context("failed to create midnight indexer")?;
