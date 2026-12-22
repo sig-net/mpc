@@ -1222,6 +1222,7 @@ mod tests {
             "MPC_MIDNIGHT_FUNDING_SEED",
             "MPC_MIDNIGHT_INDEXER_WS_URL",
             "MPC_MIDNIGHT_OUTPUT_STORAGE_BUCKET",
+            "MPC_MIDNIGHT_RATE_LIMIT_BYPASS",
         ] {
             assert!(
                 std::env::var_os(var).is_none(),
@@ -1445,6 +1446,7 @@ mod tests {
             "canton_oidc_token_url",
             "midnight_node_url",
             "midnight_indexer_ws_url",
+            "midnight_rate_limit_bypass",
             "tron_endpoint",
             "tron_api_key",
         ];
