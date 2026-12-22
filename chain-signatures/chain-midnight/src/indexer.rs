@@ -559,9 +559,10 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         }
     }
 
-    /// Processes a block until success, cancellation, BlockHold, or a non-throttle
-    /// failure exhausts [`RETRY_BUDGET`]. The budget starts at the first non-throttle
-    /// failure, so a cooldown park before the first response never spends it.
+    /// Processes a block until success, cancellation, BlockHold, or a failure exhausts
+    /// [`RETRY_BUDGET`]. The budget starts at the first failure, so a cooldown park
+    /// before the first response never spends it. Throttles never reach this loop:
+    /// every read in [`process_block`](Self::process_block) re-attempts in place.
     async fn process_block_retrying<C: ChainSource>(
         &self,
         source: &C,
@@ -586,9 +587,8 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                         );
                         return Err(err);
                     }
-                    let throttled = read_verdict(&err).is_throttled();
                     let now = tokio::time::Instant::now();
-                    if !throttled && now >= *deadline.get_or_insert(now + RETRY_BUDGET) {
+                    if now >= *deadline.get_or_insert(now + RETRY_BUDGET) {
                         return Err(err.context(format!(
                             "midnight block {} still failing after {RETRY_BUDGET:?}",
                             block.number
@@ -597,13 +597,8 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                     tracing::warn!(
                         reason = "retrying",
                         height = block.number,
-                        throttled,
                         "midnight block processing failed: {err:#}; retrying"
                     );
-                    if throttled {
-                        tokio::task::yield_now().await;
-                        continue;
-                    }
                     if cancel.cancelled_within(RETRY_DELAY).await {
                         return Ok(None);
                     }
