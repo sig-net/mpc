@@ -606,6 +606,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_rate_limit_bypass_stays_out_of_the_http_clients_debug() {
+        let bypass = "Bypass-0123456789abcdef";
+        let config = RpcConfig {
+            rate_limit_bypass: Some(bypass.into()),
+            ..RpcConfig::default()
+        };
+        let client = HttpRpcClient::new("http://127.0.0.1:9944", &config).expect("build HTTP client");
+        let rendered = format!("{:?}", client.current().1);
+        assert!(
+            !rendered.contains(bypass),
+            "the bypass reached the HTTP client's Debug: {rendered}"
+        );
+        assert!(
+            rendered.contains("Sensitive"),
+            "the header must render as sensitive, not as its bytes: {rendered}"
+        );
+    }
+
     /// Reads one HTTP request to its end, so closing the socket after the reply
     /// sends FIN rather than an RST that could discard the reply. Returns the
     /// request head as sent.
