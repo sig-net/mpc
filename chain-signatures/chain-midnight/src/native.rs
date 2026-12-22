@@ -1519,6 +1519,12 @@ mod tests {
         SubmitRefusal::Unanswered(anyhow::anyhow!("request timed out"))
     }
 
+    /// The refusal `classify_submit_reply` produces for a transport throttle.
+    fn throttled(status: u16) -> SubmitRefusal {
+        crate::rpc::submit::classify_submit_reply(Err(crate::test_utils::rejected(status)))
+            .expect_err("a throttle is a refusal")
+    }
+
     /// Whether the publish error engages a fresh gate, read from the gate's state after the call.
     fn engages_the_gate(published: &anyhow::Error) -> bool {
         let gate = SharedBackoff::with_cooldowns(Duration::from_secs(60), Duration::from_secs(60));
@@ -2222,11 +2228,8 @@ mod tests {
         for status in [402u16, 403, 429] {
             let client = client_over(
                 managed_dir(|_, bytes| bytes),
-                ScriptedChain::new(10, 20, Some((12, Landing::Applied))).refusing(
-                    SubmitRefusal::Throttled(
-                        rejected_http(status).context("author_submitExtrinsic failed"),
-                    ),
-                ),
+                ScriptedChain::new(10, 20, Some((12, Landing::Applied)))
+                    .refusing(throttled(status)),
             );
             let error = client
                 .post(
@@ -2328,9 +2331,7 @@ mod tests {
             managed_dir(|_, bytes| bytes),
             ScriptedChain::new(10, 30, None)
                 .refusing(unanswered())
-                .refusing(SubmitRefusal::Throttled(
-                    rejected_http(403).context("author_submitExtrinsic failed"),
-                )),
+                .refusing(throttled(403)),
         );
         let error = client
             .post(
@@ -2388,9 +2389,7 @@ mod tests {
             managed_dir(|_, bytes| bytes),
             ScriptedChain::new(10, 20, Some((14, Landing::Applied)))
                 .refusing(unanswered())
-                .refusing(SubmitRefusal::Throttled(
-                    rejected_http(403).context("author_submitExtrinsic failed"),
-                )),
+                .refusing(throttled(403)),
         );
         let landed = client
             .post(
@@ -2420,9 +2419,7 @@ mod tests {
             ScriptedChain::new(10, 30, None)
                 .refusing(unanswered())
                 .refusing(unanswered())
-                .refusing(SubmitRefusal::Throttled(
-                    rejected_http(403).context("author_submitExtrinsic failed"),
-                )),
+                .refusing(throttled(403)),
         );
         let error = client
             .post(
