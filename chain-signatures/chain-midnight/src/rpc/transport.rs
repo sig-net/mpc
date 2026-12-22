@@ -370,6 +370,7 @@ mod tests {
             connect_http(&config).expect("build request-only client"),
             Duration::from_secs(1),
             attempts(0),
+            SharedBackoff::new(),
         );
 
         let stale = reads.finalized_head().await;
