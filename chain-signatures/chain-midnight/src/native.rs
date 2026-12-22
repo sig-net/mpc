@@ -403,7 +403,7 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
         let submitted = started.elapsed();
         // Both end with the wait, so a resend held up by the node never delays the scan. One
         // in flight is dropped, not recalled: the same-intent resend is idempotent either way.
-        let resends = resend(self.chain.clone(), bytes, tx_hash);
+        let resends = resend(self.chain.as_ref(), bytes, tx_hash);
         tokio::pin!(resends);
 
         // `biased`: a ready watch outranks a ready resend, so a landing never loses to a
@@ -579,7 +579,7 @@ where
 /// have received it. The ledger applies an intent once, so a resend cannot post it twice,
 /// and a refusal may be the transaction already in a block, so only the landing scan decides.
 async fn resend<C: SubmitChain>(
-    chain: Arc<C>,
+    chain: &C,
     transaction: &[u8],
     tx_hash: LedgerTxHash,
 ) -> anyhow::Error {
@@ -634,8 +634,7 @@ fn node(error: anyhow::Error) -> SubmitError {
     SubmitError::Node { source: error }
 }
 
-/// The throttled-submit exit, logged by transaction so the posting log does not
-/// dead-end: the retry waits out the shared gate.
+/// The throttled-submit exit, logged by transaction so the posting log does not dead-end.
 fn throttled_submit(tx_hash: LedgerTxHash, source: anyhow::Error) -> SubmitError {
     tracing::warn!(
         tx_hash = %tx_hash,

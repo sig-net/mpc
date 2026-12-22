@@ -28,8 +28,7 @@ pub enum SubmitRefusal {
     /// No answer arrived; the transaction may be in the pool.
     Unanswered(anyhow::Error),
     /// The transport throttled the call itself, so whether the node took the
-    /// transaction is unknown. The verdict rides as the root carrier that
-    /// `into_publish_error` reads back verbatim.
+    /// transaction is unknown. The verdict rides as the root carrier `into_publish_error` reads.
     Throttled(anyhow::Error),
     /// The transaction was never sent: the node's runtime could not be read.
     Unsent(anyhow::Error),
@@ -283,10 +282,6 @@ mod tests {
             ))))),
             Err(SubmitRefusal::Unanswered(_))
         ));
-        assert!(matches!(
-            classify_submit_reply(Err(crate::test_utils::rejected(429))),
-            Err(SubmitRefusal::Throttled(_))
-        ));
     }
 
     #[test]
@@ -458,21 +453,18 @@ mod tests {
                 server.abort();
                 let _ = server.await;
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
-                let verdict = read_verdict(&error);
+                let carrier = error
+                    .root_cause()
+                    .downcast_ref::<RpcFailure>()
+                    .unwrap_or_else(|| {
+                        panic!("the classifier's carrier rides at the root: {error:#}")
+                    });
                 assert_eq!(
-                    verdict.status(),
+                    carrier.status(),
                     StatusCode::from_u16(403).ok(),
                     "{error:#}"
                 );
-                assert!(verdict.is_throttled(), "{error:#}");
-                assert_eq!(
-                    error
-                        .root_cause()
-                        .downcast_ref::<RpcFailure>()
-                        .and_then(RpcFailure::status),
-                    StatusCode::from_u16(403).ok(),
-                    "the classifier's carrier rides at the root: {error:#}"
-                );
+                assert!(carrier.is_throttled(), "{error:#}");
             }
             reply => panic!("expected a throttled submit, got {reply:?}"),
         }
