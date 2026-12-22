@@ -118,8 +118,7 @@ impl MidnightPublisher {
             setup.config.publisher.output_storage.as_ref(),
             rpc.network_id(),
             setup.config.central_address,
-        )
-        .map_err(|error| anyhow::Error::new(RpcFailure::terminal(format!("{error:#}"))))?
+        )?
         .map(|store| Arc::new(store) as Arc<dyn OutputStore>);
         let wallet = FundingWallet::start(
             setup.key.clone(),
