@@ -7220,6 +7220,7 @@ dependencies = [
  "mpc-chain-integration-core",
  "mpc-chain-midnight",
  "mpc-chain-solana",
+ "mpc-chain-tron",
  "mpc-contract",
  "mpc-crypto",
  "mpc-keys",

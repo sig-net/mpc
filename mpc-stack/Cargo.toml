@@ -62,6 +62,7 @@ mpc-chain-ethereum = { workspace = true, features = ["contract-test"] }
 mpc-chain-integration-core.workspace = true
 mpc-chain-midnight = { workspace = true, features = ["sandbox"] }
 mpc-chain-solana.workspace = true
+mpc-chain-tron.workspace = true
 mpc-contract.workspace = true
 mpc-crypto.workspace = true
 mpc-keys.workspace = true
