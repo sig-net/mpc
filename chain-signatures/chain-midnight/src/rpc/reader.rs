@@ -8,7 +8,7 @@ use subxt::client::OnlineClient;
 use subxt::ext::codec::Encode as _;
 use subxt::utils::H256;
 
-use super::reads::{Reads, read_verdict, retry_read};
+use super::reads::{Reads, attach_read_carrier, read_verdict, retry_read};
 use super::statics::{
     AppliedStatus, SendMnTransaction, TimestampSet, applied_status, decode_applied_transaction,
 };
@@ -18,7 +18,7 @@ use crate::emissions::{emissions_in, partial_success_emissions_in};
 use crate::indexer::BlockHold;
 use crate::source::{BlockEmissions, BlockProofSeed, CandidateTransactionEmissions};
 use crate::types::{BlockHash, MidnightAddress};
-use mpc_chain_integration_core::utils::retry::SharedBackoff;
+use mpc_chain_integration_core::utils::retry::{SharedBackoff, run_gated};
 
 /// One finalized block as plain data: the number plus the hashes of the block and
 /// its parent, detached from any subxt handle so fixtures can mint them.
@@ -44,16 +44,22 @@ struct FinalizedHead {
 }
 
 impl MidnightRpc {
-    /// Builds Subxt over the request-only HTTP client named by `config.node_url`.
+    /// The handshake runs under [`run_gated`] with its verdict carried like any read, so
+    /// a throttling 403 engages `gate`: every `run()` restart passes through here, and an
+    /// ungated handshake restart-loops under a standing limiter window.
     pub async fn connect(config: &MidnightConfig, gate: SharedBackoff) -> anyhow::Result<Self> {
         let rpc = connect_http(config)?;
-        let client = tokio::time::timeout(
-            config.rpc.connect_timeout,
-            OnlineClient::<SubstrateConfig>::from_rpc_client(rpc.clone()),
-        )
-        .await
-        .context("timed out initialising the midnight subxt client")?
-        .context("failed to initialise the midnight subxt client")?;
+        let client = run_gated(&gate, "midnight_connect", async {
+            tokio::time::timeout(
+                config.rpc.connect_timeout,
+                OnlineClient::<SubstrateConfig>::from_rpc_client(rpc.clone()),
+            )
+            .await
+            .context("timed out initialising the midnight subxt client")?
+            .context("failed to initialise the midnight subxt client")
+            .map_err(attach_read_carrier)
+        })
+        .await?;
 
         Ok(Self {
             client,
@@ -1672,6 +1678,45 @@ mod tests {
             calls.load(Ordering::SeqCst),
             1,
             "the header fallback must not run for a throttle"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_throttled_handshake_engages_the_gate_and_carries_the_throttle_verdict() {
+        let (address, calls, server) = http_status_server(403, "Forbidden").await;
+        let config = http_config(address);
+        let gate = SharedBackoff::with_cooldowns(Duration::from_secs(1), Duration::from_secs(2));
+
+        let err = tokio::time::timeout(
+            Duration::from_secs(3),
+            MidnightRpc::connect(&config, gate.clone()),
+        )
+        .await
+        .expect("the throttled handshake is bounded")
+        .err()
+        .expect("a 403 handshake fails the connect");
+
+        server.abort();
+        let _ = server.await;
+
+        assert!(
+            read_verdict(&err).is_throttled(),
+            "the handshake 403 must classify as a throttle: {err:#}"
+        );
+        assert_eq!(
+            rejected_http_status(&err),
+            Some(StatusCode::FORBIDDEN),
+            "the wire status must survive the carrier: {err:#}"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "a throttle must leave the handshake after one wire call"
+        );
+        assert!(
+            gate.remaining() > Duration::from_millis(500),
+            "the handshake must engage the supplied gate, remaining {:?}",
+            gate.remaining()
         );
     }
 }

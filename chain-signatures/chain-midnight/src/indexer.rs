@@ -808,12 +808,21 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
 impl<S: StateManager, T: ChainTelemetry> ChainIndexer for MidnightIndexer<S, T> {
     const CHAIN: Chain = Chain::Midnight;
 
+    /// Connects through [`through_throttle`](Self::through_throttle): a throttled
+    /// handshake re-connects after the gate's park, and `cancel` during that park ends
+    /// the run instead of the supervisor's next restart.
     async fn run(
         &self,
         events_tx: mpsc::Sender<ChainEvent>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        let source = LiveSource::connect(&self.config, self.gate.clone()).await?;
+        let Some(source) = Self::through_throttle(&cancel, || {
+            LiveSource::connect(&self.config, self.gate.clone())
+        })
+        .await?
+        else {
+            return Ok(());
+        };
         self.run_with_source(&source, events_tx, cancel).await
     }
 }
@@ -2676,6 +2685,71 @@ mod tests {
         server.abort();
         let _ = server.await;
         drop(live_tx);
+    }
+
+    async fn await_handshakes(
+        calls: &AtomicUsize,
+        count: usize,
+        handle: &tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) -> std::time::Instant {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while calls.load(Ordering::SeqCst) < count {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the run never reached {count} handshakes"
+            );
+            assert!(
+                !handle.is_finished(),
+                "a throttled handshake must not fail the run into a restart"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::time::Instant::now()
+    }
+
+    #[tokio::test]
+    async fn a_throttled_connect_keeps_the_run_alive_until_cancelled() {
+        let (address, calls, server) = http_status_server(403, "Forbidden").await;
+        let mut config = test_config();
+        config.node_url = format!("http://{address}").parse().unwrap();
+        // Two windows over 500 ms: the park between the third and fourth handshakes
+        // is observable, the whole sequence stays near two seconds.
+        let gate =
+            SharedBackoff::with_cooldowns(Duration::from_millis(300), Duration::from_millis(600));
+        let indexer = MidnightIndexer::new(
+            config,
+            MockStateManager::new(),
+            NoopChainTelemetry,
+            test_root_pk(),
+            gate.clone(),
+        )
+        .await
+        .expect("indexer constructs");
+
+        let (events_tx, _events_rx) = chain_event_channel();
+        let cancel = CancellationToken::new();
+
+        let handle = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { indexer.run(events_tx, cancel).await }
+        });
+
+        let third = await_handshakes(&calls, 3, &handle).await;
+        let fourth = await_handshakes(&calls, 4, &handle).await;
+        assert!(
+            fourth - third >= Duration::from_millis(500),
+            "the run's gate must park the re-connect, waited {:?}",
+            fourth - third
+        );
+
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("cancel lands during the connect's gate park")
+            .expect("run task")
+            .expect("cancel returns Ok");
+        server.abort();
+        let _ = server.await;
     }
 
     #[tokio::test]
