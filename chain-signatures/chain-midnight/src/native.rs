@@ -27,13 +27,11 @@ use minocrab_publisher::{Deployment, InProcessProver, ManagedDir, SignerResolver
 use rand::rngs::StdRng;
 use rand::{Rng as _, SeedableRng as _};
 use tokio::time::Instant;
-use tokio_util::task::AbortOnDropHandle;
 
 use crate::funding::{FeePayer, SealedTx, UnprovenTx, dust_deficit};
 use crate::intent::{IntentRequest, RespondCircuit, Submitted};
 use crate::landing_watch::{WatchEnd, watch_landing};
 use crate::publisher::IntentClient;
-use crate::rpc::reads::read_verdict;
 use crate::rpc::submit::{SubmitChain, SubmitRefusal};
 use crate::submit_error::SubmitError;
 use crate::types::{BlockHash, LedgerTxHash, NetworkId};
@@ -387,10 +385,8 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
             }
             // A throttle status proves only that the client got a refusal, not that the node
             // never ran the call, so the reservation stays held as for `WatchEnd::ThrottledScan`.
-            Err(SubmitRefusal::Unanswered(error)) if read_verdict(&error).is_throttled() => {
-                return Err(SubmitError::Node {
-                    source: error.context("the node's limiter refused the transaction"),
-                });
+            Err(SubmitRefusal::Throttled(source)) => {
+                return Err(throttled_submit(tx_hash, source));
             }
             Err(SubmitRefusal::Unanswered(error)) => {
                 tracing::warn!(
@@ -403,18 +399,14 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
             }
         };
         let submitted = started.elapsed();
-        // Ends with the wait, so a resend held up by the node never delays the scan.
-        // TODO: abort-and-await the resend before returning if an exit must also
-        // quiesce the task; an RPC already in flight cannot be recalled, and the
-        // same-intent resend is idempotent either way.
-        let _resending = unanswered.then(|| {
-            AbortOnDropHandle::new(tokio::spawn(resend(
-                self.chain.clone(),
-                bytes.to_vec(),
-                tx_hash,
-            )))
-        });
-        let end = watch_landing(self.chain.as_ref(), tx_hash, after, ttl, deadline).await;
+        // Both end with the wait, so a resend held up by the node never delays the scan. One
+        // in flight is dropped, not recalled: the same-intent resend is idempotent either way.
+        let end = tokio::select! {
+            end = watch_landing(self.chain.as_ref(), tx_hash, after, ttl, deadline) => end,
+            Err(source) = resend(self.chain.clone(), bytes.to_vec(), tx_hash), if unanswered => {
+                return Err(throttled_submit(tx_hash, source));
+            }
+        };
         let landed = match &end {
             WatchEnd::Landed(landing) => Some(landing),
             WatchEnd::Expired
@@ -567,11 +559,15 @@ where
 }
 
 /// Sends a transaction whose submit went unanswered again, `RESEND_DELAY` later and
-/// then at doubling intervals, until a node answers one: the node may never have
-/// received it. The ledger applies an intent once, so a resend cannot post it twice,
-/// and a refusal may be the transaction already in a block, so only the landing scan
-/// decides the outcome.
-async fn resend<C: SubmitChain>(chain: Arc<C>, transaction: Vec<u8>, tx_hash: LedgerTxHash) {
+/// then at doubling intervals, until a node answers one (`Ok`: the watch decides) or the
+/// limiter throttles one (`Err`: ends the watch for the gate). The node may never have
+/// received it. The ledger applies an intent once, so a resend cannot post it twice, and
+/// a refusal may be the transaction already in a block, so only the landing scan decides.
+async fn resend<C: SubmitChain>(
+    chain: Arc<C>,
+    transaction: Vec<u8>,
+    tx_hash: LedgerTxHash,
+) -> Result<(), anyhow::Error> {
     let mut delay = RESEND_DELAY;
     loop {
         tokio::time::sleep(delay).await;
@@ -581,7 +577,7 @@ async fn resend<C: SubmitChain>(chain: Arc<C>, transaction: Vec<u8>, tx_hash: Le
                     tx_hash = %tx_hash,
                     "midnight: the node took the resent respond transaction"
                 );
-                return;
+                return Ok(());
             }
             Err(SubmitRefusal::Refused(reason)) => {
                 tracing::info!(
@@ -589,7 +585,7 @@ async fn resend<C: SubmitChain>(chain: Arc<C>, transaction: Vec<u8>, tx_hash: Le
                     %reason,
                     "midnight: the node refused the resent respond transaction; watching for it"
                 );
-                return;
+                return Ok(());
             }
             Err(SubmitRefusal::Mismatch(error)) => {
                 tracing::warn!(
@@ -598,8 +594,9 @@ async fn resend<C: SubmitChain>(chain: Arc<C>, transaction: Vec<u8>, tx_hash: Le
                     "midnight: the node cannot carry the resent respond transaction; watching \
                      for it"
                 );
-                return;
+                return Ok(());
             }
+            Err(SubmitRefusal::Throttled(source)) => return Err(source),
             Err(SubmitRefusal::Unanswered(error) | SubmitRefusal::Unsent(error)) => {
                 if let Some(count) = mpc_utils::throttle::check("midnight:resend-unanswered") {
                     tracing::warn!(
@@ -617,6 +614,17 @@ async fn resend<C: SubmitChain>(chain: Arc<C>, transaction: Vec<u8>, tx_hash: Le
 
 fn node(error: anyhow::Error) -> SubmitError {
     SubmitError::Node { source: error }
+}
+
+/// The throttled-submit exit, logged by transaction so the posting log does not
+/// dead-end: the retry waits out the shared gate.
+fn throttled_submit(tx_hash: LedgerTxHash, source: anyhow::Error) -> SubmitError {
+    tracing::warn!(
+        tx_hash = %tx_hash,
+        error = %format_args!("{source:#}"),
+        "midnight: the node throttled the submit; retrying through the shared gate"
+    );
+    node(source)
 }
 
 #[cfg(test)]
@@ -2190,7 +2198,7 @@ mod tests {
         let client = client_over(
             managed_dir(|_, bytes| bytes),
             ScriptedChain::new(10, 20, Some((12, Landing::Applied))).refusing(
-                SubmitRefusal::Unanswered(
+                SubmitRefusal::Throttled(
                     rejected_http(403).context("author_submitExtrinsic failed"),
                 ),
             ),
@@ -2237,6 +2245,63 @@ mod tests {
             client.chain.submits().len(),
             1,
             "the resend task never started"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_throttled_resend_ends_the_watch_for_the_gate() {
+        // The first submit's delivery is unknown, so a resend the limiter throttles
+        // ends the watch with the reservation held.
+        let client = client_over(
+            managed_dir(|_, bytes| bytes),
+            ScriptedChain::new(10, 30, None)
+                .refusing(unanswered())
+                .refusing(SubmitRefusal::Throttled(
+                    rejected_http(403).context("author_submitExtrinsic failed"),
+                )),
+        );
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &spent(),
+                10,
+                Timestamp::from_secs(5000),
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
+        assert!(
+            !client.chain.landing_reads.lock().unwrap().is_empty(),
+            "the watch scanned until the resend's throttle"
+        );
+        assert!(
+            client.wallet.released.lock().unwrap().is_empty(),
+            "the reservation is held: {error:#}"
+        );
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "nothing struck: {error:#}"
+        );
+        let published = SubmitError::into_publish_error(error);
+        assert!(is_retryable(&published), "{published:#}");
+        assert!(is_provider_throttled(&published), "{published:#}");
+        assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
+        let carrier = published
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<RpcFailure>())
+            .unwrap_or_else(|| panic!("the exit carries its carrier: {published:#}"));
+        assert_eq!(
+            carrier.status(),
+            StatusCode::from_u16(403).ok(),
+            "{published:#}"
+        );
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(
+            client.chain.submits().len(),
+            2,
+            "the first resend's throttle stopped the rest"
         );
     }
 

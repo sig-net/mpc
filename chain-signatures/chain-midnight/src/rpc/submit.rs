@@ -8,7 +8,7 @@ use subxt::ext::subxt_rpcs::{Error as RawRpcError, rpc_params};
 use subxt::utils::H256;
 
 use super::publisher::{MidnightPublisherRpc, PinnedReads, recall, remember};
-use super::reads::attach_read_carrier;
+use super::reads::{attach_read_carrier, read_verdict};
 use super::statics::{TxApplied, TxPartialSuccess};
 use crate::types::{BlockHash, LedgerTxHash};
 
@@ -27,6 +27,9 @@ pub enum SubmitRefusal {
     Refused(String),
     /// No answer arrived; the transaction may be in the pool.
     Unanswered(anyhow::Error),
+    /// The transport throttled the call itself, so whether the node took the
+    /// transaction is unknown. `into_publish_error` reads the typed status from the chain.
+    Throttled(anyhow::Error),
     /// The transaction was never sent: the node's runtime could not be read.
     Unsent(anyhow::Error),
     /// The call is not in the node's runtime metadata: this node cannot carry
@@ -60,7 +63,8 @@ pub trait SubmitChain: PinnedReads {
 const ALREADY_IMPORTED: i32 = 1013;
 
 /// A JSON-RPC error is the node's own refusal, so nothing entered its pool; a
-/// transport failure leaves the transaction possibly in it.
+/// transport failure leaves the transaction possibly in it. A throttle is typed
+/// apart since it alone ends the watch for the gate.
 fn classify_submit_reply(
     reply: Result<serde_json::Value, RawRpcError>,
 ) -> Result<(), SubmitRefusal> {
@@ -76,9 +80,13 @@ fn classify_submit_reply(
                 .map(|data| format!(" ({})", data.get()))
                 .unwrap_or_default()
         ))),
-        Err(error) => Err(SubmitRefusal::Unanswered(
-            anyhow::Error::new(error).context("author_submitExtrinsic failed"),
-        )),
+        Err(error) => {
+            let error = anyhow::Error::new(error).context("author_submitExtrinsic failed");
+            if read_verdict(&error).is_throttled() {
+                return Err(SubmitRefusal::Throttled(error));
+            }
+            Err(SubmitRefusal::Unanswered(error))
+        }
     }
 }
 
@@ -264,6 +272,27 @@ mod tests {
             ))))),
             Err(SubmitRefusal::Unanswered(_))
         ));
+        assert!(matches!(
+            classify_submit_reply(Err(crate::test_utils::rejected(429))),
+            Err(SubmitRefusal::Throttled(_))
+        ));
+    }
+
+    #[test]
+    fn every_http_status_is_a_throttle_or_an_unanswered_submit() {
+        // Pins the classifier's throttle set against `read_verdict`'s over the whole status domain.
+        for status in 100..=599u16 {
+            let verdict = match classify_submit_reply(Err(crate::test_utils::rejected(status))) {
+                Err(SubmitRefusal::Throttled(_)) => true,
+                Err(SubmitRefusal::Unanswered(_)) => false,
+                other => panic!("status {status} classified as {other:?}"),
+            };
+            assert_eq!(
+                verdict,
+                matches!(status, 402 | 403 | 429),
+                "status {status} throttled: {verdict}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -393,7 +422,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_limiter_403_on_the_submit_itself_is_an_unanswered_throttle() {
+    async fn a_limiter_403_on_the_submit_itself_is_a_throttle() {
         // Sent at the transport rather than through `submit`: `http_status_server`
         // refuses every call, so `submit`'s runtime read would fail first.
         let (address, calls, server) = http_status_server(403, "Forbidden").await;
@@ -402,7 +431,7 @@ mod tests {
             .request::<serde_json::Value>("author_submitExtrinsic", rpc_params!["0x00"])
             .await;
         match classify_submit_reply(reply) {
-            Err(SubmitRefusal::Unanswered(error)) => {
+            Err(SubmitRefusal::Throttled(error)) => {
                 server.abort();
                 let _ = server.await;
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -414,7 +443,7 @@ mod tests {
                 );
                 assert!(verdict.is_throttled(), "{error:#}");
             }
-            reply => panic!("expected an unanswered submit, got {reply:?}"),
+            reply => panic!("expected a throttled submit, got {reply:?}"),
         }
     }
 
