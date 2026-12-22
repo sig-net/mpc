@@ -385,12 +385,11 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
                 self.wallet.release(spent);
                 return Err(SubmitError::ContractMismatch(error.to_string()));
             }
-            // The limiter refused the request, so nothing was posted: a watch would find nothing.
+            // A throttle status proves only that the client got a refusal, not that the node
+            // never ran the call, so the reservation stays held as for `WatchEnd::ThrottledScan`.
             Err(SubmitRefusal::Unanswered(error)) if read_verdict(&error).is_throttled() => {
-                self.wallet.release(spent);
                 return Err(SubmitError::Node {
-                    source: error
-                        .context("the node's limiter refused the transaction; nothing was posted"),
+                    source: error.context("the node's limiter refused the transaction"),
                 });
             }
             Err(SubmitRefusal::Unanswered(error)) => {
@@ -2185,13 +2184,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_limiter_403_on_the_submit_releases_the_reservation_as_a_throttle() {
-        // A limiter 403 on the submit takes `Unsent`'s exit, never the watch.
+    async fn a_limiter_403_on_the_submit_holds_the_reservation_as_a_throttle() {
+        // The scripted `Landing::Applied` makes this the accepted-then-403 case: the
+        // transaction may still land, so the reservation stays held.
         let client = client_over(
             managed_dir(|_, bytes| bytes),
-            ScriptedChain::new(10, 20, None).refusing(SubmitRefusal::Unanswered(
-                rejected_http(403).context("author_submitExtrinsic failed"),
-            )),
+            ScriptedChain::new(10, 20, Some((12, Landing::Applied))).refusing(
+                SubmitRefusal::Unanswered(
+                    rejected_http(403).context("author_submitExtrinsic failed"),
+                ),
+            ),
         );
         let error = client
             .post(
@@ -2205,10 +2207,9 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
-        assert_eq!(
-            *client.wallet.released.lock().unwrap(),
-            vec![spent()],
-            "{error:#}"
+        assert!(
+            client.wallet.released.lock().unwrap().is_empty(),
+            "the reservation is held: {error:#}"
         );
         assert!(
             client.chain.landing_reads.lock().unwrap().is_empty(),
