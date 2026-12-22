@@ -625,7 +625,7 @@ async fn resend<C: SubmitChain>(
             }
         }
     }
-    
+
     // An answered resend leaves the outcome to the watch, which outlives this future.
     std::future::pending().await
 }
