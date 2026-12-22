@@ -1292,9 +1292,40 @@ mod tests {
     }
 
     /// A Midnight node that is unreachable at startup must not leave the node without a
-    /// Midnight publisher for its lifetime: the publisher registers and connects later.
+    /// Midnight publisher for its lifetime: once local setup succeeds, the publisher
+    /// registers and connects in the background.
     #[tokio::test]
     async fn midnight_publisher_registers_while_its_node_is_unreachable() {
+        let artifacts = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(artifacts.path().join("keys")).unwrap();
+        std::fs::create_dir_all(artifacts.path().join("zkir")).unwrap();
+        for circuit in ["respond", "respondBidirectional"] {
+            std::fs::write(
+                artifacts
+                    .path()
+                    .join("keys")
+                    .join(format!("{circuit}.prover")),
+                b"",
+            )
+            .unwrap();
+            std::fs::write(
+                artifacts
+                    .path()
+                    .join("keys")
+                    .join(format!("{circuit}.verifier")),
+                b"",
+            )
+            .unwrap();
+            std::fs::write(
+                artifacts
+                    .path()
+                    .join("zkir")
+                    .join(format!("{circuit}.bzkir")),
+                b"",
+            )
+            .unwrap();
+        }
+
         let chains = ChainConfigs {
             eth: None,
             sol: None,
@@ -1307,6 +1338,8 @@ mod tests {
                 publisher: mpc_chain_midnight::PublisherConfig {
                     funding_seed: "ab".repeat(32).into(),
                     indexer_ws_url: "ws://127.0.0.1:1/api/v3/graphql/ws".parse().unwrap(),
+                    contract_artifacts_dir: artifacts.path().to_path_buf(),
+                    zk_params_dir: artifacts.path().to_path_buf(),
                     ..Default::default()
                 },
                 rpc: Default::default(),

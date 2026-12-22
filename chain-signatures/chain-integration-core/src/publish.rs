@@ -106,7 +106,7 @@ fn terminal_connect_failure(error: &anyhow::Error) -> Option<RpcFailure> {
 /// [`ChainPublisher`] wrapper that connects in the background so a temporarily
 /// unreachable endpoint does not block node startup, while stopping retries and
 /// surfacing failures explicitly marked terminal via [`RpcFailure`] (such as
-/// network mismatches or invalid local artifacts).
+/// unsupported target networks).
 pub struct RecoveringPublisher<P> {
     chain: &'static str,
     state: Arc<OnceLock<ConnectionState<P>>>,
