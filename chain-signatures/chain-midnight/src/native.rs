@@ -1501,6 +1501,12 @@ mod tests {
         SubmitRefusal::Unanswered(anyhow::anyhow!("request timed out"))
     }
 
+    /// Whether the publish error engages a fresh gate, read from the gate's state after the call.
+    fn engages_the_gate(published: &anyhow::Error) -> bool {
+        let gate = SharedBackoff::with_cooldowns(Duration::from_secs(60), Duration::from_secs(60));
+        gate.engage_if_throttled(published).is_some() && gate.remaining() > Duration::ZERO
+    }
+
     /// The gaps between consecutive submits.
     fn gaps(submits: &[Instant]) -> Vec<Duration> {
         submits.windows(2).map(|pair| pair[1] - pair[0]).collect()
@@ -2192,16 +2198,80 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_limiter_403_on_the_submit_holds_the_reservation_as_a_throttle() {
-        // The scripted `Landing::Applied` makes this the accepted-then-403 case: the
-        // transaction may still land, so the reservation stays held.
+    async fn a_throttled_submit_holds_the_reservation_for_the_gate() {
+        // The scripted `Landing::Applied` makes this the accepted-then-throttle case:
+        // the transaction may still land, so the reservation stays held.
+        for status in [402u16, 403, 429] {
+            let client = client_over(
+                managed_dir(|_, bytes| bytes),
+                ScriptedChain::new(10, 20, Some((12, Landing::Applied))).refusing(
+                    SubmitRefusal::Throttled(
+                        rejected_http(status).context("author_submitExtrinsic failed"),
+                    ),
+                ),
+            );
+            let error = client
+                .post(
+                    b"tx",
+                    LedgerTxHash::from_bytes(TX_HASH),
+                    &spent(),
+                    10,
+                    Timestamp::from_secs(5000),
+                    deadline(),
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
+            assert!(
+                client.wallet.released.lock().unwrap().is_empty(),
+                "the reservation is held: {error:#}"
+            );
+            assert!(
+                client.chain.landing_reads.lock().unwrap().is_empty(),
+                "the watch never scanned: {error:#}"
+            );
+            assert!(
+                client.wallet.reports.lock().unwrap().is_empty(),
+                "a throttle strikes nothing: {error:#}"
+            );
+            let published = SubmitError::into_publish_error(error);
+            assert!(is_retryable(&published), "{published:#}");
+            assert!(
+                engages_the_gate(&published),
+                "the exit engages the gate: {published:#}"
+            );
+            assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
+            let carrier = published
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<RpcFailure>())
+                .unwrap_or_else(|| panic!("the exit carries its carrier: {published:#}"));
+            assert_eq!(
+                carrier.status(),
+                StatusCode::from_u16(status).ok(),
+                "{published:#}"
+            );
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            assert_eq!(
+                client.chain.submits().len(),
+                1,
+                "the resend task never started"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_500_on_the_submit_stays_watched_and_leaves_the_gate_alone() {
+        // Only a throttle verdict is typed apart: a 500 rides `Unanswered`, the watch runs
+        // to its budget and the gate is never engaged.
         let client = client_over(
             managed_dir(|_, bytes| bytes),
-            ScriptedChain::new(10, 20, Some((12, Landing::Applied))).refusing(
-                SubmitRefusal::Throttled(
-                    rejected_http(403).context("author_submitExtrinsic failed"),
-                ),
-            ),
+            ScriptedChain::new(10, 30, None)
+                .refusing(SubmitRefusal::Unanswered(
+                    rejected_http(500).context("author_submitExtrinsic failed"),
+                ))
+                .refusing(SubmitRefusal::Unanswered(
+                    rejected_http(500).context("author_submitExtrinsic failed"),
+                )),
         );
         let error = client
             .post(
@@ -2214,37 +2284,25 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
+        assert!(matches!(error, SubmitError::Ambiguous(_)), "{error:#}");
+        assert!(
+            !client.chain.landing_reads.lock().unwrap().is_empty(),
+            "the watch ran"
+        );
+        assert_eq!(
+            client.chain.submits().len(),
+            3,
+            "the initial submit and two resends"
+        );
         assert!(
             client.wallet.released.lock().unwrap().is_empty(),
-            "the reservation is held: {error:#}"
-        );
-        assert!(
-            client.chain.landing_reads.lock().unwrap().is_empty(),
-            "the watch never scanned: {error:#}"
-        );
-        assert!(
-            client.wallet.reports.lock().unwrap().is_empty(),
-            "a throttle strikes nothing: {error:#}"
+            "an ambiguous submit holds its reservation: {error:#}"
         );
         let published = SubmitError::into_publish_error(error);
         assert!(is_retryable(&published), "{published:#}");
-        assert!(is_provider_throttled(&published), "{published:#}");
-        assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
-        let carrier = published
-            .chain()
-            .find_map(|cause| cause.downcast_ref::<RpcFailure>())
-            .unwrap_or_else(|| panic!("the exit carries its carrier: {published:#}"));
-        assert_eq!(
-            carrier.status(),
-            StatusCode::from_u16(403).ok(),
-            "{published:#}"
-        );
-        tokio::time::sleep(Duration::from_secs(20)).await;
-        assert_eq!(
-            client.chain.submits().len(),
-            1,
-            "the resend task never started"
+        assert!(
+            !engages_the_gate(&published),
+            "a 500 is not a throttle: {published:#}"
         );
     }
 
@@ -2286,7 +2344,10 @@ mod tests {
         );
         let published = SubmitError::into_publish_error(error);
         assert!(is_retryable(&published), "{published:#}");
-        assert!(is_provider_throttled(&published), "{published:#}");
+        assert!(
+            engages_the_gate(&published),
+            "the exit engages the gate: {published:#}"
+        );
         assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
         let carrier = published
             .chain()
