@@ -103,6 +103,7 @@ COPY chain-signatures/midnight-devtools ./
 RUN npm ci \
     && npm run compile:real-stack-caller \
     && npm run compile:real-stack-vault \
+    && npm run compile:real-stack-tron-vault \
     && npm run typecheck:real-stack
 
 FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS rust-builder
