@@ -416,10 +416,10 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
             }
         };
         // Both can be ready at one wake: a throttle outranks every watch exit but a landing.
-        if !matches!(end, WatchEnd::Landed(_)) {
-            if let Some(source) = resends.now_or_never() {
-                return Err(throttled_submit(tx_hash, source));
-            }
+        if !matches!(end, WatchEnd::Landed(_))
+            && let Some(source) = resends.now_or_never()
+        {
+            return Err(throttled_submit(tx_hash, source));
         }
 
         let landed = match &end {
