@@ -15,36 +15,34 @@ is specified in [posit-state-machine.md](posit-state-machine.md).
 The MPC network has three protocols that it serves.
 
 - Triple Generation
-- Pre-signature Generation
+- Presignature Generation
 - Signature
 
 These are distributed algorithms. The execution of such an algorithm across the
 network will be called `protocol invocation` in this document.
 
-When using the pre-signature generation protocol, this specification ensures no
+When using the presignature generation protocol, this specification ensures no
 triple is used more than once as an input. Likewise, the signature protocol must
-only use each pre-signature once. This is a security assumption of the
+only use each presignature once. This is a security assumption of the
 cryptographic protocol.
 
 
 ### Participant Roles
 
-Each protocol invocation (triple generation, pre-signature generation,
-signature) has a list of `Participants`. One of the participants is the `Owner`
-who initiates the protocol.
+Each protocol invocation has a list of `Participants`; one of them, the
+[proposer](glossary.md#proposer), starts it. For triple and presignature
+generation the proposer becomes the [owner](glossary.md#owner) of the new
+artifact; for a signature the proposer is instead elected for the round.
 
-The `Owner` of a protocol will usually follow different steps than the rest.
+Only an artifact's owner decides about it, and only an invocation the owner
+proposes can consume it. Within an invocation the proposer alone fixes the
+participant list; the other participants follow. This keeps two nodes from
+deciding differently on the same invocation. It is not Byzantine
+fault-tolerant, and does not try to be.
 
-The `Owner` has full control over protocol invocations and inputs that it
-owns. All other participants follow blindly and must not make any decisions
-about the non-owned protocol invocation on their own. This makes it easier to
-avoid many common distributed faults, such as two nodes deciding differently on
-the same invocation. It is not byzantine fault-tolerant, however, which this
-specification explicitly not is trying to achieve.
+## Triple and Presignature State Machine
 
-## Triple and Pre-Signature State Machine
-
-Triples and Pre-Signatures are persistently stored on each node. They go through
+Triple pairs (T) and presignatures (P) are persistently stored on each node. They go through
 the following lifecycle. Nodes must keep track of them in order for state sync
 to work.
 

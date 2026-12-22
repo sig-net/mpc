@@ -4,8 +4,7 @@ use alloy::providers::Provider;
 use alloy::rpc::types::request::TransactionRequest;
 use anyhow::{Context, Result};
 use cait_sith::protocol::Participant;
-use integration_tests::cluster::spawner::ClusterSpawner;
-use integration_tests::containers::EthereumSandbox;
+use integration_tests::containers::{DockerNetwork, EthereumSandbox};
 use integration_tests::eth;
 use k256::elliptic_curve::sec1::ToEncodedPoint as _;
 use mpc_chain_ethereum::abi::ChainSignatures::{self, SignRequest};
@@ -78,7 +77,6 @@ fn test_eth_bidirectional_tx(
 // Ethereum indexer stream in isolation (no MPC cluster required).
 
 struct EthereumTestEnvironment {
-    _spawner: ClusterSpawner,
     sandbox: EthereumSandbox,
     signer: eth::SandboxMiddleware,
     wallet: Address,
@@ -107,11 +105,8 @@ fn transfer_tx(to: Address, value: U256) -> TransactionRequest {
 
 impl EthereumTestEnvironment {
     async fn new() -> Result<Self> {
-        let spawner = ClusterSpawner::default()
-            .network("eth-client-tests")
-            .init_network()
-            .await?;
-        let sandbox = EthereumSandbox::run(&spawner).await?;
+        let network = DockerNetwork::named("eth-client-tests").await?;
+        let sandbox = EthereumSandbox::run(&network).await?;
 
         let (signer, wallet) = eth::client(
             &sandbox.external_http_endpoint,
@@ -172,7 +167,6 @@ impl EthereumTestEnvironment {
             deploy_chain_signatures(signer.clone(), wallet, wallet, signature_deposit()).await?;
 
         Ok(Self {
-            _spawner: spawner,
             sandbox,
             signer,
             wallet,
@@ -416,6 +410,7 @@ async fn test_ethereum_stream_resume_starts_after_checkpoint_height() -> Result<
     let run_handle = tokio::spawn(run_supervised(
         indexer,
         StreamContext::builder()
+            .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
             .backlog(backlog.clone())
             .sign_tx(sign_tx.clone())
             .rpc(rpc.clone())
@@ -568,6 +563,7 @@ async fn test_ethereum_stream_linear_catchup_from_checkpoint() -> Result<()> {
     let run_handle = tokio::spawn(run_supervised(
         indexer,
         StreamContext::builder()
+            .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
             .backlog(backlog.clone())
             .sign_tx(sign_tx.clone())
             .rpc(rpc.clone())
@@ -723,6 +719,7 @@ async fn test_ethereum_stream_backfills_late_execution_watcher_after_catchup() -
     let run_handle = tokio::spawn(run_supervised(
         indexer,
         StreamContext::builder()
+            .delay_monitor(mpc_node::stream::DelayMonitor::spawn())
             .backlog(backlog.clone())
             .sign_tx(sign_tx.clone())
             .rpc(rpc.clone())

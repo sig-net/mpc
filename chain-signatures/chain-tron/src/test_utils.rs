@@ -89,7 +89,7 @@ pub(crate) fn watcher_tx(seed: u8) -> (BidirectionalTxId, SignId, Arc<Bidirectio
         source_chain: mpc_primitives::Chain::Midnight,
         target_chain: mpc_primitives::Chain::Tron,
         caip2_id: mpc_primitives::Chain::Tron.caip2_chain_id().to_string(),
-        key_version: 0,
+        key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
         deposit: 0,
         path: String::new(),
         algo: "secp256k1".to_string(),
@@ -121,14 +121,34 @@ pub(crate) fn calling_tx(seed: u8) -> (BidirectionalTxId, SignId, Arc<Bidirectio
     (tx_id, sign_id, with_calldata.into())
 }
 
-/// The expiry tests' shared fixture: a server answering both heads
-/// plus a fresh state.
+/// The expiry tests' shared fixture: a server answering the startup
+/// mocks plus a fresh state.
 pub(crate) async fn expiry_stack() -> (mockito::ServerGuard, TronConfig, MockStateManager) {
     let server = mockito::Server::new_async().await;
     let config = test_config(server.url().parse().unwrap());
     let mut server = server;
-    nowblock_mock(&mut server);
+    startup_mocks(&mut server);
     (server, config, MockStateManager::new())
+}
+
+/// Serves the genesis-identity request with the recorded block 0 fixture.
+pub(crate) fn genesis_mock(server: &mut mockito::ServerGuard) -> mockito::Mock {
+    server
+        .mock("POST", "/wallet/getblockbynum")
+        .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
+        .with_header("content-type", "application/json")
+        .with_body(include_str!(
+            "../tests/fixtures/genesis/mainnet-block-0.json"
+        ))
+        .create()
+}
+
+/// Everything `run` expects at startup: the head for ref-block fields
+/// plus the genesis identity read. Returns the genesis mock so a test can
+/// pin that the identity is read once per run.
+pub(crate) fn startup_mocks(server: &mut mockito::ServerGuard) -> mockito::Mock {
+    nowblock_mock(server);
+    genesis_mock(server)
 }
 
 pub(crate) fn nowblock_mock(server: &mut mockito::ServerGuard) {
@@ -224,27 +244,51 @@ pub(crate) fn solidity_nowblock_mock(server: &mut mockito::ServerGuard) {
 pub(crate) const LADDER_TOP: u64 = 45;
 
 pub(crate) fn ladder_ts(number: u64) -> i64 {
-    SOLIDITY_TS as i64 - (LADDER_TOP - number) as i64 * 3_000
+    SOLIDITY_TS as i64 - (LADDER_TOP as i64 - number as i64) * 3_000
+}
+
+/// The heights the boundary descent probes for `expiration` under `head`.
+pub(crate) fn search_probes(head: u64, expiration: i64) -> Vec<u64> {
+    std::iter::successors(Some((0, head)), |&(lo, hi)| {
+        let mid = lo + (hi - lo) / 2;
+        Some(if ladder_ts(mid) >= expiration {
+            (lo, mid)
+        } else {
+            (mid + 1, hi)
+        })
+    })
+    .take_while(|&(lo, hi)| lo < hi)
+    .map(|(lo, hi)| lo + (hi - lo) / 2)
+    .collect()
 }
 
 pub(crate) fn solid_block_mock(server: &mut mockito::ServerGuard, number: u64, txids: &[[u8; 32]]) {
+    solid_block_mock_at(server, number, ladder_ts(number), txids).create();
+}
+
+/// The un-created block mock at an explicit timestamp — callers chain
+/// `.create()` or `.expect(n).create()`.
+pub(crate) fn solid_block_mock_at(
+    server: &mut mockito::ServerGuard,
+    number: u64,
+    timestamp: i64,
+    txids: &[[u8; 32]],
+) -> mockito::Mock {
     let transactions: Vec<String> = txids
         .iter()
         .map(|id| format!(r#"{{ "txID": "{}" }}"#, hex::encode(id)))
         .collect();
     server
         .mock("POST", "/walletsolidity/getblockbynum")
-        .match_body(Matcher::PartialJson(serde_json::json!({ "num": number })))
+        .match_body(Matcher::Json(serde_json::json!({ "num": number })))
         .with_header("content-type", "application/json")
         .with_body(format!(
             r#"{{ "blockID": "{}",
-             "block_header": {{ "raw_data": {{ "number": {number}, "timestamp": {} }} }},
+             "block_header": {{ "raw_data": {{ "number": {number}, "timestamp": {timestamp} }} }},
              "transactions": [{}] }}"#,
             hex::encode([number as u8; 32]),
-            ladder_ts(number),
             transactions.join(",")
         ))
-        .create();
 }
 
 pub(crate) fn solid_block_ladder(server: &mut mockito::ServerGuard, resident: &[(u64, [u8; 32])]) {

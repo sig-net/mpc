@@ -383,30 +383,39 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
                     .call(),
             );
 
-            spawn_indexers()
-                .tasks(&mut tasks)
-                .stack(stack)
-                .sign_tx(sign_tx)
-                .rpc_channel(rpc_channel.clone())
-                .backlog(backlog.clone())
-                .contract_watcher(contract_watcher.clone())
-                .mesh_state(mesh_state.clone())
-                .node_client(node_client.clone())
-                .checkpoints_rx(checkpoints_rx)
-                .call()
-                .await?;
-            tracing::info!("node tasks spawned");
+            let (delay_monitor, monitor_writer) = crate::stream::DelayMonitor::recover(
+                backlog.clone(),
+                EnumMap::from_fn(|chain| stack.configs.has_response_stream(chain)),
+            )
+            .await;
+            let outcome = async {
+                spawn_indexers()
+                    .tasks(&mut tasks)
+                    .stack(stack)
+                    .delay_monitor(delay_monitor)
+                    .sign_tx(sign_tx)
+                    .rpc_channel(rpc_channel.clone())
+                    .backlog(backlog.clone())
+                    .contract_watcher(contract_watcher.clone())
+                    .mesh_state(mesh_state.clone())
+                    .node_client(node_client.clone())
+                    .checkpoints_rx(checkpoints_rx)
+                    .call()
+                    .await?;
+                tracing::info!("node tasks spawned");
 
-            // A core task never returns in normal operation, so the first to
-            // finish ends the node; a stop signal ends it cleanly.
-            let outcome = tokio::select! {
-                finished = tasks.join_next() => Err(match finished {
-                    Some(Ok(Err(err))) => err,
-                    Some(Err(join)) => anyhow::Error::from(join),
-                    _ => anyhow::anyhow!("core task exited"),
-                }),
-                _ = shutdown.cancelled() => Ok(()),
-            };
+                // A core task never returns in normal operation, so the first to
+                // finish ends the node; a stop signal ends it cleanly.
+                tokio::select! {
+                    finished = tasks.join_next() => Err(match finished {
+                        Some(Ok(Err(err))) => err,
+                        Some(Err(join)) => anyhow::Error::from(join),
+                        _ => anyhow::anyhow!("core task exited"),
+                    }),
+                    _ = shutdown.cancelled() => Ok(()),
+                }
+            }
+            .await;
             match &outcome {
                 Ok(()) => tracing::info!("shutdown requested, stopping"),
                 Err(err) => tracing::error!(?err, "core task ended, shutting down"),
@@ -421,6 +430,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
                     _ => {}
                 }
             }
+            monitor_writer.shutdown().await;
             outcome
         }
     }
@@ -458,7 +468,10 @@ fn shutdown_signal() -> CancellationToken {
     token
 }
 
-#[allow(clippy::type_complexity)]
+#[expect(
+    clippy::type_complexity,
+    reason = "the watchers tuple is built and destructured by its single caller."
+)]
 fn checkpoint_watchers() -> (
     EnumMap<Chain, watch::Sender<Option<CheckpointDigest>>>,
     EnumMap<Chain, watch::Receiver<Option<CheckpointDigest>>>,
@@ -479,6 +492,16 @@ struct ChainConfigs {
 }
 
 impl ChainConfigs {
+    fn has_response_stream(&self, chain: Chain) -> bool {
+        match chain {
+            Chain::Ethereum => self.eth.is_some(),
+            Chain::Solana => self.sol.is_some(),
+            Chain::Canton => self.canton.is_some(),
+            Chain::Midnight => self.midnight.is_some(),
+            Chain::NEAR | Chain::Hydration | Chain::Bitcoin | Chain::Tron => false,
+        }
+    }
+
     fn from_args(
         eth: EthArgs,
         sol: SolArgs,
@@ -691,7 +714,12 @@ impl RpcHandles {
         backlog: Backlog,
     ) -> anyhow::Result<Self> {
         let publisher_telemetry = Arc::new(NodeTelemetry::new(Chain::NEAR));
-        let near_rpc = near_fetch::Client::new(near_rpc_url.as_str());
+        // Let retry_rpc! and NearRpcGates own all retries; near-fetch still
+        // bounds each individual RPC attempt with its default 30s request_timeout.
+        let near_rpc = near_fetch::Client::builder()
+            .endpoint(near_rpc_url.as_str())
+            .retries_per_endpoint(0)
+            .build();
         // One set of gates for every NEAR call: the publisher and the governance
         // client share the endpoint and the signer.
         let near_gates = NearRpcGates::new(stack.gate(Chain::NEAR));
@@ -852,6 +880,7 @@ impl ProtocolHandles {
 async fn spawn_indexers(
     tasks: &mut JoinSet<anyhow::Result<()>>,
     stack: ChainStack,
+    delay_monitor: crate::stream::DelayMonitor,
     sign_tx: mpsc::Sender<SignCommand>,
     rpc_channel: RpcChannel,
     backlog: Backlog,
@@ -910,6 +939,7 @@ async fn spawn_indexers(
         tasks.spawn(run_supervised(
             eth_indexer,
             StreamContext::builder()
+                .delay_monitor(delay_monitor.clone())
                 .backlog(backlog.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())
@@ -936,6 +966,7 @@ async fn spawn_indexers(
         tasks.spawn(run_supervised(
             sol_indexer,
             StreamContext::builder()
+                .delay_monitor(delay_monitor.clone())
                 .backlog(backlog.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())
@@ -963,6 +994,7 @@ async fn spawn_indexers(
         tasks.spawn(run_supervised(
             canton_indexer,
             StreamContext::builder()
+                .delay_monitor(delay_monitor.clone())
                 .backlog(backlog.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())
@@ -984,6 +1016,7 @@ async fn spawn_indexers(
         // a failed core task during the wait still ends the node.
         let mut contract_watcher = contract_watcher.clone();
         let ctx = StreamContext::builder()
+            .delay_monitor(delay_monitor.clone())
             .backlog(backlog.clone())
             .sign_tx(sign_tx.clone())
             .rpc(rpc_channel.clone())
@@ -1025,6 +1058,7 @@ async fn spawn_indexers(
         tasks.spawn(run_supervised(
             watcher,
             StreamContext::builder()
+                .delay_monitor(delay_monitor.clone())
                 .backlog(backlog.clone())
                 .sign_tx(sign_tx.clone())
                 .rpc(rpc_channel.clone())
@@ -1237,7 +1271,13 @@ mod tests {
             SolArgs::parse_from(["test"]),
             CantonArgs::parse_from(["test"]),
             MidnightArgs::parse_from(["test"]),
-            TronArgs::parse_from(["test", "--tron-endpoint", "https://api.trongrid.io"]),
+            TronArgs::parse_from([
+                "test",
+                "--tron-endpoint",
+                "https://api.trongrid.io",
+                "--tron-network",
+                "mainnet",
+            ]),
         )
         .unwrap();
 
@@ -1245,6 +1285,7 @@ mod tests {
             .tron
             .expect("configured TronArgs must produce a TronConfig");
         assert_eq!(tron.endpoint.as_str(), "https://api.trongrid.io/");
+        assert_eq!(tron.network, mpc_chain_tron::TronNetwork::Mainnet);
     }
 
     /// A Midnight node that is unreachable at startup must not leave the node without a

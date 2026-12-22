@@ -65,7 +65,7 @@ Incomplete list of general, implementation-independent rules (the *how*) that ke
 
 * D3. One-shot resources are single-writer. Consumption is initiated only by the recorded owner; every holder deletes on first use, durably before emitting anything derived from the artifact.  Losing an artifact (e.g., due to a crash) is acceptable; reusing one is not. The code orders the delete correctly, so "durably" rests on the store's configuration, and today's does not fully back it: a host crash can lose a second of acknowledged deletes, which weakens S1's crash argument since a resurrected share can honestly serve a second request. *Serves S1.*  
 * D4. Abort anywhere, retry fresh. Every phase must be abortable without cleanup obligations on peers, and retried with fresh resources or resources provably safe to reuse (i.e., derived only from D2's shared inputs, never from this attempt's own messages or local view, and never a D3 one-shot artifact). No step may assume any peer observed a previous attempt. *Serves L1, L2 and protects S1 on retry.*  
-* D5. Local state is bounded. Any map, buffer, or cache keyed on something peers or requests can produce without limit must carry a size bound and an eviction rule. Rationale: memory-driven restarts are churn, and churn is what the liveness bounds spend themselves absorbing, so an unbounded structure turns a remote peer's behaviour into a local restart. Not yet enforced: a posit for a sign id this node never indexes creates a mailbox with no bound and no eviction, so a peer can grow that map at will (§S2). *Serves L1, L2, L4.*
+* D5. Local state is bounded. Any map, buffer, or cache keyed on something peers or requests can produce without limit must carry a size bound and an eviction rule. Rationale: memory-driven restarts are churn, and churn is what the liveness bounds spend themselves absorbing, so an unbounded structure turns a remote peer's behavior into a local restart. For a sign id without a running task (untracked, or held for governance), only Proposes are kept, per sender and capped at `EARLY_PROPOSES_PER_SENDER`; a full store drops that sender's oldest, so a sender can only push out its own. One older than `ROUND_TIMEOUT_CEILING` is for an ended round and is not delivered (§S2). A new epoch drops them all, since they name presignatures of the old one. *Serves L1, L2, L4.*
 
 
 # **Protocol Appendix: Property Details**
@@ -86,7 +86,7 @@ Per-holder deletion is enough because lists intersect. Two **disjoint** sets of 
 
 *Rationale.* A node that signs anything its own chain view did not finalize gives peers a way to obtain signatures for transactions no user ever requested.
 
-*Enforcement*: signature tasks are spawned exclusively from local indexer output, and posit messages for unknown sign ids are buffered, never answered directly. Each mailbox holds one message per sender, but the map of mailboxes is keyed on sign id with no bound and no eviction for ids that never get indexed (§D5); only recently-completed ids are capped, by a 4096-entry LRU. 
+*Enforcement*: signature tasks are spawned exclusively from local indexer output, and posit messages for unknown sign ids are never answered directly: only Proposes are kept, per sender and capped, until the request has a running task (§D5). Each mailbox holds one message per sender. Recently-completed ids are capped by the `MAX_DEAD_IDS` LRU. 
 
 ### S3. Membership and epochs change only on-chain
 
@@ -103,7 +103,7 @@ The contract's ProtocolState is Initializing, Running, or Resharing. Initializin
 
 *Rationale.* Each node's computations depend on its participant list, so nodes working from different lists cannot combine into a valid signature, and catching the divergence turns a guaranteed dead end into a clean abort.
 
-*Enforcement*: An instance is identified by (sign\_id, presignature\_id) for signing, and analogously by artifact id for triple/presignature generation. The instance's proposer alone determines the participant list and sends it in Start to each accepter; anything inconsistent is rejected and the instance aborts (§D4). Only the presignature's owner can consume it (§D3), but that check runs at take time, so a non-owner can drive a posit as far as Start; the instance then dies when every holder's take fails. No agreement *across* instances is claimed: two rounds of the same request may overlap, and safety does not depend on that never happening.
+*Enforcement*: An instance is identified by (sign\_id, presignature\_id) for signing, and analogously by artifact id for triple/presignature generation. The instance's proposer alone determines the participant list and sends it in START to each accepter; anything inconsistent is rejected and the instance aborts (§D4). Only the presignature's owner can consume it (§D3), but that check runs at take time, so a non-owner can drive a posit as far as START; the instance then dies when every holder's take fails. No agreement *across* instances is claimed: two rounds of the same request may overlap, and safety does not depend on that never happening.
 
 This holds even against a Byzantine proposer: A malicious proposer can send divergent lists to different honest accepters, but each honest node uses the list it was told and different nodes were told different lists, so they never reconstruct a valid signature: the combine fails and the instance aborts. The worst outcome is an abort, never a bad signature. 
 
@@ -118,7 +118,7 @@ A round only makes progress if the proposer that round elects owns a usable pres
 *Rationale.* This is the property a user actually observes: a request that never reaches a signature is indistinguishable from the service being down.
 
 *Enforcement*: 
-The proposer starts as soon as every invitee has answered (Accept or Reject) and at least t have accepted, so with everyone honest and up-and-running the signature is produced at network speed in one generation round, independent of ∆timeout. Silent invitees do not hold the round hostage: 500 ms after it sends Propose the proposer goes ahead with whoever accepted, as long as that is still t. An alternative proposer gets a chance after ∆timeout.
+The proposer starts as soon as every invitee has answered (ACCEPT or REJECT) and at least t have accepted, so with everyone honest and up-and-running the signature is produced at network speed in one generation round, independent of ∆timeout. Silent invitees do not hold the round hostage: 500 ms after it sends PROPOSE the proposer goes ahead with whoever accepted, as long as that is still t. An alternative proposer gets a chance after ∆timeout.
 
 Proposer election is a pure function of shared inputs (`proposer_per_round` over round, membership, entropy) and the deadline `round_timeout(r)` depends only on the round `r`. Therefore peers in the same round agree on the proposer and the deadline (D2). A round advance is only ever triggered locally (deadline, enough rejects, abort), but the round it advances to is the highest a peer has shown us, so a node that falls behind catches up in one bump by learning the rejector's current round rather than climbing one round per attempt. 
 

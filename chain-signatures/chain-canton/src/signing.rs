@@ -8,7 +8,8 @@ use alloy::sol_types::SolValue;
 use borsh::{BorshDeserialize, BorshSerialize};
 use mpc_chain_integration_core::utils::payload::bidirectional_payload_scalar;
 use mpc_primitives::{
-    Chain, IndexedSignRequest, ScalarExt, SignArgs, SignBidirectionalEvent, SignId, Signature,
+    Chain, IndexedSignRequest, KeyVersion, ScalarExt, SignArgs, SignBidirectionalEvent, SignId,
+    Signature,
 };
 use signet_crypto::x_coordinate;
 
@@ -48,7 +49,7 @@ pub struct CantonSignBidirectionalRequestedEvent {
     pub request_id: [u8; 32],
     pub serialized_transaction: Vec<u8>,
     pub caip2_id: String,
-    pub key_version: u32,
+    pub key_version: KeyVersion,
     pub path: String,
     pub algo: String,
     pub dest: String,

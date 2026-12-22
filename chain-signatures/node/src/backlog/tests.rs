@@ -409,7 +409,7 @@ async fn test_checkpoint_creation() {
     // Guard the checkpoint digest wire format; update only for intentional changes.
     assert_eq!(
         checkpoint.digest(),
-        digest_hex("05a0fe7b2a3546a652a21f2f0003fe49b6bf6c8ece39f27dd073c0ec5537144b")
+        digest_hex("b606fd0884518cb9a7c3987bea988f03509c8041b29de06401914734d8405d8d")
     );
 }
 
@@ -479,54 +479,8 @@ async fn an_old_format_body_keeps_its_digest() {
     assert_eq!(reread.digest(), digest_hex(OLD_FORMAT_DIGEST));
 }
 
-/// What a node stores on adoption is what it holds in memory, as long as the digest allows.
-#[tokio::test]
-async fn adopting_an_old_format_body_stores_it_rebuilt() {
-    let body = old_format_body().await;
-    let backlog = Backlog::new();
-    backlog.regress(&body, mock_root_pk()).await.unwrap();
-
-    let stored = backlog
-        .checkpoints()
-        .latest(Chain::Solana)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.digest(), digest_hex(OLD_FORMAT_DIGEST));
-    assert!(stored.pending_requests.iter().all(|entry| matches!(
-        entry.status,
-        SignStatus::Bidirectional(BidirectionalProgress::Executing(_))
-    )));
-}
-
-/// A rebuild that changes an entry's phase would change an old-format digest, so that body is
-/// stored as sent and still confirms the digest it was adopted under.
-#[tokio::test]
-async fn an_old_format_body_that_cannot_be_rebuilt_is_stored_as_sent() {
-    let mut body = old_format_body().await;
-    let entry = &mut body.pending_requests[0];
-    let mut request = (*entry.request).clone();
-    if let SignKind::SignBidirectional(event) = &mut request.kind {
-        event.caip2_id = "unknown:1".to_string();
-    }
-    entry.request = Arc::new(request);
-
-    let backlog = Backlog::new();
-    backlog.regress(&body, mock_root_pk()).await.unwrap();
-
-    let stored = backlog
-        .checkpoints()
-        .latest(Chain::Solana)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.digest(), digest_hex(OLD_FORMAT_DIGEST));
-    assert_eq!(stored, body);
-}
-
-/// An old-format body is rebuilt on loading too, as it may be one stored as sent. Nothing it
-/// says of a response survives a restart, and a first leg with a published signature is not
-/// signed again.
+/// An old-format body in storage is rebuilt on loading. Nothing it says of a response survives
+/// a restart, and a first leg with a published signature is not signed again.
 #[tokio::test]
 async fn loading_an_old_format_body_rebuilds_its_progress() {
     let mut body = old_format_body().await;
@@ -548,17 +502,7 @@ async fn loading_an_old_format_body_rebuilds_its_progress() {
     answered.request = Arc::new(request);
 
     let backlog = Backlog::new();
-    backlog.regress(&body, mock_root_pk()).await.unwrap();
-    assert_eq!(
-        backlog
-            .checkpoints()
-            .latest(Chain::Solana)
-            .await
-            .unwrap()
-            .unwrap(),
-        body,
-        "stored as sent, since a rebuild would change its digest"
-    );
+    backlog.checkpoints().regress(&body).await.unwrap();
 
     let restarted = backlog.clone();
     restarted
@@ -639,7 +583,7 @@ fn test_checkpoint_digest_invariants() {
     assert_ne!(cp_diff1.digest(), cp_diff2.digest());
     assert_eq!(
         cp_diff1.digest(),
-        digest_hex("40dbe3f5aba0ab212cc9e7a3cdd992e278f3cb9796b88c6b859ed17199bbab8c")
+        digest_hex("5a47d9d1c2aa7664355909aceea66d017c46f954e4a3e60a1179071c9acfa937")
     );
 }
 
@@ -726,7 +670,7 @@ fn test_checkpoint_serialization() {
     assert_eq!(checkpoint, deserialized);
     assert_eq!(
         checkpoint.digest(),
-        digest_hex("4d35080e6b80ebe6501767b61e8320068f6870920106fc8f09f4f2be6ea79e12")
+        digest_hex("a93e65cf62497f29257266245473e9174e14fb4d5ddc44eec9ae7580b9bdeca7")
     );
     assert_eq!(checkpoint.digest(), deserialized.digest());
 
@@ -1876,7 +1820,7 @@ async fn an_operator_gets_the_whole_body() {
 }
 
 #[tokio::test]
-async fn a_whole_body_is_adopted_only_in_the_old_format() {
+async fn a_whole_body_is_neither_served_by_digest_nor_adopted() {
     let chain = Chain::Solana;
     let backlog = Backlog::new();
     backlog
@@ -1886,10 +1830,26 @@ async fn a_whole_body_is_adopted_only_in_the_old_format() {
     let whole = peer_response(chain, false, backlog.checkpoint(chain).await.unwrap());
     assert_eq!(whole.adoptable(chain), None);
 
-    let old = old_format_body().await;
-    let digest = old.digest();
-    let adopted = peer_response(chain, true, old).adoptable(chain).unwrap();
-    assert_eq!(adopted.digest(), digest);
+    let mut old = crate::web::CheckpointResponse::default();
+    old.checkpoints.insert(chain, old_format_body().await);
+    assert_eq!(old.adoptable(chain), None);
+
+    let served = peer_response(chain, true, old_format_body().await);
+    assert!(served.checkpoints.is_empty());
+    assert!(served.facts.is_empty());
+}
+
+/// An empty old-format checkpoint hashes to the reset digest, so a node rebuilds it without peers.
+#[test]
+fn an_empty_old_format_body_hashes_to_the_reset_digest() {
+    let old = Checkpoint {
+        legacy_digest: Some([7; 32]),
+        ..Checkpoint::reset(Chain::Canton, 100)
+    };
+    assert_eq!(
+        old.digest(),
+        mpc_primitives::reset_checkpoint_digest(Chain::Canton, 100)
+    );
 }
 
 #[tokio::test]
@@ -1897,7 +1857,8 @@ async fn restarting_on_an_old_format_body_keeps_its_indexing_times() {
     let storage = crate::storage::checkpoint_storage::CheckpointStorage::in_memory();
     let body = old_format_body().await;
     Backlog::persisted(storage.clone())
-        .regress(&body, mock_root_pk())
+        .checkpoints()
+        .regress(&body)
         .await
         .unwrap();
 
@@ -2230,4 +2191,88 @@ async fn sign_command_debug_leaves_out_the_other_pending_requests() {
         !debug.contains(&format!("{:?}", other.sign_id())),
         "{debug}"
     );
+}
+
+/// An entry awaits its source-chain response while its leg is being signed or published.
+#[test]
+fn entries_being_signed_or_published_await_a_response() {
+    let tx = mock_tx(90);
+    let request = mock_bidi_request(tx.sign_id(), Chain::Solana);
+    let plain = mock_sign_request(SignId::from_u8(91), Chain::Solana);
+    let awaiting = [
+        BacklogEntry::new(Arc::clone(&plain)),
+        BacklogEntry::with_status(
+            plain,
+            SignStatus::Sign(SignProgress::Publishing(mock_publishing())),
+        ),
+        BacklogEntry::new(Arc::clone(&request)),
+        BacklogEntry::with_status(
+            Arc::clone(&request),
+            SignStatus::Bidirectional(BidirectionalProgress::Initial(SignProgress::Publishing(
+                mock_publishing(),
+            ))),
+        ),
+        BacklogEntry::with_status(
+            Arc::clone(&request),
+            SignStatus::Bidirectional(BidirectionalProgress::Final {
+                respond_request: mock_bidi_response(&tx),
+                progress: SignProgress::Generating,
+            }),
+        ),
+        BacklogEntry::with_status(
+            request,
+            SignStatus::Bidirectional(BidirectionalProgress::Final {
+                respond_request: mock_bidi_response(&tx),
+                progress: SignProgress::Publishing(mock_publishing()),
+            }),
+        ),
+    ];
+    for entry in awaiting {
+        assert!(entry.awaits_response(), "{:?}", entry.status);
+    }
+}
+
+/// Nothing is outstanding on the source chain while the target chain executes, after parking,
+/// or once a first-leg signature is published.
+#[test]
+fn executing_parked_and_signed_first_legs_await_no_response() {
+    let tx = mock_tx(92);
+    let request = mock_bidi_request(tx.sign_id(), Chain::Solana);
+    let mut signed_first_leg = BacklogEntry::new(Arc::clone(&request));
+    signed_first_leg.tx_ids.push(tx.id);
+    let settled = [
+        BacklogEntry::with_status(
+            Arc::clone(&request),
+            SignStatus::Bidirectional(BidirectionalProgress::Executing(Arc::new(tx.clone()))),
+        ),
+        BacklogEntry::with_status(
+            request,
+            SignStatus::Bidirectional(BidirectionalProgress::Parked(Arc::new(tx.clone()))),
+        ),
+        signed_first_leg,
+    ];
+    for entry in settled {
+        assert!(!entry.awaits_response(), "{:?}", entry.status);
+    }
+}
+
+/// A marked entry is answered Unviable at catchup rather than signed, so it awaits no response
+/// until that answer exists; the answer itself still needs signing.
+#[test]
+fn a_marked_entry_awaits_a_response_only_once_answered() {
+    let tx = mock_tx(93);
+    let request = mock_bidi_request(tx.sign_id(), Chain::Solana);
+    let mut unanswered = BacklogEntry::new(Arc::clone(&request));
+    unanswered.unviable_at = Some(5);
+    assert!(!unanswered.awaits_response());
+
+    let mut answered = BacklogEntry::with_status(
+        request,
+        SignStatus::Bidirectional(BidirectionalProgress::Final {
+            respond_request: mock_bidi_response(&tx),
+            progress: SignProgress::Generating,
+        }),
+    );
+    answered.unviable_at = Some(5);
+    assert!(answered.awaits_response());
 }

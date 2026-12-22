@@ -59,8 +59,8 @@ pub(crate) enum SubmitError {
         #[source]
         source: anyhow::Error,
     },
-    /// A scan read after the submit was sent failed on a classic client error —
-    /// the post-submit counterpart of `Node`'s pre-send failures.
+    /// A post-submit scan read refused with a classic client error; terminal
+    /// via its verdict, unlike the throttled escape (`NativeIntentClient::post`).
     #[error("[read_refused] a post-submit scan read failed")]
     ReadRefused {
         #[source]
@@ -317,6 +317,14 @@ mod tests {
         assert!(is_retryable(&throttled), "{throttled:#}");
         assert!(is_provider_throttled(&throttled), "{throttled:#}");
 
+        // 403 is Midnight's rate limiter, so it throttles too.
+        let limiter = SubmitError::Node {
+            source: rejected_http(403).context("reading the node's runtime"),
+        }
+        .into_publish_error();
+        assert!(is_retryable(&limiter), "{limiter:#}");
+        assert!(is_provider_throttled(&limiter), "{limiter:#}");
+
         // A shared provider's transient conflict retries, like midnight's other
         // reads — the send table would hand the publish to failover here.
         let conflict = SubmitError::Node {
@@ -332,5 +340,32 @@ mod tests {
         .into_publish_error();
         assert!(!is_retryable(&terminal), "{terminal:#}");
         assert!(!is_provider_throttled(&terminal), "{terminal:#}");
+    }
+
+    #[test]
+    fn both_node_forms_classify_alike_over_every_status() {
+        // `Node`'s two producer shapes agree at every status: carrier-less
+        // (`SubmitRefusal::Unsent`) and carrier-carrying (`scan_read_rejected`,
+        // the shape `landing_watch`'s scan reads return).
+        for code in 100..=599u16 {
+            let bare = SubmitError::Node {
+                source: rejected_http(code),
+            }
+            .into_publish_error();
+            let carried = SubmitError::Node {
+                source: crate::chain_mock::scan_read_rejected(code),
+            }
+            .into_publish_error();
+            assert_eq!(
+                is_retryable(&bare),
+                is_retryable(&carried),
+                "status {code}: {bare:#} vs {carried:#}"
+            );
+            assert_eq!(
+                is_provider_throttled(&bare),
+                is_provider_throttled(&carried),
+                "status {code}: {bare:#} vs {carried:#}"
+            );
+        }
     }
 }

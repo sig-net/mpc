@@ -12,20 +12,11 @@ import {
   type FoundContract,
 } from "@midnight-ntwrk/midnight-js/contracts";
 import {
-  encodeContractKeyLocation,
-  hashVerifierKey,
   LedgerTransaction,
   SucceedEntirely,
   type UnprovenTx,
 } from "@midnight-ntwrk/midnight-js/types";
-import {
-  communicationCommitmentRandomness,
-  ContractCallPrototype,
-  ContractState,
-  Intent,
-  Transaction,
-  type UnprovenTransaction,
-} from "@midnightntwrk/ledger-v9";
+import { Transaction, type UnprovenTransaction } from "@midnightntwrk/ledger-v9";
 import type { WalletFacade } from "@midnightntwrk/wallet-sdk-facade";
 import {
   deriveAccountKeys,
@@ -36,13 +27,16 @@ import {
 import {
   asciiPadded,
   bytesToHex,
+  contractAddressFromHex,
   deriveEvmAddress,
   deriveMidnightResponseKey,
   deserializeEvmOutput,
   EvmTraceOutputKind,
   executedEvmRespondOutput,
   hexToBytes,
+  OutputKind,
   requestIdHex,
+  SIGNET_DEFAULT_KEY_VERSION,
   respondBidirectionalEventToCircuitInput,
   signetEventSourceFromIndexer,
   SignetRequestResponseReader,
@@ -58,17 +52,27 @@ import {
   pureCircuits,
   type FlushSlot,
   type GasParams,
+  type TokenFees,
 } from "./managed/erc20-vault/contract/index.js";
 import { placementOf, type CallPlacement } from "./placement.js";
 import {
   buildVaultProviders,
   VAULT_PRIVATE_STATE_ID,
   vaultCompiledContract,
+  vaultManagedPath,
   type VaultContract,
   type VaultProviders,
 } from "./vault-contract.js";
 import { deployVault } from "./vault-deploy.js";
 import { VaultEvm, type VaultTargets } from "./vault-evm.js";
+import {
+  diagnostics,
+  flushTransaction,
+  poll,
+  TargetChain,
+  type VaultOperation,
+} from "./vault-operation.js";
+import { walletCacheEnv } from "./wallet-cache.js";
 
 type VaultHandle = FoundContract<VaultContract>;
 type VaultLedger = ReturnType<typeof ledger>;
@@ -102,6 +106,7 @@ const SUPPLY_AMOUNT = 1_000_000n;
 const DEPOSIT_AMOUNT = WITHDRAW_AMOUNT + SWAP_AMOUNT_IN_MAXIMUM + SUPPLY_AMOUNT;
 // Donated to the wrapper before the redeem, so the redeemed assets exceed the shares.
 const REDEEM_YIELD = 50_000n;
+const NO_FEES: TokenFees = { withdraw: 0n, swap: 0n, supply: 0n, redeem: 0n };
 
 export interface VaultRunInput {
   config: MidnightNodeConfig;
@@ -114,17 +119,6 @@ export interface VaultRunInput {
   deployerSeed: string;
   userSeed: string;
   userFacade: WalletFacade;
-}
-
-export interface VaultOperation {
-  operation: string;
-  requestId: string;
-  /** Placement of the transaction whose singleton call notified the request. */
-  placement: CallPlacement[];
-  evmTransaction: string;
-  evmBlockHeight: number;
-  /** Serialized output the attestation signs, hex. */
-  output: string;
 }
 
 /** The outcome of {@link runVaultPartialSend}. */
@@ -163,17 +157,23 @@ interface StartedRequest {
 interface SentRequest extends StartedRequest {
   requestId: RequestIdHex;
   placement: CallPlacement[];
+  /** When the send that notified the request finalised. */
+  sentAt: number;
 }
 
-interface AttestedRequest extends SentRequest {
-  evmTransaction: string;
-  evmBlockHeight: number;
+/** A request whose transaction executed, with the output the MPC must attest. */
+interface ExecutedRequest extends SentRequest {
+  transaction: string;
+  blockHeight: number;
   decoded: Record<string, unknown>;
   output: Uint8Array;
-  event: RespondBidirectionalEvent;
+  signedAt: number;
+  broadcastAt: number;
 }
 
-const diagnostics = (message: string) => process.stderr.write(`vault: ${message}\n`);
+interface AttestedRequest extends ExecutedRequest {
+  event: RespondBidirectionalEvent;
+}
 
 function attestedOf(attested: Map<string, AttestedRequest>, operation: string): AttestedRequest {
   const request = attested.get(operation);
@@ -206,16 +206,6 @@ function flushSlots(inIndexes: readonly bigint[], requestIds: readonly Uint8Arra
       requestId: empty,
     })),
   ];
-}
-
-async function poll<T>(description: string, read: () => Promise<T | undefined>): Promise<T> {
-  const deadline = Date.now() + 480_000;
-  while (Date.now() < deadline) {
-    const value = await read();
-    if (value !== undefined) return value;
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
-  }
-  throw new Error(`timed out waiting for ${description}`);
 }
 
 class VaultRun {
@@ -284,16 +274,19 @@ class VaultRun {
     const { config } = this.input;
     this.targets = await this.evm.deployTargets();
     const deployerKeys = deriveAccountKeys(this.input.deployerSeed, config.networkId);
-    await withSyncedWalletFacade(deployerKeys, config, async (facade) => {
+    const deployerEnv = walletCacheEnv(this.input.artifactDir, "deployer", this.input.deployerSeed);
+    await withSyncedWalletFacade(deployerKeys, config, "deployer", deployerEnv, async (facade) => {
       const providers = this.providersFor(facade, deployerKeys, "vault-deployer.leveldb");
       diagnostics("deploying the vault");
       this.vaultAddress = await deployVault(
+        { compiledContract: vaultCompiledContract, managedPath: vaultManagedPath },
         facade,
         deployerKeys,
         providers.publicDataProvider,
         config.networkId,
-        this.input.centralAddress,
-        this.userSecret,
+        { secretKey: this.userSecret },
+        pureCircuits.userCommitment(this.userSecret),
+        contractAddressFromHex(this.input.centralAddress),
       );
     });
     this.responseKey = deriveMidnightResponseKey(this.input.mpcPublicKey, this.vaultAddress);
@@ -314,6 +307,8 @@ class VaultRun {
       initialPrivateState: { secretKey: this.userSecret },
     });
     diagnostics("initialising the vault");
+    // The run charges no fees; the deployer wallet is the fee recipient the vault requires.
+    const feeRecipient = deployerKeys.shieldedSecretKeys;
     await this.vault.callTx.initialise(
       hexToBytes(this.vaultEvm),
       hexToBytes(this.targets.router),
@@ -321,11 +316,15 @@ class VaultRun {
       hexToBytes(this.targets.stata),
       CHAIN_ID,
       this.responseKey,
-      1n,
+      SIGNET_DEFAULT_KEY_VERSION,
       BigInt(await this.evm.provider.getBlockNumber()),
+      NO_FEES,
+      NO_FEES,
+      { bytes: hexToBytes(feeRecipient.coinPublicKey) },
+      hexToBytes(feeRecipient.encryptionPublicKey),
     );
     // initialise allows the stata underlying; the swap buys the output token.
-    await this.vault.callTx.addAllowedToken(hexToBytes(this.targets.output));
+    await this.vault.callTx.addAllowedToken(hexToBytes(this.targets.output), NO_FEES);
     const configured = await this.readLedger();
     if (
       !configured.initialised ||
@@ -346,6 +345,7 @@ class VaultRun {
 
   private providersFor(facade: WalletFacade, keys: AccountKeys, database: string): VaultProviders {
     return buildVaultProviders(
+      vaultManagedPath,
       facade,
       keys,
       this.input.config,
@@ -356,9 +356,6 @@ class VaultRun {
     );
   }
 
-  // The flush's ledger work goes wholly in the fallible section: midnight-js sections a
-  // call before the wallet adds its fee payment, and a guaranteed flush plus that payment
-  // can exceed the node's time-to-dismiss cap. Mirrors submitFlush in the vault package.
   private async flush(inIndexes: readonly bigint[], requestIds: readonly Uint8Array[]) {
     const unprovenTx = await this.buildFlush(inIndexes, requestIds, FLUSH_TTL_MS);
     const finalized = await submitTx(this.providers, {
@@ -386,32 +383,12 @@ class VaultRun {
       ),
       privateStateId: VAULT_PRIVATE_STATE_ID,
     });
-    const [guaranteed, fallible] = call.public.partitionedTranscript;
-    const raw = await this.providers.publicDataProvider.queryContractState(this.vaultAddress);
-    // The ledger's ContractCallPrototype takes only its own ContractOperation.
-    const operation = raw?.contractState.deserialize({ v9: ContractState }).operation("flushQueue");
-    if (!operation?.verifierKey) throw new Error("flushQueue has no verifier key on chain");
-    const prototype = new ContractCallPrototype(
-      this.vaultAddress,
-      "flushQueue",
-      operation,
-      undefined,
-      guaranteed ?? fallible,
-      call.private.privateTranscriptOutputs,
-      call.private.input,
-      call.private.output,
-      communicationCommitmentRandomness(),
-      encodeContractKeyLocation({
-        contractAddress: this.vaultAddress,
-        circuitId: "flushQueue",
-        verifierKeyHash: hashVerifierKey(operation.verifierKey),
-      }),
-    );
-    return Transaction.fromPartsRandomized(
+    return flushTransaction(
+      this.providers.publicDataProvider,
       this.input.config.networkId,
-      undefined,
-      undefined,
-      Intent.new(new Date(Date.now() + ttlMs)).addCall(prototype),
+      this.vaultAddress,
+      call,
+      ttlMs,
     );
   }
 
@@ -448,6 +425,7 @@ class VaultRun {
       )?.[0];
       if (outIndex === undefined) throw new Error(`the flush did not move ${request.operation}`);
       await this.sendCircuit(request.action)(outIndex);
+      const sentAt = Date.now();
       const outHex = bytesToHex(outIndex);
       const ids = [...(await this.readLedger()).evictionMap]
         .filter(([, index]) => bytesToHex(index) === outHex)
@@ -464,25 +442,23 @@ class VaultRun {
           ? "guaranteed"
           : "missing";
       diagnostics(`${request.operation} notified ${id} in the ${phase} transcript`);
-      sent.push({ ...request, requestId: id, placement });
+      sent.push({ ...request, requestId: id, placement, sentAt });
     }
     return sent;
   }
 
-  // Waits for every MPC signature, executes the transactions in nonce order, recomputes the
-  // output the MPC attests and waits for attestations that verify against the response key.
-  // Then queues each attestation and flushes them, ready for the complete circuits.
-  private async executeAll(
+  // Waits for every MPC signature and executes the transactions in nonce order on the EVM.
+  private async executeEvm(
     requests: readonly SentRequest[],
     beforeExecution?: () => Promise<void>,
-  ): Promise<Map<string, AttestedRequest>> {
+  ): Promise<ExecutedRequest[]> {
     const signed = await Promise.all(
-      requests.map(async (request) => ({
-        request,
-        transaction: await poll(`${request.operation} signature`, () =>
+      requests.map(async (request) => {
+        const transaction = await poll(`${request.operation} signature`, () =>
           this.reader(request.action).getSignedEvmTransaction(request.requestId, request.signer),
-        ),
-      })),
+        );
+        return { request, transaction, signedAt: Date.now() };
+      }),
     );
     await beforeExecution?.();
     signed.sort((a, b) =>
@@ -490,8 +466,9 @@ class VaultRun {
         ? a.transaction.nonce - b.transaction.nonce
         : a.request.signer.localeCompare(b.request.signer),
     );
-    const executed = [];
-    for (const { request, transaction } of signed) {
+    const executed: ExecutedRequest[] = [];
+    for (const { request, transaction, signedAt } of signed) {
+      const broadcastAt = Date.now();
       const receipt = await this.evm.execute(transaction);
       const returnData = await this.evm.returnData(receipt.hash);
       const decoded = deserializeEvmOutput(request.outputSchema, returnData);
@@ -501,45 +478,77 @@ class VaultRun {
       diagnostics(`${request.operation} executed in EVM block ${receipt.blockNumber}`);
       executed.push({
         ...request,
-        evmTransaction: receipt.hash,
-        evmBlockHeight: receipt.blockNumber,
+        transaction: receipt.hash,
+        blockHeight: receipt.blockNumber,
         decoded,
         output: executedEvmRespondOutput(request.outputSchema, true, {
           kind: EvmTraceOutputKind.Output,
           returnData,
         }),
+        signedAt,
+        broadcastAt,
       });
     }
-    const attested = new Map<string, AttestedRequest>();
-    for (const request of executed) {
-      const event = await poll(`${request.operation} attestation`, () =>
-        this.reader(request.action).getVerifiedRespondBidirectionalEvent(
-          request.requestId,
-          request.output,
-          this.responseKey,
-        ),
+    return executed;
+  }
+
+  // Waits for an attestation that verifies against the response key at the executed height.
+  private async attest(request: ExecutedRequest): Promise<AttestedRequest> {
+    const event = await poll(`${request.operation} attestation`, () =>
+      this.reader(request.action).getVerifiedRespondBidirectionalEvent(
+        request.requestId,
+        request.output,
+        this.responseKey,
+      ),
+    );
+    const attestedAt = Date.now();
+    if (event.outputKind !== OutputKind.executed) {
+      throw new Error(`${request.operation} attested ${OutputKind[event.outputKind]}`);
+    }
+    if (event.blockHeight !== BigInt(request.blockHeight)) {
+      throw new Error(`${request.operation} attested height ${event.blockHeight}`);
+    }
+    this.operations.push({
+      operation: request.operation,
+      chain: TargetChain.Ethereum,
+      requestId: request.requestId,
+      placement: request.placement,
+      transaction: request.transaction,
+      blockHeight: request.blockHeight,
+      output: bytesToHex(request.output),
+      sendToSignatureMs: request.signedAt - request.sentAt,
+      broadcastToAttestationMs: attestedAt - request.broadcastAt,
+    });
+    return { ...request, event };
+  }
+
+  // Queues each attestation, then flushes them in one flush, ready for the complete circuits.
+  private async queueAndFlush(attested: readonly AttestedRequest[]): Promise<void> {
+    for (const request of attested) {
+      await this.vault.callTx.queueAttestation(
+        respondBidirectionalEventToCircuitInput(request.event),
       );
-      if (event.blockHeight !== BigInt(request.evmBlockHeight)) {
-        throw new Error(`${request.operation} attested height ${event.blockHeight}`);
-      }
-      await this.vault.callTx.queueAttestation(respondBidirectionalEventToCircuitInput(event));
-      attested.set(request.operation, { ...request, event });
-      this.operations.push({
-        operation: request.operation,
-        requestId: request.requestId,
-        placement: request.placement,
-        evmTransaction: request.evmTransaction,
-        evmBlockHeight: request.evmBlockHeight,
-        output: bytesToHex(request.output),
-      });
     }
-    const requestIds = executed.map((request) => hexToBytes(request.requestId));
+    const requestIds = attested.map((request) => hexToBytes(request.requestId));
     await this.flush([], requestIds);
     const flushed = await this.readLedger();
     if (requestIds.some((id) => !flushed.outputAttestationBuffer.member(id))) {
       throw new Error("the flush left an attestation queued");
     }
-    return attested;
+  }
+
+  // Executes every request on the EVM, waits for the attestations that verify against the
+  // response key, then queues and flushes them.
+  private async executeAll(
+    requests: readonly SentRequest[],
+    beforeExecution?: () => Promise<void>,
+  ): Promise<Map<string, AttestedRequest>> {
+    const attested: AttestedRequest[] = [];
+    for (const request of await this.executeEvm(requests, beforeExecution)) {
+      attested.push(await this.attest(request));
+    }
+    await this.queueAndFlush(attested);
+    return new Map(attested.map((request) => [request.operation, request]));
   }
 
   private async removed(request: SentRequest): Promise<void> {

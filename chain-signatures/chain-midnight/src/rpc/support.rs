@@ -47,14 +47,18 @@ impl subxt::events::StaticEvent for CaptureContractCall {
     const EVENT: &'static str = "ContractCall";
 }
 
+pub fn captured_metadata() -> subxt::Metadata {
+    subxt::Metadata::decode_all(
+        &mut &include_bytes!("../../fixtures/fallible-block-432-metadata.scale")[..],
+    )
+    .expect("captured node metadata")
+}
+
 pub fn captured_status_events(
     bytes: Vec<u8>,
     extrinsic: u32,
 ) -> subxt::blocks::ExtrinsicEvents<SubstrateConfig> {
-    let metadata = subxt::Metadata::decode_all(
-        &mut &include_bytes!("../../fixtures/fallible-block-432-metadata.scale")[..],
-    )
-    .expect("captured node metadata");
+    let metadata = captured_metadata();
     subxt::blocks::ExtrinsicEvents::new(
         H256::zero(),
         extrinsic,

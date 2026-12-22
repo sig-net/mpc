@@ -1,4 +1,7 @@
-#![allow(clippy::disallowed_methods)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test crate may read the environment (see clippy.toml)."
+)]
 
 pub mod actions;
 pub mod canton;
@@ -70,6 +73,16 @@ pub struct NodeConfig {
     pub sol: Option<SolConfig>,
     pub canton: Option<CantonConfig>,
     pub midnight: Option<MidnightConfig>,
+    pub tron: Option<TronNodeConfig>,
+}
+
+/// The Tron chain a node watches for the execution of the transactions it signed.
+#[derive(Clone, Debug)]
+pub struct TronNodeConfig {
+    /// The node's `--tron-endpoint`: a java-tron HTTP API base URL.
+    pub endpoint: url::Url,
+    /// The node's `--tron-network`, verified against block 0 at startup.
+    pub network: mpc_chain_tron::TronNetwork,
 }
 
 impl Default for NodeConfig {
@@ -82,6 +95,7 @@ impl Default for NodeConfig {
             sol: None,
             canton: None,
             midnight: None,
+            tron: None,
         }
     }
 }
@@ -219,6 +233,7 @@ pub struct Context {
     pub storage_options: storage::Options,
     pub log_options: logs::Options,
     pub ethereum: Option<EthereumContext>,
+    pub tron: Option<containers::TronSandbox>,
 }
 
 pub async fn setup(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
@@ -241,7 +256,7 @@ pub async fn setup(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
 
     let mut ethereum = None;
     if spawner.use_ethereum {
-        let sandbox = containers::EthereumSandbox::run(spawner).await?;
+        let sandbox = containers::EthereumSandbox::run(&spawner.docker_network()).await?;
 
         let (client, deployer_address) = eth::client(
             &sandbox.external_http_endpoint,
@@ -277,6 +292,19 @@ pub async fn setup(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
             contract_address,
             deployer_address,
         });
+    }
+
+    let mut tron = None;
+    if spawner.use_tron {
+        let sandbox = containers::TronSandbox::run(spawner).await?;
+        spawner.cfg.tron = Some(TronNodeConfig {
+            endpoint: sandbox
+                .external_http_endpoint
+                .parse()
+                .context("invalid TRE endpoint")?,
+            network: mpc_chain_tron::TronNetwork::Tre,
+        });
+        tron = Some(sandbox);
     }
 
     let storage_options = mpc_node::storage::Options {
@@ -324,6 +352,7 @@ pub async fn setup(spawner: &mut ClusterSpawner) -> anyhow::Result<Context> {
         storage_options,
         log_options,
         ethereum,
+        tron,
     })
 }
 

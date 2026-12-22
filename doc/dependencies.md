@@ -50,7 +50,7 @@ means a reviewer, or an agent's instructions, has to catch it.
 - **M5. Nothing unused.** `cargo machete --fix` removes an unused dependency.
   The `ignored` list under `[package.metadata.cargo-machete]` is only for a
   crate machete cannot see, such as `serde_bytes`, which the code names only
-  inside `#[serde(with = "serde_bytes")]`. *(CI: C2)*
+  inside `#[serde(with = "serde_bytes")]`. *(CI: C1, C2)*
 - **M6. `Cargo.lock` is committed** and fixes the version we build. A PR
   changes it only as far as its own manifest change requires; other version
   changes go through [Updating](#updating). *(CI: C3)*
@@ -72,7 +72,9 @@ sha2.workspace = true                                # M1
   workflows and the `Dockerfile` repeat it and change in the same PR. *(review)*
 - **T2. Exact versions.** A tool that a workflow downloads names an exact
   version, and `scripts/setup-deps.sh` installs the same ones. An image names
-  its tag and digest: `redis:7.4.12@sha256:…`. *(review)*
+  its tag and digest: `redis:7.4.12@sha256:…`. A runner label names its
+  Ubuntu release (`ubuntu-24.04`); `apt-get` packages come from that release
+  or the pinned base image. *(review)*
 - **T3. Actions by commit.** An action is referenced by its full commit SHA,
   with the version in a comment (`actions/checkout@<sha> # v6`). A tag can be
   moved to other code, a commit cannot. *(review)*
@@ -90,8 +92,8 @@ runs the same locally.
 - **C1. [`cargo deny check`](https://embarkstudios.github.io/cargo-deny/)**,
   configured in `deny.toml`: known vulnerabilities from
   [RustSec](https://rustsec.org/), sources and licenses (A3), duplicate and
-  `*` declarations (M1, M2). `unmaintained` and `unsound` advisories only
-  warn.
+  unused workspace declarations and `*` versions (M1, M2, M5). `unmaintained`
+  and `unsound` advisories and a second version of a crate only warn.
 - **C2. [`cargo machete`](https://github.com/bnjbvr/cargo-machete)**: unused
   dependencies (M5).
 - **C3. `Cargo.lock` in sync** (M6). The `Lint & Unit Tests` job fails when

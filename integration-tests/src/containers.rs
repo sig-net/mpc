@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -18,29 +20,25 @@ use bollard::models::{Ipam, Network, NetworkCreateRequest, PortBinding};
 use bollard::query_parameters::{
     ListContainersOptions, ListNetworksOptionsBuilder, RemoveContainerOptions,
 };
-use borsh::{BorshDeserialize, BorshSerialize};
-use cait_sith::FullSignature;
 use cait_sith::protocol::Participant;
 use cait_sith::triples::{TriplePub, TripleShare};
 use deadpool_redis::redis;
 use deadpool_redis::{Config as RedisPoolConfig, Pool as RedisPool, Runtime as RedisRuntime};
 use elliptic_curve::rand_core::OsRng;
 use k256::Secp256k1;
-use k256::elliptic_curve::sec1::ToEncodedPoint as _;
 use mpc_chain_solana::SolConfig;
+use mpc_chain_solana::solana_signet_program::client::{accounts, args};
 use mpc_contract::primitives::Participants;
 use mpc_node::protocol::presignature::Presignature;
 use mpc_node::protocol::triple::Triple;
 use mpc_node::storage::triple_storage::TriplePair;
-use mpc_primitives::Chain;
+use mpc_primitives::{Chain, KeyVersion};
 use near_account_id::AccountId;
 use reqwest::Client;
 use serde_json::json;
-use sha2::{Digest, Sha256};
-use solana_client::nonblocking::pubsub_client::PubsubClient as SolanaPubsubClient;
-use solana_client::nonblocking::rpc_client::RpcClient as SolanaRpcClient;
-use solana_client::rpc_config::RpcSendTransactionConfig;
-use solana_sdk::instruction::AccountMeta;
+use solana_pubsub_client::nonblocking::pubsub_client::PubsubClient as SolanaPubsubClient;
+use solana_rpc_client::nonblocking::rpc_client::RpcClient as SolanaRpcClient;
+use solana_rpc_client_api::config::RpcSendTransactionConfig;
 use solana_sdk::pubkey::Pubkey as SolanaPubkey;
 use solana_sdk::signature::Keypair as SolanaKeypair;
 use solana_sdk::signature::{EncodableKey as _, Signature as SolanaSignature};
@@ -94,6 +92,22 @@ where
 
                 tracing::debug!(network = %network, attempt, "waiting for docker network to become available");
                 tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(TestcontainersError::Client(ClientError::PullImage { descriptor, err })) => {
+                if attempt == ATTEMPTS {
+                    return Err(TestcontainersError::Client(ClientError::PullImage {
+                        descriptor,
+                        err,
+                    }));
+                }
+
+                tracing::warn!(
+                    %descriptor,
+                    %err,
+                    attempt,
+                    "retrying container start after image pull failure"
+                );
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
             Err(e) => return Err(e),
         }
@@ -289,6 +303,85 @@ impl Default for DockerClient {
     }
 }
 
+thread_local! {
+    static THREAD_NETWORK_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
+    static THREAD_NETWORK_CLEANUP: RefCell<Option<ThreadNetworkCleanup>> = const { RefCell::new(None) };
+}
+
+static NEXT_NETWORK_SLOT: AtomicUsize = AtomicUsize::new(0);
+
+struct ThreadNetworkCleanup {
+    docker: DockerClient,
+    network: String,
+}
+
+impl Drop for ThreadNetworkCleanup {
+    fn drop(&mut self) {
+        self.docker.best_effort_remove_network(self.network.clone());
+    }
+}
+
+pub(crate) fn thread_network_name(docker: &DockerClient) -> String {
+    THREAD_NETWORK_NAME.with(|name_cell| {
+        let mut name = name_cell.borrow_mut();
+        if let Some(name) = name.as_ref() {
+            return name.clone();
+        }
+
+        let slot = NEXT_NETWORK_SLOT.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let network = format!("mpc_it_{}_{}", pid, slot);
+        THREAD_NETWORK_CLEANUP.with(|cleanup_cell| {
+            *cleanup_cell.borrow_mut() = Some(ThreadNetworkCleanup {
+                docker: docker.clone(),
+                network: network.clone(),
+            });
+        });
+        *name = Some(network.clone());
+        network
+    })
+}
+
+/// Docker bridge network for container-backed tests and clusters.
+#[derive(Clone)]
+pub struct DockerNetwork {
+    pub(crate) docker: DockerClient,
+    pub(crate) name: String,
+}
+
+impl DockerNetwork {
+    /// Creates (or reuses) a Docker network named for the current thread, removed when that thread exits.
+    ///
+    /// The name is per-thread, not per-task: under a multi-thread runtime a task can migrate
+    /// between threads across `.await` points, so this is a cleanup convenience, not an
+    /// isolation guarantee between concurrent callers.
+    pub async fn new() -> anyhow::Result<Self> {
+        let docker = DockerClient::default();
+        let name = thread_network_name(&docker);
+        docker.create_network(&name).await?;
+        Ok(Self { docker, name })
+    }
+
+    /// Creates (or reuses) a named Docker network.
+    ///
+    /// Unlike [`DockerNetwork::new`], a named network is not removed when the
+    /// current thread exits; the caller owns its cleanup.
+    pub async fn named(name: impl Into<String>) -> anyhow::Result<Self> {
+        let docker = DockerClient::default();
+        let name = name.into();
+        docker.create_network(&name).await?;
+        Ok(Self { docker, name })
+    }
+
+    /// Wraps an existing Docker client and network name without creating or registering cleanup.
+    pub fn from_parts(docker: DockerClient, name: impl Into<String>) -> Self {
+        Self {
+            docker,
+            name: name.into(),
+        }
+    }
+}
+
 pub struct Redis {
     pub container: Container,
     pub internal_address: Url,
@@ -298,16 +391,22 @@ pub struct Redis {
 impl Redis {
     const DEFAULT_REDIS_PORT: u16 = 6379;
 
-    pub async fn run(spawner: &ClusterSpawner) -> Self {
-        Self::run_with_debug(spawner, false).await
+    /// Starts a Redis container on a thread-scoped Docker network.
+    pub async fn start() -> anyhow::Result<Self> {
+        let network = DockerNetwork::new().await?;
+        Ok(Self::run(&network).await)
     }
 
-    /// Start the benchmark's isolated Redis with DEBUG commands enabled.
-    pub async fn run_for_benchmark(spawner: &ClusterSpawner) -> Self {
-        Self::run_with_debug(spawner, true).await
+    pub async fn run(network: &DockerNetwork) -> Self {
+        Self::run_with_debug(network, false).await
     }
 
-    async fn run_with_debug(spawner: &ClusterSpawner, enable_debug: bool) -> Self {
+    /// Start the benchmark Redis with DEBUG commands enabled.
+    pub async fn run_for_benchmark(network: &DockerNetwork) -> Self {
+        Self::run_with_debug(network, true).await
+    }
+
+    async fn run_with_debug(network: &DockerNetwork, enable_debug: bool) -> Self {
         tracing::info!("Running Redis container...");
         let password = enable_debug.then(|| uuid::Uuid::new_v4().simple().to_string());
         let container = start_container_with_network_retry(
@@ -315,7 +414,7 @@ impl Redis {
                 let container = GenericImage::new("redis", "7.4.12@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90")
                     .with_exposed_port(Self::DEFAULT_REDIS_PORT.tcp())
                     .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
-                    .with_network(&spawner.network);
+                    .with_network(&network.name);
                 if let Some(password) = &password {
                     container
                         .with_cmd(vec![
@@ -339,13 +438,13 @@ impl Redis {
                     container
                 }
             },
-            &spawner.network,
+            &network.name,
         )
         .await
         .unwrap();
-        let network_ip = spawner
+        let network_ip = network
             .docker
-            .get_network_ip_address(&container, &spawner.network)
+            .get_network_ip_address(&container, &network.name)
             .await
             .unwrap();
 
@@ -515,7 +614,7 @@ impl EthereumSandbox {
     const DEFAULT_MNEMONIC: &'static str =
         "test test test test test test test test test test test junk";
 
-    pub async fn run(spawner: &ClusterSpawner) -> anyhow::Result<Self> {
+    pub async fn run(network: &DockerNetwork) -> anyhow::Result<Self> {
         let chain_id_arg = Self::DEFAULT_CHAIN_ID.to_string();
         let command = format!(
             "anvil --host 0.0.0.0 --chain-id {} --mnemonic '{}' --block-time 1",
@@ -530,10 +629,10 @@ impl EthereumSandbox {
                     "v1.10.0@sha256:03ca6dc0accb53b6f67278b5a1c70bef984d5a2a2bcb197298c3b6f3b929c798",
                 )
                     .with_exposed_port(Self::RPC_PORT.tcp())
-                    .with_network(&spawner.network)
+                    .with_network(&network.name)
                     .with_cmd(vec![command.clone()])
             },
-            &spawner.network,
+            &network.name,
         )
         .await?;
 
@@ -555,6 +654,91 @@ impl EthereumSandbox {
             container,
         })
     }
+}
+
+/// A TRE (Tron Runtime Environment) chain: a single-witness java-tron that packs a block
+/// only when it has a transaction to pack, and solidifies each block at once.
+/// Its genesis block 0 ID is `TronNetwork::Tre`'s pinned constant.
+pub struct TronSandbox {
+    pub container: Container,
+    pub external_http_endpoint: String,
+    /// Hex private key of the account `useDefaultPrivateKey` funds with TRX.
+    pub funder_private_key: String,
+}
+
+impl TronSandbox {
+    const HTTP_PORT: u16 = 9090;
+    /// Same image as `just test-tron-tre`.
+    const IMAGE: (&'static str, &'static str) = (
+        "tronbox/tre",
+        "2.0.0@sha256:f4332e11df12a9f360639a4546fd046593909630fda48af00b30410c144342f0",
+    );
+    const FUNDER_PRIVATE_KEY: &'static str =
+        "0000000000000000000000000000000000000000000000000000000000000001";
+
+    pub async fn run(spawner: &ClusterSpawner) -> anyhow::Result<Self> {
+        let container = start_container_with_network_retry(
+            || {
+                GenericImage::new(Self::IMAGE.0, Self::IMAGE.1)
+                    .with_exposed_port(Self::HTTP_PORT.tcp())
+                    .with_wait_for(WaitFor::Nothing)
+                    .with_env_var("useDefaultPrivateKey", "true")
+                    .with_network(&spawner.network)
+            },
+            &spawner.network,
+        )
+        .await
+        .context("starting the TRE container")?;
+        let external_port = container
+            .get_host_port_ipv4(Self::HTTP_PORT)
+            .await
+            .context("TRE port mapping")?;
+        let external_http_endpoint = format!("http://127.0.0.1:{external_port}");
+        wait_for_tre(&external_http_endpoint).await?;
+        Ok(Self {
+            container,
+            external_http_endpoint,
+            funder_private_key: Self::FUNDER_PRIVATE_KEY.to_string(),
+        })
+    }
+}
+
+/// Each TRE probe gives up after this long, as in `just test-tron-tre`.
+const TRE_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn tre_client() -> reqwest::Result<Client> {
+    Client::builder().timeout(TRE_PROBE_TIMEOUT).build()
+}
+
+/// One probe of TRE's accounts list: its HTTP API answers before the accounts are generated.
+async fn tre_accounts_listed(client: &Client, endpoint: &str) -> Result<(), String> {
+    let response = client
+        .get(format!("{endpoint}/admin/accounts"))
+        .send()
+        .await
+        .map_err(|err| err.to_string())?;
+    let body = response.text().await.map_err(|err| err.to_string())?;
+    if body.contains("Available Accounts") {
+        Ok(())
+    } else {
+        Err(format!("accounts not listed yet: {body:.80}"))
+    }
+}
+
+async fn wait_for_tre(endpoint: &str) -> anyhow::Result<()> {
+    const MAX_ATTEMPTS: usize = 180;
+    let client = tre_client()?;
+    let mut last_err = None;
+    for _ in 0..MAX_ATTEMPTS {
+        match tre_accounts_listed(&client, endpoint).await {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = Some(err),
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+    Err(anyhow!(
+        "TRE at '{endpoint}' did not become ready: {last_err:?}"
+    ))
 }
 
 async fn wait_for_rpc(endpoint: &str) -> anyhow::Result<()> {
@@ -615,22 +799,6 @@ fn derive_secret_key(mnemonic: &str) -> anyhow::Result<String> {
     Ok(format!("0x{}", hex::encode(bytes)))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::derive_secret_key;
-
-    #[test]
-    fn derive_secret_key_matches_hardhat_default_account() {
-        let mnemonic = "test test test test test test test test test test test junk";
-        let secret_key = derive_secret_key(mnemonic).unwrap();
-
-        assert_eq!(
-            secret_key,
-            "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
-        );
-    }
-}
-
 fn shares_to_triples(
     public: &TriplePub<Secp256k1>,
     shares: &[TripleShare<Secp256k1>],
@@ -658,8 +826,8 @@ pub struct Solana {
 
 impl Solana {
     /// Program ID hardcoded in the solana program/contract.
-    /// Precompiled with https://github.com/sig-net/solana-signet-program @ 0.4.0
-    pub const PROGRAM_PATH: &str = "chain-signatures/contract-sol/artifacts/chain_signatures.so";
+    /// Precompiled with https://github.com/sig-net/solana-signet-program
+    pub const PROGRAM_PATH: &str = "integration-tests/fixtures/solana/chain_signatures.so";
 
     /// Fixed keypair for deterministic program address/id. This is embedded in the declare_id!
     /// macro of our Solana program/contract.
@@ -1158,26 +1326,19 @@ impl Solana {
             "calling initialize on solana program"
         );
 
-        // Create initialize instruction manually
-        let mut data = Vec::new();
-        // Add discriminator for initialize function (first 8 bytes of sha256("global:initialize"))
-        let discriminator = solana_sdk::hash::hash(b"global:initialize").to_bytes();
-        data.extend_from_slice(&discriminator[..8]);
-
-        // Serialize arguments using borsh: signature_deposit (u64) and chain_id (String)
-        let mut args_data = Vec::new();
-        signature_deposit.serialize(&mut args_data)?;
-        chain_id.serialize(&mut args_data)?;
-        data.extend_from_slice(&args_data);
-
         let instruction = solana_sdk::instruction::Instruction {
             program_id,
-            accounts: vec![
-                AccountMeta::new(program_state_pda, false),
-                AccountMeta::new(payer.pubkey(), true),
-                AccountMeta::new_readonly(system_program::id(), false),
-            ],
-            data,
+            accounts: accounts::Initialize {
+                program_state: program_state_pda,
+                admin: payer.pubkey(),
+                system_program: system_program::id(),
+            }
+            .to_account_metas(None),
+            data: args::Initialize {
+                signature_deposit,
+                chain_id,
+            }
+            .data(),
         };
 
         let recent_blockhash = self.rpc_client.get_latest_blockhash().await?;
@@ -1206,7 +1367,7 @@ impl Solana {
         &self,
         payload: [u8; 32],
         path: &str,
-        key_version: u32,
+        key_version: KeyVersion,
         algo: &str,
         dest: &str,
         params: &str,
@@ -1227,41 +1388,26 @@ impl Solana {
         let (event_authority_pda, _bump) =
             SolanaPubkey::find_program_address(&[b"__event_authority"], &program_id);
 
-        // Manually construct the instruction data
-        // Anchor instructions start with an 8-byte discriminator
-        let mut data = Vec::new();
-        // Correct discriminator for "sign" function: first 8 bytes of sha256("global:sign")
-        data.extend_from_slice(&[5, 221, 155, 46, 237, 91, 28, 236]);
-        // Serialize the arguments using Borsh
-        let args = SignArgs {
-            payload,
-            key_version,
-            path: path.to_string(),
-            algo: algo.to_string(),
-            dest: dest.to_string(),
-            params: params.to_string(),
-        };
-        args.serialize(&mut data)?;
-
-        // Create the instruction with correct accounts matching the external contract
-        // note that #[event_cpi] requires additional accounts
         let instruction = solana_sdk::instruction::Instruction {
             program_id,
-            accounts: vec![
-                // program_state account (writable, not signer)
-                AccountMeta::new(program_state_pda, false),
-                // requester (writable, signer)
-                AccountMeta::new(self.payer_keypair.pubkey(), true),
-                // fee_payer (writable, signer) - same as requester for simplicity
-                AccountMeta::new(self.payer_keypair.pubkey(), true),
-                // system_program (readonly, not signer)
-                AccountMeta::new_readonly(system_program::id(), false),
-                // event_authority (readonly, not signer) - required for #[event_cpi]
-                AccountMeta::new_readonly(event_authority_pda, false),
-                // program account (readonly, not signer) - required for #[event_cpi]
-                AccountMeta::new_readonly(program_id, false),
-            ],
-            data,
+            accounts: accounts::Sign {
+                program_state: program_state_pda,
+                requester: self.payer_keypair.pubkey(),
+                fee_payer: Some(self.payer_keypair.pubkey()),
+                system_program: system_program::id(),
+                event_authority: event_authority_pda,
+                program: program_id,
+            }
+            .to_account_metas(None),
+            data: args::Sign {
+                payload,
+                key_version,
+                path: path.to_string(),
+                algo: algo.to_string(),
+                dest: dest.to_string(),
+                params: params.to_string(),
+            }
+            .data(),
         };
 
         // Create and send the transaction to solana
@@ -1294,7 +1440,7 @@ impl Solana {
         &self,
         payload: [u8; 32],
         path: &str,
-        key_version: u32,
+        key_version: KeyVersion,
     ) -> anyhow::Result<u64> {
         let program_id = self.program_keypair.pubkey();
         let (program_state_pda, _) =
@@ -1305,15 +1451,16 @@ impl Solana {
         // Emits a real sign CPI event
         let sign_ix = solana_sdk::instruction::Instruction {
             program_id,
-            accounts: signet_program::accounts::Sign {
+            accounts: accounts::Sign {
                 program_state: program_state_pda,
                 requester: self.payer_keypair.pubkey(),
+                fee_payer: Some(self.payer_keypair.pubkey()),
                 system_program: system_program::id(),
                 event_authority: event_authority_pda,
                 program: program_id,
             }
             .to_account_metas(None),
-            data: signet_program::instruction::Sign {
+            data: args::Sign {
                 payload,
                 key_version,
                 path: path.to_string(),
@@ -1327,13 +1474,13 @@ impl Solana {
         // The second instruction is a duplicate initialize, which will fail because the program-state PDA already exists.
         let initialize_ix = solana_sdk::instruction::Instruction {
             program_id,
-            accounts: signet_program::accounts::Initialize {
+            accounts: accounts::Initialize {
                 program_state: program_state_pda,
                 admin: self.payer_keypair.pubkey(),
                 system_program: system_program::id(),
             }
             .to_account_metas(None),
-            data: signet_program::instruction::Initialize {
+            data: args::Initialize {
                 signature_deposit: 1_000_000,
                 chain_id: Chain::Solana.caip2_chain_id().to_string(),
             }
@@ -1388,12 +1535,15 @@ impl Solana {
         anyhow::bail!("failed sign tx was not confirmed in time")
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "test helper mirroring the publish inputs it signs for."
+    )]
     pub async fn sign_bidirectional(
         &self,
         serialized_transaction: &[u8],
         caip2_id: &str,
-        key_version: u32,
+        key_version: KeyVersion,
         path: &str,
         algo: &str,
         dest: &str,
@@ -1414,38 +1564,31 @@ impl Solana {
         let (event_authority_pda, _bump) =
             SolanaPubkey::find_program_address(&[b"__event_authority"], &contract_program_id);
 
-        let mut data = Vec::new();
-        let mut hasher = Sha256::new();
-        hasher.update(b"global:sign_bidirectional");
-        let discriminator = hasher.finalize();
-        data.extend_from_slice(&discriminator[..8]);
-
-        let args = SignBidirectionalArgs {
-            serialized_transaction: serialized_transaction.to_vec(),
-            caip2_id: caip2_id.to_string(),
-            key_version,
-            path: path.to_string(),
-            algo: algo.to_string(),
-            dest: dest.to_string(),
-            params: params.to_string(),
-            program_id: callback_program_id.to_bytes(),
-            output_deserialization_schema: output_deserialization_schema.to_vec(),
-            respond_serialization_schema: respond_serialization_schema.to_vec(),
-        };
-        args.serialize(&mut data)?;
-
         let instruction = solana_sdk::instruction::Instruction {
             program_id: contract_program_id,
-            accounts: vec![
-                AccountMeta::new(program_state_pda, false),
-                AccountMeta::new(self.payer_keypair.pubkey(), true),
-                AccountMeta::new(self.payer_keypair.pubkey(), true),
-                AccountMeta::new_readonly(system_program::id(), false),
-                AccountMeta::new_readonly(solana_sdk::sysvar::instructions::id(), false),
-                AccountMeta::new_readonly(event_authority_pda, false),
-                AccountMeta::new_readonly(contract_program_id, false),
-            ],
-            data,
+            accounts: accounts::SignBidirectional {
+                program_state: program_state_pda,
+                requester: self.payer_keypair.pubkey(),
+                fee_payer: Some(self.payer_keypair.pubkey()),
+                system_program: system_program::id(),
+                instructions: Some(solana_sdk::sysvar::instructions::id()),
+                event_authority: event_authority_pda,
+                program: contract_program_id,
+            }
+            .to_account_metas(None),
+            data: args::SignBidirectional {
+                serialized_transaction: serialized_transaction.to_vec(),
+                caip2_id: caip2_id.to_string(),
+                key_version,
+                path: path.to_string(),
+                algo: algo.to_string(),
+                dest: dest.to_string(),
+                params: params.to_string(),
+                program_id: callback_program_id,
+                output_deserialization_schema: output_deserialization_schema.to_vec(),
+                respond_serialization_schema: respond_serialization_schema.to_vec(),
+            }
+            .data(),
         };
 
         let recent_blockhash = self.rpc_client.get_latest_blockhash().await?;
@@ -1469,73 +1612,6 @@ impl Solana {
 
         Ok(signature)
     }
-
-    pub async fn respond_bidirectional(
-        &self,
-        request_id: [u8; 32],
-        serialized_output: Vec<u8>,
-        signature: &FullSignature<Secp256k1>,
-        recovery_id: u8,
-    ) -> anyhow::Result<SolanaSignature> {
-        if self.rpc_client.get_version().await.is_err() {
-            anyhow::bail!("solana container is not ready");
-        }
-
-        let program_id = self.program_keypair.pubkey();
-        let mut data = Vec::new();
-        let mut hasher = Sha256::new();
-        hasher.update(b"global:respond_bidirectional");
-        let discriminator = hasher.finalize();
-        data.extend_from_slice(&discriminator[..8]);
-
-        let encoded_point = signature.big_r.to_encoded_point(false);
-        let point_bytes = encoded_point.as_bytes();
-        debug_assert_eq!(point_bytes.len(), 65);
-        let mut x = [0u8; 32];
-        let mut y = [0u8; 32];
-        x.copy_from_slice(&point_bytes[1..33]);
-        y.copy_from_slice(&point_bytes[33..65]);
-
-        let mut s_bytes = [0u8; 32];
-        s_bytes.copy_from_slice(signature.s.to_bytes().as_slice());
-
-        let args = RespondBidirectionalArgs {
-            request_id,
-            serialized_output,
-            signature: RespondBidirectionalSignature {
-                big_r: RespondBidirectionalAffinePoint { x, y },
-                s: s_bytes,
-                recovery_id,
-            },
-        };
-        args.serialize(&mut data)?;
-
-        let instruction = solana_sdk::instruction::Instruction {
-            program_id,
-            accounts: vec![AccountMeta::new(self.payer_keypair.pubkey(), true)],
-            data,
-        };
-
-        let recent_blockhash = self.rpc_client.get_latest_blockhash().await?;
-        let mut transaction = solana_sdk::transaction::Transaction::new_with_payer(
-            &[instruction],
-            Some(&self.payer_keypair.pubkey()),
-        );
-        transaction.sign(&[&self.payer_keypair], recent_blockhash);
-
-        let signature = self
-            .rpc_client
-            .send_and_confirm_transaction(&transaction)
-            .await?;
-
-        tracing::info!(
-            ?signature,
-            request_id = %hex::encode(request_id),
-            "respond_bidirectional transaction successful",
-        );
-
-        Ok(signature)
-    }
 }
 
 impl Drop for Solana {
@@ -1552,46 +1628,69 @@ impl Drop for Solana {
     }
 }
 
-#[derive(BorshSerialize, BorshDeserialize)]
-struct SignArgs {
-    payload: [u8; 32],
-    key_version: u32,
-    path: String,
-    algo: String,
-    dest: String,
-    params: String,
-}
+#[cfg(test)]
+mod tests {
+    use super::{derive_secret_key, tre_accounts_listed, tre_client};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
-#[derive(BorshSerialize, BorshDeserialize)]
-struct SignBidirectionalArgs {
-    serialized_transaction: Vec<u8>,
-    caip2_id: String,
-    key_version: u32,
-    path: String,
-    algo: String,
-    dest: String,
-    params: String,
-    program_id: [u8; 32],
-    output_deserialization_schema: Vec<u8>,
-    respond_serialization_schema: Vec<u8>,
-}
+    /// Serves `body` to every request, or holds each connection open without answering.
+    async fn tre_stub(body: Option<&'static str>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut silent = Vec::new();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let Some(body) = body else {
+                    silent.push(stream);
+                    continue;
+                };
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        endpoint
+    }
 
-#[derive(BorshSerialize, BorshDeserialize)]
-struct RespondBidirectionalArgs {
-    request_id: [u8; 32],
-    serialized_output: Vec<u8>,
-    signature: RespondBidirectionalSignature,
-}
+    #[tokio::test]
+    async fn a_tre_probe_is_ready_only_once_the_accounts_are_listed() {
+        let client = tre_client().unwrap();
+        let starting = tre_stub(Some("Accounts not generated yet.")).await;
+        assert_eq!(
+            tre_accounts_listed(&client, &starting).await,
+            Err("accounts not listed yet: Accounts not generated yet.".to_string())
+        );
+        let listed = tre_stub(Some("Available Accounts\n==================")).await;
+        assert_eq!(tre_accounts_listed(&client, &listed).await, Ok(()));
+    }
 
-#[derive(BorshSerialize, BorshDeserialize)]
-struct RespondBidirectionalSignature {
-    big_r: RespondBidirectionalAffinePoint,
-    s: [u8; 32],
-    recovery_id: u8,
-}
+    #[tokio::test]
+    async fn a_tre_probe_gives_up_on_a_server_that_never_answers() {
+        let silent = tre_stub(None).await;
+        let client = tre_client().unwrap();
+        let probe = tre_accounts_listed(&client, &silent);
+        let outcome = tokio::time::timeout(Duration::from_secs(10), probe).await;
+        assert!(
+            matches!(outcome, Ok(Err(_))),
+            "the probe must fail by its own timeout, got {outcome:?}"
+        );
+    }
 
-#[derive(BorshSerialize, BorshDeserialize)]
-struct RespondBidirectionalAffinePoint {
-    x: [u8; 32],
-    y: [u8; 32],
+    #[test]
+    fn derive_secret_key_matches_hardhat_default_account() {
+        let mnemonic = "test test test test test test test test test test test junk";
+        let secret_key = derive_secret_key(mnemonic).unwrap();
+
+        assert_eq!(
+            secret_key,
+            "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+        );
+    }
 }

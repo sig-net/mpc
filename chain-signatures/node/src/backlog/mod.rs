@@ -29,7 +29,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 /// Max pending (unconfirmed) checkpoints per chain before stalling.
-pub const MAX_PENDING_CHECKPOINTS: usize = 32;
+/// Steady-state unsettled backlog oscillates around one boundary per chain
+/// (settled within one contract poll), so this stays clear of normal operation while
+/// bounding how far a node indexes past its base, and thus restart re-index distance.
+pub const MAX_PENDING_CHECKPOINTS: usize = 8;
 
 /// Base delay before storing a checkpoint is retried; doubles up to `MAX_PERSIST_RETRY_DELAY`.
 const PERSIST_RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -74,6 +77,18 @@ impl PendingRequests {
     /// Returns Some(value) if the key is present
     fn get(&self, id: &SignId) -> Option<&BacklogEntry> {
         self.requests.get(id)
+    }
+
+    pub(crate) fn contains(&self, id: &SignId) -> bool {
+        self.requests.contains_key(id)
+    }
+
+    /// Include signatures waiting for publication by another participant.
+    pub(crate) fn unanswered_legs(&self) -> impl Iterator<Item = &Arc<IndexedSignRequest>> {
+        self.requests
+            .values()
+            .filter(|entry| entry.awaits_response())
+            .map(BacklogEntry::request)
     }
 
     /// Returns the number of pending requests
@@ -363,6 +378,18 @@ impl Backlog {
             .collect()
     }
 
+    /// Runs `f` on the pending entry of `id` on `chain`, if any, under the chain's read guard,
+    /// so the entry neither leaves nor records a signature while `f` runs.
+    pub(crate) async fn with_entry<R>(
+        &self,
+        chain: Chain,
+        id: &SignId,
+        f: impl FnOnce(Option<&BacklogEntry>) -> R,
+    ) -> R {
+        let pending = self.pending(&chain).read().await;
+        f(pending.get(id))
+    }
+
     /// Returns backlog requests for a chain that are still eligible to be
     /// enqueued for processing after catchup completes.
     pub async fn requeueable_requests(&self, chain: Chain) -> Vec<SignEntry<Generating>> {
@@ -510,14 +537,23 @@ impl Backlog {
 
     /// Record that a Response at `height` reports `taker` included, on every request of `chain`
     /// it leaves unexecutable. A source-chain fact, so set whatever this node's progress.
-    pub(crate) async fn mark_unviable(&self, chain: Chain, taker: &BidirectionalTx, height: u64) {
+    /// Returns the requests it marked.
+    pub(crate) async fn mark_unviable(
+        &self,
+        chain: Chain,
+        taker: &BidirectionalTx,
+        height: u64,
+    ) -> Vec<SignId> {
         let mut pending = self.pending(&chain).write().await;
+        let mut marked = Vec::new();
         for entry in pending.requests.values_mut() {
             if entry.unviable_at.is_none() && entry.is_nonce_sibling(taker) {
                 tracing::info!(sign_id = ?entry.sign_id(), height, "nonce used up by a Response");
                 entry.unviable_at = Some(height);
+                marked.push(entry.sign_id());
             }
         }
+        marked
     }
 
     /// Unwatch and return the entries of `chain` a Response left unexecutable that this node has
@@ -757,23 +793,15 @@ impl Backlog {
         Ok(Some(checkpoint))
     }
 
-    /// Replace the local backlog with a consensus checkpoint after divergence:
-    /// resets durable storage to consensus, zeroes pending counts, and restores in-memory state.
-    /// A peer's body is only vouched for by the digest, which leaves out each entry's progress,
-    /// so that is rebuilt here. A body from an earlier version hashes each entry's phase, so one
-    /// whose rebuild changes a phase is stored as sent.
+    /// Replaces the backlog, in storage and in memory, with a consensus checkpoint. The digest
+    /// leaves out each entry's progress, so that is rebuilt here.
     pub async fn regress(
         &self,
         checkpoint: &Checkpoint,
         root_pk: PublicKey,
     ) -> Result<(), CheckpointError> {
         let adopted = checkpoint.without_progress(root_pk);
-        let durable = if adopted.digest() == checkpoint.digest() {
-            &adopted
-        } else {
-            checkpoint
-        };
-        self.checkpoints.regress(durable).await?;
+        self.checkpoints.regress(&adopted).await?;
         self.recover_by_checkpoint(&adopted).await;
         Ok(())
     }
@@ -938,18 +966,27 @@ impl BacklogEntry {
         entry
     }
 
-    /// Whether catchup queues this entry for signing. The first leg is not signed again once a
-    /// signature of it is published, which a failed rebuild can leave beside `Initial`. An
-    /// unanswered marked entry is answered Unviable instead; one already answered still needs
-    /// its response signed.
+    /// Whether catchup queues this entry for signing: its response is outstanding and no
+    /// signature exists yet.
     fn signs_at_catchup(&self) -> bool {
-        let signed_first_leg = !self.tx_ids.is_empty()
-            && matches!(
-                self.status,
-                SignStatus::Bidirectional(BidirectionalProgress::Initial(_))
-            );
-        let unanswered_mark = self.unviable_at.is_some() && self.awaits_execution();
-        self.status.is_pending_generation() && !signed_first_leg && !unanswered_mark
+        self.status.is_pending_generation() && self.awaits_response()
+    }
+
+    /// Whether this entry's source-chain response is still outstanding: a leg is being signed
+    /// or published. The first leg is not once a signature of it is published, which a failed
+    /// rebuild can leave beside `Initial`. An unanswered marked entry is answered Unviable
+    /// instead; one already answered still needs its response signed.
+    fn awaits_response(&self) -> bool {
+        match &self.status {
+            SignStatus::Sign(_)
+            | SignStatus::Bidirectional(BidirectionalProgress::Final { .. }) => true,
+            SignStatus::Bidirectional(BidirectionalProgress::Initial(_)) => {
+                self.tx_ids.is_empty() && self.unviable_at.is_none()
+            }
+            SignStatus::Bidirectional(
+                BidirectionalProgress::Executing(_) | BidirectionalProgress::Parked(_),
+            ) => false,
+        }
     }
 
     /// The source-chain facts the digest covers; indexing times are node-local.

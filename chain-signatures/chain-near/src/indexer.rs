@@ -3,6 +3,7 @@ use mpc_contract::primitives::PendingRequest;
 use mpc_primitives::{Chain, IndexedSignRequest, SignArgs, SignId};
 use mpc_utils::time::current_unix_timestamp;
 use near_account_id::AccountId;
+use near_primitives::types::Finality;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -69,6 +70,7 @@ impl NearIndexer {
     ) -> anyhow::Result<Vec<(SignId, PendingRequest)>> {
         let response = rpc_client
             .view(contract_id, "pending_requests_data")
+            .finality(Finality::Final)
             .await?;
 
         Ok(response.json()?)
@@ -89,7 +91,7 @@ impl NearIndexer {
         // NOTE: path is not used at all currently in signature.rs during signing, so hardcoding
         // it here won't matter.
         let path = "integration-tests".to_string();
-        let key_version = 0u32;
+        let key_version = mpc_primitives::LEGACY_MPC_KEY_VERSION_0;
 
         IndexedSignRequest::sign(
             sign_id,
@@ -123,7 +125,11 @@ struct Context<S: StateManager> {
 }
 
 async fn poll_pending_requests<S: StateManager>(ctx: &mut Context<S>) -> anyhow::Result<()> {
-    let latest_block = ctx.rpc_client.view_block().await?;
+    let latest_block = ctx
+        .rpc_client
+        .view_block()
+        .finality(Finality::Final)
+        .await?;
     let latest_height = latest_block.header.height;
 
     // Fetch pending requests from the contract

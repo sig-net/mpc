@@ -9,58 +9,17 @@ use near_workspaces::network::Sandbox;
 use near_workspaces::{Account, Worker};
 use solana_sdk::pubkey::Pubkey as SolanaPubkey;
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::{Future, IntoFuture};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::containers::{self, DockerClient};
+use crate::containers::{self, DockerClient, DockerNetwork, thread_network_name};
 use crate::utils::dev_gen_indexed;
 use crate::{NodeBinarySource, NodeConfig, Nodes, execute};
 
 use crate::cluster::Cluster;
 use mpc_primitives::SANDBOX_VERSION;
 use sysinfo::{Pid, ProcessRefreshKind, RefreshKind};
-
-thread_local! {
-    static THREAD_NETWORK_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
-    static THREAD_NETWORK_CLEANUP: RefCell<Option<ThreadNetworkCleanup>> = const { RefCell::new(None) };
-}
-
-static NEXT_NETWORK_SLOT: AtomicUsize = AtomicUsize::new(0);
-
-struct ThreadNetworkCleanup {
-    docker: DockerClient,
-    network: String,
-}
-
-impl Drop for ThreadNetworkCleanup {
-    fn drop(&mut self) {
-        self.docker.best_effort_remove_network(self.network.clone());
-    }
-}
-
-fn thread_network_name(docker: &DockerClient) -> String {
-    THREAD_NETWORK_NAME.with(|name_cell| {
-        let mut name = name_cell.borrow_mut();
-        if let Some(name) = name.as_ref() {
-            return name.clone();
-        }
-
-        let slot = NEXT_NETWORK_SLOT.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let network = format!("mpc_it_{}_{}", pid, slot);
-        THREAD_NETWORK_CLEANUP.with(|cleanup_cell| {
-            *cleanup_cell.borrow_mut() = Some(ThreadNetworkCleanup {
-                docker: docker.clone(),
-                network: network.clone(),
-            });
-        });
-        *name = Some(network.clone());
-        network
-    })
-}
 
 const ENV: &str = "test";
 
@@ -186,6 +145,8 @@ pub struct ClusterSpawner {
     pub pregenerated_keys: PregeneratedKeys,
     pub use_ethereum: bool,
     pub use_midnight: bool,
+    /// Start a TRE (`tronbox/tre`) chain and point every node's Tron watcher at it.
+    pub use_tron: bool,
     /// Midnight funding seeds by node index; see [`Self::node_config`].
     pub midnight_funding_seeds: Vec<String>,
     /// Tracks which binary source to use for each node index
@@ -229,6 +190,7 @@ impl Default for ClusterSpawner {
             pregenerated_keys: PregeneratedKeys::load(nodes, threshold).unwrap(),
             use_ethereum: false,
             use_midnight: false,
+            use_tron: false,
             midnight_funding_seeds: Vec::new(),
             node_binary_sources: vec![NodeBinarySource::CurrentCode; nodes],
         }
@@ -385,11 +347,6 @@ impl ClusterSpawner {
         self
     }
 
-    pub fn network(mut self, network: &str) -> Self {
-        self.network = network.to_string();
-        self
-    }
-
     pub fn ethereum(mut self) -> Self {
         self.use_ethereum = true;
         self
@@ -397,6 +354,11 @@ impl ClusterSpawner {
 
     pub fn midnight(mut self) -> Self {
         self.use_midnight = true;
+        self
+    }
+
+    pub fn tron(mut self) -> Self {
+        self.use_tron = true;
         self
     }
 
@@ -448,8 +410,12 @@ impl ClusterSpawner {
             .extend((0..self.accounts.len() as u32).map(Participant::from));
     }
 
+    pub(crate) fn docker_network(&self) -> DockerNetwork {
+        DockerNetwork::from_parts(self.docker.clone(), self.network.clone())
+    }
+
     pub async fn spawn_redis(&self) -> containers::Redis {
-        containers::Redis::run(self).await
+        containers::Redis::run(&self.docker_network()).await
     }
 
     pub async fn spawn_solana(&self) -> containers::Solana {

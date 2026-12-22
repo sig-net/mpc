@@ -309,7 +309,7 @@ fn tls() -> anyhow::Result<std::sync::Arc<rustls::ClientConfig>> {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
     let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .context("configuring TLS for the indexer subscription")?
@@ -423,8 +423,10 @@ mod tests {
 
     /// One `graphql-transport-ws` server connection running `script`, at the URL
     /// returned.
-    // tungstenite fixes the handshake callback's error type.
-    #[allow(clippy::result_large_err)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "tungstenite fixes the handshake callback's error type."
+    )]
     async fn indexer<F, Fut>(script: F) -> (Url, tokio::task::JoinHandle<()>)
     where
         F: FnOnce(ServerSocket) -> Fut + Send + 'static,

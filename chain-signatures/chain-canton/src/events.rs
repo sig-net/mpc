@@ -54,8 +54,6 @@ pub async fn process_canton_event(
                 let entropy: [u8; 32] = alloy::primitives::keccak256(request_id).into();
                 match canton_event.generate_sign_request(entropy, current_unix_timestamp()) {
                     Ok(request) => {
-                        // TODO: surface the update's record time so
-                        // §4.3's expiry bound anchors for Canton sources too.
                         if events_tx
                             .send(ChainEvent::SignRequest {
                                 request: Arc::new(request),
@@ -239,7 +237,7 @@ mod tests {
             sig_network: "testnet".to_string(),
             tx_params: sample_tx_params(),
             caip2_id: Chain::Ethereum.caip2_chain_id().to_string(),
-            key_version: 0,
+            key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
             path: "m/0".to_string(),
             algo: "secp256k1".to_string(),
             dest: Chain::Ethereum.to_string(),
