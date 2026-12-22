@@ -1,18 +1,35 @@
 //! Midnight node configuration.
 
 use crate::types::MidnightAddress;
+use http::HeaderValue;
 use mpc_chain_integration_core::utils::retry::RetryConfig;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::path::PathBuf;
 use std::time::Duration;
 use url::Url;
 
-/// Timeouts and retry budget for the subxt node RPC client.
-#[derive(Clone, Debug, PartialEq)]
+/// Timeouts, retry budget and optional rate-limit bypass for the subxt node RPC client.
+#[derive(Clone, Debug)]
 pub struct RpcConfig {
     pub connect_timeout: Duration,
     pub request_timeout: Duration,
     pub retry: RetryConfig,
+    /// Sent as a header on every node request when set. Only the preview
+    /// network issues one; testnet and mainnet run without it.
+    pub rate_limit_bypass: Option<SecretString>,
+}
+
+impl RpcConfig {
+    fn validate(&self) -> anyhow::Result<()> {
+        if let Some(bypass) = &self.rate_limit_bypass {
+            // The parse error is dropped so the value cannot reach it.
+            anyhow::ensure!(
+                HeaderValue::from_str(bypass.expose_secret()).is_ok(),
+                "midnight config: rpc.rate_limit_bypass is not a valid HTTP header value"
+            );
+        }
+        Ok(())
+    }
 }
 
 impl Default for RpcConfig {
@@ -26,6 +43,7 @@ impl Default for RpcConfig {
                 max_times: 5,
                 jitter: true,
             },
+            rate_limit_bypass: None,
         }
     }
 }
@@ -146,6 +164,7 @@ impl MidnightConfig {
             !self.indexer.poll_interval.is_zero(),
             "midnight config: indexer.poll_interval must be greater than zero"
         );
+        self.rpc.validate()?;
         self.publisher.validate()
     }
 }
@@ -264,6 +283,40 @@ mod tests {
             rendered.contains("[REDACTED]"),
             "the field must render redacted rather than vanish, or a later \
              derive(Debug) reinstates the leak unnoticed: {rendered}"
+        );
+    }
+
+    #[test]
+    fn debug_redacts_the_rate_limit_bypass() {
+        let bypass = "bypass-0123456789abcdef";
+        let mut config = valid_config();
+        config.rpc.rate_limit_bypass = Some(bypass.into());
+
+        let rendered = format!("{config:?}");
+        assert!(
+            !rendered.contains(bypass),
+            "the rate-limit bypass reached Debug: {rendered}"
+        );
+        assert!(
+            rendered.contains("rate_limit_bypass: Some(SecretBox<str>([REDACTED]))"),
+            "the field must render redacted rather than vanish: {rendered}"
+        );
+    }
+
+    #[test]
+    fn an_invalid_rate_limit_bypass_is_rejected_without_repeating_it() {
+        let bypass = "bypass-0123456789abcdef\n";
+        let mut config = valid_config();
+        config.rpc.rate_limit_bypass = Some(bypass.into());
+
+        let error = config
+            .validate()
+            .expect_err("a newline is not a valid header value")
+            .to_string();
+        assert!(error.contains("rate_limit_bypass"), "{error}");
+        assert!(
+            !error.contains(bypass.trim_end()),
+            "the rejected bypass reached its error: {error}"
         );
     }
 

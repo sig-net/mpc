@@ -1,4 +1,6 @@
-use mpc_chain_midnight::{MidnightAddress, MidnightConfig, OutputStorageConfig, PublisherConfig};
+use mpc_chain_midnight::{
+    MidnightAddress, MidnightConfig, OutputStorageConfig, PublisherConfig, RpcConfig,
+};
 use secrecy::SecretString;
 use url::Url;
 
@@ -64,6 +66,15 @@ pub struct MidnightArgs {
         requires = "midnight_node_url"
     )]
     pub midnight_output_storage_bucket: Option<String>,
+    /// Sent as the `x-shielded-ratelimit-bypass` header on every node RPC request.
+    /// Only the preview network issues one; leave unset elsewhere.
+    #[arg(
+        long,
+        env("MPC_MIDNIGHT_RATE_LIMIT_BYPASS"),
+        hide_env_values = true,
+        requires = "midnight_node_url"
+    )]
+    pub midnight_rate_limit_bypass: Option<SecretString>,
     /// Local GCS emulator endpoint for integration tests; uses anonymous credentials.
     #[cfg(feature = "test-feature")]
     #[arg(long, requires = "midnight_node_url")]
@@ -128,12 +139,16 @@ impl MidnightArgs {
                 publisher.zk_params_dir = dir;
             }
         }
+        let rpc = RpcConfig {
+            rate_limit_bypass: self.midnight_rate_limit_bypass,
+            ..RpcConfig::default()
+        };
         let config = MidnightConfig {
             node_url,
             central_address,
             responder_address,
             publisher,
-            rpc: Default::default(),
+            rpc,
             indexer: Default::default(),
         };
         config.validate()?;
@@ -223,7 +238,7 @@ mod tests {
         assert_eq!(config.node_url, expected.node_url);
         assert_eq!(config.central_address, expected.central_address);
         assert_eq!(config.responder_address, expected.responder_address);
-        assert_eq!(config.rpc, expected.rpc);
+        assert_rpc_eq(&config.rpc, &expected.rpc);
         assert_eq!(config.indexer, expected.indexer);
         assert_eq!(
             config.publisher.funding_seed.expose_secret(),
@@ -246,6 +261,57 @@ mod tests {
         assert_eq!(
             config.publisher.submit_timeout,
             PublisherConfig::default().submit_timeout
+        );
+    }
+
+    /// `RpcConfig` has no `PartialEq`: its bypass is a `SecretString`.
+    fn assert_rpc_eq(actual: &RpcConfig, expected: &RpcConfig) {
+        assert_eq!(actual.connect_timeout, expected.connect_timeout);
+        assert_eq!(actual.request_timeout, expected.request_timeout);
+        assert_eq!(actual.retry, expected.retry);
+        assert_eq!(
+            actual.rate_limit_bypass.as_ref().map(|s| s.expose_secret()),
+            expected
+                .rate_limit_bypass
+                .as_ref()
+                .map(|s| s.expose_secret())
+        );
+    }
+
+    #[test]
+    fn the_rate_limit_bypass_reaches_the_rpc_config() {
+        crate::cli::tests::assert_midnight_env_unset();
+        let bypass = "bypass-0123456789abcdef";
+        let mut argv = configured_argv();
+        argv.extend(["--midnight-rate-limit-bypass".into(), bypass.into()]);
+
+        let config = MidnightArgs::try_parse_from(argv)
+            .unwrap()
+            .into_config()
+            .unwrap()
+            .expect("configured args produce a MidnightConfig");
+        let expected = RpcConfig {
+            rate_limit_bypass: Some(bypass.into()),
+            ..RpcConfig::default()
+        };
+        assert_rpc_eq(&config.rpc, &expected);
+    }
+
+    #[test]
+    fn an_invalid_rate_limit_bypass_fails_without_repeating_it() {
+        crate::cli::tests::assert_midnight_env_unset();
+        let bypass = "bypass-0123456789abcdef\u{7f}";
+        let mut argv = configured_argv();
+        argv.extend(["--midnight-rate-limit-bypass".into(), bypass.into()]);
+
+        let error = MidnightArgs::try_parse_from(argv)
+            .unwrap()
+            .into_config()
+            .expect_err("a control character is not a valid header value");
+        let error = format!("{error:#}");
+        assert!(
+            !error.contains("bypass-0123456789abcdef"),
+            "the rejected bypass reached its error: {error}"
         );
     }
 
@@ -404,7 +470,7 @@ mod tests {
         assert_eq!(reparsed.node_url, cfg.node_url);
         assert_eq!(reparsed.central_address, cfg.central_address);
         assert_eq!(reparsed.responder_address, cfg.responder_address);
-        assert_eq!(reparsed.rpc, cfg.rpc);
+        assert_rpc_eq(&reparsed.rpc, &cfg.rpc);
         assert_eq!(reparsed.indexer, cfg.indexer);
         assert_eq!(
             reparsed.publisher.funding_seed.expose_secret(),
