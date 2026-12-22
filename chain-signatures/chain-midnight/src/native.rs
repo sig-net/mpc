@@ -336,14 +336,15 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
     }
 
     /// Posts a paid transaction and waits for it: the UTXOs it spends stay
-    /// reserved until it lands, the node refuses the first submit or it could
-    /// not be sent, a finalized block past its TTL does not hold it, or the
-    /// budget ends the wait, never before a minute past its TTL.
+    /// reserved until it lands, the node refuses the first submit, its runtime
+    /// cannot carry the call, it could not be sent, a finalized block past its
+    /// TTL does not hold it, or the budget ends the wait, never before a minute
+    /// past its TTL.
     /// The deadline's ambiguous exit finds that reservation expired — the fee's
     /// TTL leaves the budget that slack — so the retry may plan the same UTXOs,
     /// and if this transaction landed after all, the node refuses that spend.
-    /// A read verdict ending the watch earlier holds the reservation: the
-    /// retry plans other UTXOs, or stops at a busy wallet until they expire.
+    /// A read verdict or a throttle ending `post` earlier holds the reservation:
+    /// the retry plans other UTXOs, or stops at a busy wallet until they expire.
     /// Only here does a failure strike the restored wallet: `post` runs once
     /// the fee was planned, so a conflict raised before paying can never strike.
     async fn post(
