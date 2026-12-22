@@ -76,10 +76,6 @@ fn classify_submit_reply(
                 .map(|data| format!(" ({})", data.get()))
                 .unwrap_or_default()
         ))),
-        // TODO: a transport 403 here is the limiter too, but this arm carries
-        // no carrier, so the resend retries unpaced by the gate. Carry the
-        // throttle verdict (status kept).
-        // Tracked in https://github.com/sig-net/mpc/issues/1967.
         Err(error) => Err(SubmitRefusal::Unanswered(
             anyhow::Error::new(error).context("author_submitExtrinsic failed"),
         )),
@@ -393,6 +389,32 @@ mod tests {
             .into_publish_error();
             assert_eq!(is_retryable(&publish), retryable, "{publish:#}");
             assert_eq!(is_provider_throttled(&publish), throttled, "{publish:#}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_limiter_403_on_the_submit_itself_is_an_unanswered_throttle() {
+        // Sent at the transport rather than through `submit`: `http_status_server`
+        // refuses every call, so `submit`'s runtime read would fail first.
+        let (address, calls, server) = http_status_server(403, "Forbidden").await;
+        let transport = connect_http(&http_config(address)).unwrap();
+        let reply = transport
+            .request::<serde_json::Value>("author_submitExtrinsic", rpc_params!["0x00"])
+            .await;
+        match classify_submit_reply(reply) {
+            Err(SubmitRefusal::Unanswered(error)) => {
+                server.abort();
+                let _ = server.await;
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+                let verdict = read_verdict(&error);
+                assert_eq!(
+                    verdict.status(),
+                    StatusCode::from_u16(403).ok(),
+                    "{error:#}"
+                );
+                assert!(verdict.is_throttled(), "{error:#}");
+            }
+            reply => panic!("expected an unanswered submit, got {reply:?}"),
         }
     }
 

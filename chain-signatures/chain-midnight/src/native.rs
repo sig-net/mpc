@@ -33,6 +33,7 @@ use crate::funding::{FeePayer, SealedTx, UnprovenTx, dust_deficit};
 use crate::intent::{IntentRequest, RespondCircuit, Submitted};
 use crate::landing_watch::{WatchEnd, watch_landing};
 use crate::publisher::IntentClient;
+use crate::rpc::reads::read_verdict;
 use crate::rpc::submit::{SubmitChain, SubmitRefusal};
 use crate::submit_error::SubmitError;
 use crate::types::{BlockHash, LedgerTxHash, NetworkId};
@@ -383,6 +384,14 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
             Err(SubmitRefusal::Mismatch(error)) => {
                 self.wallet.release(spent);
                 return Err(SubmitError::ContractMismatch(error.to_string()));
+            }
+            // The limiter refused the request, so nothing was posted: a watch would find nothing.
+            Err(SubmitRefusal::Unanswered(error)) if read_verdict(&error).is_throttled() => {
+                self.wallet.release(spent);
+                return Err(SubmitError::Node {
+                    source: error
+                        .context("the node's limiter refused the transaction; nothing was posted"),
+                });
             }
             Err(SubmitRefusal::Unanswered(error)) => {
                 tracing::warn!(
@@ -2172,6 +2181,61 @@ mod tests {
             carrier.status(),
             StatusCode::from_u16(403).ok(),
             "{published:#}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_limiter_403_on_the_submit_releases_the_reservation_as_a_throttle() {
+        // A limiter 403 on the submit takes `Unsent`'s exit, never the watch.
+        let client = client_over(
+            managed_dir(|_, bytes| bytes),
+            ScriptedChain::new(10, 20, None).refusing(SubmitRefusal::Unanswered(
+                rejected_http(403).context("author_submitExtrinsic failed"),
+            )),
+        );
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &spent(),
+                10,
+                Timestamp::from_secs(5000),
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
+        assert_eq!(
+            *client.wallet.released.lock().unwrap(),
+            vec![spent()],
+            "{error:#}"
+        );
+        assert!(
+            client.chain.landing_reads.lock().unwrap().is_empty(),
+            "the watch never scanned: {error:#}"
+        );
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "a throttle strikes nothing: {error:#}"
+        );
+        let published = SubmitError::into_publish_error(error);
+        assert!(is_retryable(&published), "{published:#}");
+        assert!(is_provider_throttled(&published), "{published:#}");
+        assert_eq!(refusal_code(&published), Some("internal"), "{published:#}");
+        let carrier = published
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<RpcFailure>())
+            .unwrap_or_else(|| panic!("the exit carries its carrier: {published:#}"));
+        assert_eq!(
+            carrier.status(),
+            StatusCode::from_u16(403).ok(),
+            "{published:#}"
+        );
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(
+            client.chain.submits().len(),
+            1,
+            "the resend task never started"
         );
     }
 
