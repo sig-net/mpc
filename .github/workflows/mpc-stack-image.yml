@@ -1,0 +1,240 @@
+name: MPC Stack Image
+
+# Publishes ghcr.io/sig-net/mpc-stack (linux/amd64 + linux/arm64):
+#   push to develop -> `develop` (rolling) and `develop-<commit sha>` (immutable pin)
+#   release tag (e.g. 1.25.0) -> `<version>` and `latest`
+# Pull requests build amd64 only, without pushing, so image breakage
+# is caught before merge. A weekly job prunes old per-commit
+# `develop-<sha>` versions (tagged GHCR versions are never deleted
+# automatically; public storage is free today, but accumulation is
+# unbounded without this).
+
+on:
+  push:
+    branches: [develop]
+    tags: ["[0-9]+.[0-9]+.[0-9]+", "[0-9]+.[0-9]+.[0-9]+-*"]
+    paths:
+      - "mpc-stack/**"
+      - "chain-signatures/**"
+      - "integration-tests/**"
+      - "signet-crypto/**"
+      - "signet-primitives/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "build-contract.sh"
+      - "docker/mpc-stack.Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/mpc-stack-image.yml"
+  pull_request:
+    paths:
+      - "mpc-stack/**"
+      - "chain-signatures/**"
+      - "integration-tests/**"
+      - "signet-crypto/**"
+      - "signet-primitives/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "build-contract.sh"
+      - "docker/mpc-stack.Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/mpc-stack-image.yml"
+  workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * 1"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # PRs build amd64 only (build validation); publishable multi-arch
+  # builds run on develop merges, tags, and manual dispatch.
+  prepare:
+    name: Select build matrix
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - id: select
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo 'matrix={"include":[{"arch":"amd64","platform":"linux/amd64","runner":"ubuntu-24.04"}]}' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix={"include":[{"arch":"amd64","platform":"linux/amd64","runner":"ubuntu-24.04"},{"arch":"arm64","platform":"linux/arm64","runner":"ubuntu-24.04-arm"}]}' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build image (${{ matrix.arch }})
+    if: github.event_name != 'schedule'
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Pinned tool versions
+        id: versions
+        run: |
+          sandbox="$(awk -F'"' '/pub const SANDBOX_VERSION/{print $2}' chain-signatures/primitives/src/lib.rs)"
+          solana="$(awk -F'"' '/^SOLANA_VERSION=/{print $2; exit}' scripts/setup-deps.sh)"
+          compactc="$(awk -F'"' '/^COMPACTC_VERSION=/{print $2; exit}' scripts/setup-deps.sh)"
+          test -n "$sandbox" && test -n "$solana" && test -n "$compactc"
+          echo "sandbox=$sandbox" >> "$GITHUB_OUTPUT"
+          echo "solana=$solana" >> "$GITHUB_OUTPUT"
+          echo "compactc=$compactc" >> "$GITHUB_OUTPUT"
+
+      - name: Set up buildx
+        run: |
+          docker buildx create --name mpc-stack-builder --driver docker-container --use
+          docker buildx inspect --bootstrap
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf %s "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build image
+        env:
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          args=(
+            --platform "${{ matrix.platform }}"
+            --file docker/mpc-stack.Dockerfile
+            --build-arg "GIT_COMMIT_HASH=$GITHUB_SHA"
+            --build-arg "NEAR_SANDBOX_VERSION=${{ steps.versions.outputs.sandbox }}"
+            --build-arg "SOLANA_VERSION=${{ steps.versions.outputs.solana }}"
+            --build-arg "COMPACTC_VERSION=${{ steps.versions.outputs.compactc }}"
+            --cache-from "type=gha,scope=mpc-stack-${{ matrix.arch }}"
+            --metadata-file meta.json
+            .
+          )
+          if [ "$IS_PR" = "true" ]; then
+            # No cache-to from PRs (see doc/ci-caching.md: cache saves
+            # stay off PRs to avoid churn); publish builds save it.
+            args+=(--output type=docker)
+          else
+            args+=(
+              --cache-to "type=gha,mode=max,scope=mpc-stack-${{ matrix.arch }}"
+              --provenance=true
+              --sbom=true
+              --output "type=image,name=ghcr.io/sig-net/mpc-stack,push-by-code-digest=true"
+            )
+          fi
+          docker buildx build "${args[@]}"
+          digest="$(jq -r '."containerimage.digest" // ."image-manifest-digest" // empty' meta.json)"
+          test -n "$digest"
+          echo "$digest" > "digest-${{ matrix.arch }}.txt"
+          echo "Built ${{ matrix.arch }} image $digest"
+
+      - name: Upload digest
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digest-${{ matrix.arch }}.txt
+
+  merge:
+    name: Merge multi-arch manifest
+    if: github.event_name != 'pull_request' && github.event_name != 'schedule'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Set up buildx
+        run: |
+          docker buildx create --name mpc-stack-builder --driver docker-container --use
+          docker buildx inspect --bootstrap
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf %s "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Download digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+
+      - name: Create and inspect manifest
+        run: |
+          amd64="$(cat digests/digest-amd64.txt)"
+          arm64="$(cat digests/digest-arm64.txt)"
+          tags=()
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tags+=("$GITHUB_REF_NAME" latest)
+          elif [[ "$GITHUB_REF_NAME" == "develop" ]]; then
+            tags+=(develop "develop-$GITHUB_SHA")
+          else
+            tags+=("develop-$GITHUB_SHA")
+          fi
+          args=()
+          for t in "${tags[@]}"; do
+            args+=(-t "ghcr.io/sig-net/mpc-stack:$t")
+          done
+          docker buildx imagetools create "${args[@]}" \
+            "ghcr.io/sig-net/mpc-stack@$amd64" \
+            "ghcr.io/sig-net/mpc-stack@$arm64"
+          docker buildx imagetools inspect "ghcr.io/sig-net/mpc-stack:${tags[0]}"
+
+  cleanup:
+    name: Prune old per-commit images
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Delete stale develop-<sha> versions (keep newest 25, min age 14d)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+          from datetime import datetime, timedelta, timezone
+
+          def gh(method, path):
+              r = subprocess.run(["gh", "api", "-X", method, path],
+                                 capture_output=True, text=True)
+              if r.returncode != 0:
+                  print(f"gh {method} {path} failed: {r.stderr.strip()}", file=sys.stderr)
+                  raise SystemExit(1)
+              return r.stdout
+
+          versions = []
+          page = 1
+          while True:
+              out = gh("GET", f"orgs/sig-net/packages/container/mpc-stack/versions?per_page=100&page={page}")
+              batch = json.loads(out or "[]")
+              if not batch:
+                  break
+              versions.extend(batch)
+              page += 1
+
+          def tags(v):
+              return ((v.get("metadata") or {}).get("container") or {}).get("tags") or []
+
+          def created(v):
+              return datetime.fromisoformat(v["created_at"].replace("Z", "+00:00"))
+
+          per_commit = [v for v in versions
+                        if tags(v) and all(re.fullmatch(r"develop-[0-9a-f]{40}", t) for t in tags(v))]
+          per_commit.sort(key=created, reverse=True)
+          cutoff = datetime.now(timezone.utc) - timedelta(days=14)
+          doomed = [v for v in per_commit[25:] if created(v) < cutoff]
+          print(f"{len(versions)} versions total, {len(per_commit)} per-commit, deleting {len(doomed)}")
+          for v in doomed:
+              gh("DELETE", f"orgs/sig-net/packages/container/mpc-stack/versions/{v['id']}")
+              print("deleted", tags(v))
+          PY

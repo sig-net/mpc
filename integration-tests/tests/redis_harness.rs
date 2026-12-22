@@ -146,8 +146,11 @@ async fn blocking_spike_delays_other_connections_for_requested_duration() -> any
     harness.client.check_debug_sleep().await?;
 
     if let Some(redis) = &harness.redis {
+        let container = redis
+            .container()
+            .ok_or_else(|| anyhow::anyhow!("benchmark Redis must run as a container"))?;
         let docker = bollard::Docker::connect_with_defaults()?;
-        let info = docker.inspect_container(redis.container.id(), None).await?;
+        let info = docker.inspect_container(container.id(), None).await?;
         let ports = info.network_settings.unwrap().ports.unwrap();
         let bindings = ports.get("6379/tcp").unwrap().as_ref().unwrap();
         assert!(!bindings.is_empty());

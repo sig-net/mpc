@@ -8,3 +8,4 @@ target/
 Dockerfile
 .dockerignore
 infra/
+**/node_modules
