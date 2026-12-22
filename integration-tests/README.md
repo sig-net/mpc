@@ -158,12 +158,14 @@ RUST_BACKTRACE=full RUST_LOG=debug cargo nextest run -p integration-tests -E 'te
 
 ### Re-building Docker image is way too slow, is there a way I can do a faster development feedback loop?
 
-We have a CLI tool that can instantiate a short-lived development environment that has everything except for the leader node set up. You can then seamlessly plug in your own leader node instance that you have set up manually (the tool gives you a CLI command to use as a starting point, but you can attach debugger, enable extra logs etc). Try it out now (sets up 3 signer nodes):
+We have a CLI tool (`mpc-stack`) that brings up a complete local MPC stack — the same cluster code path the tests use, with Anvil, a Solana validator, or Midnight included when requested — so you can develop against locally running nodes, inspect their logs/endpoints, or attach a debugger. Try it out now (sets up 2 signer nodes with threshold 2; run `just setup` first so the node binary and contract wasm exist):
 
 ```bash
 $ export RUST_LOG=info
-$ cargo run -p mpc-stack -- up --nodes 3 --threshold 2 --ethereum
+$ cargo run -p mpc-stack -- up --preset ethereum
 ```
+
+Presets (`minimal`, `ethereum`, `solana`, `midnight`) start a minimal 2-node/threshold-2 stack on pregenerated keys, skipping the key-generation phase. Explicit `--nodes`/`--threshold` and chain flags refine any preset; combinations without pregenerated keys (supported: 2/2, 3/2, 5/4) require `--full-keygen`. Add `--detach` to run in the background, then use `mpc-stack status` / `mpc-stack down` (state lands in `target/mpc-stack/state.json`). Preset stacks run on publicly known fixture keys — local testing only, never with real funds.
 
 ### I'm getting "Error: error trying to connect: No such file or directory (os error 2)"
 
