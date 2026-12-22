@@ -316,6 +316,20 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_rate_limit_bypass_fails_at_startup() {
+        crate::cli::tests::assert_midnight_env_unset();
+        let mut argv = configured_argv();
+        argv.extend(["--midnight-rate-limit-bypass".into(), "".into()]);
+
+        let error = MidnightArgs::try_parse_from(argv)
+            .unwrap()
+            .into_config()
+            .expect_err("an empty bypass must fail at startup");
+        let error = format!("{error:#}");
+        assert!(error.contains("rate_limit_bypass"), "{error}");
+    }
+
+    #[test]
     fn the_cli_rejects_malformed_contract_addresses() {
         crate::cli::tests::assert_midnight_env_unset();
         for invalid in ["ab".repeat(31), format!("0x{}", "ab".repeat(32))] {

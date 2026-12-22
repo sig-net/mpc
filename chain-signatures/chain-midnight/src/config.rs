@@ -22,7 +22,11 @@ pub struct RpcConfig {
 impl RpcConfig {
     fn validate(&self) -> anyhow::Result<()> {
         if let Some(bypass) = &self.rate_limit_bypass {
-            // The parse error is dropped so the value cannot reach it.
+            anyhow::ensure!(
+                !bypass.expose_secret().trim().is_empty(),
+                "midnight config: rpc.rate_limit_bypass must not be empty"
+            );
+
             anyhow::ensure!(
                 HeaderValue::from_str(bypass.expose_secret()).is_ok(),
                 "midnight config: rpc.rate_limit_bypass is not a valid HTTP header value"
@@ -318,6 +322,20 @@ mod tests {
             !error.contains(bypass.trim_end()),
             "the rejected bypass reached its error: {error}"
         );
+    }
+
+    #[test]
+    fn an_empty_rate_limit_bypass_is_rejected() {
+        for value in ["", " ", "\t"] {
+            let mut config = valid_config();
+            config.rpc.rate_limit_bypass = Some(value.into());
+
+            let error = config
+                .validate()
+                .expect_err("an empty bypass must not become a header");
+            let error = format!("{error:#}");
+            assert!(error.contains("rate_limit_bypass"), "{error}");
+        }
     }
 
     #[cfg(feature = "sandbox")]
