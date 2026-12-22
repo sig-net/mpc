@@ -665,43 +665,46 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         let checkpoint = self
             .state_manager
             .get_processed_block(Chain::Midnight)
-            .await
-            .unwrap_or(0);
+            .await;
         let anchor = tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
             result = source.finalized_head() => result
                 .context("failed to sample the midnight anchor")?,
         };
 
-        let mut last_processed = checkpoint;
-        if checkpoint == 0 {
-            // A fresh node has no gap to close, and walking from genesis would
-            // reprocess the whole chain, so catchup anchors at the finalized head.
-            tracing::info!(
-                anchor = anchor.number,
-                "midnight fresh start: no checkpoint, anchoring at the finalized head"
-            );
-            last_processed = anchor.number;
-        } else {
-            for number in checkpoint.saturating_add(1)..anchor.number {
-                match self
-                    .index_height(source, &events_tx, number, &cancel)
-                    .await?
-                {
-                    Indexed::Done => last_processed = number,
-                    Indexed::Cancelled => return Ok(()),
-                }
+        let mut last_processed = match checkpoint {
+            None => {
+                // A fresh node has no gap to close, and walking from genesis would
+                // reprocess the whole chain, so catchup anchors at the finalized head.
+                tracing::info!(
+                    anchor = anchor.number,
+                    "midnight fresh start: no checkpoint, anchoring at the finalized head"
+                );
+                anchor.number
             }
-            if anchor.number > checkpoint {
-                match self
-                    .index_block(source, &events_tx, &anchor, &cancel)
-                    .await?
-                {
-                    Indexed::Done => last_processed = anchor.number,
-                    Indexed::Cancelled => return Ok(()),
+            Some(checkpoint) => {
+                let mut last_processed = checkpoint;
+                for number in checkpoint.saturating_add(1)..anchor.number {
+                    match self
+                        .index_height(source, &events_tx, number, &cancel)
+                        .await?
+                    {
+                        Indexed::Done => last_processed = number,
+                        Indexed::Cancelled => return Ok(()),
+                    }
                 }
+                if anchor.number > checkpoint {
+                    match self
+                        .index_block(source, &events_tx, &anchor, &cancel)
+                        .await?
+                    {
+                        Indexed::Done => last_processed = anchor.number,
+                        Indexed::Cancelled => return Ok(()),
+                    }
+                }
+                last_processed
             }
-        }
+        };
         events_tx
             .send(ChainEvent::CatchupCompleted)
             .await
@@ -1108,9 +1111,9 @@ mod tests {
     }
 
     impl RunFixture {
-        async fn spawn(source: FixtureSource, checkpoint: u64) -> Self {
+        async fn spawn(source: FixtureSource, checkpoint: impl Into<Option<u64>>) -> Self {
             let state = MockStateManager::new();
-            if checkpoint > 0 {
+            if let Some(checkpoint) = checkpoint.into() {
                 state.set_processed_block(Chain::Midnight, checkpoint).await;
             }
             Self::spawn_with_state(source, state).await
@@ -2265,7 +2268,7 @@ mod tests {
     #[tokio::test]
     async fn run_anchors_at_head_without_catchup_and_skips_replayed_live_blocks() {
         let (source, live_tx) = with_live(8);
-        let mut harness = RunFixture::spawn(source, 0).await;
+        let mut harness = RunFixture::spawn(source, None).await;
         assert!(matches!(
             harness.next_event().await,
             ChainEvent::CatchupCompleted
@@ -2275,6 +2278,45 @@ mod tests {
         assert_block(harness.next_event().await, 9);
         assert!(harness.events_rx.try_recv().is_err());
         harness.cancel_and_join().await;
+    }
+
+    #[tokio::test]
+    async fn run_catches_up_from_block_one_on_a_zero_checkpoint_and_skips_without_one() {
+        let (record, rid) = named_record_and_rid(7);
+        let make_source = || {
+            let (mut source, live_tx) = with_live(3);
+            source.set_emissions(
+                1,
+                one_call(EmissionKind::SignBidirectional, notification(rid)),
+            );
+            source.set_state(CALLER, 1, caller_state(&record, rid));
+            (source, live_tx)
+        };
+
+        let (source, live_tx) = make_source();
+        let mut reset_to_one = RunFixture::spawn(source, Some(0)).await;
+        assert_request(reset_to_one.next_event().await, rid, 1);
+        assert_block(reset_to_one.next_event().await, 1);
+        assert_block(reset_to_one.next_event().await, 2);
+        assert_block(reset_to_one.next_event().await, 3);
+        assert!(matches!(
+            reset_to_one.next_event().await,
+            ChainEvent::CatchupCompleted
+        ));
+        assert!(reset_to_one.events_rx.try_recv().is_err());
+        reset_to_one.cancel_and_join().await;
+        drop(live_tx);
+
+        let (source, live_tx) = make_source();
+        let mut fresh = RunFixture::spawn(source, None).await;
+        assert!(matches!(
+            fresh.next_event().await,
+            ChainEvent::CatchupCompleted
+        ));
+        live_tx.send(block_ref(4)).await.expect("new live block");
+        assert_block(fresh.next_event().await, 4);
+        assert!(fresh.events_rx.try_recv().is_err());
+        fresh.cancel_and_join().await;
     }
 
     #[tokio::test]
