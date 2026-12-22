@@ -191,8 +191,8 @@ mod tests {
     use k256::elliptic_curve::ops::{Invert, Reduce};
     use k256::elliptic_curve::point::AffineCoordinates;
     use k256::{AffinePoint, EncodedPoint, Scalar};
-    use mpc_crypto::{ScalarExt as _, derive_key};
-    use sha3::{Digest, Sha3_256};
+    use mpc_crypto::{KeyPurpose, ScalarExt as _, derive_epsilon, derive_key};
+    use mpc_primitives::{Chain, MPC_KEY_VERSION_2};
 
     use super::{public_key_to_address, recover_eth_address};
     use mpc_crypto::x_coordinate;
@@ -201,9 +201,9 @@ mod tests {
     // If you find yourself changing the constants in this test you are likely breaking backwards compatibility
     #[test]
     fn signatures_havent_changed() {
-        let big_r = "029b1b94bf4511b1a25986ba858cfa0fbdd5e4077c02e1d1102a194389b1f72df7";
-        let s = "25f3494bb7e7b3349a4b4d939d3e5ae1787a0863e4f698fb8ed2d3e11c195035";
-        let mpc_key = "045b4fa179e005361fd858f8a6f896d7afc23a53d3f95d6566a88cde954e7b2f1cb77c554705c35d4ffced67aeafbcda46d9d89d6f200c3a3d109f92872863b3dc";
+        let big_r = "03245db7926855d1b0e7ac550f9f741c01c841c795c60489d3751bf1bc0e16b7f1";
+        let s = "60618bf51b1d2726da2904c3f15eac9a80859b5c1e0d23cf81bc2d904d07c7f4";
+        let mpc_key = "04ff3d22262b4bf9b4d0d293e5e28031f1d5cf0fec44566a1df7d7b04982de3a2a1730629cdd28dd6635775435548e8052d0cdda19b437fe809470b6d44fea8039";
         let payload_hash: [u8; 32] =
             hex::decode("835b9f469b36126284df2e06ecab9482cf495413ab9275faaafb2d40d79cf7bb")
                 .unwrap()
@@ -217,10 +217,15 @@ mod tests {
         let mpc_pk = EncodedPoint::from_bytes(mpc_pk).unwrap();
         let mpc_pk = AffinePoint::from_encoded_point(&mpc_pk).unwrap();
 
-        // The golden predates key version 2, so its key version 0 path is spelled out here.
-        let derivation_path = "sig.network v1.0.0 epsilon derivation,0x18d,dev-20250212213501-93636560094065.test.near,test";
-        let derivation_epsilon =
-            k256::Scalar::from_non_biased(Sha3_256::digest(derivation_path).into());
+        let derivation_epsilon = derive_epsilon(
+            MPC_KEY_VERSION_2,
+            Chain::Ethereum,
+            KeyPurpose::Plain {
+                sender: "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+                path: "test",
+            },
+        )
+        .unwrap();
         let user_pk: AffinePoint = derive_key(mpc_pk, derivation_epsilon);
         let user_address_from_pk = public_key_to_address(&user_pk.to_encoded_point(false));
 
