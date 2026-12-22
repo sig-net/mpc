@@ -13,7 +13,7 @@ the required deployment configuration and the rules around it.
 | `opt-level` | `3` | Maximum optimisation; pinned explicitly so it cannot drift with Cargo defaults |
 | `lto` | `fat` | Cross-crate inlining across all workspace crates and dependencies; the Cait-Sith `poke` paths are generic-heavy |
 | `codegen-units` | `1` | Removes the partitioning ceiling on inlining |
-| `panic` | `unwind` | Pinned explicitly. Supervisors rely on unwinding to restart single chains on panic (`stream/supervisor.rs`), drop single triple/presignature generator tasks (`JoinMap`), and resubscribe the Midnight funding subscription; `abort` would collapse all of those to whole-node restarts (including crash loops when one peer's malformed message panics a generator task) for no measured gain. Do not switch to `abort` without revisiting those supervisors |
+| `panic` | `unwind` | Pinned explicitly. Supervisors rely on unwinding to restart single chains on panic (`stream/supervisor.rs`), drop single triple/presignature generator tasks, and resubscribe the Midnight funding subscription; `abort` would collapse all of those to whole-node restarts (including crash loops when one peer's malformed message panics a generator task) for no measured gain. Do not switch to `abort` without revisiting those supervisors |
 | `strip` | `symbols` | The symbol table must not ship in the image; `debug = 0` already removes debuginfo |
 | `debug` | `0` | No debuginfo in the deployed binary |
 | `incremental` | `false` | Pinned explicitly; incremental compilation must not leak into deployment builds |

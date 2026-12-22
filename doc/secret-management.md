@@ -60,46 +60,39 @@ act (`expose_secret()`), never an accidental `#[derive(Debug)]` or `{:?}`.
 ## Planned enforcement automation
 
 Each rule gets a mechanical check; discipline is the fallback, not the plan.
-Each check below says whether it exists today.
+Gaps are tracked in [#1269](https://github.com/sig-net/mpc/issues/1269).
 
 ### Compile-time
 
 - **Clippy config**: `clippy.toml` `disallowed-types` for printable third-party
   key types (e.g. `near_crypto::SecretKey`), so every legitimate use site
   carries a visible `#[allow]`; workspace lints deny `dbg_macro` and
-  `print_stdout` (rules 1–4). *Not yet:* `clippy.toml` has no
-  `disallowed-types`, and the workspace lints deny neither.
+  `print_stdout` (rules 1–4).
 - **Static trait assertions**: our secret types must implement neither
-  `Display` nor, outside rule 5's storage paths, `Serialize`, asserted at
+  `Display` nor `Serialize` (outside rule 5's storage paths), asserted at
   compile time (`assert_not_impl_any!`) so the impl can never be added back
   (rules 2, 5).
-  *Not yet.*
 
 ### Test-time
 
 - **Redaction unit tests**: for every secret-bearing type, construct it with a
   known key and assert `{:?}` prints its redaction marker (`[REDACTED]`) and never the key
-  material, in raw, hex, or base58 form (rules 2, 4). *In part:* not every
-  secret-bearing type has one yet.
+  material, in raw, hex, or base58 form (rules 2, 4).
 - **CLI help redaction tests**: assert that `arg.is_hide_env_values_set()` is true
   for all secret, credential, and authenticated URL arguments in the Clap command
   graph so that `--help` never exposes exported environment values (rule 7).
-  *In part:* `hide_env_values_configured_on_secret_arguments` checks a fixed
-  list of argument ids, so a new secret argument must be added to it.
 - **Integration log tripwire**: the test harness knows every key it generates;
   scan spawned-node output for any of them in any encoding and fail the run on
   a hit. Catches leaks through dependencies that no type-level control sees
-  (rule 4). *Not yet.*
+  (rule 4).
 
 ### Repository scanning
 
 - **gitleaks in CI** (and GitHub push protection when available): block secrets
   from entering git history; allowlist only documented throwaway test vectors
-  (rule 6). *Not yet.*
+  (rule 6).
 
 ### Review routing
 
 - **CODEOWNERS** on secret-bearing paths (`keys/`, chain configs, this file):
-  every diff touching secret handling gets a designated reviewer. *In part:*
-  `chain-signatures/keys/` has its own owners; chain configs and this file fall
-  under the default owner.
+  every diff touching secret handling gets a designated reviewer.
