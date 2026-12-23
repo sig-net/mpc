@@ -5,7 +5,7 @@ FROM redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714
 # What the Midnight publisher proves with: the responder's packaged keys and IR, the
 # KZG parameters its circuits and the DUST spend need, and the DUST spend's keys. The
 # node fetches a missing file at runtime, so baking them in keeps proving offline.
-FROM debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS midnight-artifacts
+FROM debian:bookworm-20261218-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS midnight-artifacts
 RUN apt-get update && apt-get install --assume-yes --no-install-recommends ca-certificates curl
 WORKDIR /tmp/midnight
 RUN curl -fsSL --retry 4 -o responder.tgz \
@@ -63,7 +63,7 @@ RUN case "${TARGETARCH:-}" in \
     esac \
     && cargo build --profile prod --locked --package mpc-node
 
-FROM debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
+FROM debian:bookworm-20261218-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 RUN apt-get update && apt-get install --assume-yes ca-certificates curl
 
 RUN update-ca-certificates
