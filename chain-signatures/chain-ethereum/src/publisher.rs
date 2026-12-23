@@ -327,7 +327,7 @@ impl BatchPublisher {
 
     async fn send_once(
         &self,
-        responses: &[ChainSignatures::Response],
+        responses: Vec<ChainSignatures::Response>,
         gas: u64,
         sign_ids: &[SignId],
     ) -> anyhow::Result<B256> {
@@ -350,7 +350,7 @@ impl BatchPublisher {
         );
 
         self.contract
-            .respond(responses.to_vec())
+            .respond(responses)
             .gas(gas)
             .nonce(nonce)
             .send()
@@ -378,21 +378,36 @@ impl BatchPublisher {
             },
             {
                 self.shared_backoff.wait().await;
-                let (responses, sign_ids) = self.retain_awaited(pending).await;
+                let (mut responses, mut sign_ids) = self.retain_awaited(pending).await;
                 if responses.is_empty() {
                     return Ok(None);
+                }
+                let mut gas = self
+                    .estimate_batch_gas(&responses, responses.len() as u64)
+                    .await;
+                // If another task engaged the cooldown while `eth_estimateGas` was
+                // in flight, wait it out and re-prune before broadcasting.
+                while !self.shared_backoff.remaining().is_zero() {
+                    self.shared_backoff.wait().await;
+                    let prev_len = responses.len();
+                    (responses, sign_ids) = self.retain_awaited(pending).await;
+                    if responses.is_empty() {
+                        return Ok(None);
+                    }
+                    if responses.len() != prev_len {
+                        gas = self
+                            .estimate_batch_gas(&responses, responses.len() as u64)
+                            .await;
+                    }
                 }
                 let tx_hash = run_gated(&self.shared_backoff, "send tx", async {
                     tracing::info!(
                         num_requests = responses.len(),
                         "publishing batch of ethereum signatures",
                     );
-                    let gas = self
-                        .estimate_batch_gas(&responses, responses.len() as u64)
-                        .await;
                     tokio::time::timeout(
                         self.config.send_timeout,
-                        self.send_once(&responses, gas, &sign_ids),
+                        self.send_once(responses, gas, &sign_ids),
                     )
                     .await
                     .map_err(|_| {
@@ -1755,124 +1770,6 @@ mod tests {
             .expect("unawaited action resolves cleanly");
     }
 
-    #[tokio::test]
-    async fn execute_batch_publish_filters_mixed_awaiter_verdicts() {
-        #[derive(Debug)]
-        struct HeldError;
-
-        impl std::fmt::Display for HeldError {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("source chain not caught up")
-            }
-        }
-
-        impl std::error::Error for HeldError {}
-
-        struct MixedAwaiter;
-
-        #[async_trait::async_trait]
-        impl ResponseAwaiter for MixedAwaiter {
-            async fn still_awaited(&self, action: &PublishAction) -> anyhow::Result<bool> {
-                match action.request.id.request_id[0] {
-                    1 => Ok(false),
-                    2 => Err(HeldError.into()),
-                    3 => Ok(true),
-                    other => panic!("unexpected action id {other}"),
-                }
-            }
-        }
-
-        let mut server = Server::new_async().await;
-        mock_alloy_background_rpcs(&mut server).await;
-        let tx_hash = B256::repeat_byte(0xcd);
-
-        server
-            .mock("POST", "/")
-            .match_body(Matcher::PartialJson(
-                json!({"method": "eth_getTransactionCount"}),
-            ))
-            .with_status(200)
-            .with_body(json!({"jsonrpc": "2.0", "id": 1, "result": "0x1"}).to_string())
-            .expect(1)
-            .create_async()
-            .await;
-
-        let raw_bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let captured = raw_bodies.clone();
-        let send_mock = server
-            .mock("POST", "/")
-            .match_body(Matcher::PartialJson(
-                json!({"method": "eth_sendRawTransaction"}),
-            ))
-            .with_status(200)
-            .with_body_from_request(move |req| {
-                captured
-                    .lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(req.body().unwrap()).into_owned());
-                json!({"jsonrpc": "2.0", "id": 1, "result": format!("{tx_hash:#x}")})
-                    .to_string()
-                    .into_bytes()
-            })
-            .expect(1)
-            .create_async()
-            .await;
-
-        server
-            .mock("POST", "/")
-            .match_body(Matcher::PartialJson(
-                json!({"method": "eth_getTransactionReceipt"}),
-            ))
-            .with_status(200)
-            .with_body(
-                json!({"jsonrpc": "2.0", "id": 1, "result": mock_receipt_json(tx_hash, "0x1")})
-                    .to_string(),
-            )
-            .expect(1)
-            .create_async()
-            .await;
-
-        let telemetry = Arc::new(RecordingTelemetry::default());
-        let batcher = BatchPublisher::new_with_awaiter(
-            &mock_config(&server.url()),
-            telemetry.clone(),
-            SharedBackoff::new(),
-            Arc::new(MixedAwaiter),
-        );
-
-        let (q1, r1) = queue(mock_publish_action(1));
-        let (q2, r2) = queue(mock_publish_action(2));
-        let (q3, r3) = queue(mock_publish_action(3));
-        batcher.execute_batch_publish(vec![q1, q2, q3]).await;
-
-        r1.await
-            .unwrap()
-            .expect("already-answered action resolves Ok");
-        let held_err = r2
-            .await
-            .unwrap()
-            .expect_err("awaiter error must propagate to caller");
-        assert!(
-            held_err.chain().any(|cause| cause.is::<HeldError>()),
-            "typed awaiter error must survive channel delivery: {held_err:#}"
-        );
-        r3.await
-            .unwrap()
-            .expect("still-awaited action publishes cleanly");
-
-        send_mock.assert_async().await;
-        assert_eq!(
-            *telemetry.published.lock().unwrap(),
-            vec![SignId::new([3u8; 32])],
-            "metrics must only record the action actually published"
-        );
-        let bodies = raw_bodies.lock().unwrap();
-        assert_eq!(bodies.len(), 1);
-        assert!(bodies[0].contains(&hex::encode([3u8; 32])));
-        assert!(!bodies[0].contains(&hex::encode([1u8; 32])));
-        assert!(!bodies[0].contains(&hex::encode([2u8; 32])));
-    }
-
     #[derive(Default)]
     struct RecordingTelemetry {
         published: Mutex<Vec<SignId>>,
@@ -1915,12 +1812,16 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn send_retry_prunes_actions_answered_during_backoff() {
-        let mut server = Server::new_async().await;
-        mock_alloy_background_rpcs(&mut server).await;
-        let tx_hash = B256::repeat_byte(0x41);
+    fn fast_retry(max_times: usize) -> RetryConfig {
+        RetryConfig {
+            min_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(2),
+            max_times,
+            jitter: false,
+        }
+    }
 
+    async fn mock_nonce(server: &mut Server, expected: usize) {
         server
             .mock("POST", "/")
             .match_body(Matcher::PartialJson(
@@ -1928,49 +1829,150 @@ mod tests {
             ))
             .with_status(200)
             .with_body(json!({"jsonrpc": "2.0", "id": 1, "result": "0x1"}).to_string())
-            .expect(2)
+            .expect(expected)
             .create_async()
             .await;
+    }
 
+    async fn mock_scripted_sends(
+        server: &mut Server,
+        replies: Vec<Result<B256, &'static str>>,
+    ) -> (mockito::Mock, Arc<Mutex<Vec<String>>>) {
+        let expected = replies.len();
+        let queue = Mutex::new(std::collections::VecDeque::from(replies));
         let raw_bodies = Arc::new(Mutex::new(Vec::new()));
         let captured = raw_bodies.clone();
-        let send_mock = server
+        let mock = server
             .mock("POST", "/")
             .match_body(Matcher::PartialJson(
                 json!({"method": "eth_sendRawTransaction"}),
             ))
             .with_status(200)
             .with_body_from_request(move |req| {
-                let mut bodies = captured.lock().unwrap();
-                let attempt = bodies.len();
-                bodies.push(String::from_utf8_lossy(req.body().unwrap()).into_owned());
-                if attempt == 0 {
-                    json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "transient"}})
-                        .to_string()
-                        .into_bytes()
-                } else {
-                    json!({"jsonrpc": "2.0", "id": 1, "result": format!("{tx_hash:#x}")})
-                        .to_string()
-                        .into_bytes()
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(req.body().unwrap()).into_owned());
+                match queue
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("unexpected eth_sendRawTransaction")
+                {
+                    Ok(hash) => json!({"jsonrpc": "2.0", "id": 1, "result": format!("{hash:#x}")}),
+                    Err(msg) => {
+                        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": msg}})
+                    }
                 }
+                .to_string()
+                .into_bytes()
             })
-            .expect(2)
+            .expect(expected)
             .create_async()
             .await;
+        (mock, raw_bodies)
+    }
 
+    async fn mock_scripted_receipts(server: &mut Server, receipts: Vec<Option<B256>>) {
+        let expected = receipts.len();
+        let queue = Mutex::new(std::collections::VecDeque::from(receipts));
         server
             .mock("POST", "/")
             .match_body(Matcher::PartialJson(
                 json!({"method": "eth_getTransactionReceipt"}),
             ))
             .with_status(200)
-            .with_body(
-                json!({"jsonrpc": "2.0", "id": 1, "result": mock_receipt_json(tx_hash, "0x1")})
-                    .to_string(),
-            )
-            .expect(1)
+            .with_body_from_request(move |_| {
+                let result = queue
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("unexpected eth_getTransactionReceipt")
+                    .map(|hash| mock_receipt_json(hash, "0x1"));
+                json!({"jsonrpc": "2.0", "id": 1, "result": result})
+                    .to_string()
+                    .into_bytes()
+            })
+            .expect(expected)
             .create_async()
             .await;
+    }
+
+    #[derive(Debug)]
+    struct HeldError;
+
+    impl std::fmt::Display for HeldError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("source chain not caught up")
+        }
+    }
+
+    impl std::error::Error for HeldError {}
+
+    #[tokio::test]
+    async fn execute_batch_publish_filters_mixed_awaiter_verdicts() {
+        let mut server = Server::new_async().await;
+        mock_alloy_background_rpcs(&mut server).await;
+        let tx_hash = B256::repeat_byte(0xcd);
+        mock_nonce(&mut server, 1).await;
+        let (send_mock, raw_bodies) = mock_scripted_sends(&mut server, vec![Ok(tx_hash)]).await;
+        mock_scripted_receipts(&mut server, vec![Some(tx_hash)]).await;
+
+        let telemetry = Arc::new(RecordingTelemetry::default());
+        let awaiter = Arc::new(ScriptedBatchAwaiter::new([
+            (1, vec![Ok(false)]),
+            (2, vec![Err(HeldError.into())]),
+            (3, vec![Ok(true)]),
+        ]));
+        let batcher = BatchPublisher::new_with_awaiter(
+            &mock_config(&server.url()),
+            telemetry.clone(),
+            SharedBackoff::new(),
+            awaiter,
+        );
+
+        let (q1, r1) = queue(mock_publish_action(1));
+        let (q2, r2) = queue(mock_publish_action(2));
+        let (q3, r3) = queue(mock_publish_action(3));
+        batcher.execute_batch_publish(vec![q1, q2, q3]).await;
+
+        r1.await
+            .unwrap()
+            .expect("already-answered action resolves Ok");
+        let held_err = r2
+            .await
+            .unwrap()
+            .expect_err("awaiter error must propagate to caller");
+        assert!(
+            held_err.chain().any(|cause| cause.is::<HeldError>()),
+            "typed awaiter error must survive channel delivery: {held_err:#}"
+        );
+        r3.await
+            .unwrap()
+            .expect("still-awaited action publishes cleanly");
+
+        send_mock.assert_async().await;
+        assert_eq!(
+            *telemetry.published.lock().unwrap(),
+            vec![SignId::new([3u8; 32])],
+            "metrics must only record the action actually published"
+        );
+        let bodies = raw_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        assert!(bodies[0].contains(&hex::encode([3u8; 32])));
+        assert!(!bodies[0].contains(&hex::encode([1u8; 32])));
+        assert!(!bodies[0].contains(&hex::encode([2u8; 32])));
+    }
+
+    #[tokio::test]
+    async fn send_retry_prunes_actions_answered_during_backoff() {
+        let mut server = Server::new_async().await;
+        mock_alloy_background_rpcs(&mut server).await;
+        let tx_hash = B256::repeat_byte(0x41);
+        mock_nonce(&mut server, 2).await;
+        let (send_mock, raw_bodies) =
+            mock_scripted_sends(&mut server, vec![Err("transient"), Ok(tx_hash)]).await;
+        mock_scripted_receipts(&mut server, vec![Some(tx_hash)]).await;
 
         let telemetry = Arc::new(RecordingTelemetry::default());
         let awaiter = Arc::new(ScriptedBatchAwaiter::new([
@@ -1978,12 +1980,7 @@ mod tests {
             (0xbb, vec![Ok(true), Ok(true)]),
         ]));
         let mut cfg = mock_config(&server.url());
-        cfg.publisher.send_retry = RetryConfig {
-            min_delay: Duration::from_millis(1),
-            max_delay: Duration::from_millis(2),
-            max_times: 2,
-            jitter: false,
-        };
+        cfg.publisher.send_retry = fast_retry(2);
         cfg.publisher.batch_publish_retry.max_times = 0;
         let batcher = BatchPublisher::new_with_awaiter(
             &cfg,
@@ -2026,65 +2023,11 @@ mod tests {
         mock_alloy_background_rpcs(&mut server).await;
         let tx_hash_1 = B256::repeat_byte(0x51);
         let tx_hash_2 = B256::repeat_byte(0x52);
-
-        server
-            .mock("POST", "/")
-            .match_body(Matcher::PartialJson(
-                json!({"method": "eth_getTransactionCount"}),
-            ))
-            .with_status(200)
-            .with_body(json!({"jsonrpc": "2.0", "id": 1, "result": "0x1"}).to_string())
-            .expect(2)
-            .create_async()
-            .await;
-
-        let raw_bodies = Arc::new(Mutex::new(Vec::new()));
-        let captured = raw_bodies.clone();
-        let send_mock = server
-            .mock("POST", "/")
-            .match_body(Matcher::PartialJson(
-                json!({"method": "eth_sendRawTransaction"}),
-            ))
-            .with_status(200)
-            .with_body_from_request(move |req| {
-                let mut bodies = captured.lock().unwrap();
-                let hash = if bodies.is_empty() {
-                    tx_hash_1
-                } else {
-                    tx_hash_2
-                };
-                bodies.push(String::from_utf8_lossy(req.body().unwrap()).into_owned());
-                json!({"jsonrpc": "2.0", "id": 1, "result": format!("{hash:#x}")})
-                    .to_string()
-                    .into_bytes()
-            })
-            .expect(2)
-            .create_async()
-            .await;
-
+        mock_nonce(&mut server, 2).await;
+        let (send_mock, raw_bodies) =
+            mock_scripted_sends(&mut server, vec![Ok(tx_hash_1), Ok(tx_hash_2)]).await;
         // First tx receipt stays null (exhausting receipt_retry); second tx lands.
-        let polls = Arc::new(AtomicUsize::new(0));
-        let poll_counter = polls.clone();
-        server
-            .mock("POST", "/")
-            .match_body(Matcher::PartialJson(
-                json!({"method": "eth_getTransactionReceipt"}),
-            ))
-            .with_status(200)
-            .with_body_from_request(move |_| {
-                if poll_counter.fetch_add(1, Ordering::SeqCst) == 0 {
-                    json!({"jsonrpc": "2.0", "id": 1, "result": null})
-                        .to_string()
-                        .into_bytes()
-                } else {
-                    json!({"jsonrpc": "2.0", "id": 1, "result": mock_receipt_json(tx_hash_2, "0x1")})
-                        .to_string()
-                        .into_bytes()
-                }
-            })
-            .expect(2)
-            .create_async()
-            .await;
+        mock_scripted_receipts(&mut server, vec![None, Some(tx_hash_2)]).await;
 
         let telemetry = Arc::new(RecordingTelemetry::default());
         let awaiter = Arc::new(ScriptedBatchAwaiter::new([
@@ -2093,18 +2036,8 @@ mod tests {
         ]));
         let mut cfg = mock_config(&server.url());
         cfg.publisher.send_retry.max_times = 0;
-        cfg.publisher.receipt_retry = RetryConfig {
-            min_delay: Duration::from_millis(1),
-            max_delay: Duration::from_millis(2),
-            max_times: 0,
-            jitter: false,
-        };
-        cfg.publisher.batch_publish_retry = RetryConfig {
-            min_delay: Duration::from_millis(1),
-            max_delay: Duration::from_millis(2),
-            max_times: 1,
-            jitter: false,
-        };
+        cfg.publisher.receipt_retry = fast_retry(0);
+        cfg.publisher.batch_publish_retry = fast_retry(1);
         let batcher = BatchPublisher::new_with_awaiter(
             &cfg,
             telemetry.clone(),
@@ -2138,17 +2071,7 @@ mod tests {
     async fn all_actions_answered_during_429_backoff_skips_retry_and_preserves_gate_penalty() {
         let mut server = Server::new_async().await;
         mock_alloy_background_rpcs(&mut server).await;
-
-        server
-            .mock("POST", "/")
-            .match_body(Matcher::PartialJson(
-                json!({"method": "eth_getTransactionCount"}),
-            ))
-            .with_status(200)
-            .with_body(json!({"jsonrpc": "2.0", "id": 1, "result": "0x1"}).to_string())
-            .expect(1)
-            .create_async()
-            .await;
+        mock_nonce(&mut server, 1).await;
 
         // First send hits 429, engaging level 0 (20ms); no second send may occur.
         let send_mock = server
@@ -2168,12 +2091,7 @@ mod tests {
             (0xbb, vec![Ok(true), Ok(false)]),
         ]));
         let mut cfg = mock_config(&server.url());
-        cfg.publisher.send_retry = RetryConfig {
-            min_delay: Duration::from_millis(1),
-            max_delay: Duration::from_millis(2),
-            max_times: 2,
-            jitter: false,
-        };
+        cfg.publisher.send_retry = fast_retry(2);
         let gate =
             SharedBackoff::with_cooldowns(Duration::from_millis(20), Duration::from_millis(200));
         let batcher =
@@ -2197,84 +2115,21 @@ mod tests {
 
     #[tokio::test]
     async fn send_retry_propagates_awaiter_error_without_failing_sibling() {
-        #[derive(Debug)]
-        struct HeldOnRetry;
-
-        impl std::fmt::Display for HeldOnRetry {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("source chain fell behind")
-            }
-        }
-
-        impl std::error::Error for HeldOnRetry {}
-
         let mut server = Server::new_async().await;
         mock_alloy_background_rpcs(&mut server).await;
         let tx_hash = B256::repeat_byte(0x61);
-
-        server
-            .mock("POST", "/")
-            .match_body(Matcher::PartialJson(
-                json!({"method": "eth_getTransactionCount"}),
-            ))
-            .with_status(200)
-            .with_body(json!({"jsonrpc": "2.0", "id": 1, "result": "0x1"}).to_string())
-            .expect(2)
-            .create_async()
-            .await;
-
-        let raw_bodies = Arc::new(Mutex::new(Vec::new()));
-        let captured = raw_bodies.clone();
-        let send_mock = server
-            .mock("POST", "/")
-            .match_body(Matcher::PartialJson(
-                json!({"method": "eth_sendRawTransaction"}),
-            ))
-            .with_status(200)
-            .with_body_from_request(move |req| {
-                let mut bodies = captured.lock().unwrap();
-                let first = bodies.is_empty();
-                bodies.push(String::from_utf8_lossy(req.body().unwrap()).into_owned());
-                if first {
-                    json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "transient"}})
-                        .to_string()
-                        .into_bytes()
-                } else {
-                    json!({"jsonrpc": "2.0", "id": 1, "result": format!("{tx_hash:#x}")})
-                        .to_string()
-                        .into_bytes()
-                }
-            })
-            .expect(2)
-            .create_async()
-            .await;
-
-        server
-            .mock("POST", "/")
-            .match_body(Matcher::PartialJson(
-                json!({"method": "eth_getTransactionReceipt"}),
-            ))
-            .with_status(200)
-            .with_body(
-                json!({"jsonrpc": "2.0", "id": 1, "result": mock_receipt_json(tx_hash, "0x1")})
-                    .to_string(),
-            )
-            .expect(1)
-            .create_async()
-            .await;
+        mock_nonce(&mut server, 2).await;
+        let (send_mock, raw_bodies) =
+            mock_scripted_sends(&mut server, vec![Err("transient"), Ok(tx_hash)]).await;
+        mock_scripted_receipts(&mut server, vec![Some(tx_hash)]).await;
 
         let telemetry = Arc::new(RecordingTelemetry::default());
         let awaiter = Arc::new(ScriptedBatchAwaiter::new([
-            (0xaa, vec![Ok(true), Err(HeldOnRetry.into())]),
+            (0xaa, vec![Ok(true), Err(HeldError.into())]),
             (0xbb, vec![Ok(true), Ok(true)]),
         ]));
         let mut cfg = mock_config(&server.url());
-        cfg.publisher.send_retry = RetryConfig {
-            min_delay: Duration::from_millis(1),
-            max_delay: Duration::from_millis(2),
-            max_times: 2,
-            jitter: false,
-        };
+        cfg.publisher.send_retry = fast_retry(2);
         let batcher = BatchPublisher::new_with_awaiter(
             &cfg,
             telemetry.clone(),
@@ -2290,10 +2145,7 @@ mod tests {
             .await
             .unwrap()
             .expect_err("held action must receive error");
-        assert!(
-            err.chain().any(|cause| cause.is::<HeldOnRetry>()),
-            "{err:#}"
-        );
+        assert!(err.chain().any(|cause| cause.is::<HeldError>()), "{err:#}");
         rb.await
             .unwrap()
             .expect("sibling action must still publish");
@@ -2303,6 +2155,104 @@ mod tests {
         assert_eq!(bodies.len(), 2);
         assert!(!bodies[1].contains(&hex::encode([0xaa; 32])));
         assert!(bodies[1].contains(&hex::encode([0xbb; 32])));
+        assert_eq!(
+            *telemetry.published.lock().unwrap(),
+            vec![SignId::new([0xbb; 32])]
+        );
+    }
+
+    #[tokio::test]
+    async fn cooldown_engaged_during_gas_estimation_waits_and_rechecks_backlog() {
+        let mut server = Server::new_async().await;
+        let tx_hash = B256::repeat_byte(0x71);
+        let gate =
+            SharedBackoff::with_cooldowns(Duration::from_millis(80), Duration::from_millis(400));
+
+        // Simulate the indexer hitting a 429 while the first `eth_estimateGas` is in flight;
+        // once the batch shrinks from [A, B] to [B], gas is re-estimated for [B].
+        let estimate_calls = Arc::new(AtomicUsize::new(0));
+        let estimates = estimate_calls.clone();
+        let gate_in_estimate = gate.clone();
+        let estimate_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(json!({"method": "eth_estimateGas"})))
+            .with_status(200)
+            .with_body_from_request(move |_| {
+                if estimates.fetch_add(1, Ordering::SeqCst) == 0 {
+                    gate_in_estimate.extend_cooldown();
+                }
+                json!({"jsonrpc": "2.0", "id": 1, "result": "0x5208"})
+                    .to_string()
+                    .into_bytes()
+            })
+            .expect(2)
+            .create_async()
+            .await;
+
+        mock_alloy_background_rpcs(&mut server).await;
+        mock_nonce(&mut server, 1).await;
+
+        let remaining_at_broadcast = Arc::new(Mutex::new(None));
+        let recorded_remaining = remaining_at_broadcast.clone();
+        let gate_in_send = gate.clone();
+        let raw_bodies = Arc::new(Mutex::new(Vec::new()));
+        let captured = raw_bodies.clone();
+        let send_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_sendRawTransaction"}),
+            ))
+            .with_status(200)
+            .with_body_from_request(move |req| {
+                *recorded_remaining.lock().unwrap() = Some(gate_in_send.remaining());
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(req.body().unwrap()).into_owned());
+                json!({"jsonrpc": "2.0", "id": 1, "result": format!("{tx_hash:#x}")})
+                    .to_string()
+                    .into_bytes()
+            })
+            .expect(1)
+            .create_async()
+            .await;
+        mock_scripted_receipts(&mut server, vec![Some(tx_hash)]).await;
+
+        let telemetry = Arc::new(RecordingTelemetry::default());
+        let awaiter = Arc::new(ScriptedBatchAwaiter::new([
+            (0xaa, vec![Ok(true), Ok(false)]),
+            (0xbb, vec![Ok(true), Ok(true)]),
+        ]));
+        let batcher = BatchPublisher::new_with_awaiter(
+            &mock_config(&server.url()),
+            telemetry.clone(),
+            gate,
+            awaiter,
+        );
+
+        let (qa, ra) = queue(mock_publish_action(0xaa));
+        let (qb, rb) = queue(mock_publish_action(0xbb));
+        batcher.execute_batch_publish(vec![qa, qb]).await;
+
+        ra.await.unwrap().expect("action A resolves Ok");
+        rb.await
+            .unwrap()
+            .expect("action B publishes after cooldown");
+        estimate_mock.assert_async().await;
+        send_mock.assert_async().await;
+
+        assert_eq!(
+            *remaining_at_broadcast.lock().unwrap(),
+            Some(Duration::ZERO),
+            "publisher must not broadcast while shared cooldown is still active"
+        );
+        let bodies = raw_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        assert!(
+            !bodies[0].contains(&hex::encode([0xaa; 32])),
+            "backlog must be rechecked after waiting out mid-estimation cooldown"
+        );
+        assert!(bodies[0].contains(&hex::encode([0xbb; 32])));
         assert_eq!(
             *telemetry.published.lock().unwrap(),
             vec![SignId::new([0xbb; 32])]
