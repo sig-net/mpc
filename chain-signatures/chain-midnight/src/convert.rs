@@ -228,6 +228,52 @@ mod tests {
     }
 
     #[test]
+    fn tron_record_assembles_owned_raw_and_signs_its_txid() {
+        let record = sample_tron_record();
+        let request = generate_sign_request(
+            &record,
+            &READ_ADDRESS,
+            REQUEST_ID,
+            BLOCK_HASH,
+            INDEXED_TS,
+            test_root_pk(),
+        )
+        .expect("the tron record converts");
+        let mpc_primitives::SignKind::SignBidirectional(event) = request.kind else {
+            panic!("expected SignBidirectional kind");
+        };
+
+        let raw = mpc_tron_wire::pb::RawTransaction::parse(&event.serialized_transaction).unwrap();
+        // `owned_by_requester` recomputes the owner from the same public
+        // inputs; pinning it here keeps the two crates on one formula.
+        let epsilon = signet_crypto::derive_epsilon(
+            mpc_primitives::LATEST_MPC_KEY_VERSION,
+            Chain::Midnight,
+            signet_crypto::KeyPurpose::Bidirectional {
+                sender: &READ_ADDRESS.to_hex(),
+                path: &event.path,
+            },
+        )
+        .unwrap();
+        let owner = TronAddress::from_evm(derive_user_address(test_root_pk(), epsilon));
+        assert_eq!(raw.owner_address().unwrap(), owner.as_bytes().to_vec());
+
+        // payload = reduce(txid): verification is mod n, so this is what
+        // signs the txid itself.
+        let expected = <Scalar as Reduce<U256>>::reduce_bytes(&FieldBytes::from(raw.txid()));
+        assert_eq!(request.args.payload, expected);
+        assert_eq!(
+            request.args.entropy,
+            hash_payload(&[BLOCK_HASH, REQUEST_ID].concat())
+        );
+        assert_ne!(
+            request.args.entropy,
+            hash_payload(&[BLOCK_HASH, [0x78; 32]].concat()),
+            "request IDs spread entropy for proposer election within one block"
+        );
+    }
+
+    #[test]
     fn zcash_record_assembles_owned_carrier_and_signs_its_sighash() {
         let record = sample_zcash_record();
         let request = generate_sign_request(
@@ -282,52 +328,6 @@ mod tests {
         ));
 
         assert_eq!(request.args.payload, expected);
-    }
-
-    #[test]
-    fn tron_record_assembles_owned_raw_and_signs_its_txid() {
-        let record = sample_tron_record();
-        let request = generate_sign_request(
-            &record,
-            &READ_ADDRESS,
-            REQUEST_ID,
-            BLOCK_HASH,
-            INDEXED_TS,
-            test_root_pk(),
-        )
-        .expect("the tron record converts");
-        let mpc_primitives::SignKind::SignBidirectional(event) = request.kind else {
-            panic!("expected SignBidirectional kind");
-        };
-
-        let raw = mpc_tron_wire::pb::RawTransaction::parse(&event.serialized_transaction).unwrap();
-        // `owned_by_requester` recomputes the owner from the same public
-        // inputs; pinning it here keeps the two crates on one formula.
-        let epsilon = signet_crypto::derive_epsilon(
-            mpc_primitives::LATEST_MPC_KEY_VERSION,
-            Chain::Midnight,
-            signet_crypto::KeyPurpose::Bidirectional {
-                sender: &READ_ADDRESS.to_hex(),
-                path: &event.path,
-            },
-        )
-        .unwrap();
-        let owner = TronAddress::from_evm(derive_user_address(test_root_pk(), epsilon));
-        assert_eq!(raw.owner_address().unwrap(), owner.as_bytes().to_vec());
-
-        // payload = reduce(txid): verification is mod n, so this is what
-        // signs the txid itself.
-        let expected = <Scalar as Reduce<U256>>::reduce_bytes(&FieldBytes::from(raw.txid()));
-        assert_eq!(request.args.payload, expected);
-        assert_eq!(
-            request.args.entropy,
-            hash_payload(&[BLOCK_HASH, REQUEST_ID].concat())
-        );
-        assert_ne!(
-            request.args.entropy,
-            hash_payload(&[BLOCK_HASH, [0x78; 32]].concat()),
-            "request IDs spread entropy for proposer election within one block"
-        );
     }
 
     #[test]

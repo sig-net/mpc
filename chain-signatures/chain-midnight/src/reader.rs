@@ -33,6 +33,9 @@ const TRON_HEAD_ATOMS: usize = 15;
 /// `execution_dest`, reserved destination/params, and the two schemas.
 const TRON_TAIL_ATOMS: usize = 5;
 
+/// Counts zcash record atoms excluding capacity-scaled output slots.
+const ZCASH_FIXED_ATOMS: usize = 16;
+
 /// `key_version` through `no_outputs`: five record atoms and six params atoms.
 const ZCASH_HEAD_ATOMS: usize = 11;
 
@@ -171,7 +174,7 @@ fn evm_type2_capacities(widths: &[u32]) -> anyhow::Result<EvmType2Capacities> {
 enum ParamsLayout {
     EvmType2(EvmType2Capacities),
     TronTriggerSmartContract { max_calldata_words: usize },
-    Zcash { max_outputs: usize },
+    ZcashUnshielded { max_outputs: usize },
 }
 
 /// Read `tx_param_type` before capacity recovery, which is param-type specific:
@@ -209,11 +212,10 @@ fn tron_max_calldata_words(widths: &[u32]) -> anyhow::Result<usize> {
 /// Recover `#maxOutputs` from the declared widths.
 fn zcash_max_outputs(widths: &[u32]) -> anyhow::Result<usize> {
     anyhow::ensure!(
-        widths.len() >= ZCASH_HEAD_ATOMS + ZCASH_TAIL_ATOMS,
-        "request record has {} value atoms, fewer than the {} its \
+        widths.len() >= ZCASH_FIXED_ATOMS,
+        "request record has {} value atoms, fewer than the {ZCASH_FIXED_ATOMS} its \
          fixed fields need",
-        widths.len(),
-        ZCASH_HEAD_ATOMS + ZCASH_TAIL_ATOMS
+        widths.len()
     );
 
     let slots = &widths[ZCASH_HEAD_ATOMS..widths.len() - ZCASH_TAIL_ATOMS];
@@ -238,7 +240,7 @@ fn decode_record_cell(cell: &AlignedValue) -> anyhow::Result<SignBidirectionalRe
         TxParamType::TronTriggerSmartContract => ParamsLayout::TronTriggerSmartContract {
             max_calldata_words: tron_max_calldata_words(&widths)?,
         },
-        TxParamType::ZcashUnshielded => ParamsLayout::Zcash {
+        TxParamType::ZcashUnshielded => ParamsLayout::ZcashUnshielded {
             max_outputs: zcash_max_outputs(&widths)?,
         },
     };
@@ -604,7 +606,7 @@ fn decode_tx_params(cursor: &mut AtomCursor, layout: &ParamsLayout) -> anyhow::R
             decode_tron_tx_params(cursor, *max_calldata_words)
                 .map(TxParams::TronTriggerSmartContract)
         }
-        ParamsLayout::Zcash { max_outputs } => {
+        ParamsLayout::ZcashUnshielded { max_outputs } => {
             decode_zcash_tx_params(cursor, *max_outputs).map(TxParams::ZcashUnshielded)
         }
     }
