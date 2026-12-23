@@ -169,12 +169,25 @@ mod tests {
     };
     use mpc_primitives::{Chain, SignKind};
     use mpc_tron_wire::TronAddress;
-    use mpc_zcash_wire::{TxId, ZcashCarrier};
+    use mpc_zcash_wire::{OutPoint, TxId, ZcashCarrier};
 
     const READ_ADDRESS: MidnightAddress = MidnightAddress::from_bytes([0xab; 32]);
     const REQUEST_ID: [u8; 32] = [0x77; 32];
     const BLOCK_HASH: [u8; 32] = [0x88; 32];
     const INDEXED_TS: u64 = 1_753_000_000;
+
+    fn bidirectional_epsilon(path: &str) -> Scalar {
+        signet_crypto::derive_epsilon(
+            mpc_primitives::LATEST_MPC_KEY_VERSION,
+            Chain::Midnight,
+            signet_crypto::KeyPurpose::Bidirectional {
+                sender: &READ_ADDRESS.to_hex(),
+                path,
+            },
+        )
+        .unwrap()
+    }
+
     fn caller_record() -> SignBidirectionalRecord {
         let mut record = crate::test_utils::sample_record();
         // sample_record's dest is pinned by the Compact golden rid vector
@@ -246,15 +259,7 @@ mod tests {
         let raw = mpc_tron_wire::pb::RawTransaction::parse(&event.serialized_transaction).unwrap();
         // `owned_by_requester` recomputes the owner from the same public
         // inputs; pinning it here keeps the two crates on one formula.
-        let epsilon = signet_crypto::derive_epsilon(
-            mpc_primitives::LATEST_MPC_KEY_VERSION,
-            Chain::Midnight,
-            signet_crypto::KeyPurpose::Bidirectional {
-                sender: &READ_ADDRESS.to_hex(),
-                path: &event.path,
-            },
-        )
-        .unwrap();
+        let epsilon = bidirectional_epsilon(&event.path);
         let owner = TronAddress::from_evm(derive_user_address(test_root_pk(), epsilon));
         assert_eq!(raw.owner_address().unwrap(), owner.as_bytes().to_vec());
 
@@ -291,15 +296,7 @@ mod tests {
         };
 
         let carrier = ZcashCarrier::parse(&event.serialized_transaction).unwrap();
-        let epsilon = signet_crypto::derive_epsilon(
-            mpc_primitives::LATEST_MPC_KEY_VERSION,
-            Chain::Midnight,
-            signet_crypto::KeyPurpose::Bidirectional {
-                sender: &READ_ADDRESS.to_hex(),
-                path: &event.path,
-            },
-        )
-        .unwrap();
+        let epsilon = bidirectional_epsilon(&event.path);
 
         let script = derive_user_p2pkh_script(test_root_pk(), epsilon);
 
@@ -314,11 +311,7 @@ mod tests {
 
         assert_eq!(
             carrier.outpoint(),
-            mpc_zcash_wire::OutPoint::new(
-                TxId::new(params.input.prevout_txid),
-                params.input.prevout_n
-            )
-            .unwrap()
+            OutPoint::new(TxId::new(params.input.prevout_txid), params.input.prevout_n).unwrap()
         );
 
         assert_eq!(event.caip2_id, Chain::Zcash.caip2_chain_id());

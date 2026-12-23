@@ -221,9 +221,7 @@ fn zcash_max_outputs(widths: &[u32]) -> anyhow::Result<usize> {
     let slots = &widths[ZCASH_HEAD_ATOMS..widths.len() - ZCASH_TAIL_ATOMS];
 
     anyhow::ensure!(
-        !slots.is_empty()
-            && slots.len().is_multiple_of(2)
-            && slots.chunks(2).all(|slot| matches!(slot, [20, 8])),
+        !slots.is_empty() && slots.chunks(2).all(|slot| matches!(slot, [20, 8])),
         "the zcash record's output region does not hold address/value slots"
     );
 
@@ -1282,12 +1280,7 @@ mod tests {
 
         tx.outputs.clear();
 
-        let mut widths = widths_from_record(&record);
-        let slot_region = ZCASH_HEAD_ATOMS..widths.len() - ZCASH_TAIL_ATOMS;
-
-        widths.drain(slot_region);
-
-        let err = decode_record(&cell_from_atoms(&atoms_from_record(&record), &widths))
+        let err = decode_record(&cell_from_record(&record))
             .expect_err("a record without output slots is not a record")
             .to_string();
 

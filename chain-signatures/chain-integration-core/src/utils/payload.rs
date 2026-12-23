@@ -7,7 +7,7 @@ use k256::elliptic_curve::{
 };
 use k256::{FieldBytes, Scalar};
 use mpc_primitives::{Chain, ScalarExt};
-use mpc_zcash_wire::ZcashCarrier;
+use mpc_zcash_wire::{ZcashCarrier, hash160, p2pkh_script};
 use sha2::{Digest, Sha256};
 use signet_crypto::derive_key;
 
@@ -38,7 +38,7 @@ pub fn derive_user_p2pkh_script(
     mpc_pk: signet_crypto::PublicKey,
     derivation_epsilon: Scalar,
 ) -> [u8; 25] {
-    mpc_zcash_wire::p2pkh_script(&mpc_zcash_wire::hash160(
+    p2pkh_script(&hash160(
         derive_key(mpc_pk, derivation_epsilon)
             .to_encoded_point(true)
             .as_bytes(),

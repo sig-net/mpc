@@ -4,6 +4,7 @@ use midnight_transient_crypto::curve::Fr;
 use midnight_transient_crypto::hash::{transient_hash, upgrade_from_transient};
 use midnight_transient_crypto::repr::FieldRepr as _;
 use mpc_compact_hashing::HashDomain;
+use mpc_zcash_wire::{MAX_EXPIRY_HEIGHT, MAX_MONEY, MAX_OUTPUTS};
 
 use crate::records::SignBidirectionalRecord;
 use mpc_primitives::{
@@ -174,21 +175,19 @@ fn folded_words(calldata: &CompactMaybe<Calldata>) -> anyhow::Result<&[[u8; 32]]
 fn compute_zcash_tx_params_digest(tx: &ZcashTxParams) -> anyhow::Result<[u8; 32]> {
     // The spec's require list, in its order.
     anyhow::ensure!(
-        (1..=mpc_zcash_wire::MAX_EXPIRY_HEIGHT).contains(&tx.expiry_height),
-        "nExpiryHeight {} is outside 1..={}",
-        tx.expiry_height,
-        mpc_zcash_wire::MAX_EXPIRY_HEIGHT
+        (1..=MAX_EXPIRY_HEIGHT).contains(&tx.expiry_height),
+        "nExpiryHeight {} is outside 1..={MAX_EXPIRY_HEIGHT}",
+        tx.expiry_height
     );
     anyhow::ensure!(
-        (1..=mpc_zcash_wire::MAX_OUTPUTS).contains(&usize::from(tx.no_outputs))
+        (1..=MAX_OUTPUTS).contains(&usize::from(tx.no_outputs))
             && usize::from(tx.no_outputs) <= tx.outputs.len(),
-        "no_outputs {} is outside 1..={} or overruns the record's {} output slots",
+        "no_outputs {} is outside 1..={MAX_OUTPUTS} or overruns the record's {} output slots",
         tx.no_outputs,
-        mpc_zcash_wire::MAX_OUTPUTS,
         tx.outputs.len()
     );
     anyhow::ensure!(
-        tx.input.amount <= mpc_zcash_wire::MAX_MONEY,
+        tx.input.amount <= MAX_MONEY,
         "input amount {} exceeds MAX_MONEY",
         tx.input.amount
     );
@@ -197,14 +196,13 @@ fn compute_zcash_tx_params_digest(tx: &ZcashTxParams) -> anyhow::Result<[u8; 32]
 
     for output in used_outputs {
         anyhow::ensure!(
-            (1..=mpc_zcash_wire::MAX_MONEY).contains(&output.value),
-            "output value {} is outside 1..={}",
-            output.value,
-            mpc_zcash_wire::MAX_MONEY
+            (1..=MAX_MONEY).contains(&output.value),
+            "output value {} is outside 1..={MAX_MONEY}",
+            output.value
         );
     }
 
-    // Each value is bounded by mpc_zcash_wire::MAX_MONEY, at most MAX_OUTPUTS of them.
+    // Each value is bounded by MAX_MONEY, at most MAX_OUTPUTS of them.
     let output_sum: u64 = used_outputs.iter().map(|output| output.value).sum();
 
     anyhow::ensure!(
@@ -468,7 +466,7 @@ mod tests {
     fn zcash_request_identity_enforces_every_require_of_the_spec() {
         let mut changes = vec![sample_zcash_params(); 10];
         changes[0].expiry_height = 0;
-        changes[1].expiry_height = mpc_zcash_wire::MAX_EXPIRY_HEIGHT + 1;
+        changes[1].expiry_height = MAX_EXPIRY_HEIGHT + 1;
         changes[2].no_outputs = 0;
         changes[3].no_outputs = 3;
         changes[3].outputs = vec![
@@ -480,9 +478,9 @@ mod tests {
         ];
         changes[4].no_outputs = 2;
         changes[4].outputs.truncate(1); // one stored slot
-        changes[5].input.amount = mpc_zcash_wire::MAX_MONEY + 1;
+        changes[5].input.amount = MAX_MONEY + 1;
         changes[6].outputs[0].value = 0;
-        changes[7].outputs[0].value = mpc_zcash_wire::MAX_MONEY + 1;
+        changes[7].outputs[0].value = MAX_MONEY + 1;
         changes[8].outputs[0].value = changes[8].input.amount + 1;
         changes[9].input.prevout_txid = [0; 32];
         changes[9].input.prevout_n = u32::MAX;
