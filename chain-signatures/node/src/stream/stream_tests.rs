@@ -14,6 +14,7 @@ use crate::stream::test_utils::{
 use crate::types::SignCommand;
 use async_trait::async_trait;
 use cait_sith::protocol::Participant;
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 use mpc_chain_integration_core::{ChainIndexer, StateManager};
 use mpc_chain_solana::Pubkey;
 use mpc_primitives::{Chain, ChainEvent, IndexedSignRequest, SignArgs, SignId};
@@ -124,6 +125,7 @@ async fn a_supervised_restart_publishes_a_stored_signature() {
             .checkpoints_rx(cp_rx)
             .build(),
         mpc_chain_integration_core::NoopChainTelemetry,
+        SharedBackoff::new(),
     )
     .await
     .expect("supervisor should exit cleanly");
@@ -195,6 +197,7 @@ async fn test_stream_handles_sign_and_respond() {
             .checkpoints_rx(cp_rx)
             .build(),
         mpc_chain_integration_core::NoopChainTelemetry,
+        SharedBackoff::new(),
     )
     .await
     .expect("supervisor should exit cleanly");
@@ -312,6 +315,7 @@ async fn test_bidirectional_sign_request_enqueues_command() {
             .checkpoints_rx(cp_rx)
             .build(),
         mpc_chain_integration_core::NoopChainTelemetry,
+        SharedBackoff::new(),
     )
     .await
     .expect("supervisor should exit cleanly");
@@ -395,6 +399,7 @@ async fn test_respond_event_advances_to_pending_execution() {
             .checkpoints_rx(cp_rx)
             .build(),
         mpc_chain_integration_core::NoopChainTelemetry,
+        SharedBackoff::new(),
     )
     .await
     .expect("supervisor should exit cleanly");
@@ -652,6 +657,7 @@ async fn test_stream_resumes_pending_publish_after_catchup() {
                 .checkpoints_rx(cp_rx)
                 .build(),
             mpc_chain_integration_core::NoopChainTelemetry,
+            SharedBackoff::new(),
         )
         .await
     });
@@ -721,6 +727,7 @@ async fn test_stream_does_not_resume_non_proposer_pending_publish_after_catchup(
                 .checkpoints_rx(cp_rx)
                 .build(),
             mpc_chain_integration_core::NoopChainTelemetry,
+            SharedBackoff::new(),
         )
         .await
     });

@@ -58,8 +58,10 @@ mapping between source and target chain heights, so no node can say what the
 target looked like when a request was made; the contract can, from the
 responses it has accepted. On chains where `response` and the
 application's handler run in one transaction, a failing handler reverts
-the whole transaction, C3d and C4 included: the entry stays outstanding and
-the same response can be delivered again (Section 3).
+the whole transaction, C3d and C4 included: the entry stays outstanding.
+The MPC has already closed the request (Section 1.3), so anyone may deliver
+the same response again by calling `response`. Removing the entry before the
+handler runs is no alternative, since C3a would then drop the re-delivery.
 
 The library relies on its state surviving contract upgrades and
 migrations: a contract that keeps its key and loses `outstanding` and
@@ -155,8 +157,8 @@ processable(req): bool
       first whose derivation paths name the purpose (M1)
     req.tx is non-empty, parses as an unsigned transaction in target's
       format, commits to the network this MPC watches for target (EVM:
-      carries that network's chain id; not required on Tron, which has
-      none), has replay protection (bidirectional-calls.md §3.3), and attaching any
+      carries that network's chain id; not required on Tron or Zcash,
+      which have none), has replay protection (bidirectional-calls.md §3.3), and attaching any
       signature yields a well-formed signed transaction
     req.schema is well formed: it is empty, or it parses and names only
       types the MPC can decode from target and encode for the source chain
@@ -180,8 +182,9 @@ on target chain head at height h finalized on chain target:
             ours = e.tx_ids
         if some id in ours has receipt r in a final block at height h':  // M3
             for (rid', e') in backlog for target, other than rid, with e's
-              account and e.req.tx's replay protection, unsigned bytes
-              other than e.req.tx, and no local[rid'].outcome:
+              account and e.req.tx's replay protection,
+              e'.req.tx different from e.req.tx under target's conflict rule,
+              and no local[rid'].outcome:
                 attest(rid', (h', Unviable, empty))             // M4
             if decode(r, e.req.schema) gives (kind, data):
                 attest(rid, (h', kind, data))
@@ -209,7 +212,7 @@ on Response { rid, att, sig } finalized on the source chain:
         if att.kind is Executed or Failed:        // e.req.tx was included
             for (rid', e') in backlog for e.req.target, other than rid,
               with e's account and e.req.tx's replay protection, and
-              unsigned bytes other than e.req.tx:
+              e'.req.tx different from e.req.tx under target's conflict rule:
                 e'.unviable_at = att.height                     // M4
                 if no local[rid'].outcome:
                     attest(rid', (att.height, Unviable, empty))
@@ -228,23 +231,19 @@ It attests Unviable for an `unviable_at` with no outcome, and runs the
 expiry check again for an entry with `expiry_block(req.tx)` final and no
 outcome.
 
-The MPC looks for a request's execution by transaction ID, under every
-signature published for the request, in any final block, so a node that
-starts looking late still finds it. A signature a node took part in
-producing is looked for once it is published, which every node reads. An
-execution under a signature that is never published is not found (see
-Section 3 for alternatives), except where the transaction ID ignores the
-signature: there it needs none.
+The MPC looks for an execution in any final block, so a node that starts
+looking late still finds it. A signature a node took part in producing is
+looked for once it is published, which every node reads. Where the
+transaction ID covers the signature, an execution under a signature that is
+never published is not found (Lost signatures, Section 3).
 
-When the transaction of one request is included, every other request
-waiting on the same account and replay protection can never execute, and
-the MPC attests Unviable for each, at that transaction's height, once it
-has recovered that transaction's output, decodable or not. A node
-learns of it in one of two ways: it finds the execution itself, or it
-reads the `Response` that reports it. The second reaches every node that
-reads the source chain, and is recorded in the entry, since a node rebased
-onto a checkpoint never reads that `Response`. A node attests on reading
-it, and if it is behind or was rebased, from the entry once caught up.
+A node that finds the included transaction itself attests Unviable for each
+conflicting request (M4), at that transaction's height, once it has
+recovered that transaction's output, decodable or not. A caught-up node
+attests on reading the `Response` that reports that execution. The
+`Response` handler also records it in the entry (`unviable_at`), since a
+node rebased onto a checkpoint never reads that `Response`. A rebased or
+lagging node attests from the entry once caught up.
 
 A repeated attestation has the same content (Section 2) and is dropped
 (C3a).
@@ -262,31 +261,35 @@ Properties:
 
 * M1 The MPC signs a request only if it provably comes from the contract it
   names, with a key derived from that contract under the bidirectional
-  [purpose](glossary.md#purpose-of-the-key). No request is signed with an
-  attestation key; otherwise a contract could have its own attestation key
-  sign an arbitrary hash and forge a response to itself. No request on
-  another signing API is signed with a bidirectional request's key;
-  otherwise it could have a transaction signed that uses up a bidirectional
-  request's replay protection unnoticed (Section 3). The MPC picks a key's
-  purpose from the signing API a request comes on, never from its fields
-  (Distinct keys, Section 2). Bidirectional requests need key version 2, the
-  first whose derivation paths name the purpose.
+  [purpose](glossary.md#purpose-of-the-key), at key version 2 or later
+  (Distinct keys, Section 2). It picks a key's purpose from the signing API
+  a request comes on, never from its fields. So no request is signed with an
+  attestation key; otherwise a contract could have its attestation key sign
+  an arbitrary hash and forge a response to itself. And no request on
+  another signing API is signed with a bidirectional request's key (Other
+  signing APIs, Section 3).
 * M2 The MPC drops a request that is not authentic, that it cannot
   process, or whose rid is already in the backlog, and keeps nothing for
   it. A rid already in the backlog is the same transaction, already being
   watched, so nothing is lost.
 * M3 The MPC attests Executed or Failed only from the receipt of a
   transaction in a final block that was sent by the request's own account
-  and whose unsigned bytes are req.tx. Only the network can send from
-  that account. If the transaction succeeded but its return data does not
-  decode, the MPC attests nothing, and the entry stays in the backlog,
-  parked and unwatched.
+  and whose unsigned transaction matches the one in req.tx. A
+  signature-independent transaction ID only locates a candidate; the
+  target's authorization rule must bind it to the request
+  ([transparent Zcash](bidirectional-zcash.md#5-authorizing-an-execution-m3)).
+  Only the network can send from that account. If the transaction succeeded
+  but its return data does not decode, the MPC attests nothing, and the entry
+  stays in the backlog, parked and unwatched.
 * M4 The MPC attests Unviable for a replay-protection conflict only when
-  another request's transaction, from the same account, on the same
-  target chain, with the same replay protection and other unsigned bytes,
-  was included in a final block: a node finds that execution itself, or
-  reads a `Response` saying Executed or Failed. It attests at that block's
-  height.
+  another request's transaction, from the same account, on the same target
+  chain, with the same replay protection and a different req.tx under the
+  target's conflict rule, was included in a final block: a node finds that
+  execution itself, or reads a `Response` saying Executed or Failed. It
+  attests at that block's height. Transparent Zcash's
+  [conflict rule](bidirectional-zcash.md#4-replay-protection) compares the
+  whole `req.tx`, so a same-txid retry with a different `input.amount`
+  still conflicts.
 * M5 An attestation binds rid, height, kind and data, with data's length
   in the hash, and describes only target chain state final at that height.
 * M6 Where the transaction ID does not depend on the signature, the MPC
@@ -322,23 +325,20 @@ correct, with a signing threshold t, under the bounds of [system-model.md](syste
   §3.3](bidirectional-calls.md#33-assumptions)), so within it the key still
   names one contract. So an executed transaction's account tells the MPC
   which contract and key parameters asked for it. Assumed here: two signing
-  schemes never share a key. Key versions 0, 1 and 2 share a root key and
-  differ by their derivation paths; every later key version has a root key
-  of its own, and `processable` refuses a key version without its root key.
+  schemes never share a key. Two key versions differ in their derivation
+  paths or root keys, and `processable` refuses a key version without its
+  root key.
 
-* G1, in short: an execution this contract has already accepted is at or below
-  last_seen, so a request made later records it as known and C3c drops any
-  response about it. In full: an accepted response to req describes a
-  target chain block at height h (M5) with h > e.known (C3c). Suppose that
-  block happens-before the making of req. The only edges into the source chain
-  are this contract's acceptances, so the path runs along the target
-  chain to a block at height h'' >= h, from there to the transaction in which
-  this contract accepted a response attesting h'', and along the source chain
-  to the making of req. That acceptance raised last_seen[target] to at least
-  h'' (C3d) before req recorded it (C2; C3d runs before the handler), so
-  e.known >= h and C3c drops the response. Contradiction. The diagram shows
-  the case where the accepted response answered an earlier making of the same
-  request.
+* G1: an accepted response to req describes a target chain block at height h
+  (M5) with h > e.known (C3c). Suppose that block happens-before the making
+  of req. The only edges into the source chain are this contract's
+  acceptances, so the path runs along the target chain to a block at height
+  h'' >= h, from there to the transaction in which this contract accepted a
+  response attesting h'', and along the source chain to the making of req.
+  That acceptance raised last_seen[target] to at least h'' (C3d) before req
+  recorded it (C2; C3d runs before the handler), so e.known >= h and C3c
+  drops the response. Contradiction. The diagram shows the case where the
+  accepted response answered an earlier making of the same request.
 
 ```mermaid
 flowchart LR
@@ -362,12 +362,10 @@ one on each chain; dashed arrows are cross-chain requests, which are
 deliberately not part of the relation. The second making of req at A16 has
 a path from B48 through A15; the first at A12 has none.
 
-* G2, in short: one execution has one rid, so a second entry for it was
-  created after the first acceptance and records a height at or above the
-  execution. In full: suppose two responses reporting the same execution
-  (height h) are accepted by entries e1 and e2. An accepted response is for
-  a rid the MPC admitted (C3b), so its key parameters are canonical (M2) and
-  its target names one chain ([bidirectional-calls.md
+* G2: suppose two responses reporting the same execution (height h) are
+  accepted by entries e1 and e2. An accepted response is for a rid the MPC
+  admitted (C3b), so its key parameters are canonical (M2) and its target
+  names one chain ([bidirectional-calls.md
   §3.3](bidirectional-calls.md#33-assumptions)). Both then carry the same
   rid: the execution fixes the transaction and the target, and its account
   fixes the contract and key (distinct keys, above). By C1 they were not
@@ -378,14 +376,14 @@ a path from B48 through A15; the first at A12 has none.
   assumption, not something the library enforces.
 
 * G3: the attestation key binds the source chain and the contract (M1), the
-  attestation binds the rid (M5), the rid binds the transaction (a length-
-  committing hash), and the MPC reports only the receipt of a transaction
-  with req.tx's bytes from req.tx's account (M3). So the reported receipt is
-  req.tx's own, and final (M5, finality assumption). For Unviable, M4
-  attests only when another transaction from req.tx's account with the same
-  replay protection was included in a final block. The node saw it itself,
-  or a response reported it, and that response is true by M3. Such a
-  transaction blocks req.tx for good ([bidirectional-calls.md
+  attestation binds the rid (M5), the rid binds the transaction (a
+  length-committing hash), and the MPC reports only the receipt of a
+  transaction with req.tx's bytes from req.tx's account (M3). So the
+  reported receipt is req.tx's own, and final (M5, finality assumption). For
+  Unviable, M4 attests only when another transaction from req.tx's account
+  with the same replay protection was included in a final block. The node
+  saw it itself, or a response reported it, and that response is true by M3.
+  Such a transaction blocks req.tx for good ([bidirectional-calls.md
   §3.3](bidirectional-calls.md#33-assumptions)). For an expired req.tx, M6
   attests only when no block up to `expiry_block(req.tx)` includes it, which
   needs no signature, and no later block can include it.
@@ -430,35 +428,32 @@ a path from B48 through A15; the first at A12 has none.
   [bidirectional-calls.md §3.3](bidirectional-calls.md#33-assumptions). It
   can be made to work if the MPC remembers completed rids for as long as a
   differently signed copy could still execute, about a minute.
-* Lost signatures. An execution under a signature that is not published
+* Lost signatures (G4's exception (iii)). Where the transaction ID covers
+  the signature (EVM, Solana), a transaction can only be looked up once its
+  signature is known. An execution under a signature that is not published
   is not found, and its request goes unanswered. That takes every correct
   node of a signing round losing the signature before it publishes it, or
   a faulty node of the round withholding its share and keeping the
-  signature to itself. The remedy needs nothing new: the executed
+  signature to itself. A faulty node can do that in any round of exactly t
+  nodes it takes part in. The remedy needs nothing new: the executed
   transaction carries its signature, and anyone may publish it, after
-  which every node finds the execution.
-* Finding an execution without its signature. Where the transaction ID is
-  computed from the unsigned bytes alone (Tron, for instance), a node needs
-  no signature and G4's exception (iii) does not arise. On EVM and Solana it
-  does. EVM offers a way around it that this design does not use
-  ([bidirectional-evm.md
+  which every node finds the execution. Where the transaction ID ignores
+  the signature (Tron and transparent Zcash, for instance), a node needs no
+  signature and the exception does not arise.
+* Finding an execution without its signature. EVM offers a way around lost
+  signatures that this design does not use ([bidirectional-evm.md
   §5](bidirectional-evm.md#5-finding-an-execution-without-its-signature)).
   On Solana, listing the account's transactions does the same.
 * Other signing APIs. A request on another signing API, a plain sign
   request for instance, names only a payload hash, so the MPC could not
-  find a transaction it signed. With the same key as a bidirectional
-  request, it could use up that request's replay protection and leave it
-  unanswered. Separate purposes (M1) keep the keys apart, since
-  bidirectional requests need key version 2.
+  find a transaction it signed. With a bidirectional request's key, it
+  could use up that request's replay protection and leave it unanswered.
+  M1 rules this out.
 * Agreement has no enforcement point. A change to `authentic`,
   `processable` or the attestation function must apply only to requests
   made at or after a source height the upgrade names; applied to requests
   in flight, it leaves them unanswered. Nothing in a request names the
   function version, so a misconfigured node splits the network silently.
-* A failing `on_response`. The entry stays outstanding and the MPC has
-  closed the request (Section 1.3), so the re-delivery is anyone calling
-  `response` again. Removing the entry before the handler runs is not an
-  alternative, since C3a would then drop the re-delivery.
 * A key version can be retired only once no entry that recorded it is
   outstanding, and an unanswered request is outstanding forever. Until then
   a compromised key can forge responses to the requests made under it (C3b).
@@ -479,3 +474,5 @@ a path from B48 through A15; the first at A12 has none.
   ([bidirectional-tron.md §6](bidirectional-tron.md#6-notes)).
 * Tron-specific notes are in
   [bidirectional-tron.md](bidirectional-tron.md#6-notes).
+* Zcash-specific notes are in
+  [bidirectional-zcash.md](bidirectional-zcash.md#7-notes).

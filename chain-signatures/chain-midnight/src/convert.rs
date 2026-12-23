@@ -430,7 +430,7 @@ mod tests {
             .to_string();
             assert!(
                 err.contains(&format!(
-                    "key version {key_version}: predates bidirectional keys"
+                    "key version {key_version} has no bidirectional keys"
                 )),
                 "err: {err}"
             );

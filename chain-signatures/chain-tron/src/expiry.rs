@@ -143,8 +143,6 @@ fn tapos_candidate(floor: u64, boundary: u64, residue: u16) -> Option<u64> {
 /// Bounds in-flight requests per buffered level: span derivation and
 /// each sequential per-id block walk each cap at this width.
 /// Disjoint spans still need separate sequential walks, increasing pass latency.
-// TODO: one shared semaphore in `TronHttp` capping all provider
-// calls across call paths.
 pub(crate) const MAX_CONCURRENT_PROVIDER_REQUESTS: usize = 8;
 
 /// One block's search surface.
@@ -340,9 +338,6 @@ impl<'a> SolidityView<'a> {
     /// The first block number at or past `ts`, deferring when nothing
     /// that new is solidified. Timestamps strictly increase with
     /// height, so a lower-bound binary search.
-    // TODO: require a genesis block ID check before enabling Tron
-    // requests - with the floor fallback, a wrong-network provider can
-    // attest Absent for a transaction executed on the intended network.
     async fn first_at_or_after(&self, ts: i64) -> Result<u64, Deferral> {
         let (mut lo, mut hi) = (0, self.head);
         while lo < hi {
@@ -367,7 +362,8 @@ impl<'a> SolidityView<'a> {
 
     /// The walk's start: the in-window candidate whose ID bytes 8..16
     /// equal `ref_block_hash`, else the fixed window's floor; a read
-    /// failure defers.
+    /// failure defers. The floor fallback relies on
+    /// `TronWatcher::verify_genesis_identity` to reject a wrong-network provider.
     // TODO(spec doc/bidirectional-tron.md §4): after amendment,
     // check the previous-cycle reference too; two mismatches prove
     // absence and a match shortens the walk through the candidate.
@@ -522,7 +518,7 @@ mod tests {
     use crate::config::TronConfig;
     use crate::test_utils::*;
     use mockito::Matcher;
-    use mpc_chain_integration_core::utils::retry::RpcFailure;
+    use mpc_chain_integration_core::utils::retry::{RpcFailure, SharedBackoff};
     use mpc_primitives::{Chain, ExecutionOutcome};
     use mpc_tron_wire::pb::{Message as _, RawTransaction};
 
@@ -584,7 +580,7 @@ mod tests {
             endpoint: server.url().parse().unwrap(),
             ..TronConfig::default()
         };
-        let client = TronHttp::new(&config).unwrap();
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
         let view = SolidityView::new(&client, 1, SolidityCache::default());
 
         for _ in 0..2 {
@@ -636,7 +632,7 @@ mod tests {
                 .create();
         }
 
-        let client = TronHttp::new(&config).unwrap();
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
         let view = SolidityView::new(&client, 41, cache.clone());
         let targets = vec![
             (tx_a.id, tx_window(&tx_a).unwrap()),
@@ -776,7 +772,7 @@ mod tests {
         tx: &BidirectionalTx,
         head: u64,
     ) -> anyhow::Result<ExpiryVerdict> {
-        let client = TronHttp::new(config).unwrap();
+        let client = TronHttp::new(config, SharedBackoff::new()).unwrap();
         let view = SolidityView::new(&client, head, SolidityCache::default());
         single_verdict(view, tx).await
     }
@@ -820,7 +816,7 @@ mod tests {
     async fn membership_writes_stay_within_the_walked_span() {
         let (mut server, config, _) = expiry_stack().await;
         solid_block_ladder(&mut server, &[]);
-        let client = TronHttp::new(&config).unwrap();
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
         let cache = SolidityCache::default();
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
 
@@ -999,7 +995,7 @@ mod tests {
             .create();
         solid_block_ladder(&mut server, &[]);
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, ladder_ts(41) as u64);
-        let client = TronHttp::new(&config).unwrap();
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
         let view = SolidityView::new(&client, 41, SolidityCache::default());
 
         let err = format!("{:#}", single_verdict(view, &tx).await.unwrap_err());
@@ -1053,7 +1049,7 @@ mod tests {
             .create();
         solid_block_ladder(&mut server, &[]);
         let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
-        let client = TronHttp::new(&config).unwrap();
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
         let view = SolidityView::new(&client, LADDER_TOP, SolidityCache::default());
 
         let stream = view.verdicts(vec![(tx.id, tx_window(&tx).unwrap())]);
@@ -1100,7 +1096,7 @@ mod tests {
             .with_body(r#"{ "block_header": { "raw_data": {} }, "transactions": [] }"#)
             .create();
 
-        let client = TronHttp::new(&config).unwrap();
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
         let cache = SolidityCache::default();
         let view = SolidityView::new(&client, BOUNDARY, cache.clone());
         let verdict = single_verdict(view, &tx).await.unwrap();

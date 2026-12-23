@@ -1541,7 +1541,7 @@ async fn process_sign_request_rejects_a_legacy_bidirectional_key_version() {
     let err = process_sign_request(request, &ctx, test_root_pk())
         .await
         .expect_err("a key version 1 bidirectional request must be rejected");
-    assert!(format!("{err:#}").contains("predates bidirectional keys"));
+    assert!(format!("{err:#}").contains("has no bidirectional keys"));
     assert!(backlog.get(Chain::Solana, &sign_id).await.is_none());
 }
 
@@ -4116,6 +4116,86 @@ async fn a_restart_watches_only_the_response_of_an_unsigned_sibling() {
     assert_eq!(signed, [RequestKind::RespondBidirectional]);
 }
 
+/// The source can rebuild a first-leg watch before the destination replays the execution
+/// that superseded it. A saved decision must cover that interval.
+#[tokio::test(start_paused = true)]
+async fn a_saved_supersession_prevents_delay_before_destination_replay() {
+    use mpc_primitives::ChainConfig as _;
+
+    let (chain, leg) = (Chain::Solana, RequestKind::SignBidirectional);
+    for persist_decisions in [true, false] {
+        let storage = CheckpointStorage::in_memory();
+        let configured = || enum_map::EnumMap::from_fn(|_| true);
+        let backlog = Backlog::persisted(storage.clone());
+        let nonce = rand::random::<u64>();
+        let taker = nonce_request(1, chain, "p", nonce, 1);
+        let taker_tx = signed_tx(&taker, nonce);
+        seed_executing_entry(&backlog, taker, Arc::clone(&taker_tx)).await;
+        let mut sibling = nonce_request(2, chain, "p", nonce, 2);
+        Arc::make_mut(&mut sibling).unix_timestamp_indexed = Some(current_unix_timestamp());
+        backlog.insert_bidirectional(Arc::clone(&sibling)).await;
+        let checkpoint = backlog.checkpoint(chain).await.unwrap();
+        let (monitor, writer) =
+            crate::stream::DelayMonitor::recover(backlog.clone(), configured()).await;
+        let (sign_tx, _sign_rx) = mpsc::channel(8);
+        let mut ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+        ctx.backlog.set_caught_up(chain, true);
+        ctx.delay_monitor = monitor;
+        ctx.delay_monitor.watch(&sibling);
+        confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
+            .await
+            .unwrap();
+        assert_eq!(
+            ctx.delay_monitor.outcomes(chain, sibling.id, leg),
+            [Outcome::Superseded],
+        );
+        writer.shutdown().await;
+
+        // Restore the same checkpoint in both cases, with or without the
+        // separately saved monitor decisions.
+        let restarted = Backlog::persisted(if persist_decisions {
+            storage
+        } else {
+            CheckpointStorage::in_memory()
+        });
+        restarted.recover_by_checkpoint(&checkpoint).await;
+        let (monitor, writer) =
+            crate::stream::DelayMonitor::recover(restarted.clone(), configured()).await;
+        let (sign_tx, _sign_rx) = mpsc::channel(8);
+        let mut ctx = make_test_stream_context_with_generator_pk(restarted, sign_tx, false);
+        ctx.delay_monitor = monitor;
+        handle_chain_event(
+            mpc_primitives::ChainEvent::CatchupCompleted,
+            &mut ctx,
+            &NoopChainTelemetry,
+            test_root_pk(),
+            chain,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ctx.delay_monitor.is_watched(chain, sibling.id, leg),
+            !persist_decisions,
+        );
+
+        tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
+        confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
+            .await
+            .unwrap();
+        assert!(
+            ctx.delay_monitor
+                .is_watched(chain, sibling.id, RequestKind::RespondBidirectional,)
+        );
+        let outcomes = ctx.delay_monitor.outcomes(chain, sibling.id, leg);
+        if persist_decisions {
+            assert!(outcomes.is_empty());
+        } else {
+            assert_eq!(outcomes, [Outcome::Delayed]);
+        }
+        writer.shutdown().await;
+    }
+}
+
 /// A second leg created while its source chain is behind is not watched then; that chain's
 /// catch-up watches it.
 #[tokio::test]
@@ -4140,7 +4220,7 @@ async fn rebase_and_catch_up(ctx: &mut StreamContext, chain: Chain) {
     let body = crate::backlog::Checkpoint::from(checkpoint.facts());
     ctx.caught_up = false;
     ctx.backlog.set_caught_up(chain, false);
-    ctx.delay_monitor.abort_chain(chain);
+    ctx.delay_monitor.suspend_chain(chain);
     ctx.backlog.regress(&body, test_root_pk()).await.unwrap();
     crate::stream::handle_chain_event(
         mpc_primitives::ChainEvent::CatchupCompleted,
@@ -4197,6 +4277,67 @@ async fn a_late_leg_two_rebuilt_from_an_unviable_mark_counts_once() {
         [Outcome::Delayed, Outcome::Expired]
     );
     assert_eq!(ctx.delay_monitor.remembered_legs(chain), 0);
+}
+
+/// A rebuilt second leg keeps its previous delay in either replay order.
+#[tokio::test(start_paused = true)]
+async fn restart_does_not_recount_second_leg_in_either_replay_order() {
+    use mpc_primitives::ChainConfig as _;
+    for target_first in [false, true] {
+        let (chain, leg) = (Chain::Solana, RequestKind::RespondBidirectional);
+        let backlog = Backlog::new();
+        let tx = test_bidirectional_tx(1, chain, Chain::Ethereum);
+        let sign_id = tx.sign_id();
+        backlog.insert_mock_executing(&tx).await;
+        let (monitor, writer) = crate::stream::DelayMonitor::recover(
+            backlog.clone(),
+            enum_map::EnumMap::from_fn(|_| true),
+        )
+        .await;
+        let mut second = (*mock_bidi_response_request(sign_id, tx.id, chain)).clone();
+        second.unix_timestamp_indexed =
+            Some(current_unix_timestamp() - (chain.sli_response_budget_secs() - 5));
+        monitor.watch(&second);
+        assert!(monitor.is_watched(chain, sign_id, leg));
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(monitor.outcomes(chain, sign_id, leg), [Outcome::Delayed]);
+        writer.shutdown().await;
+        drop(monitor);
+
+        let (sign_tx, _sign_rx) = mpsc::channel(32);
+        let (monitor, writer) = crate::stream::DelayMonitor::recover(
+            backlog.clone(),
+            enum_map::EnumMap::from_fn(|_| true),
+        )
+        .await;
+        let mut ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, false);
+        ctx.delay_monitor = monitor;
+        if target_first {
+            confirm_execution(&tx, 123, ExecutionOutcome::Failed, &ctx)
+                .await
+                .unwrap();
+            assert!(!ctx.delay_monitor.is_watched(chain, sign_id, leg));
+        }
+        handle_chain_event(
+            mpc_primitives::ChainEvent::CatchupCompleted,
+            &mut ctx,
+            &NoopChainTelemetry,
+            test_root_pk(),
+            chain,
+        )
+        .await
+        .unwrap();
+        if !target_first {
+            confirm_execution(&tx, 123, ExecutionOutcome::Failed, &ctx)
+                .await
+                .unwrap();
+        }
+        assert!(!ctx.delay_monitor.is_watched(chain, sign_id, leg));
+        assert!(ctx.delay_monitor.is_late(chain, sign_id, leg));
+        tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
+        assert!(ctx.delay_monitor.outcomes(chain, sign_id, leg).is_empty());
+        writer.shutdown().await;
+    }
 }
 
 /// A late leg two of a request with a published signature, after a rebase rebuilds it as
@@ -4359,7 +4500,14 @@ async fn a_sibling_superseded_before_its_watch_is_not_watched_from_a_stale_view(
     let ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
 
     // Catch-up's snapshot lists the sibling's first leg; the execution lands before it registers.
-    let snapshot = ctx.backlog.unanswered_legs(chain).await;
+    let snapshot: Vec<_> = ctx
+        .backlog
+        .pending(&chain)
+        .read()
+        .await
+        .unanswered_legs()
+        .cloned()
+        .collect();
     assert!(snapshot.iter().any(|request| request.id == sibling.id));
     confirm_execution(&taker_tx, 123, ExecutionOutcome::Failed, &ctx)
         .await
@@ -4520,5 +4668,282 @@ async fn an_overdue_sibling_superseded_before_the_catch_up_scan_counts_delayed()
     assert!(
         ctx.delay_monitor
             .is_watched(chain, sibling.id, RequestKind::RespondBidirectional)
+    );
+}
+
+/// A leg indexed again after a restart can have a fresh timestamp even though
+/// the previous process saved its delay. The first read times out, then the
+/// stream catches up and receives a valid response before the next read.
+#[tokio::test(start_paused = true)]
+async fn saved_delay_excludes_in_time_before_retry() {
+    use crate::stream::DelayMonitor;
+    use mpc_primitives::ChainConfig as _;
+    let (chain, id) = (Chain::Solana, SignId::new([21; 32]));
+    let storage = CheckpointStorage::in_memory();
+    let configured = || enum_map::EnumMap::from_fn(|_| true);
+    let (old, writer) =
+        DelayMonitor::recover(Backlog::persisted(storage.clone()), configured()).await;
+    let mut request = mock_sign_request(id, chain);
+    Arc::make_mut(&mut request).unix_timestamp_indexed = Some(current_unix_timestamp());
+    old.watch(&request);
+    tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
+    assert_eq!(
+        old.outcomes(chain, id, RequestKind::Sign),
+        [Outcome::Delayed]
+    );
+    drop(old);
+    writer.shutdown().await;
+    assert_eq!(storage.load_delay_decisions().await.unwrap().len(), 1);
+
+    let held = storage.hold_delay_decisions().await;
+    let backlog = Backlog::persisted(storage.clone());
+    let (monitor, writer) = DelayMonitor::recover(backlog.clone(), configured()).await;
+    drop(held);
+    let (sign_tx, mut sign_rx) = mpsc::channel(8);
+    let mut ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, false);
+    ctx.delay_monitor = monitor;
+    let key = k256::SecretKey::random(&mut rand::thread_rng());
+    let pk = key.public_key().into();
+    Arc::make_mut(&mut request).unix_timestamp_indexed = Some(current_unix_timestamp());
+    let event = SignatureRespondedEvent {
+        request_id: id.request_id,
+        signature: mpc_crypto::generate_signature(&key, &request.args),
+        chain,
+    };
+    process_sign_request(request, &ctx, pk).await.unwrap();
+    handle_chain_event(
+        mpc_primitives::ChainEvent::CatchupCompleted,
+        &mut ctx,
+        &NoopChainTelemetry,
+        pk,
+        chain,
+    )
+    .await
+    .unwrap();
+    assert!(!ctx.delay_monitor.ready());
+    assert!(matches!(sign_rx.try_recv(), Ok(SignCommand::Request(req)) if req.sign_id() == id));
+    process_respond_event(event, &ctx, pk).await.unwrap();
+    assert!(ctx.backlog.is_empty());
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    writer.shutdown().await;
+    let outcomes = ctx.delay_monitor.outcomes(chain, id, RequestKind::Sign);
+    assert!(
+        outcomes.is_empty(),
+        "response during recovery counted as {outcomes:?}"
+    );
+    assert!(ctx.delay_monitor.ready());
+}
+
+/// The target sees the nonce taken during a Redis outage. A blocked
+/// enqueue leaves one superseded sibling at Initial during the retry scan.
+#[tokio::test(start_paused = true)]
+async fn paused_supersession_survives_the_rescan() {
+    use mpc_primitives::ChainConfig as _;
+    let chain = Chain::Solana;
+    let storage = CheckpointStorage::in_memory();
+    let backlog = Backlog::persisted(storage.clone());
+    let held = storage.hold_delay_decisions().await;
+    let (monitor, writer) =
+        crate::stream::DelayMonitor::recover(backlog.clone(), enum_map::EnumMap::from_fn(|_| true))
+            .await;
+    assert!(!monitor.ready());
+    backlog.mark_caught_up(chain);
+    let nonce = rand::random::<u64>();
+    let taker = nonce_request(1, chain, "p", nonce, 1);
+    let taker_tx = signed_tx(&taker, nonce);
+    seed_executing_entry(&backlog, taker, Arc::clone(&taker_tx)).await;
+    let mut siblings = Vec::new();
+    for id in [2, 3] {
+        let mut sibling = nonce_request(id, chain, "p", nonce, u64::from(id));
+        Arc::make_mut(&mut sibling).unix_timestamp_indexed = Some(current_unix_timestamp());
+        backlog.insert_bidirectional(Arc::clone(&sibling)).await;
+        siblings.push(sibling);
+    }
+    let (sign_tx, mut rx) = mpsc::channel(1);
+    sign_tx
+        .try_send(SignCommand::Completion(SignId::from_u8(9)))
+        .unwrap();
+    let mut ctx = make_test_stream_context_with_generator_pk(backlog, sign_tx, true);
+    ctx.delay_monitor = monitor;
+    let mut confirming = Box::pin(confirm_execution(
+        &taker_tx,
+        123,
+        ExecutionOutcome::Failed,
+        &ctx,
+    ));
+    assert!(futures_util::poll!(&mut confirming).is_pending());
+    drop(held);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(ctx.delay_monitor.ready());
+    // Let all three answers through before the first-leg deadlines.
+    let drain = async {
+        for _ in 0..3 {
+            rx.recv().await.unwrap();
+        }
+    };
+    let (result, ()) = tokio::join!(confirming, drain);
+    result.unwrap();
+    tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
+    writer.shutdown().await;
+    for sibling in siblings {
+        let outcomes =
+            ctx.delay_monitor
+                .outcomes(chain, sibling.id, RequestKind::SignBidirectional);
+        assert!(
+            !outcomes.contains(&Outcome::Delayed),
+            "superseded first leg counted {outcomes:?}"
+        );
+    }
+}
+
+/// The old process had an active timer. Quarantine during replay removes the request
+/// before catch-up has a chance to start a new timer.
+#[tokio::test(start_paused = true)]
+async fn quarantine_during_replay_does_not_restore_a_timer() {
+    use mpc_primitives::ChainConfig as _;
+    let (chain, id) = (Chain::Solana, SignId::new([29; 32]));
+    let storage = CheckpointStorage::in_memory();
+    let config = || enum_map::EnumMap::from_fn(|_| true);
+    let mut req = undecodable_bidi_request(id);
+    Arc::make_mut(&mut req).unix_timestamp_indexed = Some(current_unix_timestamp());
+    let (monitor, writer) =
+        crate::stream::DelayMonitor::recover(Backlog::persisted(storage.clone()), config()).await;
+    monitor.watch(&req);
+    assert!(monitor.is_watched(chain, id, RequestKind::SignBidirectional));
+    drop(monitor);
+    writer.shutdown().await;
+
+    let backlog = Backlog::persisted(storage);
+    let (monitor, writer) = crate::stream::DelayMonitor::recover(backlog.clone(), config()).await;
+    backlog.insert(req.clone()).await;
+    let (tx, _rx) = mpsc::channel(8);
+    let mut ctx = make_test_stream_context_with_generator_pk(backlog, tx, false);
+    ctx.delay_monitor = monitor;
+    let sk = k256::SecretKey::random(&mut rand::thread_rng());
+    let pk = sk.public_key().into();
+    let event = SignatureRespondedEvent {
+        request_id: id.request_id,
+        signature: mpc_crypto::generate_signature(&sk, &req.args),
+        chain,
+    };
+    process_respond_event(event, &ctx, pk).await.unwrap();
+    assert!(ctx.backlog.is_empty());
+    handle_chain_event(
+        mpc_primitives::ChainEvent::CatchupCompleted,
+        &mut ctx,
+        &NoopChainTelemetry,
+        pk,
+        chain,
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_secs(chain.sli_response_budget_secs() + 1)).await;
+    writer.shutdown().await;
+    assert!(
+        ctx.delay_monitor
+            .outcomes(chain, id, RequestKind::SignBidirectional)
+            .is_empty()
+    );
+}
+
+/// A successful late read can precede the final chain's rescan. Keep reporting
+/// recovery until the blocked scan completes, then observe new responses.
+#[tokio::test(start_paused = true)]
+async fn ready_implies_live_observations() {
+    let storage = CheckpointStorage::in_memory();
+    let backlog = Backlog::persisted(storage.clone());
+    let held = storage.hold_delay_decisions().await;
+    let (monitor, writer) =
+        crate::stream::DelayMonitor::recover(backlog.clone(), enum_map::EnumMap::from_fn(|_| true))
+            .await;
+    let (chain, id) = (Chain::Solana, SignId::new([57; 32]));
+    let (sign_tx, _rx) = mpsc::channel(4);
+    let mut ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, true);
+    ctx.delay_monitor = monitor;
+    backlog.mark_caught_up(chain);
+    backlog.mark_caught_up(Chain::Ethereum);
+    let sk = k256::SecretKey::random(&mut rand::thread_rng());
+    let pk = sk.public_key().into();
+    let mut req = mock_sign_request(id, chain);
+    Arc::make_mut(&mut req).unix_timestamp_indexed = Some(current_unix_timestamp());
+    let event = SignatureRespondedEvent {
+        request_id: id.request_id,
+        signature: mpc_crypto::generate_signature(&sk, &req.args),
+        chain,
+    };
+    process_sign_request(req, &ctx, pk).await.unwrap();
+    let busy = backlog.pending(&Chain::Ethereum).write().await;
+    drop(held);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(!ctx.delay_monitor.ready());
+    process_respond_event(event, &ctx, pk).await.unwrap();
+    drop(busy);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(ctx.delay_monitor.ready());
+    // No deferred observation or resurrected watch after the old request left.
+    assert!(!ctx.delay_monitor.is_watched(chain, id, RequestKind::Sign));
+    let fresh = SignId::from_u8(58);
+    let mut request = mock_sign_request(fresh, chain);
+    Arc::make_mut(&mut request).unix_timestamp_indexed = Some(current_unix_timestamp());
+    let response = SignatureRespondedEvent {
+        request_id: fresh.request_id,
+        signature: mpc_crypto::generate_signature(&sk, &request.args),
+        chain,
+    };
+    process_sign_request(request, &ctx, pk).await.unwrap();
+    process_respond_event(response, &ctx, pk).await.unwrap();
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, fresh, RequestKind::Sign),
+        [Outcome::InTime]
+    );
+    writer.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn rebase_preserves_the_deadline_rebuilt_from_the_local_indexing_time() {
+    let chain = Chain::Solana;
+    use mpc_primitives::ChainConfig as _;
+    let id = SignId::from_u8(177);
+    let storage = CheckpointStorage::in_memory();
+    let config = || enum_map::EnumMap::from_fn(|_| true);
+    let (monitor, writer) =
+        crate::stream::DelayMonitor::recover(Backlog::persisted(storage.clone()), config()).await;
+    let mut request = mock_sign_request(id, chain);
+    Arc::make_mut(&mut request).unix_timestamp_indexed =
+        Some(current_unix_timestamp() - (chain.sli_response_budget_secs() - 5));
+    monitor.watch(&request);
+    writer.shutdown().await;
+    let backlog = Backlog::persisted(storage.clone());
+    let (monitor, writer) = crate::stream::DelayMonitor::recover(backlog.clone(), config()).await;
+    backlog.insert(request).await;
+    let (tx, _rx) = mpsc::channel(16);
+    let mut ctx = make_test_stream_context_with_generator_pk(backlog, tx, false);
+    ctx.delay_monitor = monitor;
+    handle_chain_event(
+        mpc_primitives::ChainEvent::CatchupCompleted,
+        &mut ctx,
+        &NoopChainTelemetry,
+        test_root_pk(),
+        chain,
+    )
+    .await
+    .unwrap();
+    let before = ctx
+        .delay_monitor
+        .deadline_of(chain, id, RequestKind::Sign)
+        .unwrap()
+        - tokio::time::Instant::now();
+    rebase_and_catch_up(&mut ctx, chain).await;
+    let after = ctx
+        .delay_monitor
+        .deadline_of(chain, id, RequestKind::Sign)
+        .unwrap()
+        - tokio::time::Instant::now();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    writer.shutdown().await;
+    assert_eq!(
+        ctx.delay_monitor.outcomes(chain, id, RequestKind::Sign),
+        [Outcome::Delayed],
+        "before {before:?}, after {after:?}"
     );
 }

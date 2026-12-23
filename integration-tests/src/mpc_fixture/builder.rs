@@ -688,10 +688,7 @@ impl MpcFixtureNodeBuilder {
 }
 
 async fn redis() -> Redis {
-    let spawner = crate::cluster::spawner::ClusterSpawner::default()
-        .init_network()
+    Redis::start()
         .await
-        .expect("failed setting up redis container");
-
-    crate::containers::Redis::run(&spawner).await
+        .expect("failed setting up redis container")
 }

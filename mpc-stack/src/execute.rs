@@ -27,6 +27,8 @@ pub fn latest_release_binary() -> anyhow::Result<PathBuf> {
     Ok(binary_path)
 }
 
+// CARGO_TARGET_DIR is Cargo's own override for the target directory.
+#[allow(clippy::disallowed_methods)]
 pub fn target_dir() -> Option<std::path::PathBuf> {
     // CARGO_TARGET_DIR can be set explicitly.
     // https://doc.rust-lang.org/cargo/reference/environment-variables.html
@@ -56,6 +58,9 @@ pub fn executable(release: bool, executable: &str) -> Option<std::path::PathBuf>
     Some(executable)
 }
 
+// Test nodes inherit the harness environment, so vars the harness was
+// launched with (for example a deployed-network switch) reach the nodes.
+#[allow(clippy::disallowed_methods)]
 pub fn spawn_node_with_binary(
     binary_path: Option<PathBuf>,
     release: bool,

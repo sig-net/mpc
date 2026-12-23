@@ -244,7 +244,6 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             // SignCommand channel: sign requests and completions from the
             // indexers/streams into the SignatureSpawner.
             let (sign_tx, sign_rx) = mpsc::channel(MAX_SIGN_COMMANDS);
-            let delay_monitor = crate::stream::DelayMonitor::spawn();
 
             let StorageHandles {
                 keystore,
@@ -384,31 +383,39 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
                     .call(),
             );
 
-            spawn_indexers()
-                .tasks(&mut tasks)
-                .stack(stack)
-                .delay_monitor(delay_monitor)
-                .sign_tx(sign_tx)
-                .rpc_channel(rpc_channel.clone())
-                .backlog(backlog.clone())
-                .contract_watcher(contract_watcher.clone())
-                .mesh_state(mesh_state.clone())
-                .node_client(node_client.clone())
-                .checkpoints_rx(checkpoints_rx)
-                .call()
-                .await?;
-            tracing::info!("node tasks spawned");
+            let (delay_monitor, monitor_writer) = crate::stream::DelayMonitor::recover(
+                backlog.clone(),
+                EnumMap::from_fn(|chain| stack.configs.has_response_stream(chain)),
+            )
+            .await;
+            let outcome = async {
+                spawn_indexers()
+                    .tasks(&mut tasks)
+                    .stack(stack)
+                    .delay_monitor(delay_monitor)
+                    .sign_tx(sign_tx)
+                    .rpc_channel(rpc_channel.clone())
+                    .backlog(backlog.clone())
+                    .contract_watcher(contract_watcher.clone())
+                    .mesh_state(mesh_state.clone())
+                    .node_client(node_client.clone())
+                    .checkpoints_rx(checkpoints_rx)
+                    .call()
+                    .await?;
+                tracing::info!("node tasks spawned");
 
-            // A core task never returns in normal operation, so the first to
-            // finish ends the node; a stop signal ends it cleanly.
-            let outcome = tokio::select! {
-                finished = tasks.join_next() => Err(match finished {
-                    Some(Ok(Err(err))) => err,
-                    Some(Err(join)) => anyhow::Error::from(join),
-                    _ => anyhow::anyhow!("core task exited"),
-                }),
-                _ = shutdown.cancelled() => Ok(()),
-            };
+                // A core task never returns in normal operation, so the first to
+                // finish ends the node; a stop signal ends it cleanly.
+                tokio::select! {
+                    finished = tasks.join_next() => Err(match finished {
+                        Some(Ok(Err(err))) => err,
+                        Some(Err(join)) => anyhow::Error::from(join),
+                        _ => anyhow::anyhow!("core task exited"),
+                    }),
+                    _ = shutdown.cancelled() => Ok(()),
+                }
+            }
+            .await;
             match &outcome {
                 Ok(()) => tracing::info!("shutdown requested, stopping"),
                 Err(err) => tracing::error!(?err, "core task ended, shutting down"),
@@ -423,6 +430,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
                     _ => {}
                 }
             }
+            monitor_writer.shutdown().await;
             outcome
         }
     }
@@ -484,6 +492,16 @@ struct ChainConfigs {
 }
 
 impl ChainConfigs {
+    fn has_response_stream(&self, chain: Chain) -> bool {
+        match chain {
+            Chain::Ethereum => self.eth.is_some(),
+            Chain::Solana => self.sol.is_some(),
+            Chain::Canton => self.canton.is_some(),
+            Chain::Midnight => self.midnight.is_some(),
+            Chain::NEAR | Chain::Hydration | Chain::Bitcoin | Chain::Tron => false,
+        }
+    }
+
     fn from_args(
         eth: EthArgs,
         sol: SolArgs,
@@ -932,6 +950,7 @@ async fn spawn_indexers(
                 .maybe_ethereum_chain_id(ethereum_chain_id)
                 .build(),
             eth_telemetry,
+            gates[Chain::Ethereum].clone(),
         ));
     }
 
@@ -959,6 +978,7 @@ async fn spawn_indexers(
                 .maybe_ethereum_chain_id(ethereum_chain_id)
                 .build(),
             sol_telemetry,
+            gates[Chain::Solana].clone(),
         ));
     }
 
@@ -987,13 +1007,12 @@ async fn spawn_indexers(
                 .maybe_ethereum_chain_id(ethereum_chain_id)
                 .build(),
             canton_telemetry,
+            gates[Chain::Canton].clone(),
         ));
     }
 
     if let Some(midnight_config) = midnight {
         let midnight_telemetry = NodeTelemetry::new(Chain::Midnight);
-        // TODO: read-side gating - this indexer's reads don't share the
-        // chain's cooldown gate yet
         // Waits for the network public key inside the task, so a stop signal or
         // a failed core task during the wait still ends the node.
         let mut contract_watcher = contract_watcher.clone();
@@ -1009,6 +1028,7 @@ async fn spawn_indexers(
             .maybe_ethereum_chain_id(ethereum_chain_id)
             .build();
         let backlog = backlog.clone();
+        let midnight_gate = gates[Chain::Midnight].clone();
         tasks.spawn(async move {
             tracing::info!("Midnight indexer waiting for the network public key");
             // Fails only when the contract watcher is gone, and then the process
@@ -1022,11 +1042,12 @@ async fn spawn_indexers(
                 backlog,
                 midnight_telemetry.clone(),
                 root_pk,
+                midnight_gate.clone(),
             )
             .await
             .context("failed to create midnight indexer")?;
             tracing::info!("midnight indexer created successfully");
-            run_supervised(midnight_indexer, ctx, midnight_telemetry).await
+            run_supervised(midnight_indexer, ctx, midnight_telemetry, midnight_gate).await
         });
     }
 
@@ -1034,8 +1055,14 @@ async fn spawn_indexers(
     // chain's Tron-targeted requests.
     if let Some(tron_config) = tron {
         let tron_telemetry = NodeTelemetry::new(Chain::Tron);
-        let watcher = TronWatcher::new(tron_config, backlog.clone(), tron_telemetry.clone())
-            .context("failed to create tron watcher")?;
+        let tron_gate = gates[Chain::Tron].clone();
+        let watcher = TronWatcher::new(
+            tron_config,
+            backlog.clone(),
+            tron_telemetry.clone(),
+            tron_gate.clone(),
+        )
+        .context("failed to create tron watcher")?;
         tracing::info!("tron execution watcher created successfully");
         tasks.spawn(run_supervised(
             watcher,
@@ -1051,6 +1078,7 @@ async fn spawn_indexers(
                 .maybe_ethereum_chain_id(ethereum_chain_id)
                 .build(),
             tron_telemetry,
+            tron_gate,
         ));
     }
     Ok(())
@@ -1194,6 +1222,7 @@ mod tests {
             "MPC_MIDNIGHT_FUNDING_SEED",
             "MPC_MIDNIGHT_INDEXER_WS_URL",
             "MPC_MIDNIGHT_OUTPUT_STORAGE_BUCKET",
+            "MPC_MIDNIGHT_RATE_LIMIT_BYPASS",
         ] {
             assert!(
                 std::env::var_os(var).is_none(),
@@ -1253,7 +1282,13 @@ mod tests {
             SolArgs::parse_from(["test"]),
             CantonArgs::parse_from(["test"]),
             MidnightArgs::parse_from(["test"]),
-            TronArgs::parse_from(["test", "--tron-endpoint", "https://api.trongrid.io"]),
+            TronArgs::parse_from([
+                "test",
+                "--tron-endpoint",
+                "https://api.trongrid.io",
+                "--tron-network",
+                "mainnet",
+            ]),
         )
         .unwrap();
 
@@ -1261,6 +1296,7 @@ mod tests {
             .tron
             .expect("configured TronArgs must produce a TronConfig");
         assert_eq!(tron.endpoint.as_str(), "https://api.trongrid.io/");
+        assert_eq!(tron.network, mpc_chain_tron::TronNetwork::Mainnet);
     }
 
     /// A Midnight node that is unreachable at startup must not leave the node without a
@@ -1410,6 +1446,7 @@ mod tests {
             "canton_oidc_token_url",
             "midnight_node_url",
             "midnight_indexer_ws_url",
+            "midnight_rate_limit_bypass",
             "tron_endpoint",
             "tron_api_key",
         ];

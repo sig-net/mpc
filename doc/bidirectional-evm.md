@@ -87,9 +87,7 @@ only its absence.
 
 The request id of an EVM type 2 request is
 [bidirectional-wire.md §2](bidirectional-wire.md#2-request-id-requestidpreimagev1) with
-`txParamsDigest = D_evmType2(txParams)`. `txParamType` names the type of
-`txParams`, so a request whose `txParams` is an `EvmType2TxParams` must have
-`txParamType = evmType2`, and is refused otherwise.
+`txParamsDigest = D_evmType2(txParams)`.
 
 ## 3. Signature form
 
@@ -102,10 +100,8 @@ before that conversion.
 ## 4. Output recovery
 
 The MPC reads a mined call's return data with the `debug_traceTransaction`
-RPC method, using `callTracer`'s top call frame. A client retrieves that
-data, decodes it with the request's `outputDeserializationSchema` and
-re-serializes it in the source chain's encoding, which that schema
-determines, reproducing the MPC's conversions.
+RPC method, using `callTracer`'s top call frame. A client then follows
+[bidirectional-wire.md §3.2.2](bidirectional-wire.md#322-output-recovery).
 
 ## 5. Finding an execution without its signature
 

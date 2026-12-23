@@ -9,58 +9,17 @@ use near_workspaces::network::Sandbox;
 use near_workspaces::{Account, Worker};
 use solana_sdk::pubkey::Pubkey as SolanaPubkey;
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::{Future, IntoFuture};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::containers::{self, DockerClient};
+use crate::containers::{self, DockerClient, DockerNetwork, thread_network_name};
 use crate::utils::dev_gen_indexed;
 use crate::{NodeBinarySource, NodeConfig, Nodes, execute};
 
 use crate::cluster::Cluster;
 use mpc_primitives::SANDBOX_VERSION;
 use sysinfo::{Pid, ProcessRefreshKind, RefreshKind};
-
-thread_local! {
-    static THREAD_NETWORK_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
-    static THREAD_NETWORK_CLEANUP: RefCell<Option<ThreadNetworkCleanup>> = const { RefCell::new(None) };
-}
-
-static NEXT_NETWORK_SLOT: AtomicUsize = AtomicUsize::new(0);
-
-struct ThreadNetworkCleanup {
-    docker: DockerClient,
-    network: String,
-}
-
-impl Drop for ThreadNetworkCleanup {
-    fn drop(&mut self) {
-        self.docker.best_effort_remove_network(self.network.clone());
-    }
-}
-
-fn thread_network_name(docker: &DockerClient) -> String {
-    THREAD_NETWORK_NAME.with(|name_cell| {
-        let mut name = name_cell.borrow_mut();
-        if let Some(name) = name.as_ref() {
-            return name.clone();
-        }
-
-        let slot = NEXT_NETWORK_SLOT.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let network = format!("mpc_it_{}_{}", pid, slot);
-        THREAD_NETWORK_CLEANUP.with(|cleanup_cell| {
-            *cleanup_cell.borrow_mut() = Some(ThreadNetworkCleanup {
-                docker: docker.clone(),
-                network: network.clone(),
-            });
-        });
-        *name = Some(network.clone());
-        network
-    })
-}
 
 const ENV: &str = "test";
 
@@ -95,16 +54,21 @@ pub enum PregeneratedKeys {
     },
 }
 
+/// Returns the embedded pregenerated cluster fixture JSON for `(num_nodes, threshold)`, if one exists.
+pub fn pregenerated_keys_fixture(num_nodes: usize, threshold: usize) -> Option<&'static str> {
+    match (num_nodes, threshold) {
+        (3, 2) => Some(include_str!("./3_nodes_2_threshold.json")),
+        (5, 4) => Some(include_str!("./5_nodes_4_threshold.json")),
+        _ => None,
+    }
+}
+
 impl PregeneratedKeys {
     /// Load pregenerated keys for the given number of nodes and threshold from fixture data.
     pub fn load(num_nodes: usize, threshold: usize) -> Option<Self> {
-        let data = match (num_nodes, threshold) {
-            (3, 2) => include_str!("../mpc_fixture/3_nodes_2_threshold.json"),
-            (5, 4) => include_str!("../mpc_fixture/5_nodes_4_threshold.json"),
-            _ => {
-                tracing::warn!("No pregenerated keys for {num_nodes} nodes, threshold {threshold}");
-                return None;
-            }
+        let Some(data) = pregenerated_keys_fixture(num_nodes, threshold) else {
+            tracing::warn!("No pregenerated keys for {num_nodes} nodes, threshold {threshold}");
+            return None;
         };
 
         #[derive(serde::Deserialize)]
@@ -186,6 +150,8 @@ pub struct ClusterSpawner {
     pub pregenerated_keys: PregeneratedKeys,
     pub use_ethereum: bool,
     pub use_midnight: bool,
+    /// Start a TRE (`tronbox/tre`) chain and point every node's Tron watcher at it.
+    pub use_tron: bool,
     /// Midnight funding seeds by node index; see [`Self::node_config`].
     pub midnight_funding_seeds: Vec<String>,
     /// Tracks which binary source to use for each node index
@@ -229,6 +195,7 @@ impl Default for ClusterSpawner {
             pregenerated_keys: PregeneratedKeys::load(nodes, threshold).unwrap(),
             use_ethereum: false,
             use_midnight: false,
+            use_tron: false,
             midnight_funding_seeds: Vec::new(),
             node_binary_sources: vec![NodeBinarySource::CurrentCode; nodes],
         }
@@ -385,11 +352,6 @@ impl ClusterSpawner {
         self
     }
 
-    pub fn network(mut self, network: &str) -> Self {
-        self.network = network.to_string();
-        self
-    }
-
     pub fn ethereum(mut self) -> Self {
         self.use_ethereum = true;
         self
@@ -397,6 +359,11 @@ impl ClusterSpawner {
 
     pub fn midnight(mut self) -> Self {
         self.use_midnight = true;
+        self
+    }
+
+    pub fn tron(mut self) -> Self {
+        self.use_tron = true;
         self
     }
 
@@ -448,8 +415,12 @@ impl ClusterSpawner {
             .extend((0..self.accounts.len() as u32).map(Participant::from));
     }
 
-    pub async fn spawn_redis(&self) -> containers::Redis {
-        containers::Redis::run(self).await
+    pub(crate) fn docker_network(&self) -> DockerNetwork {
+        DockerNetwork::from_parts(self.docker.clone(), self.network.clone())
+    }
+
+    pub async fn spawn_redis(&self) -> anyhow::Result<containers::Redis> {
+        containers::Redis::run(&self.docker_network()).await
     }
 
     pub async fn spawn_solana(&self) -> containers::Solana {
@@ -459,16 +430,18 @@ impl ClusterSpawner {
     /// Prespawns a redis instance where we're able to make use of it before the nodes are spun
     /// up and are in running phase. This redis instance will be reused when the whole environment
     /// is setup.
-    pub async fn prespawn_redis(&mut self) -> &containers::Redis {
-        self.redis = Some(self.spawn_redis().await);
-        self.redis.as_ref().unwrap()
+    pub async fn prespawn_redis(&mut self) -> anyhow::Result<&containers::Redis> {
+        self.redis = Some(self.spawn_redis().await?);
+        self.redis
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("redis was just prespawned above"))
     }
 
     /// Grabs the underlying redis instance that was prespawned, or if not prespawned, create a
     /// new one from start up.
-    pub async fn take_redis(&mut self) -> containers::Redis {
+    pub async fn take_redis(&mut self) -> anyhow::Result<containers::Redis> {
         match self.redis.take() {
-            Some(redis) => redis,
+            Some(redis) => Ok(redis),
             None => self.spawn_redis().await,
         }
     }
@@ -491,10 +464,6 @@ impl ClusterSpawner {
 
     pub async fn run(&mut self) -> anyhow::Result<Nodes> {
         crate::run(self).await
-    }
-
-    pub async fn dry_run(&mut self) -> anyhow::Result<crate::Context> {
-        crate::dry_run(self).await
     }
 }
 

@@ -903,6 +903,7 @@ mod tests {
     use crate::protocol::ProtocolState;
     use crate::protocol::contract::primitives::{ParticipantInfo, Participants};
     use crate::protocol::contract::{ResharingContractState, RunningContractState};
+    use http::StatusCode;
     use mpc_chain_integration_core::GatedPublisher;
     use mpc_chain_integration_core::utils::retry::RpcFailure;
     use mpc_chain_integration_core::utils::test::make_publish_action;
@@ -957,6 +958,72 @@ mod tests {
             height,
             digest: [digest; 32],
         }
+    }
+
+    /// Asserts that within `window`, `call` sends one request whose JSON body contains
+    /// `body`, and no other request besides the signer's access key lookup.
+    async fn assert_sends(
+        body: serde_json::Value,
+        window: Duration,
+        call: impl AsyncFnOnce(&NearGovernanceClient),
+    ) {
+        let mut server = mockito::Server::new_async().await;
+        let others = server
+            .mock("POST", "/")
+            .with_status(500)
+            .expect(0)
+            .create_async()
+            .await;
+        let _access_key = server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "params": { "request_type": "view_access_key" }
+            })))
+            .with_body(
+                r#"{"jsonrpc":"2.0","id":"dontcare","result":{"nonce":1,"permission":"FullAccess","block_height":1,"block_hash":"11111111111111111111111111111111"}}"#,
+            )
+            .create_async()
+            .await;
+        let mock = server
+            .mock("POST", "/")
+            .match_body(mockito::Matcher::PartialJson(body))
+            .with_status(500)
+            .expect(1)
+            .create_async()
+            .await;
+        let near = test_governance_client(&server.url());
+
+        let _ = tokio::time::timeout(window, call(&near)).await;
+        mock.assert_async().await;
+        others.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn contract_calls_are_final_and_join_is_sent_once() {
+        use crate::protocol::Governance as _;
+        // Shorter than the first retry delay, so a read retried on error sends once.
+        let window = near_governance::NEAR_GOVERNANCE_RETRY.min_delay / 2;
+        let final_query = serde_json::json!({ "params": { "finality": "final" } });
+        assert_sends(final_query.clone(), window, async |near| {
+            let _ = near.read(vec![Read::Config]).await;
+        })
+        .await;
+        assert_sends(final_query, window, async |near| {
+            let _ = near.candidate_info(&"node.testnet".parse().unwrap()).await;
+        })
+        .await;
+        let final_send =
+            serde_json::json!({ "method": "send_tx", "params": { "wait_until": "FINAL" } });
+        assert_sends(final_send.clone(), window, async |near| {
+            let _ = near.vote_reshared(1).await;
+        })
+        .await;
+        // Jitter at most doubles the first retry delay; a resent join is a new deposit.
+        let retry_window = near_governance::NEAR_GOVERNANCE_RETRY.min_delay * 3;
+        assert_sends(final_send, retry_window, async |near| {
+            let _ = near.propose_join().await;
+        })
+        .await;
     }
 
     fn test_governance_client(url: &str) -> NearGovernanceClient {
@@ -1926,5 +1993,67 @@ mod tests {
 
         throttled.abort();
         concurrent.abort();
+    }
+
+    /// Fails every call with Midnight's limiter-403 carrier, as `GatedPublisher`
+    /// receives it from the chain.
+    struct MidnightLimiter403Publisher {
+        calls: Arc<Mutex<Vec<tokio::time::Instant>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ChainPublisher for MidnightLimiter403Publisher {
+        async fn publish_signature(&self, _action: &PublishAction) -> anyhow::Result<()> {
+            self.calls.lock().unwrap().push(tokio::time::Instant::now());
+            Err(anyhow::Error::new(RpcFailure::throttled_with_status(
+                StatusCode::FORBIDDEN,
+                "Request rejected `403`".to_string(),
+            ))
+            .context("[internal] a node read or send failed"))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn execute_publish_retries_the_midnight_limiter_403_instead_of_failing_over() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let gate = SharedBackoff::with_cooldowns(Duration::from_secs(60), Duration::from_secs(120));
+        let publisher: Arc<dyn ChainPublisher> = Arc::new(GatedPublisher::new(
+            MidnightLimiter403Publisher {
+                calls: calls.clone(),
+            },
+            gate.clone(),
+            "midnight publish",
+        ));
+
+        let retried = tokio::spawn(execute_publish(
+            publisher,
+            None,
+            make_publish_action(Chain::Midnight, SignKind::Sign, SignId::new([4u8; 32])),
+        ));
+        // 120 virtual s must cover `PUBLISH_MIN_DELAY` (5 s) plus the
+        // `SharedBackoff` window this test builds (60 s base).
+        tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                if calls.lock().unwrap().len() >= 2 {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the limiter 403 is retried, never exited to failover");
+
+        let calls = calls.lock().unwrap();
+        assert!(
+            calls[1] - calls[0] >= Duration::from_secs(60),
+            "the second attempt waited out the shared gate: {:?}",
+            calls[1] - calls[0]
+        );
+        assert!(
+            gate.remaining() > Duration::ZERO,
+            "the shared cooldown engaged"
+        );
+
+        retried.abort();
     }
 }

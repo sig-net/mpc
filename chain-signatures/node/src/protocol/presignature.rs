@@ -6,7 +6,7 @@ use crate::mesh::MeshState;
 use crate::protocol::MpcSignProtocol;
 use crate::protocol::contract::primitives::intersect_vec;
 use crate::protocol::posit::{PositInternalAction, PositRejectReason};
-use crate::protocol::{AcceptLimits, should_generate};
+use crate::protocol::{AcceptLimits, recv_from_participants, should_generate};
 use crate::storage::TripleStorage;
 use crate::storage::presignature_storage::{PresignatureSlot, PresignatureStorage};
 use crate::storage::protocol_storage::StockCounts;
@@ -141,7 +141,12 @@ impl PresignatureGenerator {
     async fn recv(&mut self) -> Option<PresignatureMessage> {
         match tokio::time::timeout(
             self.timeout.saturating_sub(self.created.elapsed()),
-            self.inbox.recv(),
+            recv_from_participants(
+                &mut self.inbox,
+                &self.participants,
+                |msg| msg.from,
+                "presignature:sender-outside-run",
+            ),
         )
         .await
         {

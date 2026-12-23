@@ -16,12 +16,9 @@ use crate::tx::{AuthDigest, SigDigest, Tx, TxId, TxIn, TxOut};
 /// (zcash/src/amount.h:32, 17).
 pub const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
 
-/// The output cap of the admitted request shape: a single-input request
-/// carries at most two destinations. Widening it is a versioned protocol
-/// change (the request record and every consumer move together), not a
-/// parser tweak.
-// TODO: pin this bound in `doc/bidirectional-calls.md` when it covers
-// Zcash.
+/// At most two destinations per request
+/// (doc/bidirectional-zcash.md §2); widening it is a versioned
+/// protocol change, not a parser tweak.
 pub const MAX_OUTPUTS: usize = 2;
 
 /// The trailer: `amount (u64 LE) ‖ script ([u8; 25])`.
@@ -60,10 +57,9 @@ impl OutPoint {
 }
 
 /// An unsigned single-input transparent v5 transaction plus its signing
-/// trailer, constructed only by [`ZcashCarrier::parse`]: the fields are
-/// the checked admission shape, including a non-coinbase [`OutPoint`].
-// TODO: `doc/bidirectional-calls.md` does not cover Zcash yet, the
-// trailer shape is pinned only here until a spec section lands.
+/// trailer (doc/bidirectional-zcash.md §2), built only by
+/// [`ZcashCarrier::parse`]. `parse` checks only the trailer script's P2PKH
+/// shape, not its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZcashCarrier {
     consensus_branch_id: ConsensusBranchId,
@@ -104,6 +100,8 @@ impl ZcashCarrier {
         ensure!(input.sequence == u32::MAX, "nSequence must be 0xffffffff");
         let outpoint = OutPoint::new(input.prevout_txid, input.prevout_n)?;
         ensure!(tx.lock_time == 0, "nLockTime must be zero");
+        // TODO: `D_zcashUnshielded` in doc/bidirectional-zcash.md §2 requires
+        // nonzero nExpiryHeight, make this check conformant.
         ensure!(tx.expiry_height == 0, "nExpiryHeight must be zero");
         ensure!(
             is_zip225_epoch(tx.consensus_branch_id),
@@ -152,8 +150,9 @@ impl ZcashCarrier {
             "outputs sum to {output_sum}, above the input amount {input_amount}"
         );
 
-        // TODO: the relay-policy minimum belongs in a later admission rule
-        // with its own activation.
+        // No fee floor here: the ZIP-317 minimum is relay policy, not
+        // consensus, and admission checks neither
+        // (doc/bidirectional-zcash.md §2).
 
         Ok(ZcashCarrier {
             consensus_branch_id: tx.consensus_branch_id,

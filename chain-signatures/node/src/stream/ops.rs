@@ -142,6 +142,11 @@ async fn duplicate_destination(
             SignKind::SignBidirectional(other) => Some(other),
             _ => None,
         })
+        // TODO: compare the serialized transaction, not the flat id. A Zcash
+        // txid leaves out the amount/script trailer, so a wrong-amount request
+        // and its fixed retry share an id and the retry is refused today.
+        // doc/bidirectional-zcash.md §4 requires admitting a same-source
+        // request with the same transaction ID but a different carrier.
         .any(|other| other.flat_destination_id() == Some(id));
     duplicate.then_some(id)
 }
@@ -150,19 +155,9 @@ pub(crate) async fn requeue_pending_sign_requests(
     ctx: &StreamContext,
     source_chain: Chain,
 ) -> anyhow::Result<()> {
-    // Keep the remembered legs of requests still pending, whatever their leg: a leg rebuilt
-    // after a rebase is the one already counted, and a superseded one stays superseded.
-    ctx.backlog
-        .with_pending_ids(source_chain, |is_pending| {
-            ctx.delay_monitor.prune_remembered(source_chain, is_pending);
-        })
+    ctx.delay_monitor
+        .reconcile_chain(&ctx.backlog, source_chain)
         .await;
-    // Register the whole batch before the first enqueue can block, including signed legs.
-    for request in ctx.backlog.unanswered_legs(source_chain).await {
-        if signs(&request) {
-            ctx.delay_monitor.watch(&request);
-        }
-    }
     for entry in ctx.backlog.requeueable_requests(source_chain).await {
         let sign_id = entry.sign_id();
         if let Err(error) = validate_midnight_signing_request(entry.request()) {
@@ -410,7 +405,11 @@ async fn settle_observed_response(
             .attestation
             .as_ref()
             .context("Midnight response lacks attestation metadata")?;
-        Some(published_midnight_payload(&event.request_id, published)?)
+        Some(published_midnight_payload(
+            &event.request_id,
+            entry.request().args.key_version,
+            published,
+        )?)
     } else {
         event
             .output
@@ -706,11 +705,12 @@ async fn supersede_unsigned_first_leg(ctx: &StreamContext, chain: Chain, sign_id
             {
                 // A caught-up source registers its legs from the backlog, which lists only the
                 // answer from now on: judge an unwatched first leg by its own indexing time.
-                let indexed = ctx
-                    .backlog
-                    .is_caught_up(chain)
-                    .then_some(entry.request.unix_timestamp_indexed)
-                    .flatten();
+                let indexed = ctx.backlog.is_caught_up(chain).then(|| {
+                    entry
+                        .request
+                        .unix_timestamp_indexed
+                        .unwrap_or_else(mpc_utils::time::current_unix_timestamp)
+                });
                 ctx.delay_monitor.superseded(chain, sign_id, indexed);
             }
         })

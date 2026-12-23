@@ -79,6 +79,18 @@ impl PendingRequests {
         self.requests.get(id)
     }
 
+    pub(crate) fn contains(&self, id: &SignId) -> bool {
+        self.requests.contains_key(id)
+    }
+
+    /// Include signatures waiting for publication by another participant.
+    pub(crate) fn unanswered_legs(&self) -> impl Iterator<Item = &Arc<IndexedSignRequest>> {
+        self.requests
+            .values()
+            .filter(|entry| entry.awaits_response())
+            .map(BacklogEntry::request)
+    }
+
     /// Returns the number of pending requests
     fn len(&self) -> usize {
         self.requests.len()
@@ -364,30 +376,6 @@ impl Backlog {
             .values()
             .map(|entry| Arc::clone(&entry.request))
             .collect()
-    }
-
-    /// Legs whose source-chain response is still outstanding at catch-up, including
-    /// signatures already waiting to be published by another participant.
-    pub(crate) async fn unanswered_legs(&self, chain: Chain) -> Vec<Arc<IndexedSignRequest>> {
-        self.pending(&chain)
-            .read()
-            .await
-            .requests
-            .values()
-            .filter(|entry| entry.awaits_response())
-            .map(|entry| Arc::clone(entry.request()))
-            .collect()
-    }
-
-    /// Runs `f` with a check of whether a request id is pending on `chain`, under the chain's
-    /// read guard so no request arrives or leaves while `f` runs.
-    pub(crate) async fn with_pending_ids<R>(
-        &self,
-        chain: Chain,
-        f: impl FnOnce(&dyn Fn(&SignId) -> bool) -> R,
-    ) -> R {
-        let pending = self.pending(&chain).read().await;
-        f(&|id| pending.get(id).is_some())
     }
 
     /// Runs `f` on the pending entry of `id` on `chain`, if any, under the chain's read guard,
@@ -805,23 +793,15 @@ impl Backlog {
         Ok(Some(checkpoint))
     }
 
-    /// Replace the local backlog with a consensus checkpoint after divergence:
-    /// resets durable storage to consensus, zeroes pending counts, and restores in-memory state.
-    /// A peer's body is only vouched for by the digest, which leaves out each entry's progress,
-    /// so that is rebuilt here. A body from an earlier version hashes each entry's phase, so one
-    /// whose rebuild changes a phase is stored as sent.
+    /// Replaces the backlog, in storage and in memory, with a consensus checkpoint. The digest
+    /// leaves out each entry's progress, so that is rebuilt here.
     pub async fn regress(
         &self,
         checkpoint: &Checkpoint,
         root_pk: PublicKey,
     ) -> Result<(), CheckpointError> {
         let adopted = checkpoint.without_progress(root_pk);
-        let durable = if adopted.digest() == checkpoint.digest() {
-            &adopted
-        } else {
-            checkpoint
-        };
-        self.checkpoints.regress(durable).await?;
+        self.checkpoints.regress(&adopted).await?;
         self.recover_by_checkpoint(&adopted).await;
         Ok(())
     }

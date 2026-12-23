@@ -108,6 +108,9 @@ impl MidnightPublisherRpc {
     }
 
     pub async fn connect(config: &MidnightConfig) -> anyhow::Result<Self> {
+        // TODO: take the chain's `SharedBackoff` and run these reads and the subxt client
+        // init under `run_gated` with `attach_read_carrier`, as `MidnightRpc::connect`
+        // does.
         tokio::time::timeout(config.rpc.connect_timeout, async {
             let rpc = connect_http(config)?;
             let legacy = LegacyRpcMethods::<SubstrateConfig>::new(rpc.clone());
@@ -322,7 +325,9 @@ mod tests {
         // Every read's own wrapper against a real transport: the carrier must
         // land on the wire shape, not just the synthetic one.
         for (status, reason, retryable, throttled) in [
-            (403u16, "Forbidden", false, false),
+            // 403 is Midnight's rate limiter
+            (403u16, "Forbidden", true, true),
+            (404, "Not Found", false, false),
             (409, "Conflict", true, false),
             (402, "Payment Required", true, true),
             (429, "Too Many Requests", true, true),
