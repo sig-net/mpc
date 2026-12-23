@@ -1,6 +1,7 @@
 //! Signature generation: runs the cait-sith signing protocol once a posit round agrees on a presignature and participant set.
 
 use crate::protocol::message::{MessageChannel, SignatureMessage};
+use crate::protocol::recv_from_participants;
 use crate::rpc::GovernanceInfo;
 use crate::storage::presignature_storage::{PresignatureTaken, PresignatureTakenDropper};
 use crate::types::SignatureProtocol;
@@ -29,7 +30,10 @@ pub(crate) struct GenerateCtx {
     pub msg: MessageChannel,
     pub signature_timeout: Duration,
     /// Only used to label the debug page.
-    #[cfg_attr(not(feature = "debug-page"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "debug-page"),
+        allow(dead_code, reason = "only used to label the debug page")
+    )]
     pub node_account_id: near_account_id::AccountId,
 }
 
@@ -129,7 +133,12 @@ impl SignGenerator {
         let presignature_id = self.dropper.id;
         match tokio::time::timeout(
             self.timeout.saturating_sub(self.created.elapsed()),
-            self.inbox.recv(),
+            recv_from_participants(
+                &mut self.inbox,
+                &self.participants,
+                |msg| msg.from,
+                "signature:sender-outside-run",
+            ),
         )
         .await
         {

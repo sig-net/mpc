@@ -13,16 +13,18 @@ use crate::reader::{
 };
 use crate::records::SignBidirectionalEventNotification;
 use crate::rpc::reader::BlockRef;
-use crate::rpc::reads::is_oversized_contract_state;
+use crate::rpc::reads::{is_oversized_contract_state, read_verdict};
 use crate::source::{BlockEmissions, ChainSource, ContractState, LiveSource};
 use crate::types::BlockHash;
 use crate::types::MidnightAddress;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Context as _;
 use async_trait::async_trait;
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 use mpc_chain_integration_core::{ChainIndexer, ChainTelemetry, StateManager};
 use mpc_primitives::{
     Chain, ChainEvent, IndexedSignRequest, PublicKey, RespondBidirectionalEvent,
@@ -75,6 +77,9 @@ pub struct MidnightIndexer<S: StateManager, T: ChainTelemetry> {
     state_manager: S,
     telemetry: T,
     root_pk: PublicKey,
+    gate: SharedBackoff,
+    /// Gate windows armed by fixture and live reads, in milliseconds.
+    parked_ms: Arc<AtomicU64>,
 }
 
 impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
@@ -83,6 +88,7 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         state_manager: S,
         telemetry: T,
         root_pk: PublicKey,
+        gate: SharedBackoff,
     ) -> anyhow::Result<Self> {
         config.validate()?;
         Ok(Self {
@@ -90,6 +96,8 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
             state_manager,
             telemetry,
             root_pk,
+            gate,
+            parked_ms: Arc::new(AtomicU64::new(0)),
         })
     }
 }
@@ -137,12 +145,14 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
             block_time_ms,
             proof_seed,
             candidates,
-        }) = source
-            .block_emissions(
-                block,
-                &self.config.central_address,
-                &self.config.responder_address,
-            )
+        }) = self
+            .reattempt_throttle(|| {
+                source.block_emissions(
+                    block,
+                    &self.config.central_address,
+                    &self.config.responder_address,
+                )
+            })
             .await?
         else {
             return Ok(Vec::new());
@@ -243,12 +253,10 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                                     sign_id = ?request.id,
                                     "midnight signature requested"
                                 );
-                                // Seconds for the event field; truncation adds
-                                // <1 s of slack to the bound - negligible
-                                // against the 24 h cap and the walk's 3 s slots.
+                                // Seconds for the event field, which only feeds indexing telemetry.
                                 events.push(ChainEvent::SignRequest {
                                     request: Arc::new(request),
-                                    block_timestamp: Some(block_time_ms / 1000),
+                                    block_timestamp: block_time_ms.map(|ms| ms / 1000),
                                 });
                             } else {
                                 tracing::warn!(
@@ -340,7 +348,10 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
     /// `at_hash`, gate through `resolve_verified_record`, convert. `rolled_back_parent`
     /// is the parent block's hash when the notification's phase may have rolled back.
     ///
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "notification processing needs each entry field explicitly."
+    )]
     async fn process_entry<C: ChainSource>(
         &self,
         source: &C,
@@ -399,7 +410,10 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
 
         // Authority: the caller's own ledger at the SAME finalized hash the
         // notification was read at.
-        let caller_tree = match source.contract_state_tree(&notified, at_hash).await {
+        let caller_state = self
+            .reattempt_throttle(|| source.contract_state_tree(&notified, at_hash))
+            .await;
+        let caller_tree = match caller_state {
             Ok(ContractState::Tree(tree)) => tree,
             Ok(ContractState::Absent) => {
                 return Ok(drop_entry(
@@ -464,7 +478,10 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         // transaction wrote. Only a record new in this block was written by a committed
         // segment of this block.
         if let Some(parent_hash) = rolled_back_parent {
-            let parent_tree = match source.contract_state_tree(&notified, parent_hash).await {
+            let parent_tree = match self
+                .reattempt_throttle(|| source.contract_state_tree(&notified, parent_hash))
+                .await
+            {
                 Ok(ContractState::Tree(tree)) => Some(tree),
                 Ok(ContractState::Absent) => None,
                 Ok(ContractState::Undecodable(err)) => {
@@ -547,17 +564,16 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         }
     }
 
-    /// [`process_block`](Self::process_block) under the per-block retry policy.
-    /// Permanent failures (BlockHold) escape immediately; transient failures
-    /// retry for [`RETRY_BUDGET`], then fail the run with the last error so
-    /// the supervised restart carries the cause.
+    /// Processes a block until success, cancellation, BlockHold, or a failure exhausts
+    /// [`RETRY_BUDGET`]. Parks never spend it. Live and fixture reads reattempt
+    /// throttles below this loop.
     async fn process_block_retrying<C: ChainSource>(
         &self,
         source: &C,
         block: &BlockRef,
         cancel: &CancellationToken,
     ) -> anyhow::Result<Option<Vec<ChainEvent>>> {
-        let deadline = tokio::time::Instant::now() + RETRY_BUDGET;
+        let mut deadline = None;
         loop {
             let result = tokio::select! {
                 _ = cancel.cancelled() => return Ok(None),
@@ -575,7 +591,12 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                         );
                         return Err(err);
                     }
-                    if tokio::time::Instant::now() >= deadline {
+                    let parked = Duration::from_millis(self.parked_ms.swap(0, Ordering::Relaxed));
+                    if let Some(set) = deadline.as_mut() {
+                        *set += parked;
+                    }
+                    let now = tokio::time::Instant::now();
+                    if now >= *deadline.get_or_insert(now + RETRY_BUDGET) {
                         return Err(err.context(format!(
                             "midnight block {} still failing after {RETRY_BUDGET:?}",
                             block.number
@@ -586,10 +607,54 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                         height = block.number,
                         "midnight block processing failed: {err:#}; retrying"
                     );
+                    if cancel.cancelled_within(RETRY_DELAY).await {
+                        return Ok(None);
+                    }
                 }
             }
-            if cancel.cancelled_within(RETRY_DELAY).await {
-                return Ok(None);
+        }
+    }
+
+    /// Re-runs fixture reads on throttles and charges `parked_ms`.
+    /// Live reads retry inside `retry_read`.
+    async fn reattempt_throttle<V, F, Fut>(&self, mut read: F) -> anyhow::Result<V>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<V>>,
+    {
+        loop {
+            match read().await {
+                Err(err) if read_verdict(&err).is_throttled() => {
+                    self.parked_ms
+                        .fetch_add(self.gate.remaining().as_millis() as u64, Ordering::Relaxed);
+                    tokio::task::yield_now().await;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// Returns completed lookups, retrying fixture and connect throttles.
+    /// Live reads retry inside `retry_read`. Cancellation returns `Ok(None)`.
+    /// The gate owns the only timed throttle park.
+    async fn through_throttle<V, L, F>(
+        cancel: &CancellationToken,
+        mut lookup: L,
+    ) -> anyhow::Result<Option<V>>
+    where
+        L: FnMut() -> F,
+        F: std::future::Future<Output = anyhow::Result<V>>,
+    {
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => return Ok(None),
+                result = lookup() => match result {
+                    Ok(value) => return Ok(Some(value)),
+                    Err(err) if read_verdict(&err).is_throttled() => {
+                        tokio::task::yield_now().await;
+                    }
+                    Err(err) => return Err(err),
+                },
             }
         }
     }
@@ -603,10 +668,11 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         number: u64,
         cancel: &CancellationToken,
     ) -> anyhow::Result<Indexed> {
-        let block = tokio::select! {
-            _ = cancel.cancelled() => return Ok(Indexed::Cancelled),
-            result = source.block_at(number) => result
-                .with_context(|| format!("failed to resolve midnight block {number}"))?,
+        let Some(block) = Self::through_throttle(cancel, || source.block_at(number))
+            .await
+            .map_err(|err| err.context(format!("failed to resolve midnight block {number}")))?
+        else {
+            return Ok(Indexed::Cancelled);
         };
         self.index_block(source, events_tx, &block, cancel).await
     }
@@ -666,10 +732,11 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
             .get_processed_block(Chain::Midnight)
             .await
             .unwrap_or(0);
-        let anchor = tokio::select! {
-            _ = cancel.cancelled() => return Ok(()),
-            result = source.finalized_head() => result
-                .context("failed to sample the midnight anchor")?,
+        let Some(anchor) = Self::through_throttle(&cancel, || source.finalized_head())
+            .await
+            .map_err(|err| err.context("failed to sample the midnight anchor"))?
+        else {
+            return Ok(());
         };
 
         let mut last_processed = checkpoint;
@@ -714,10 +781,11 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                 return Ok(());
             }
 
-            let block = tokio::select! {
-                _ = cancel.cancelled() => return Ok(()),
-                result = source.finalized_head() => result
-                    .context("failed to poll the midnight finalized head")?,
+            let Some(block) = Self::through_throttle(&cancel, || source.finalized_head())
+                .await
+                .map_err(|err| err.context("failed to poll the midnight finalized head"))?
+            else {
+                return Ok(());
             };
 
             if block.number <= last_processed {
@@ -747,12 +815,21 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
 impl<S: StateManager, T: ChainTelemetry> ChainIndexer for MidnightIndexer<S, T> {
     const CHAIN: Chain = Chain::Midnight;
 
+    /// Connects through [`through_throttle`](Self::through_throttle): a throttled
+    /// handshake re-connects after the gate's park, and `cancel` during that park ends
+    /// the run instead of the supervisor's next restart.
     async fn run(
         &self,
         events_tx: mpsc::Sender<ChainEvent>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        let source = LiveSource::connect(&self.config).await?;
+        let Some(source) = Self::through_throttle(&cancel, || {
+            LiveSource::connect(&self.config, self.gate.clone(), self.parked_ms.clone())
+        })
+        .await?
+        else {
+            return Ok(());
+        };
         self.run_with_source(&source, events_tx, cancel).await
     }
 }
@@ -761,18 +838,25 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for MidnightIndexer<S, T> 
 mod tests {
     use super::*;
     use crate::emissions::{DecodedTransaction, Emission, EmissionKind, emissions_in};
+    use crate::rpc::reader::MidnightRpc;
+    use crate::rpc::support::{http_config, http_status_server, scripted_rpc_node};
     use crate::source::{BlockProofSeed, CandidateTransactionEmissions};
     use crate::test_utils::{
         EventRecorder, array_of, ascii_padded, cell_from_record, hex_32, key_of, map_of,
         notification_payload, response_payload, sample_record, test_root_pk,
     };
     use crate::types::LedgerTxHash;
+    use jsonrpsee::core::client::Error as JsonrpseeClientError;
     use midnight_onchain_state::state::StateValue;
-    use mpc_chain_integration_core::utils::{hashing::hash_payload, stream::chain_event_channel};
+    use mpc_chain_integration_core::utils::{
+        hashing::hash_payload, retry::run_gated, stream::chain_event_channel,
+    };
     use mpc_chain_integration_core::{MockStateManager, NoopChainTelemetry};
     use mpc_primitives::SignId;
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use subxt::ext::subxt_rpcs::Error as RawRpcError;
     use tracing_subscriber::layer::SubscriberExt;
 
     type TestIndexer = MidnightIndexer<MockStateManager, NoopChainTelemetry>;
@@ -852,7 +936,7 @@ mod tests {
 
     fn batch(height: u64, calls: Vec<ContractCallEmissions>) -> BlockEmissions {
         BlockEmissions {
-            block_time_ms: fixture_block_ms(height),
+            block_time_ms: Some(fixture_block_ms(height)),
             proof_seed: proof_seed(height),
             candidates: vec![CandidateTransactionEmissions {
                 ledger_tx_hash: LedgerTxHash::from_bytes(LEDGER_TX_HASH),
@@ -908,22 +992,45 @@ mod tests {
     enum HeadSample {
         Block(BlockRef),
         Park,
+        Throttled,
+    }
+
+    /// Builds the 403 error `read_verdict` calls throttled, in the wire shape
+    /// pinned by `rpc::reads::tests::rejected_read` (jsonrpsee transport
+    /// `Rejected` under the client/raw-rpc nesting), never a bare string.
+    fn throttled_403(context: &'static str) -> anyhow::Error {
+        let transport = jsonrpsee::http_client::transport::Error::Rejected { status_code: 403 };
+        let client = JsonrpseeClientError::Transport(Box::new(transport));
+        let error = anyhow::Error::new(RawRpcError::Client(Box::new(client))).context(context);
+        crate::rpc::reads::attach_read_carrier(error)
+    }
+
+    #[derive(Clone, Copy)]
+    enum EmissionAnswer {
+        Transient,
+        Throttle,
     }
 
     #[derive(Default)]
     struct FixtureSource {
         head: u64,
         sampled_heads: Mutex<VecDeque<HeadSample>>,
-        successful_head_calls: std::sync::atomic::AtomicUsize,
+        successful_head_calls: Arc<AtomicUsize>,
         emissions: HashMap<u64, Option<BlockEmissions>>,
         emission_errors: Mutex<HashMap<u64, (String, usize)>>,
         emission_holds: HashMap<u64, &'static str>,
         states: HashMap<(MidnightAddress, BlockHash), crate::reader::Node>,
         state_errors: HashMap<(MidnightAddress, BlockHash), String>,
+        state_throttle_at_read: Mutex<Option<(AtomicUsize, usize)>>,
+        state_reads: AtomicUsize,
         oversized_states: HashSet<(MidnightAddress, BlockHash)>,
         undecodable_states: HashMap<(MidnightAddress, BlockHash), String>,
         transient_head_errors: Mutex<usize>,
         block_errors: HashSet<u64>,
+        gate: Option<SharedBackoff>,
+        emission_answers: Mutex<HashMap<u64, VecDeque<EmissionAnswer>>>,
+        throttled_block_errors: Mutex<HashSet<u64>>,
+        emission_throttles: Mutex<HashMap<u64, usize>>,
         live: tokio::sync::Mutex<Option<mpsc::Receiver<BlockRef>>>,
         park_at: Option<u64>,
         reached: Option<mpsc::Sender<String>>,
@@ -964,6 +1071,10 @@ mod tests {
             );
         }
 
+        fn set_state_throttle_at(&mut self, nth_read: usize) {
+            self.state_throttle_at_read = Mutex::new(Some((Default::default(), nth_read)));
+        }
+
         fn set_oversized_state(&mut self, address: [u8; 32], height: u64) {
             self.oversized_states
                 .insert((MidnightAddress::from_bytes(address), hash_of(height)));
@@ -976,62 +1087,42 @@ mod tests {
                 .insert(height, (message.to_string(), times));
         }
 
-        async fn park(&self, label: String) -> ! {
-            if let Some(reached) = &self.reached {
-                reached.send(label).await.expect("park signal receiver");
-            }
-            std::future::pending().await
-        }
-    }
-
-    #[async_trait]
-    impl ChainSource for FixtureSource {
-        async fn finalized_head(&self) -> anyhow::Result<BlockRef> {
-            {
-                let mut owed = self.transient_head_errors.lock().expect("head errors");
-                if *owed > 0 {
-                    *owed -= 1;
-                    anyhow::bail!("finalized head fetch failed: connection reset by peer");
-                }
-            }
-            let successful_call = self
-                .successful_head_calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let sample = self
-                .sampled_heads
+        fn set_transient_emission_throttle(&mut self, height: u64, times: usize) {
+            self.emission_throttles
                 .lock()
-                .expect("sampled heads")
-                .pop_front();
-            match sample {
-                Some(HeadSample::Block(block)) => return Ok(block),
-                Some(HeadSample::Park) => self.park("finalized_head".to_string()).await,
-                None => {}
-            }
-            if successful_call > 0
-                && let Some(rx) = self.live.lock().await.as_mut()
-                && let Ok(block) = rx.try_recv()
-            {
-                return Ok(block);
-            }
-            Ok(block_ref(self.head))
+                .expect("emission throttles")
+                .insert(height, times);
         }
 
-        async fn block_at(&self, number: u64) -> anyhow::Result<BlockRef> {
-            if self.park_at == Some(number) {
-                self.park(format!("block_at:{number}")).await;
-            }
-            if self.block_errors.contains(&number) {
-                anyhow::bail!("fixture block lookup failed: connection reset by peer");
-            }
-            Ok(block_ref(number))
+        fn set_emission_answers(&mut self, height: u64, answers: Vec<EmissionAnswer>) {
+            self.emission_answers
+                .lock()
+                .expect("emission answers")
+                .insert(height, answers.into());
         }
 
-        async fn block_emissions(
+        async fn answer_block_emissions(
             &self,
             block: &BlockRef,
             singleton: &MidnightAddress,
             responder: &MidnightAddress,
         ) -> anyhow::Result<Option<BlockEmissions>> {
+            if let Some(answer) = self
+                .emission_answers
+                .lock()
+                .expect("emission answers")
+                .get_mut(&block.number)
+                .and_then(VecDeque::pop_front)
+            {
+                return match answer {
+                    EmissionAnswer::Transient => {
+                        anyhow::bail!("fixture block read failed: connection reset by peer")
+                    }
+                    EmissionAnswer::Throttle => {
+                        Err(throttled_403("failed to fetch a midnight block"))
+                    }
+                };
+            }
             assert_eq!(
                 singleton,
                 &MidnightAddress::from_bytes(SINGLETON),
@@ -1060,7 +1151,98 @@ mod tests {
                 *remaining -= 1;
                 anyhow::bail!("{message}");
             }
+            if let Some(remaining) = self
+                .emission_throttles
+                .lock()
+                .expect("emission throttles")
+                .get_mut(&block.number)
+                && *remaining > 0
+            {
+                *remaining -= 1;
+                return Err(throttled_403("failed to fetch a midnight block"));
+            }
             Ok(self.emissions.get(&block.number).cloned().flatten())
+        }
+
+        async fn park(&self, label: String) -> ! {
+            if let Some(reached) = &self.reached {
+                reached.send(label).await.expect("park signal receiver");
+            }
+            std::future::pending().await
+        }
+    }
+
+    #[async_trait]
+    impl ChainSource for FixtureSource {
+        async fn finalized_head(&self) -> anyhow::Result<BlockRef> {
+            {
+                let mut owed = self.transient_head_errors.lock().expect("head errors");
+                if *owed > 0 {
+                    *owed -= 1;
+                    anyhow::bail!("finalized head fetch failed: connection reset by peer");
+                }
+            }
+            let sample = self
+                .sampled_heads
+                .lock()
+                .expect("sampled heads")
+                .pop_front();
+            if matches!(sample, Some(HeadSample::Throttled)) {
+                return Err(throttled_403("failed to fetch the midnight finalized head"));
+            }
+            let successful_call = self
+                .successful_head_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match sample {
+                Some(HeadSample::Block(block)) => return Ok(block),
+                Some(HeadSample::Park) => self.park("finalized_head".to_string()).await,
+                Some(HeadSample::Throttled) => unreachable!(),
+                None => {}
+            }
+            if successful_call > 0
+                && let Some(rx) = self.live.lock().await.as_mut()
+                && let Ok(block) = rx.try_recv()
+            {
+                return Ok(block);
+            }
+            Ok(block_ref(self.head))
+        }
+
+        async fn block_at(&self, number: u64) -> anyhow::Result<BlockRef> {
+            if self.park_at == Some(number) {
+                self.park(format!("block_at:{number}")).await;
+            }
+            if self
+                .throttled_block_errors
+                .lock()
+                .expect("throttled block errors")
+                .remove(&number)
+            {
+                return Err(throttled_403("failed to fetch a block hash by number"));
+            }
+            if self.block_errors.contains(&number) {
+                anyhow::bail!("fixture block lookup failed: connection reset by peer");
+            }
+            Ok(block_ref(number))
+        }
+
+        async fn block_emissions(
+            &self,
+            block: &BlockRef,
+            singleton: &MidnightAddress,
+            responder: &MidnightAddress,
+        ) -> anyhow::Result<Option<BlockEmissions>> {
+            let Some(gate) = &self.gate else {
+                return self
+                    .answer_block_emissions(block, singleton, responder)
+                    .await;
+            };
+            run_gated(
+                gate,
+                "fixture_block",
+                self.answer_block_emissions(block, singleton, responder),
+            )
+            .await
         }
 
         async fn contract_state_tree(
@@ -1069,6 +1251,16 @@ mod tests {
             at_hash: &BlockHash,
         ) -> anyhow::Result<ContractState> {
             let key = (*address, *at_hash);
+            self.state_reads.fetch_add(1, Ordering::SeqCst);
+            if let Some((seen, nth)) = self
+                .state_throttle_at_read
+                .lock()
+                .expect("state throttle")
+                .as_ref()
+                && seen.fetch_add(1, Ordering::SeqCst) + 1 == *nth
+            {
+                return Err(throttled_403("midnight_contractState failed"));
+            }
             if self.oversized_states.contains(&key) {
                 return Err(crate::rpc::reads::oversized_contract_state(
                     "fixture oversized contract state",
@@ -1094,6 +1286,7 @@ mod tests {
             MockStateManager::new(),
             NoopChainTelemetry,
             test_root_pk(),
+            SharedBackoff::new(),
         )
         .await
         .expect("indexer constructs")
@@ -1104,6 +1297,7 @@ mod tests {
         cancel: CancellationToken,
         handle: tokio::task::JoinHandle<anyhow::Result<()>>,
         state: MockStateManager,
+        successful_head_calls: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl RunFixture {
@@ -1124,10 +1318,25 @@ mod tests {
             state: MockStateManager,
             config: MidnightConfig,
         ) -> Self {
-            let indexer =
-                MidnightIndexer::new(config, state.clone(), NoopChainTelemetry, test_root_pk())
-                    .await
-                    .expect("indexer constructs");
+            Self::spawn_with_gate(source, state, config, SharedBackoff::new()).await
+        }
+
+        async fn spawn_with_gate(
+            source: FixtureSource,
+            state: MockStateManager,
+            config: MidnightConfig,
+            gate: SharedBackoff,
+        ) -> Self {
+            let successful_head_calls = source.successful_head_calls.clone();
+            let indexer = MidnightIndexer::new(
+                config,
+                state.clone(),
+                NoopChainTelemetry,
+                test_root_pk(),
+                gate,
+            )
+            .await
+            .expect("indexer constructs");
             let (events_tx, events_rx) = chain_event_channel();
             let cancel = CancellationToken::new();
             let handle = tokio::spawn({
@@ -1139,7 +1348,12 @@ mod tests {
                 cancel,
                 handle,
                 state,
+                successful_head_calls,
             }
+        }
+
+        fn successful_head_calls(&self) -> usize {
+            self.successful_head_calls.load(Ordering::SeqCst)
         }
 
         async fn next_event(&mut self) -> ChainEvent {
@@ -1345,6 +1559,53 @@ mod tests {
                 hash_payload(&[hash_bytes(9), rid].concat())
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_throttled_state_read_reattempts_in_place_without_rereading_the_block_prefix() {
+        let (record, rid) = named_record_and_rid(7);
+        let mut source = FixtureSource::default();
+        source.set_emissions(
+            9,
+            vec![ContractCallEmissions {
+                phase: crate::emissions::TranscriptPhase::Guaranteed,
+                physical_segment: 1,
+                call_index: 1,
+                caller: Some(CALLER),
+                emissions: vec![
+                    Emission {
+                        kind: EmissionKind::SignBidirectional,
+                        payload: notification(rid),
+                    },
+                    Emission {
+                        kind: EmissionKind::SignBidirectional,
+                        payload: notification(rid),
+                    },
+                    Emission {
+                        kind: EmissionKind::SignBidirectional,
+                        payload: notification(rid),
+                    },
+                ],
+            }],
+        );
+        source.set_state(CALLER, 9, caller_state(&record, rid));
+        source.set_state_throttle_at(3);
+
+        let events = direct_indexer()
+            .await
+            .process_block_retrying(&source, &block_ref(9), &CancellationToken::new())
+            .await
+            .expect("the block processes through the throttle")
+            .expect("not cancelled");
+
+        assert_eq!(events.len(), 3, "every entry signs: {events:?}");
+        // Four reads, not six: entry 3's throttle costs one re-read of that entry,
+        // never a replay of the two reads before it.
+        assert_eq!(
+            source.state_reads.load(Ordering::SeqCst),
+            4,
+            "a throttle must not re-read the block prefix"
+        );
     }
 
     #[tokio::test]
@@ -2308,6 +2569,87 @@ mod tests {
         assert!(err.to_string().contains("block 9"), "{err:#}");
     }
 
+    // Poll interval above `RunFixture::next_event`'s 5 s timeout, so a timed
+    // sleep in a throttle arm fails the test before the event arrives.
+    fn wide_poll_config() -> MidnightConfig {
+        let mut config = test_config();
+        config.indexer.poll_interval = Duration::from_secs(6);
+        config
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn throttled_anchor_and_poll_reads_keep_the_run_alive_and_catch_up_once() {
+        let source = FixtureSource {
+            sampled_heads: Mutex::new(VecDeque::from([
+                HeadSample::Throttled,
+                HeadSample::Block(block_ref(7)),
+                HeadSample::Throttled,
+                HeadSample::Block(block_ref(8)),
+            ])),
+            ..Default::default()
+        };
+        let state = MockStateManager::new();
+        state.set_processed_block(Chain::Midnight, 6).await;
+        let mut harness = RunFixture::spawn_with_config(source, state, wide_poll_config()).await;
+        assert_block(harness.next_event().await, 7);
+        assert!(matches!(
+            harness.next_event().await,
+            ChainEvent::CatchupCompleted
+        ));
+        tokio::time::advance(Duration::from_secs(6)).await;
+        assert_block(harness.next_event().await, 8);
+        assert_eq!(harness.successful_head_calls(), 2);
+        assert!(harness.events_rx.try_recv().is_err());
+        assert!(!harness.handle.is_finished(), "the run must stay alive");
+        harness.cancel_and_join().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_one_shot_throttled_block_lookup_catches_up_without_a_second_park() {
+        let source = FixtureSource {
+            head: 10,
+            throttled_block_errors: Mutex::new(HashSet::from([9])),
+            ..Default::default()
+        };
+        let state = MockStateManager::new();
+        state.set_processed_block(Chain::Midnight, 8).await;
+        let mut harness = RunFixture::spawn_with_config(source, state, wide_poll_config()).await;
+        assert_block(harness.next_event().await, 9);
+        assert_block(harness.next_event().await, 10);
+        assert!(matches!(
+            harness.next_event().await,
+            ChainEvent::CatchupCompleted
+        ));
+        assert!(harness.events_rx.try_recv().is_err());
+        assert!(!harness.handle.is_finished(), "the run must stay alive");
+        harness.cancel_and_join().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_throttled_block_emission_read_recovers_inside_the_run() {
+        let (record, rid) = named_record_and_rid(7);
+        let (mut source, live_tx) = with_live(8);
+        source.set_emissions(
+            7,
+            one_call(EmissionKind::SignBidirectional, notification(rid)),
+        );
+        source.set_state(CALLER, 7, caller_state(&record, rid));
+        source.set_transient_emission_throttle(7, 1);
+
+        let state = MockStateManager::new();
+        state.set_processed_block(Chain::Midnight, 6).await;
+        let mut harness = RunFixture::spawn_with_config(source, state, wide_poll_config()).await;
+        assert_request(harness.next_event().await, rid, 7);
+        assert_block(harness.next_event().await, 7);
+        assert_block(harness.next_event().await, 8);
+        assert!(matches!(
+            harness.next_event().await,
+            ChainEvent::CatchupCompleted
+        ));
+        harness.cancel_and_join().await;
+        drop(live_tx);
+    }
+
     #[tokio::test]
     async fn live_retries_a_transient_block_emission_read() {
         let (record, rid) = named_record_and_rid(7);
@@ -2355,6 +2697,196 @@ mod tests {
         assert!(rendered.contains("still failing after"), "{rendered}");
         assert!(rendered.contains("connection reset by peer"), "{rendered}");
         drop(live_tx);
+    }
+
+    /// The pre-engaged window exceeds the budget, so an entry-time deadline fails on
+    /// the first post-park failure.
+    #[tokio::test(start_paused = true)]
+    async fn a_gate_park_does_not_spend_the_block_retry_budget() {
+        let (mut source, live_tx) = with_live(8);
+        let gate = SharedBackoff::with_cooldowns(
+            RETRY_BUDGET + Duration::from_secs(5),
+            Duration::from_secs(60),
+        );
+        gate.extend_cooldown();
+        source.gate = Some(gate.clone());
+        source.set_emission_answers(9, vec![EmissionAnswer::Transient]);
+        let state = MockStateManager::new();
+        state.set_processed_block(Chain::Midnight, 8).await;
+        let mut harness = RunFixture::spawn_with_gate(source, state, test_config(), gate).await;
+        assert!(matches!(
+            harness.next_event().await,
+            ChainEvent::CatchupCompleted
+        ));
+        live_tx.send(block_ref(9)).await.expect("send live block");
+
+        // Above every parked window: the parked attempt, not the timeout, must end the wait.
+        let event = tokio::time::timeout(Duration::from_secs(200), harness.events_rx.recv())
+            .await
+            .expect("block 9 lands after the parks")
+            .expect("the budget must start after the park, not at entry");
+        assert_block(event, 9);
+        assert!(!harness.handle.is_finished(), "the run must stay alive");
+        harness.cancel_and_join().await;
+        drop(live_tx);
+    }
+
+    /// `start_paused` walks the parks; the `SystemTime` window never lapses, so every
+    /// gated read parks again.
+    #[tokio::test(start_paused = true)]
+    async fn a_gate_park_between_two_failures_does_not_spend_the_block_retry_budget() {
+        let (mut source, live_tx) = with_live(8);
+        let gate = SharedBackoff::with_cooldowns(
+            RETRY_BUDGET + Duration::from_secs(5),
+            Duration::from_secs(60),
+        );
+        source.gate = Some(gate.clone());
+        source.set_emission_answers(
+            9,
+            vec![
+                EmissionAnswer::Transient,
+                EmissionAnswer::Throttle,
+                EmissionAnswer::Transient,
+            ],
+        );
+        let state = MockStateManager::new();
+        state.set_processed_block(Chain::Midnight, 8).await;
+        let mut harness = RunFixture::spawn_with_gate(source, state, test_config(), gate).await;
+        assert!(matches!(
+            harness.next_event().await,
+            ChainEvent::CatchupCompleted
+        ));
+        live_tx.send(block_ref(9)).await.expect("send live block");
+
+        // Above every parked window: the parked attempt, not the timeout, must end the wait.
+        let event = tokio::time::timeout(Duration::from_secs(200), harness.events_rx.recv())
+            .await
+            .expect("block 9 lands after the parks")
+            .expect("the run must stay alive through the park");
+        assert_block(event, 9);
+        assert!(!harness.handle.is_finished(), "the run must stay alive");
+        harness.cancel_and_join().await;
+        drop(live_tx);
+    }
+
+    async fn await_handshakes(
+        calls: &AtomicUsize,
+        count: usize,
+        handle: &tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) -> std::time::Instant {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while calls.load(Ordering::SeqCst) < count {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the run never reached {count} handshakes"
+            );
+            assert!(
+                !handle.is_finished(),
+                "a throttled handshake must not fail the run into a restart"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::time::Instant::now()
+    }
+
+    #[tokio::test]
+    async fn a_throttled_connect_keeps_the_run_alive_until_cancelled() {
+        let (address, calls, server) = http_status_server(403, "Forbidden").await;
+        let mut config = test_config();
+        config.node_url = format!("http://{address}").parse().unwrap();
+        // Two windows over 500 ms: the park between the third and fourth handshakes
+        // is observable, the whole sequence stays near two seconds.
+        let gate =
+            SharedBackoff::with_cooldowns(Duration::from_millis(300), Duration::from_millis(600));
+        let indexer = MidnightIndexer::new(
+            config,
+            MockStateManager::new(),
+            NoopChainTelemetry,
+            test_root_pk(),
+            gate.clone(),
+        )
+        .await
+        .expect("indexer constructs");
+
+        let (events_tx, _events_rx) = chain_event_channel();
+        let cancel = CancellationToken::new();
+
+        let handle = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { indexer.run(events_tx, cancel).await }
+        });
+
+        let third = await_handshakes(&calls, 3, &handle).await;
+        let fourth = await_handshakes(&calls, 4, &handle).await;
+        assert!(
+            fourth - third >= Duration::from_millis(500),
+            "the run's gate must park the re-connect, waited {:?}",
+            fourth - third
+        );
+
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("cancel lands during the connect's gate park")
+            .expect("run task")
+            .expect("cancel returns Ok");
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn a_cancel_cuts_a_live_read_parked_by_a_standing_throttle() {
+        let node = scripted_rpc_node(&[("chain_getFinalizedHead", vec![Err(403)])]).await;
+        let parked_ms = Arc::new(AtomicU64::new(0));
+        let rpc = MidnightRpc::fixture_rpc(
+            &http_config(node.address),
+            SharedBackoff::with_cooldowns(Duration::from_secs(5), Duration::from_secs(60)),
+            parked_ms.clone(),
+        )
+        .expect("fixture client");
+
+        let cancel = CancellationToken::new();
+        let handle = tokio::spawn({
+            let cancel = cancel.clone();
+            async move { TestIndexer::through_throttle(&cancel, || rpc.finalized_block_ref()).await }
+        });
+
+        // Wait until retry_read has charged the gate park.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while node.calls("chain_getFinalizedHead") == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the read never reached the node"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            parked_ms.load(Ordering::SeqCst) > 0,
+            "the refused read must have charged its park before the cancel"
+        );
+
+        let started = std::time::Instant::now();
+        cancel.cancel();
+        let outcome = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("cancel must cut the parked read promptly")
+            .expect("the wrapper task joins")
+            .expect("the wrapper succeeds");
+        assert!(
+            outcome.is_none(),
+            "cancellation returns the wrapper's Ok(None): {outcome:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "cancel must cut the 5 s park, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            node.calls("chain_getFinalizedHead"),
+            1,
+            "the node must see exactly the refused call, not uncontrolled reattempts"
+        );
     }
 
     #[tokio::test]
@@ -2681,9 +3213,15 @@ mod tests {
         let state = MockStateManager::new();
         state.set_processed_block(Chain::Midnight, 8).await;
         let counted = CountingTelemetry::default();
-        let indexer = MidnightIndexer::new(test_config(), state, counted.clone(), test_root_pk())
-            .await
-            .expect("indexer constructs");
+        let indexer = MidnightIndexer::new(
+            test_config(),
+            state,
+            counted.clone(),
+            test_root_pk(),
+            SharedBackoff::new(),
+        )
+        .await
+        .expect("indexer constructs");
         let (events_tx, mut events_rx) = chain_event_channel();
         let cancel = CancellationToken::new();
         let handle = tokio::spawn({
@@ -2710,6 +3248,7 @@ mod tests {
             MockStateManager::new(),
             NoopChainTelemetry,
             test_root_pk(),
+            SharedBackoff::new(),
         )
         .await
         {

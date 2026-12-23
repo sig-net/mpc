@@ -1,11 +1,15 @@
 //! The node reads the indexer consumes: the [`ChainSource`] seam and its subxt implementation.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+
 use crate::config::MidnightConfig;
 use crate::emissions::ContractCallEmissions;
 use crate::reader::Node;
 use crate::rpc::reader::{BlockRef, MidnightRpc};
 use crate::state::decode_contract_state;
 use crate::types::{BlockHash, LedgerTxHash, MidnightAddress};
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 
 use async_trait::async_trait;
 
@@ -37,8 +41,8 @@ pub(crate) struct CandidateTransactionEmissions {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BlockEmissions {
-    /// The block's timestamp inherent (`Timestamp::set`), unix ms.
-    pub block_time_ms: u64,
+    /// The block's timestamp inherent (`Timestamp::set`), unix ms, if it decodes.
+    pub block_time_ms: Option<u64>,
     pub proof_seed: BlockProofSeed,
     pub candidates: Vec<CandidateTransactionEmissions>,
 }
@@ -76,9 +80,13 @@ pub(crate) struct LiveSource {
 }
 
 impl LiveSource {
-    pub(crate) async fn connect(config: &MidnightConfig) -> anyhow::Result<Self> {
+    pub(crate) async fn connect(
+        config: &MidnightConfig,
+        gate: SharedBackoff,
+        parked_ms: Arc<AtomicU64>,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
-            rpc: MidnightRpc::connect(config).await?,
+            rpc: MidnightRpc::connect(config, gate, parked_ms).await?,
         })
     }
 }
@@ -125,7 +133,7 @@ mod proof_seed_tests {
     #[test]
     fn block_emissions_preserves_the_proof_seed_and_locator() {
         let expected = BlockEmissions {
-            block_time_ms: 1_700_000_000_000,
+            block_time_ms: Some(1_700_000_000_000),
             proof_seed: BlockProofSeed {
                 reported_genesis_hash: [0x11; 32],
                 reported_block_number: 42,

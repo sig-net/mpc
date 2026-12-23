@@ -1,8 +1,10 @@
+mod delay_monitor;
+pub use delay_monitor::DelayMonitor;
 pub mod ops;
 pub(crate) mod recovery;
 pub mod supervisor;
 
-use crate::backlog::Backlog;
+use crate::backlog::{Backlog, Generating, SignEntry};
 use crate::mesh::MeshState;
 use crate::node_client::NodeClient;
 use crate::rpc::{ContractStateWatcher, RpcChannel};
@@ -23,6 +25,7 @@ use tokio::sync::{mpsc, watch};
 /// Shared, per-chain dependencies
 pub struct StreamContext {
     pub backlog: Backlog,
+    pub(crate) delay_monitor: DelayMonitor,
     pub sign_tx: mpsc::Sender<SignCommand>,
     pub rpc: RpcChannel,
     pub contract_watcher: ContractStateWatcher,
@@ -48,6 +51,7 @@ impl StreamContext {
     #[builder]
     pub fn new(
         backlog: Backlog,
+        delay_monitor: DelayMonitor,
         sign_tx: mpsc::Sender<SignCommand>,
         rpc: RpcChannel,
         contract_watcher: ContractStateWatcher,
@@ -59,6 +63,7 @@ impl StreamContext {
     ) -> Self {
         Self {
             backlog,
+            delay_monitor,
             sign_tx,
             rpc,
             contract_watcher,
@@ -75,15 +80,18 @@ impl StreamContext {
 
     /// Forward a sign command to the signing pipeline, but only when caught up.
     /// Pre-catchup commands are dropped: the backlog retains the request and re-enqueues it on `CatchupCompleted`.
-    pub async fn try_enqueue(&self, cmd: SignCommand) -> anyhow::Result<()> {
+    pub(crate) async fn try_enqueue(&self, entry: SignEntry<Generating>) -> anyhow::Result<()> {
         if self.caught_up {
+            if ops::signs(entry.request()) {
+                self.delay_monitor.watch(entry.request());
+            }
             self.sign_tx
-                .send(cmd)
+                .send(SignCommand::Request(entry))
                 .await
                 .context("sign command channel closed")?;
         } else {
             tracing::debug!(
-                ?cmd,
+                sign_id = ?entry.sign_id(),
                 "dropping sign command until catchup completes; the backlog requeues it on CatchupCompleted"
             );
         }
@@ -131,7 +139,7 @@ pub(crate) async fn handle_chain_event<T: ChainTelemetry>(
             let kind = request.request_kind();
 
             // Record the request's indexed timestamp if it's a new request
-            let is_new = process_sign_request(request, ctx, root_pk, block_timestamp)
+            let is_new = process_sign_request(request, ctx, root_pk)
                 .await
                 .context("failed to process sign request")?;
 

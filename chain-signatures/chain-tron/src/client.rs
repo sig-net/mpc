@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use mpc_chain_integration_core::ExtractionFailure;
-use mpc_chain_integration_core::utils::retry::{RetryConfig, SharedBackoff, retry_rpc};
+use mpc_chain_integration_core::utils::retry::{RetryConfig, RpcFailure, SharedBackoff, retry_rpc};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::config::TronConfig;
@@ -24,7 +24,7 @@ pub struct TronHttp {
 }
 
 impl TronHttp {
-    pub fn new(config: &TronConfig) -> anyhow::Result<Self> {
+    pub fn new(config: &TronConfig, gate: SharedBackoff) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(config.request_timeout)
             .build()
@@ -36,7 +36,7 @@ impl TronHttp {
             api_key: config.api_key.clone(),
             request_timeout: config.request_timeout,
             retry: config.retry,
-            gate: SharedBackoff::new(),
+            gate,
         })
     }
 
@@ -57,10 +57,28 @@ impl TronHttp {
         )
     }
 
+    /// `POST /wallet/getblockbynum` — block 0's ID, final on every Tron network.
+    /// Retries with `TronConfig::retry` backoff; callers own the unbounded-until-cancel loop.
+    pub async fn get_genesis_block_id(&self) -> anyhow::Result<B256> {
+        let response: NowBlockResponse = retry_rpc!(
+            self.request_timeout,
+            self.retry,
+            self.gate,
+            "get_genesis_block_id",
+            {
+                self.post_json("wallet/getblockbynum", &serde_json::json!({ "num": 0 }))
+                    .await
+            }
+        )?;
+        Ok(response.into_now_block()?.block_id)
+    }
+
     /// `POST /walletsolidity/getnowblock` — the solidified head as a
     /// [`SolidifiedBlock`] with empty `txids` (the response carries no
-    /// transactions; the head only gates the expiry scan).
-    pub async fn get_now_block_solidity(&self) -> anyhow::Result<SolidifiedBlock> {
+    /// transactions; the head only gates the expiry scan). `Ok(None)`
+    /// when the instance has nothing solidified, as with
+    /// [`Self::get_block_solidity`].
+    pub async fn get_now_block_solidity(&self) -> anyhow::Result<Option<SolidifiedBlock>> {
         retry_rpc!(
             self.request_timeout,
             self.retry,
@@ -70,7 +88,7 @@ impl TronHttp {
                 let response: SolidBlockResponse = self
                     .post_json("walletsolidity/getnowblock", &serde_json::json!({}))
                     .await?;
-                response.into_block().context("solidified head absent")
+                Ok(response.into_block())
             }
         )
     }
@@ -195,7 +213,11 @@ impl TronHttp {
         let text = response.text().await.context("reading tron response")?;
 
         if !status.is_success() {
-            return Err(anyhow!("tron http {path}: {status}: {text}"));
+            return Err(RpcFailure::read_status(
+                status,
+                format!("tron http {path}: {status}: {text}"),
+            )
+            .into());
         }
         Ok(text)
     }
@@ -278,7 +300,10 @@ struct NowBlockHeader {
 /// Response structure for the raw data of the `now` block header.
 #[derive(Deserialize)]
 struct NowBlockRawData {
+    // Genesis (block 0) omits both — proto3 drops zero values.
+    #[serde(default)]
     number: u64,
+    #[serde(default)]
     timestamp: u64,
 }
 
@@ -456,6 +481,7 @@ mod tests {
 
     use alloy::primitives::{Address, address};
     use mockito::Matcher;
+    use mpc_chain_integration_core::utils::retry::is_retryable_typed;
 
     use super::*;
 
@@ -487,12 +513,15 @@ mod tests {
     /// Generates a deterministic test client with the given retry configuration.
     async fn test_client(retry: RetryConfig) -> (mockito::ServerGuard, TronHttp) {
         let server = mockito::Server::new_async().await;
-        let client = TronHttp::new(&TronConfig {
-            endpoint: Url::parse(&server.url()).unwrap(),
-            api_key: Some("test-key".into()),
-            retry,
-            ..TronConfig::default()
-        })
+        let client = TronHttp::new(
+            &TronConfig {
+                endpoint: Url::parse(&server.url()).unwrap(),
+                api_key: Some("test-key".into()),
+                retry,
+                ..TronConfig::default()
+            },
+            SharedBackoff::new(),
+        )
         .unwrap();
         (server, client)
     }
@@ -533,7 +562,11 @@ mod tests {
             .create_async()
             .await;
 
-        let block = client.get_now_block_solidity().await.unwrap();
+        let block = client
+            .get_now_block_solidity()
+            .await
+            .unwrap()
+            .expect("the recorded solidity head");
         assert_eq!(block.number, 72_266_582);
         assert_eq!(block.timestamp, 1_793_335_731_000);
     }
@@ -544,9 +577,7 @@ mod tests {
         // Recorded 2026-10-31 off api.nileex.io
         server
             .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::PartialJson(
-                serde_json::json!({ "num": 71_896_096 }),
-            ))
+            .match_body(Matcher::Json(serde_json::json!({ "num": 71_896_096 })))
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(include_str!(
@@ -584,6 +615,64 @@ mod tests {
             .await;
 
         assert!(client.get_block_solidity(99).await.unwrap().is_none());
+    }
+
+    /// The empty head is `None` after one attempt — the ladder retries
+    /// only failures.
+    #[tokio::test]
+    async fn solidity_head_absent_reads_as_none() {
+        let (mut server, client) = test_client(fast_retry()).await;
+        let unserved = server
+            .mock("POST", "/walletsolidity/getnowblock")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+
+        assert!(client.get_now_block_solidity().await.unwrap().is_none());
+        unserved.assert_async().await;
+    }
+
+    /// A read the provider refuses with a terminal 4xx is attempted once,
+    /// its typed verdict terminal on the chain.
+    #[tokio::test]
+    async fn a_refused_read_is_attempted_once() {
+        let (mut server, client) = test_client(fast_retry()).await;
+        let refused = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .with_status(401)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let err = client.get_block_solidity(99).await.unwrap_err();
+        assert!(!is_retryable_typed(&err), "{err:#}");
+        refused.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn genesis_block_defaults_omitted_zero_fields() {
+        let (mut server, client) = test_client(fast_retry()).await;
+        server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{ "blockID": "0000000000000000aaaaaaaaaaaaaaaa00000000000000000000000000000000",
+                     "block_header": { "raw_data": {} },
+                     "transactions": [] }"#,
+            )
+            .create_async()
+            .await;
+
+        let block = client.get_block_solidity(0).await.unwrap().unwrap();
+        assert_eq!(block.number, 0);
+        assert_eq!(block.timestamp, 0);
+        assert_eq!(block.ref_slice, [0xaa; 8]);
+        assert!(block.txids.is_empty());
     }
 
     #[test]
@@ -737,11 +826,14 @@ mod tests {
     #[tokio::test]
     async fn a_failed_request_does_not_name_the_endpoint() {
         // Nothing listens on port 1; the path stands in for a provider key.
-        let client = TronHttp::new(&TronConfig {
-            endpoint: Url::parse("http://127.0.0.1:1/provider-key/").unwrap(),
-            retry: once_retry(),
-            ..TronConfig::default()
-        })
+        let client = TronHttp::new(
+            &TronConfig {
+                endpoint: Url::parse("http://127.0.0.1:1/provider-key/").unwrap(),
+                retry: once_retry(),
+                ..TronConfig::default()
+            },
+            SharedBackoff::new(),
+        )
         .unwrap();
 
         let err = client.get_now_block().await.unwrap_err();

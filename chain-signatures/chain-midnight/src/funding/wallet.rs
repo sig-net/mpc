@@ -413,7 +413,10 @@ impl FundingWallet {
 /// Picks UTXOs until the merged transaction balances: each pass prices `base` with
 /// the previous pass's fee transaction attached, mock-proven, which the ledger
 /// documents as accurate for fees once no contract call is left unproven.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "fee planning prices inputs that arrive as separate ledger values."
+)]
 pub(crate) fn plan_fee(
     key: &DustSecretKey,
     local: &DustLocalState<DefaultDB>,
@@ -521,7 +524,10 @@ fn free_segment(base: &SealedTx) -> Result<u16, SubmitError> {
         .ok_or_else(|| SubmitError::Internal("no free intent segment".to_string()))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "builds a fee transaction from the same explicit ledger inputs as plan_fee."
+)]
 fn fee_transaction(
     key: &DustSecretKey,
     local: &DustLocalState<DefaultDB>,

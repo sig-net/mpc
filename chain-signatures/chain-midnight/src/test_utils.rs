@@ -405,11 +405,11 @@ pub(crate) fn sample_tron_params() -> TronTriggerSmartContractTxParams {
     }
 }
 
-/// [`sample_record`] at key version 1, as the compiled Compact and SDK golden
-/// vectors were generated.
-pub(crate) fn legacy_sample_record() -> SignBidirectionalRecord {
+/// [`sample_record`] at key version 2, as the compiled Compact golden vectors
+/// were generated.
+pub(crate) fn golden_sample_record() -> SignBidirectionalRecord {
     SignBidirectionalRecord {
-        key_version: record_key_version(mpc_primitives::LEGACY_MPC_KEY_VERSION_1),
+        key_version: record_key_version(mpc_primitives::MPC_KEY_VERSION_2),
         ..sample_record()
     }
 }

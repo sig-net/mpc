@@ -7,7 +7,8 @@ members = [
     "chain-signatures/primitives",
     "signet-crypto",
     "signet-primitives",
-    "integration-tests", 
+    "integration-tests",
+    "mpc-stack",
     "chain-signatures/chain-integration-core", 
     "chain-signatures/chain-canton", 
     "chain-signatures/chain-solana",
@@ -16,6 +17,7 @@ members = [
     "chain-signatures/chain-midnight",
 "chain-signatures/chain-tron",
     "chain-signatures/tron-wire",
+    "chain-signatures/zcash-wire",
     "chain-signatures/compact-hashing",
     "chain-signatures/midnight-respond-codec",
     "chain-signatures/evm-common",
@@ -24,7 +26,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.25.0"
+version = "1.26.0"
 edition = "2024"
 publish = false
 
@@ -35,15 +37,17 @@ async-trait = "0.1"
 backon = "0.4"
 bip32 = { version = "0.5.3", default-features = false }
 borsh = { version = "1.6.1", features = ["derive"] }
+bollard = "0.21"
 bon = "3.10.3"
 bs58 = "0.5.1"
 enum-map = "2.7.3"
 http = "1.5"
-cait-sith = { git = "https://github.com/sig-net/cait-sith", rev = "5d67c6f5835780bee4db3778623b087136c5866a", features = ["k256"] }
+cait-sith = { git = "https://github.com/sig-net/cait-sith", rev = "b7f6328a3f125401a7febdad612cd820b189cce0", features = ["k256"] }
 ciborium = "0.2.2"
 clap = { version = "4.5.4", features = ["derive", "env"] }
 deadpool-redis = "0.18.0"
 ecdsa = "0.16.9"
+elliptic-curve = { version = "0.13.5", default-features = false }
 getrandom = { version = "0.2.12", features = ["custom"] }
 google-cloud-auth = { version = "1.16", default-features = false }
 hex = "0.4.3"
@@ -98,6 +102,7 @@ solana-rpc-client = "~4.3.2"
 solana-pubsub-client = "~4.3.2"
 rlp = "0.5"
 base64 = "0.22"
+futures = "0.3"
 futures-util = "0.3.31"
 
 near-account-id = "3.0.0"
@@ -108,7 +113,7 @@ near-jsonrpc-client = { version = "0.23", default-features = false, features = [
     "rustls-tls",
 ] }
 near-sdk = { version = "5.30.2", features = ["unstable", "non-contract-usage"] }
-near-workspaces = "0.24.0"
+near-workspaces = "0.24.2"
 
 memchr = "2"
 midnight-base-crypto = "1.1.1"
@@ -137,12 +142,17 @@ mpc-keys = { path = "./chain-signatures/keys" }
 mpc-utils = { path = "./chain-signatures/utils" }
 mpc-node = { path = "./chain-signatures/node" }
 mpc-primitives = { path = "./chain-signatures/primitives" }
+mpc-stack = { path = "./mpc-stack" }
 signet-crypto = { path = "./signet-crypto" }
 # Pinned to the Midnight serialization the deployed contract was compiled with,
 # not the latest contract packages. midnight-respond-codec's
 # `replays_every_typescript_oracle_vector` fails if a bump changes the encoding.
 signet-midnight-serde = "=0.24.0"
 signet-primitives = { path = "./signet-primitives" }
+
+[workspace.lints.clippy]
+# Every allow/expect attribute must carry a reason (doc/style.md).
+allow_attributes_without_reason = "deny"
 
 # big optimization even in test builds for math heavy crates
 [profile.dev.package.curve25519-dalek]
@@ -165,3 +175,36 @@ debug = 0
 
 [profile.release]
 debug = 0
+
+# Deployment profile: only the Docker image (see `Dockerfile`) and
+# `just build-prod` build with this. It inherits `release` but maximises
+# runtime performance at the cost of build time: fat LTO and a single
+# codegen unit let the optimiser inline across all workspace crates and
+# dependencies (the Cait-Sith `poke` paths are generic-heavy).
+#
+# Panic handling deliberately stays `unwind` (pinned explicitly):
+# supervisors rely on it to restart single chains on panic
+# (`stream/supervisor.rs`), to drop single triple/presignature generator
+# tasks (`utils::task::TaskMap`), and to resubscribe the Midnight funding
+# subscription. `panic = "abort"` would collapse all of those to
+# whole-node restarts — including crash loops when one peer's malformed
+# message panics a generator task — for no measured gain. Do not switch
+# this profile to abort without revisiting those supervisors.
+#
+# Kept separate from `release` so the inner loop (`just tf`, `just tc`,
+# `just build test-node`) does not pay the fat-LTO link on every test
+# build. `fixture`/`cluster` inherit `release` directly for the same
+# reason; running tests under this profile would only pay that link cost.
+#
+# `target-cpu` is deliberately not set here: it is a deployment concern
+# and is passed by the `Dockerfile` (and `just build-prod`) so dev
+# machines keep the portable baseline. See `doc/release-profiles.md`.
+[profile.prod]
+inherits = "release"
+opt-level = 3
+debug = 0
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
+incremental = false

@@ -4,13 +4,18 @@
 //! The recorded-response replay runs in CI; live legs are opt-in via
 //! env vars (see README).
 
-#![allow(clippy::disallowed_methods)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test code may read the environment (see clippy.toml)."
+)]
 
 use anyhow::{Context, bail};
 use k256::ecdsa::SigningKey;
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 use mpc_chain_integration_core::{ChainIndexer, MockStateManager, StateManager};
 use mpc_chain_tron::{
-    BroadcastOutcome, TronConfig, TronExecutionResult, TronHttp, TronReceipt, TronWatcher,
+    BroadcastOutcome, TronConfig, TronExecutionResult, TronHttp, TronNetwork, TronReceipt,
+    TronWatcher,
 };
 use mpc_primitives::{
     BidirectionalTx, BidirectionalTxId, Chain, ChainEvent, ExecutionOutcome, SignId,
@@ -167,6 +172,7 @@ fn spawn_watcher(config: TronConfig, state: MockStateManager) -> anyhow::Result<
         config,
         state,
         mpc_chain_integration_core::NoopChainTelemetry,
+        SharedBackoff::new(),
     )?;
     let (events_tx, events) = tokio::sync::mpsc::channel(64);
     let cancel = CancellationToken::new();
@@ -191,12 +197,10 @@ impl WatcherRun {
 /// One gate run: connection, signer, and timing.
 struct Gate {
     client: TronHttp,
-    endpoint: Url,
-    api_key: Option<secrecy::SecretString>,
+    config: TronConfig,
     key: SigningKey,
     owner: TronAddress,
     contract: TronAddress,
-    poll: Duration,
     deadline: Duration,
 }
 
@@ -276,14 +280,21 @@ impl Gate {
 
         let poll = env_secs("TRON_POLL_SECS", 3)?;
         let deadline = env_secs("TRON_DEADLINE_SECS", 180)?;
+        let network = match std::env::var("TRON_NETWORK") {
+            Ok(value) => value
+                .parse()
+                .context("TRON_NETWORK must be a tron network name")?,
+            Err(_) => TronNetwork::Nile,
+        };
         let config = TronConfig {
-            endpoint: endpoint.clone(),
+            endpoint,
+            network,
             api_key: std::env::var("TRON_API_KEY").ok().map(Into::into),
             poll_interval: poll,
             ..Default::default()
         };
         let owner = TronAddress::from_evm(derive_address(&key));
-        let client = TronHttp::new(&config)?;
+        let client = TronHttp::new(&config, SharedBackoff::new())?;
         anyhow::ensure!(
             client.get_account_balance(&owner).await? > 0,
             "owner {owner} holds no TRX — fund it at the testnet faucet \
@@ -291,12 +302,10 @@ impl Gate {
         );
         let gate = Self {
             client,
-            endpoint,
-            api_key: config.api_key.clone(),
+            config,
             key,
             owner,
             contract,
-            poll,
             deadline,
         };
         match std::env::var("TRON_TOKEN_ARTIFACT") {
@@ -329,7 +338,8 @@ impl Gate {
             .build()
             .context("deploy http client")?
             .post(
-                self.endpoint
+                self.config
+                    .endpoint
                     .join("wallet/deploycontract")
                     .context("joining deploy path")?,
             )
@@ -387,16 +397,6 @@ impl Gate {
         self.codeless(&accepted).await
     }
 
-    /// Watcher config matching this gate's connection and cadence.
-    fn watcher_config(&self) -> TronConfig {
-        TronConfig {
-            endpoint: self.endpoint.clone(),
-            api_key: self.api_key.clone(),
-            poll_interval: self.poll,
-            ..TronConfig::default()
-        }
-    }
-
     /// Watcher leg: run [`TronWatcher`] on the settled tx; the event
     /// must match the receipt's own classification.
     async fn watcher(&self, accepted: &Broadcast) -> anyhow::Result<()> {
@@ -405,7 +405,7 @@ impl Gate {
 
         let state = MockStateManager::new();
         state.watch_execution(tx).await;
-        let mut run = spawn_watcher(self.watcher_config(), state)?;
+        let mut run = spawn_watcher(self.config.clone(), state)?;
         let deadline = Instant::now() + self.deadline;
         let confirmation = loop {
             let event = tokio::time::timeout_at(deadline.into(), run.events.recv())
@@ -567,7 +567,7 @@ impl Gate {
                 self.deadline
             );
             self.push_if_stalled(live.timestamp, &mut last_live).await?;
-            tokio::time::sleep(self.poll).await;
+            tokio::time::sleep(self.config.poll_interval).await;
         }
         match self.client.broadcast_transaction(&signed).await? {
             BroadcastOutcome::Rejected { code, .. } => {
@@ -580,7 +580,7 @@ impl Gate {
         state
             .add_pending_execution(bidirectional_tx(txid, raw_bytes, Chain::Midnight))
             .await;
-        let mut run = spawn_watcher(self.watcher_config(), state)?;
+        let mut run = spawn_watcher(self.config.clone(), state)?;
         let mut last_live = 0;
         let confirmation = loop {
             tokio::select! {
@@ -590,7 +590,7 @@ impl Gate {
                         break event;
                     }
                 }
-                _ = tokio::time::sleep(self.poll) => {
+                _ = tokio::time::sleep(self.config.poll_interval) => {
                     anyhow::ensure!(
                         start.elapsed() < self.deadline,
                         "no attestation within {:?}",
@@ -720,7 +720,7 @@ impl Gate {
                 "not solidified within {:?}",
                 self.deadline
             );
-            tokio::time::sleep(self.poll).await;
+            tokio::time::sleep(self.config.poll_interval).await;
         }
     }
 }
@@ -728,10 +728,20 @@ impl Gate {
 fn mock_config(endpoint: Url) -> TronConfig {
     TronConfig {
         endpoint,
+        network: TronNetwork::Nile,
         poll_interval: Duration::from_millis(10),
         request_timeout: Duration::from_secs(2),
         ..Default::default()
     }
+}
+
+async fn genesis_mock(server: &mut mockito::ServerGuard) {
+    server
+        .mock("POST", "/wallet/getblockbynum")
+        .match_body(mockito::Matcher::Json(serde_json::json!({ "num": 0 })))
+        .with_body(include_str!("fixtures/genesis/nile-block-0.json"))
+        .create_async()
+        .await;
 }
 
 /// One `broadcasthex` stub answering a specific signed transaction;
@@ -855,6 +865,7 @@ async fn relay_sequence_runs_against_recorded_nile_responses() -> anyhow::Result
         .with_body(nowblock)
         .create_async()
         .await;
+    genesis_mock(&mut server).await;
 
     broadcast_stub(
         &mut server,
@@ -868,14 +879,13 @@ async fn relay_sequence_runs_against_recorded_nile_responses() -> anyhow::Result
     receipt_stub(&mut server, &txid, fixture("receipt-pending"), Some(1)).await;
     receipt_stub(&mut server, &txid, patched_receipt(&txid), None).await;
 
+    let config = mock_config(endpoint.clone());
     let gate = Gate {
-        client: TronHttp::new(&mock_config(endpoint.clone())).unwrap(),
-        endpoint,
-        api_key: None,
+        client: TronHttp::new(&config, SharedBackoff::new()).unwrap(),
+        config,
         key,
         owner,
         contract,
-        poll: Duration::from_millis(10),
         deadline: Duration::from_secs(2),
     };
     gate.run().await?;
@@ -926,6 +936,7 @@ async fn expiry_leg_runs_against_recorded_nile_responses() -> anyhow::Result<()>
         .with_body(nowblock)
         .create_async()
         .await;
+    genesis_mock(&mut server).await;
     broadcast_stub(&mut server, &signed, fixture("broadcast-expired"), None).await;
     server
         .mock("POST", "/walletsolidity/getnowblock")
@@ -983,7 +994,7 @@ async fn expiry_leg_runs_against_recorded_nile_responses() -> anyhow::Result<()>
             .await;
     }
 
-    let client = TronHttp::new(&mock_config(endpoint.clone()))?;
+    let client = TronHttp::new(&mock_config(endpoint.clone()), SharedBackoff::new())?;
     match client.broadcast_transaction(&signed).await? {
         BroadcastOutcome::Rejected { code, .. } => {
             anyhow::ensure!(code == "TRANSACTION_EXPIRATION_ERROR", "refused as {code}");
@@ -1029,7 +1040,7 @@ async fn expiry_leg_runs_against_recorded_nile_responses() -> anyhow::Result<()>
 }
 
 /// `contractResult` order, replayed from the TRE-recorded probe
-/// receipt (§7.5.2.2): the field carries the top call's return data
+/// receipt (bidirectional-tron §5): the field carries the top call's return data
 /// alone — element 0, here 43. The probe's internal call (42) never
 /// appears; `internal_transactions` reports it instead.
 #[tokio::test]
@@ -1044,7 +1055,10 @@ async fn inner_call_receipt_attests_the_top_return() -> anyhow::Result<()> {
 
     let mut server = mockito::Server::new_async().await;
     receipt_stub(&mut server, &txid, body, None).await;
-    let client = TronHttp::new(&mock_config(server.url().parse().unwrap()))?;
+    let client = TronHttp::new(
+        &mock_config(server.url().parse().unwrap()),
+        SharedBackoff::new(),
+    )?;
     let receipt = client
         .get_transaction_info_solidity(&B256::from(txid))
         .await?
@@ -1094,7 +1108,7 @@ async fn live_gate_expiry() -> anyhow::Result<()> {
     Gate::from_env().await?.expiry().await
 }
 
-/// `contractResult` element order, live-pinned (§7.5.2.2): element 0
+/// `contractResult` element order, live-pinned (bidirectional-tron §5): element 0
 /// is the top call's return data. The probe contract's `f()` returns 43
 /// over an internal call returning 42; the recorded receipt pins the
 /// replay test.
@@ -1143,7 +1157,8 @@ async fn live_gate_inner_call_return_order() -> anyhow::Result<()> {
         .timeout(Duration::from_secs(10))
         .build()?
         .post(
-            gate.endpoint
+            gate.config
+                .endpoint
                 .join("walletsolidity/gettransactioninfobyid")?,
         )
         .json(&serde_json::json!({ "value": hex::encode(txid), "visible": false }))

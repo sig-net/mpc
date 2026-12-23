@@ -7,6 +7,7 @@ use super::{StreamContext, handle_chain_event};
 use crate::backlog::{Backlog, Checkpoint};
 use crate::types::CheckpointWatcher;
 use crate::types::SignCommand;
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 use mpc_chain_integration_core::utils::stream::chain_event_channel;
 use mpc_chain_integration_core::{ChainIndexer, ChainTelemetry};
 use mpc_primitives::{Chain, ChainConfig as _, ChainEvent, CheckpointDigest};
@@ -153,12 +154,14 @@ pub async fn run_supervised<I: ChainIndexer, T: ChainTelemetry>(
     indexer: I,
     ctx: StreamContext,
     telemetry: T,
+    gate: SharedBackoff,
 ) -> anyhow::Result<()> {
     run_supervised_with_watchdog(
         indexer,
         ctx,
         telemetry,
         Duration::from_secs(I::CHAIN.stall_timeout_secs()),
+        gate,
     )
     .await
 }
@@ -168,6 +171,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
     mut ctx: StreamContext,
     telemetry: T,
     watchdog_timeout: Duration,
+    gate: SharedBackoff,
 ) -> anyhow::Result<()> {
     let chain = I::CHAIN;
     tracing::info!(%chain, "starting supervised chain indexer");
@@ -215,6 +219,8 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
             if rebased {
                 // Every node rebasing brings back old stamps, so count again.
                 ctx.failover_floor = None;
+                // Wait for the replacement backlog to catch up before resuming watches.
+                ctx.delay_monitor.suspend_chain(chain);
             }
             // Failing here retries: without its records the node would sign again.
             ctx.local_records = ctx
@@ -253,12 +259,15 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         });
 
         let mut last_block_event = Instant::now();
+        let mut gate_deferral_used = false;
         let mut run_finished = false;
 
         let mut cap_wait_since = None;
         let exit = loop {
             // At the cap the node is not caught up and discards events until a settlement
             // (doc/checkpoints.md, Section 4); the restart after the wait reads them again.
+            // Watched legs keep their deadlines through the wait, so a response read after it
+            // is in time only if the wait left room.
             let at_cap = !ctx.backlog.checkpoints().has_slot(chain);
             match (at_cap, cap_wait_since) {
                 (true, None) => {
@@ -305,6 +314,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                             restart_delay = ERROR_RESTART_DELAY;
                         }
                         last_block_event = Instant::now();
+                        gate_deferral_used = false;
                     }
                     if cap_wait_since.is_some() {
                         continue;
@@ -318,10 +328,11 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                 result = wait_detected_regression(&mut ctx.checkpoints_rx, &ctx.backlog, chain) => {
                     match result {
                         RegressionOutcome::Recovery => {
-                            // Before the abort, so a second leg queued after it can't
-                            // survive it. One sent just before the clear is still held
-                            // at publish until the source catches up.
+                            // Clear the flag before suspending watches and aborting work.
+                            // A second leg sent just before the clear still waits for
+                            // source catch-up at publish time.
                             ctx.backlog.set_caught_up(chain, false);
+                            ctx.delay_monitor.suspend_chain(chain);
                             ctx.rpc.abort_checkpoints(chain).await;
                             if let Err(err) =
                                 ctx.sign_tx.send(SignCommand::AbortChain(chain)).await
@@ -334,9 +345,21 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                         RegressionOutcome::Shutdown => break Exit::Shutdown,
                     }
                 }
-                // Watchdog: restart when no `ChainEvent::Block` was observed within
-                // the per-chain timeout (other event kinds do not count).
+                // An engaged shared gate defers the restart once per stall window;
+                // only a Block re-arms the deferral, so a hang outside the gate
+                // cannot be held forever by other legs extending the window.
                 _ = tokio::time::sleep_until(last_block_event + watchdog_timeout) => {
+                    let remaining = gate.remaining();
+                    if !remaining.is_zero() && !gate_deferral_used {
+                        tracing::warn!(
+                            %chain,
+                            ?remaining,
+                            "shared throttle window engaged; holding the watchdog once"
+                        );
+                        gate_deferral_used = true;
+                        last_block_event = Instant::now();
+                        continue;
+                    }
                     tracing::warn!(
                         %chain, ?watchdog_timeout,
                         "no block event within watchdog timeout; restarting chain indexer"
@@ -729,6 +752,7 @@ mod tests {
                 ctx,
                 NoopChainTelemetry,
                 Duration::from_millis(50),
+                SharedBackoff::new(),
             ),
         )
         .await
@@ -789,7 +813,13 @@ mod tests {
 
         tokio::time::timeout(
             Duration::from_secs(5),
-            run_supervised_with_watchdog(indexer, ctx, NoopChainTelemetry, Duration::from_secs(60)),
+            run_supervised_with_watchdog(
+                indexer,
+                ctx,
+                NoopChainTelemetry,
+                Duration::from_secs(60),
+                SharedBackoff::new(),
+            ),
         )
         .await
         .expect("supervisor should shut down after run() exits")
@@ -824,6 +854,7 @@ mod tests {
                 ctx,
                 NoopChainTelemetry,
                 Duration::from_secs(60),
+                SharedBackoff::new(),
             ),
         )
         .await
@@ -854,6 +885,7 @@ mod tests {
                 ctx,
                 NoopChainTelemetry,
                 Duration::from_millis(50),
+                SharedBackoff::new(),
             ),
         )
         .await
@@ -862,6 +894,163 @@ mod tests {
 
         first_cancel.notified().await;
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    /// Parks until cancelled, then exits Ok so the supervisor shuts down.
+    struct ParkedRunIndexer {
+        attempts: Arc<AtomicUsize>,
+        first_cancelled_at: Arc<Mutex<Option<std::time::Instant>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ChainIndexer for ParkedRunIndexer {
+        const CHAIN: Chain = Chain::Ethereum;
+
+        async fn run(
+            &self,
+            _events_tx: mpsc::Sender<ChainEvent>,
+            cancel: CancellationToken,
+        ) -> anyhow::Result<()> {
+            if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                cancel.cancelled().await;
+                *self.first_cancelled_at.lock().expect("cancel timestamp") =
+                    Some(std::time::Instant::now());
+            }
+            Ok(())
+        }
+    }
+
+    /// An engaged throttle window defers the watchdog once per stall window, then
+    /// the restart proceeds even while the window is still open. Real time —
+    /// `SharedBackoff` reads `SystemTime`.
+    #[tokio::test]
+    async fn an_engaged_gate_defers_the_watchdog_once_then_restarts() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let first_cancelled_at = Arc::new(Mutex::new(None));
+        let indexer = ParkedRunIndexer {
+            attempts: attempts.clone(),
+            first_cancelled_at: first_cancelled_at.clone(),
+        };
+        let (sign_tx, _sign_rx) = mpsc::channel(8);
+        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
+
+        // Far longer than the watchdog: without the hold the cancel lands at the
+        // first deadline; with an unbounded hold only after the window expires.
+        let gate = SharedBackoff::with_cooldowns(Duration::from_secs(1), Duration::from_secs(1));
+        gate.extend_cooldown();
+        let started_at = std::time::Instant::now();
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            run_supervised_with_watchdog(
+                indexer,
+                ctx,
+                NoopChainTelemetry,
+                Duration::from_millis(50),
+                gate.clone(),
+            ),
+        )
+        .await
+        .expect("supervisor should shut down after the parked run is restarted")
+        .expect("supervisor should exit cleanly");
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 2, "run() was restarted");
+        let cancelled_at = first_cancelled_at
+            .lock()
+            .expect("cancel timestamp")
+            .expect("the first run was cancelled")
+            .duration_since(started_at);
+        // Two watchdog windows: the first deadline was deferred once.
+        assert!(
+            cancelled_at >= Duration::from_millis(100),
+            "the watchdog cancelled a parked run at the first deadline, before the gate could defer it, after {cancelled_at:?}"
+        );
+        // Inside the open 1s window: the restart did not wait for its expiry.
+        assert!(
+            cancelled_at < Duration::from_millis(800),
+            "the restart waited for the throttle window's expiry instead of one deferral, after {cancelled_at:?}"
+        );
+    }
+
+    /// The watchdog's deferral is bounded: a run hung outside the gate restarts
+    /// even while the shared window is extended forever from elsewhere.
+    #[tokio::test]
+    async fn a_non_gate_hang_under_repeated_external_extension_still_restarts() {
+        /// Hangs outside the gate on its first attempt; the rerun exits Ok so
+        /// the supervisor shuts down.
+        struct HangIndexer {
+            attempts: Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl ChainIndexer for HangIndexer {
+            const CHAIN: Chain = Chain::Ethereum;
+
+            async fn run(
+                &self,
+                _events_tx: mpsc::Sender<ChainEvent>,
+                cancel: CancellationToken,
+            ) -> anyhow::Result<()> {
+                if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    cancel.cancelled().await;
+                }
+                Ok(())
+            }
+        }
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let (sign_tx, _sign_rx) = mpsc::channel(8);
+        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
+
+        let gate =
+            SharedBackoff::with_cooldowns(Duration::from_millis(200), Duration::from_millis(200));
+        gate.extend_cooldown();
+        // Extends the window forever from the background, wider apart than the
+        // watchdog: every deadline fires with the gate still engaged.
+        let stop_extending = CancellationToken::new();
+        let extender = tokio::spawn({
+            let gate = gate.clone();
+            let stop_extending = stop_extending.clone();
+            async move {
+                loop {
+                    tokio::select! {
+                        _ = stop_extending.cancelled() => break,
+                        _ = tokio::time::sleep(Duration::from_millis(150)) => {
+                            gate.extend_cooldown();
+                        }
+                    }
+                }
+            }
+        });
+        let started_at = std::time::Instant::now();
+
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            run_supervised_with_watchdog(
+                HangIndexer {
+                    attempts: attempts.clone(),
+                },
+                ctx,
+                NoopChainTelemetry,
+                Duration::from_millis(50),
+                gate.clone(),
+            ),
+        )
+        .await
+        .expect("the hung run must restart despite the ever-extended gate")
+        .expect("supervisor should exit cleanly");
+        stop_extending.cancel();
+        extender.abort();
+
+        assert!(
+            attempts.load(Ordering::SeqCst) >= 2,
+            "the hung run was restarted"
+        );
+        let elapsed = started_at.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "restarting the hung run took {elapsed:?}"
+        );
     }
 
     /// Other streams and publishes read the shared caught-up flag, so a restart
@@ -917,6 +1106,7 @@ mod tests {
                 ctx,
                 NoopChainTelemetry,
                 Duration::from_millis(200),
+                SharedBackoff::new(),
             ),
         )
         .await
@@ -933,6 +1123,94 @@ mod tests {
             !backlog.is_caught_up(Chain::Ethereum),
             "a shutdown must clear the flag"
         );
+    }
+
+    /// A watchdog restart keeps watches active unless recovery rebases the source.
+    #[tokio::test]
+    async fn recovery_suspends_watches_only_on_rebase() {
+        /// First run catches up, indexes a request and stalls until cancelled; the rerun exits.
+        struct IndexThenStallIndexer {
+            attempts: Arc<AtomicUsize>,
+            cancelled: Arc<Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl ChainIndexer for IndexThenStallIndexer {
+            const CHAIN: Chain = Chain::Ethereum;
+
+            async fn run(
+                &self,
+                events_tx: mpsc::Sender<ChainEvent>,
+                cancel: CancellationToken,
+            ) -> anyhow::Result<()> {
+                if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    events_tx.send(ChainEvent::CatchupCompleted).await.unwrap();
+                    let mut request =
+                        (*mock_sign_request(SignId::new([91; 32]), Self::CHAIN)).clone();
+                    request.unix_timestamp_indexed =
+                        Some(mpc_utils::time::current_unix_timestamp());
+                    events_tx
+                        .send(ChainEvent::SignRequest {
+                            request: Arc::new(request),
+                            block_timestamp: None,
+                        })
+                        .await
+                        .unwrap();
+                    cancel.cancelled().await;
+                    self.cancelled.notify_one();
+                }
+                Ok(())
+            }
+        }
+
+        let chain = Chain::Ethereum;
+        for rebase in [true, false] {
+            let cancelled = Arc::new(Notify::new());
+            let indexer = IndexThenStallIndexer {
+                attempts: Arc::new(AtomicUsize::new(0)),
+                cancelled: cancelled.clone(),
+            };
+            let (sign_tx, _sign_rx) = mpsc::channel(8);
+            let (ctx, cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
+            let cp_tx = Arc::new(cp_tx);
+            let monitor = ctx.delay_monitor.clone();
+            let watching = monitor.clone();
+            let reset = rebase.then(|| Arc::clone(&cp_tx));
+            let (watched_tx, watched_rx) = tokio::sync::oneshot::channel();
+            // A reset arriving during the restart backoff makes recovery find the rebase.
+            tokio::spawn(async move {
+                cancelled.notified().await;
+                watched_tx.send(watching.watched_legs(chain)).unwrap();
+                if let Some(reset) = reset {
+                    reset
+                        .send(Some(CheckpointDigest {
+                            chain,
+                            height: 42,
+                            digest: mpc_primitives::reset_checkpoint_digest(chain, 42),
+                        }))
+                        .unwrap();
+                }
+            });
+
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                run_supervised_with_watchdog(
+                    indexer,
+                    ctx,
+                    NoopChainTelemetry,
+                    Duration::from_millis(50),
+                    SharedBackoff::new(),
+                ),
+            )
+            .await
+            .expect("supervisor should shut down after the rerun exits")
+            .expect("supervisor should exit cleanly");
+
+            let case = format!("rebase: {rebase}");
+            assert_eq!(watched_rx.await.unwrap(), 1, "{case}");
+            assert_eq!(monitor.watched_legs(chain), usize::from(!rebase), "{case}");
+            assert_eq!(monitor.suspended_legs(chain), usize::from(rebase), "{case}");
+        }
     }
 
     #[tokio::test]
@@ -963,6 +1241,7 @@ mod tests {
             ctx,
             NoopChainTelemetry,
             Duration::from_secs(60),
+            SharedBackoff::new(),
         ));
         tokio::time::timeout(Duration::from_secs(5), async {
             while !backlog.is_caught_up(Chain::Ethereum) {
@@ -993,12 +1272,18 @@ mod tests {
         };
         let (sign_tx, mut sign_rx) = mpsc::channel(8);
         let (ctx, cp_tx, _mesh_tx, mut rpc_rx) = test_ctx(backlog, sign_tx);
+        let monitor = ctx.delay_monitor.clone();
+        let mut request = (*mock_sign_request(SignId::new([92; 32]), chain)).clone();
+        request.unix_timestamp_indexed = Some(mpc_utils::time::current_unix_timestamp());
+        monitor.watch(&request);
+        assert_eq!(monitor.watched_legs(chain), 1);
 
         let task = tokio::spawn(run_supervised_with_watchdog(
             indexer,
             ctx,
             NoopChainTelemetry,
             Duration::from_secs(60),
+            SharedBackoff::new(),
         ));
 
         while attempts.load(Ordering::SeqCst) == 0 {
@@ -1033,6 +1318,8 @@ mod tests {
                 .expect("regression should abort sign tasks immediately"),
             Some(SignCommand::AbortChain(Chain::Ethereum))
         ));
+        // The regression suspends the chain's pending watches.
+        assert_eq!(monitor.watched_legs(chain), 0);
         first_cancel.notified().await;
         // Unblock the restart's consensus alignment (no peers serve the digest).
         cp_tx.send(None).unwrap();
@@ -1076,6 +1363,7 @@ mod tests {
             ctx,
             NoopChainTelemetry,
             Duration::from_secs(60),
+            SharedBackoff::new(),
         ));
 
         while attempts.load(Ordering::SeqCst) == 0 {
@@ -1167,6 +1455,7 @@ mod tests {
                 ctx,
                 NoopChainTelemetry,
                 Duration::from_millis(100),
+                SharedBackoff::new(),
             ),
         )
         .await
@@ -1246,6 +1535,7 @@ mod tests {
             ctx,
             NoopChainTelemetry,
             TEST_WATCHDOG,
+            SharedBackoff::new(),
         ));
         while backlog.checkpoints().has_slot(chain) {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -1341,6 +1631,7 @@ mod tests {
             ctx,
             NoopChainTelemetry,
             Duration::from_secs(3600),
+            SharedBackoff::new(),
         ));
 
         // Restarts space out 1s → 2s → 4s between consecutive runs.
@@ -1393,6 +1684,7 @@ mod tests {
             ctx,
             NoopChainTelemetry,
             Duration::from_secs(3600),
+            SharedBackoff::new(),
         ));
 
         // Every run advances past the previous highest block before failing,
@@ -1447,6 +1739,7 @@ mod tests {
             ctx,
             NoopChainTelemetry,
             Duration::from_secs(3600),
+            SharedBackoff::new(),
         ));
 
         // Same height every run: backoff doubles 1s → 2s.

@@ -55,15 +55,24 @@ fn timeout(timeout: Duration) -> TimeoutLayer {
 struct AxumState {
     node: NodeStateWatcher,
     /// Only used by the debug page.
-    #[cfg_attr(not(feature = "debug-page"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "debug-page"),
+        allow(dead_code, reason = "only used by the debug page")
+    )]
     triple_storage: TripleStorage<Initializing>,
-    #[cfg_attr(not(feature = "debug-page"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "debug-page"),
+        allow(dead_code, reason = "only used by the debug page")
+    )]
     presignature_storage: PresignatureStorage<Initializing>,
     contract: ContractStateWatcher,
     network: NetworkConfig,
     msg_channel: MessageChannel,
     /// Only used to label the debug page.
-    #[cfg_attr(not(feature = "debug-page"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "debug-page"),
+        allow(dead_code, reason = "only used by the debug page")
+    )]
     my_account_id: AccountId,
     backlog: Backlog,
 }
@@ -186,20 +195,18 @@ pub struct CheckpointResponse {
 }
 
 impl CheckpointResponse {
-    /// Peers ask by digest and get what it covers; an old-format digest needs the whole body.
+    /// Peers ask by digest and get what it covers; an old-format body's facts hash differently.
     pub(crate) fn insert(&mut self, chain: Chain, by_digest: bool, checkpoint: Checkpoint) {
-        if by_digest && checkpoint.legacy_digest.is_none() {
-            self.facts.insert(chain, checkpoint.facts());
-        } else {
+        if !by_digest {
             self.checkpoints.insert(chain, checkpoint);
+        } else if checkpoint.legacy_digest.is_none() {
+            self.facts.insert(chain, checkpoint.facts());
         }
     }
 
-    /// The body to adopt for `chain`. A peer sends only an old-format one whole.
+    /// The body to adopt for `chain`.
     pub(crate) fn adoptable(mut self, chain: Chain) -> Option<Checkpoint> {
-        let facts = self.facts.remove(&chain).map(Checkpoint::from);
-        let whole = self.checkpoints.remove(&chain);
-        facts.or(whole.filter(|checkpoint| checkpoint.legacy_digest.is_some()))
+        self.facts.remove(&chain).map(Checkpoint::from)
     }
 }
 
@@ -296,7 +303,10 @@ pub struct CheckpointQuery {
 }
 
 impl CheckpointQuery {
-    #[allow(clippy::result_large_err)]
+    #[allow(
+        clippy::result_large_err,
+        reason = "called once per checkpoint query; the error is not on a hot path."
+    )]
     fn parse(self) -> Result<Vec<ChainAndDigest>, Error> {
         let Some(query) = self.query else {
             return Ok(Chain::iter()

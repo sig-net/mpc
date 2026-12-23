@@ -20,8 +20,7 @@ pub use progress::{BidirectionalProgress, SignProgress, SignStatus};
 pub use signing::sign_and_hash_transaction;
 use signing::validate_unsigned_transaction;
 pub(crate) use signing::{
-    ExpiryWindow, destination_expiry, owned_by_requester, pending_destination_id,
-    transaction_chain_id, transaction_nonce,
+    owned_by_requester, pending_destination_id, transaction_chain_id, transaction_nonce,
 };
 
 /// The requester's chain-local identity string: Midnight and Canton senders
@@ -34,11 +33,11 @@ fn source_chain_sender_string(sender: [u8; 32], chain: Chain) -> anyhow::Result<
     }
 }
 
-/// The only `algo`, `dest` and `params` a request may carry (Section 7.1 of
-/// doc/bidirectional-calls.md). The node signs ECDSA whatever they say, but they
+/// The only `algo`, `dest` and `params` a request may carry (Section 1 of
+/// doc/bidirectional-wire.md). The node signs ECDSA whatever they say, but they
 /// enter the request id, so any other value would give one execution a second
 /// request id (G2). `dest` is deprecated: it has no meaning and stays blank until
-/// it leaves the request id with the Section 7 format.
+/// it leaves the request id with the bidirectional-wire.md format.
 pub(crate) const SDK_ALGO: &str = "ECDSA";
 pub(crate) const SDK_DEST: &str = "";
 pub(crate) const SDK_PARAMS: &str = "";
@@ -144,8 +143,6 @@ impl SignBidirectionalEventExt for SignBidirectionalEvent {
             );
         }
         self.epsilon().context("cannot derive epsilon")?;
-        // §4.3's expiry bound lives at ingestion (`expiry_bound` in stream
-        // ops): wall-clock anchors would split verdicts, block time does not.
         let calldata = validate_unsigned_transaction(target, &self.serialized_transaction)
             .context("undecodable serialized_transaction")?;
         mpc_evm_common::validate_schemas(
@@ -227,7 +224,10 @@ mod tests {
     use crate::protocol::Chain;
     use k256::elliptic_curve::sec1::FromEncodedPoint;
     use k256::{AffinePoint, EncodedPoint};
-    use mpc_primitives::{LATEST_MPC_KEY_VERSION, LEGACY_MPC_KEY_VERSION_0};
+    use mpc_primitives::{
+        LATEST_MPC_KEY_VERSION, LEGACY_MPC_KEY_VERSION_0, LEGACY_MPC_KEY_VERSION_1,
+        MIN_BIDI_KEY_VERSION,
+    };
 
     /// Recorded mainnet USDT transfer (chain-tron fixture `usdt-transfer-1.json`)
     const RAW_HEX: &str = "0a02db6f220815ff9c9c504ad4a8409a80f5a491345aae01081f12a9010a31747970652e676f6f676c65617069732e636f6d2f70726f746f636f6c2e54726967676572536d617274436f6e747261637412740a154120eb85916a10d2c6542613e4c9517b5e99b2dee9121541a614f803b6fd780986a42c78ec9c7f77e6ded13c2244a9059cbb000000000000000000000000d9e02baf48ed306afc63cfa816a2b6be8442036a0000000000000000000000000000000000000000000000000000000008f428f870bad8e2a49134900180e1eb17";
@@ -315,21 +315,23 @@ mod tests {
     /// The key derivation refuses what the request fields only warn about.
     #[test]
     fn validate_refuses_key_versions_without_a_bidirectional_key() {
-        for (chain, key_version, accepted) in [
-            (Chain::Solana, LATEST_MPC_KEY_VERSION, true),
-            (Chain::Solana, LEGACY_MPC_KEY_VERSION_0, false),
-            (Chain::Hydration, LEGACY_MPC_KEY_VERSION_0, false),
-            (Chain::Canton, LEGACY_MPC_KEY_VERSION_0, false),
-            (Chain::Solana, LATEST_MPC_KEY_VERSION + 1, false),
-        ] {
-            let mut event = solana_event(Chain::Ethereum);
-            event.chain = chain;
-            event.key_version = key_version;
-            assert_eq!(
-                event.validate().is_ok(),
-                accepted,
-                "{chain} at key version {key_version}"
-            );
+        for chain in [Chain::Solana, Chain::Canton, Chain::Midnight] {
+            for (key_version, accepted) in [
+                (LEGACY_MPC_KEY_VERSION_0, false),
+                (LEGACY_MPC_KEY_VERSION_1, false),
+                (MIN_BIDI_KEY_VERSION, true),
+                (LATEST_MPC_KEY_VERSION, true),
+                (LATEST_MPC_KEY_VERSION + 1, false),
+            ] {
+                let mut event = solana_event(Chain::Ethereum);
+                event.chain = chain;
+                event.key_version = key_version;
+                assert_eq!(
+                    event.validate().is_ok(),
+                    accepted,
+                    "{chain} at key version {key_version}"
+                );
+            }
         }
     }
 

@@ -27,7 +27,7 @@ The governance chain is assumed live and readable throughout.
 A correct node's durable storage survives a crash.
 A node that lost it, but not its key share, starts again from a settled checkpoint fetched from a peer (S4) and has lost only its node-local records.
 
-Requests, signatures, executions, attestations and the source and destination chains are those of [bidirectional-calls.md](bidirectional-calls.md).
+Requests, signatures, executions, attestations and the source and target chains are those of [bidirectional-calls.md](bidirectional-calls.md).
 
 Vocabulary, per node per source chain:
 
@@ -42,20 +42,20 @@ Vocabulary, per node per source chain:
   The indexer reports heights in order, with all their events; a chain may skip heights where nothing happened, and the indexers of correct nodes report the same heights.
   Apart from the indexer, only a re-index (see Base) or a restart moves it, back or forward.
 
-* **Caught up**: the node has processed every block up to the finalised head its provider reported when the node started or last re-indexed, and has not stopped indexing.
+* **Caught up**: the node has processed every block up to the finalized head its provider reported when the node started or last re-indexed, and has not stopped indexing.
   Acting waits for it, so that a node behind the head does not spend presignatures, posit rounds and peer messages on requests the chain has already answered.
 
-* **Backlog**: one *entry* per request admitted and not *finished*, that is, not yet removed by a finalised source-chain event.
-  An entry holds the request id (rid) as its key, the request as the chain gave it, and, for a bidirectional request, `tx_ids`, the transaction IDs that signatures for it published in finalised blocks on the source chain give, and `unviable_at`, the height at which a `Response` for another request says its replay protection was used up.
+* **Backlog**: one *entry* per request admitted and not *finished*, that is, not yet removed by a finalized source-chain event.
+  An entry holds the request id (rid) as its key, the request as the chain gave it, and, for a bidirectional request, `tx_ids`, the transaction IDs that signatures for it published in finalized blocks on the source chain give, and `unviable_at`, the height at which a `Response` for another request says its replay protection was used up.
   A plain sign request is finished by its first published signature, so its entry has neither.
-  * Only finalised source-chain events change the backlog: for a bidirectional request, the handlers of [bidirectional-calls.md](bidirectional-calls.md) (Section 4.3); for a plain sign request, its admission and its first published signature.
-  * Nothing read from a destination chain changes the backlog, and neither does anything the node produced itself.
-  * Everything else a node keeps about a request is *node-local*. A node stores in `local` the signatures and attestations it took part in producing and what it read on the destination chain. A node tries to persist signatures and attestations before publishing them. `local` does not go into checkpoints.
+  * Only finalized source-chain events change the backlog: for a bidirectional request, the handlers of [bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network); for a plain sign request, its admission and its first published signature.
+  * Nothing read from a target chain changes the backlog, and neither does anything the node produced itself.
+  * Everything else a node keeps about a request is *node-local*. A node stores in `local` the signatures and attestations it took part in producing and what it read on the target chain. A node tries to persist signatures and attestations before publishing them. `local` does not go into checkpoints.
 
 * **Acting**: for each entry in the backlog, doing whatever it still needs: signing, looking for the execution, attesting, publishing.
   These are steps, not states of the entry; how far a node got is node-local.
   Taking part in a signing that a peer started is acting too.
-  It covers what [bidirectional-calls.md](bidirectional-calls.md) (Section 4.3) does on admission, on a destination block and on a `Response`.
+  It covers what [bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network) does on admission, on a target chain block and on a `Response`.
 
 * **Checkpoint**: a height and a snapshot of the backlog at that height.
   Its *digest* binds the chain, the height and the entries over a canonical encoding (Section 2).
@@ -126,7 +126,7 @@ get_checkpoint(chain, digest) -> Checkpoint
 
 ### Safety
 
-**S1 Agreement.** The backlog at a height is a deterministic function of the node's base and the finalised blocks since, so correct nodes at a height hold the same backlog.
+**S1 Agreement.** The backlog at a height is a deterministic function of the node's base and the finalized blocks since, so correct nodes at a height hold the same backlog.
 
 **S2 Validity.** Every settled `(chain, height, digest)` was created by at least t - f ≥ 1 correct nodes, each descending from a settled checkpoint below it.
 
@@ -146,7 +146,7 @@ The exception is answering a request whose replay protection another request use
 
 Described for one node, one source chain; `backlog` is the node's backlog.
 
-* The node indexes finalised blocks in order.
+* The node indexes finalized blocks in order.
   At every boundary it passes, not only the next one above its base, it creates a checkpoint at the height it reached, stores it in `pending` under that height, and votes for it.
 * It polls the contract for the settled checkpoint, and one of three things follows.
   * Nothing new has settled: the node does nothing.
@@ -172,12 +172,12 @@ persistent:
     base      Checkpoint               // the settled checkpoint we index from
     pending   {Height -> Checkpoint}   // the checkpoints we created above base
     local     RequestId -> Local       // node-local, as in
-                                       // bidirectional-calls.md
+                                       // bidirectional-design.md
 
 in memory:
     backlog           RequestId -> Entry
     processed_height  Height
-    caught_up_at      Height             // the newest finalised height read
+    caught_up_at      Height             // the newest finalized height read
                                          // on start and on every re-index
     want              (Height, Digest)?  // a settled checkpoint we have read
                                          // and do not hold; unset on start
@@ -191,11 +191,11 @@ on start:
   top = the newest checkpoint in pending, or base
   backlog, processed_height = top.backlog, top.height
   for c in pending: vote(c)
-  caught_up_at = the newest finalised height (head) the provider reports
+  caught_up_at = the newest finalized height (head) the provider reports
 ```
 Indexing
 ```
-on the next finalised block b above processed_height:
+on the next finalized block b above processed_height:
   if want is set or at the cap:           // leave b unprocessed; indexing
     return                                // resumes at b after a rebase
   passed = a boundary is in (processed_height, height(b)]
@@ -236,14 +236,14 @@ on receiving a peer's reply c to what we asked for:
 Handlers run one at a time on the state above.
 What a handler starts, a contract call, a signing round, a request to a peer, need not finish inside the handler.
 Acting waits until the node is caught up because behind the head its backlog may still hold requests the chain has answered.
-What the node already produced is in its node-local records, so it repeats nothing ([bidirectional-calls.md](bidirectional-calls.md), Section 4.3).
+What the node already produced is in its node-local records, so it repeats nothing ([bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network)).
 
-[bidirectional-calls.md](bidirectional-calls.md) (Section 4.3, the `Response` handler) deletes a node-local record when the node processes the `Response` for its request.
+[bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network) (the `Response` handler) deletes a node-local record when the node processes the `Response` for its request.
 A node that rebases forward skips those Responses, so a caught-up node also deletes the records of requests that are not in its backlog.
 A node that is behind does not, since it may hold a record for a request above its processed height.
 A node applies its records only on catching up after a restart or a rebase, so a late delete is harmless.
 The code deletes a record when its request leaves the backlog, and on catching up deletes the records of requests that are not in it.
-If the node takes a stale head for the real head, it deletes the record of a request it has not reached yet, and later signs or sends for that request a second time, which [bidirectional-calls.md](bidirectional-calls.md) makes harmless (C3a, replay protection).
+If the node takes a stale head for the real head, it deletes the record of a request it has not reached yet, and later signs or sends for that request a second time, which [bidirectional-design.md](bidirectional-design.md) makes harmless (C3a, replay protection).
 
 ### Rebase and re-index
 
@@ -262,7 +262,7 @@ rebase(c):                                        // c settled, above base
 
 re_index():                                       // start over from base
   backlog, processed_height = base.backlog, base.height
-  caught_up_at = the newest finalised height (head) the provider reports
+  caught_up_at = the newest finalized height (head) the provider reports
 ```
 
 ### Asking peers
@@ -282,7 +282,7 @@ Section 6 describes an alternative design where nodes re-index at the cap if no 
 
 ### *S1, correct nodes at a height hold the same backlog.*
 Two things change the backlog.
-One is applying the events of the next finalised block, a deterministic step that reads the block and the backlog and nothing else.
+One is applying the events of the next finalized block, a deterministic step that reads the block and the backlog and nothing else.
 The other is rebasing onto a settled checkpoint, whose backlog some correct node built the first way.
 A rebase does not always replace the backlog: when the checkpoint the node stored at that height is the settled one and the node has processed up to it, the node keeps its own.
 That rests on one fact: a node stores the checkpoint it built whenever it passes a height, in place of an older one there.
@@ -295,7 +295,7 @@ What it rests on is the blocks being the same, and a node whose provider gave it
 It also needs every node to reach the same verdict on an event from the event alone, which a `Response` does not yet allow (Section 6).
 
 Effects sit outside that argument.
-Acting ahead of agreement can publish a signature or send a transaction twice, and [bidirectional-calls.md](bidirectional-calls.md) makes both harmless (C3a, replay protection).
+Acting ahead of agreement can publish a signature or send a transaction twice, and [bidirectional-design.md](bidirectional-design.md) makes both harmless (C3a, replay protection).
 
 ### *S2, a settled digest is created by a correct node, chained from genesis.*
 A settled digest has votes from t nodes.
@@ -318,10 +318,10 @@ Each thing a node does for a request reads the entry and nothing older than the 
 Signing and joining a round read the request, which gives the key and the bytes to sign, and `tx_ids`, whose being empty says that no signature is final yet.
 Finding an execution reads `tx_ids`, and attesting reads the request's schema.
 Voting reads the backlog, which the node builds from the checkpoint and the blocks after it (S1).
-Attesting Unviable follows from the execution or the `Response` of another request ([bidirectional-calls.md](bidirectional-calls.md), Section 4.3).
+Attesting Unviable follows from the execution or the `Response` of another request ([bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network)).
 After a `Response` it reads `unviable_at`; after an execution, the other request is still in the backlog until its own `Response`, and a node that has not recorded its outcome finds the execution again from that entry's `tx_ids`.
 What the checkpoint cannot give back is node-local: a node that lost its storage has lost the signatures it issued and not yet seen published.
-They are not lost to the network where another correct node was in the round, which keeps and publishes its own ([bidirectional-calls.md](bidirectional-calls.md), Section 6).
+They are not lost to the network where another correct node was in the round, which keeps and publishes its own ([bidirectional-design.md §3](bidirectional-design.md#3-notes)).
 
 ### *L1, checkpoints keep settling.*
 Correct nodes agree (S1), so what is left is how many are up:
@@ -419,16 +419,9 @@ The interval is `checkpoint_interval`, a per-chain constant with no per-node ove
    Now: the contract account can call `reset_checkpoints`, which settles an empty checkpoint without votes.
    Design: on mainnet there must not be a reset option.
 
-### Node: backlog and digest
-
-3. Entries (§1 Backlog, which [bidirectional-calls.md](bidirectional-calls.md) also needs).
-   Now: nodes exchange entries with only the fields the digest covers, except for a checkpoint in the earlier format, whose digest needs each entry's status: a node still serves and adopts its whole body.
-   A node tries to store its signatures and attestations in `local` before publishing them, and applies them on catching up after a restart or a rebase.
-   Design: nodes exchange only the fields the digest covers, for every checkpoint.
-
 ### Node: signatures
 
 8. Issued signatures (§1 Backlog).
-   Now: what a node signed and attested is in memory only until its next checkpoint stores it.
-   A node that adopts a settled checkpoint from a peer loses its signatures and attestations: that checkpoint replaces the stored one and does not hold them.
+   Now: a node stores its signatures and attestations in `local` before publishing them, keeps them across restarts and rebases, and applies them on catching up.
+   A store that fails still publishes, and that signature or attestation is not kept.
    Design: a node stores signatures and attestations before publishing, and keeps them across restarts and when it adopts a settled checkpoint from a peer.

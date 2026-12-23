@@ -1,6 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { NodeContext } from "@effect/platform-node";
-import { ContractExecutable } from "@midnight-ntwrk/compact-js/effect";
+import {
+  ContractExecutable,
+  type CompiledContract,
+  type Contract,
+} from "@midnight-ntwrk/compact-js/effect";
 import { ZKFileConfiguration } from "@midnight-ntwrk/compact-js-node/effect";
 import type { PublicDataProvider } from "@midnight-ntwrk/midnight-js/types";
 import * as CoinPublicKey from "@midnight-ntwrk/platform-js/effect/CoinPublicKey";
@@ -8,11 +12,8 @@ import * as Configuration from "@midnight-ntwrk/platform-js/effect/Configuration
 import * as SigningKey from "@midnight-ntwrk/platform-js/effect/SigningKey";
 import * as ledger from "@midnightntwrk/ledger-v9";
 import type { WalletFacade } from "@midnightntwrk/wallet-sdk-facade";
-import { contractAddressFromHex } from "@sig-net/midnight";
 import { submitUnprovenTransaction, type AccountKeys } from "@sig-net/midnight-contract-deploy";
 import { Effect, Layer, Option } from "effect";
-import { pureCircuits } from "./managed/erc20-vault/contract/index.js";
-import { vaultCompiledContract, vaultManagedPath } from "./vault-contract.js";
 
 // Every verifier key in one deploy overflows a block, so the base deploy registers one
 // small circuit and maintenance updates install the rest, a few kilobytes of keys each.
@@ -65,28 +66,31 @@ async function waitForCounter(
   throw new Error(`vault ${address} did not reach maintenance counter ${counter}`);
 }
 
+/** A vault's compiled contract and the directory its compiled assets are in. */
+export interface CompiledVault<C extends Contract.Contract<PS>, PS> {
+  compiledContract: CompiledContract.CompiledContract<C, PS>;
+  managedPath: string;
+}
+
 /**
- * Deploys the vault with the deployer's identity commitment, then installs its remaining
- * verifier keys under a throwaway maintenance authority.
+ * Deploys `vault` with its constructor arguments, then installs its remaining verifier keys
+ * under a throwaway maintenance authority.
  */
-export async function deployVault(
+export async function deployVault<C extends Contract.Contract<PS>, PS>(
+  vault: CompiledVault<C, PS>,
   facade: WalletFacade,
   keys: AccountKeys,
   publicDataProvider: PublicDataProvider,
   networkId: string,
-  centralAddress: string,
-  deployerSecret: Uint8Array,
+  privateState: PS,
+  ...constructorArgs: Contract.Contract.InitializeParameters<C>
 ): Promise<string> {
   const maintenanceKey = randomBytes(32);
   const initialized = await Effect.runPromise(
-    ContractExecutable.make(vaultCompiledContract)
-      .initialize(
-        { secretKey: deployerSecret },
-        pureCircuits.userCommitment(deployerSecret),
-        contractAddressFromHex(centralAddress),
-      )
+    ContractExecutable.make(vault.compiledContract)
+      .initialize(privateState, ...constructorArgs)
       .pipe(
-        Effect.provide(ZKFileConfiguration.layer(vaultManagedPath)),
+        Effect.provide(ZKFileConfiguration.layer(vault.managedPath)),
         Effect.provide(NodeContext.layer),
         Effect.provide(
           Layer.succeed(Configuration.Keys, {
