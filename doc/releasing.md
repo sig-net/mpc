@@ -75,11 +75,13 @@ Because existing nodes are still running the previous release when the contract 
 
 Every second Tuesday is a **release day**. On it, in this order:
 
-1. [Promote to mainnet](#step-1-promote-to-mainnet) the release that soaked on testnet.
+1. [Promote to mainnet](#step-1-promote-to-mainnet) the release that soaked on testnet, and [deploy](#deploying) it.
 2. [Cut the next release](#step-2-cut-the-release) on `develop`.
-3. [Promote it to testnet](#step-3-promote-to-testnet).
+3. [Promote it to testnet](#step-3-promote-to-testnet), and [deploy](#deploying) it.
 4. [Update dependencies](#step-4-update-dependencies) on `develop`, for the next release.
 5. [Soak](#step-5-soak) the release on testnet until the next release day.
+
+Release day is done only after steps 1 to 4: a merged promotion PR is not a deployment, and the dependency PR is opened that day even though it ships with the next release.
 
 ### Step 1: Promote to mainnet
 
@@ -119,10 +121,11 @@ Every second Tuesday is a **release day**. On it, in this order:
    ```
    Don't open it from `develop`: the PR would pick up anything merged to `develop` while it is open.
 3. [Deploy](#deploying) to testnet.
+4. Go on to [Step 4](#step-4-update-dependencies).
 
 ### Step 4: Update dependencies
 
-Open the routine dependency update PR ([U2](dependencies.md#updating)) against `develop`. It is not part of the release just cut: it ships with the next one.
+On release day, after the testnet deploy, open the routine dependency update PR ([U2](dependencies.md#updating)) against `develop`: `cargo update` and the latest patch digest of each image, nothing else. It does not change the release just cut; it ships with the next one, so its updates get a full soak on testnet.
 
 ### Step 5: Soak
 
