@@ -282,23 +282,14 @@ mod tests {
                     Ok(read) => buffer.extend_from_slice(&chunk[..read]),
                 }
             };
-            let raw_headers = String::from_utf8_lossy(&buffer[..body_start]);
-            // The name is sent lowercase (`HeaderName::from_static`); taking the
-            // value from the raw block keeps its case, which the lowercased copy loses.
-            let bypass = raw_headers
-                .lines()
-                .find_map(|line| line.strip_prefix("x-shielded-ratelimit-bypass:"))
-                .map(|value| value.trim().to_owned());
+            let head = String::from_utf8_lossy(&buffer[..body_start]);
+            let bypass = header_value(&head, RATE_LIMIT_BYPASS_HEADER.as_str()).map(str::to_owned);
             bypass_seen
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .push(bypass);
-            let headers = raw_headers.to_ascii_lowercase();
-            let length: usize = headers
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length:"))
-                .map(|value| value.trim().parse().expect("numeric content-length"))
-                .unwrap_or(0);
+            let length: usize = header_value(&head, "content-length")
+                .map_or(0, |value| value.parse().expect("numeric content-length"));
             while buffer.len() < body_start + length {
                 let mut chunk = [0; 1024];
                 match stream.read(&mut chunk).await {
@@ -333,11 +324,23 @@ mod tests {
         }
     }
 
+    /// Returns the value of the first header named `name` in a request head, matched
+    /// case-insensitively by name only: the value keeps the case it was sent with.
+    fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        head.lines().find_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            field.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    }
+
     #[tokio::test]
     async fn a_failed_request_moves_off_the_backend_its_connection_reached() {
-        let (address, connections, _, server) = stale_first_backend_server().await;
+        let bypass = "Bypass-0123456789abcdef";
+        let (address, connections, bypass_seen, server) = stale_first_backend_server().await;
+        let mut config = http_config(address);
+        config.rpc.rate_limit_bypass = Some(bypass.into());
         let reads = Reads::new(
-            connect_http(&http_config(address)).expect("build request-only client"),
+            connect_http(&config).expect("build request-only client"),
             Duration::from_secs(1),
             attempts(0),
             SharedBackoff::new(),
@@ -358,35 +361,6 @@ mod tests {
             2,
             "a failure must open one new connection and a success must keep it"
         );
-    }
-
-    #[tokio::test]
-    async fn a_client_rebuilt_after_a_failure_keeps_the_rate_limit_bypass() {
-        let (address, connections, bypass_seen, server) = stale_first_backend_server().await;
-        let bypass = "Bypass-0123456789abcdef";
-        let mut config = http_config(address);
-        config.rpc.rate_limit_bypass = Some(bypass.into());
-        let reads = Reads::new(
-            connect_http(&config).expect("build request-only client"),
-            Duration::from_secs(1),
-            attempts(0),
-            SharedBackoff::new(),
-        );
-
-        let stale = reads.finalized_head().await;
-        let recovered = reads.finalized_head().await;
-        let kept = reads.finalized_head().await;
-        server.abort();
-
-        stale.expect_err("the first connection reaches the stale backend");
-        for read in [recovered, kept] {
-            read.expect("a request after the failure reaches a healthy backend");
-        }
-        assert_eq!(
-            connections.load(Ordering::SeqCst),
-            2,
-            "the failure must have rebuilt the client"
-        );
         let seen = bypass_seen
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -398,7 +372,7 @@ mod tests {
                 Some(bypass.to_owned()),
                 Some(bypass.to_owned())
             ],
-            "every request on both connections must carry the bypass"
+            "every request on both connections must carry the configured bypass"
         );
     }
 
@@ -661,11 +635,7 @@ mod tests {
             assert_eq!(name, "midnight");
 
             let head = server.await.expect("server task");
-            let sent = head.lines().find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case(RATE_LIMIT_BYPASS_HEADER.as_str())
-                    .then(|| value.trim().to_owned())
-            });
+            let sent = header_value(&head, RATE_LIMIT_BYPASS_HEADER.as_str()).map(str::to_owned);
             assert_eq!(sent.as_deref(), expected, "request head: {head}");
         }
     }
@@ -704,11 +674,8 @@ mod tests {
             request.push(byte[0]);
         }
         let head = String::from_utf8_lossy(&request).into_owned();
-        let body_len: usize = head
-            .to_ascii_lowercase()
-            .lines()
-            .find_map(|line| line.strip_prefix("content-length:"))
-            .map_or(0, |value| value.trim().parse().expect("content-length"));
+        let body_len: usize = header_value(&head, "content-length")
+            .map_or(0, |value| value.parse().expect("content-length"));
         let mut body = vec![0; body_len];
         stream.read_exact(&mut body).await.expect("read HTTP body");
         head
