@@ -16,6 +16,9 @@ use crate::tx::{AuthDigest, SigDigest, Tx, TxId, TxIn, TxOut};
 /// (zcash/src/amount.h:32, 17).
 pub const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
 
+/// The ZIP-203 upper bound on `nExpiryHeight` (zcash/src/consensus/consensus.h:38).
+pub const MAX_EXPIRY_HEIGHT: u32 = 499_999_999;
+
 /// At most two destinations per request
 /// (doc/bidirectional-zcash.md §2); widening it is a versioned
 /// protocol change, not a parser tweak.
@@ -57,12 +60,13 @@ impl OutPoint {
 }
 
 /// An unsigned single-input transparent v5 transaction plus its signing
-/// trailer (doc/bidirectional-zcash.md §2), built only by
-/// [`ZcashCarrier::parse`]. `parse` checks only the trailer script's P2PKH
-/// shape, not its owner.
+/// trailer (doc/bidirectional-zcash.md §2), built by [`ZcashCarrier::parse`]
+/// or [`ZcashCarrier::new`], which share the admission checks. They check
+/// only the trailer script's P2PKH shape, not its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZcashCarrier {
     consensus_branch_id: ConsensusBranchId,
+    expiry_height: u32,
     outpoint: OutPoint,
     outputs: Vec<TxOut>,
     input_amount: u64,
@@ -73,8 +77,8 @@ impl ZcashCarrier {
     /// The strict admission parse of the `serialized_transaction` bytes:
     /// the general v5 decode, the canonical re-encode, and the admission
     /// bounds — single unsigned input with a non-coinbase prevout, P2PKH
-    /// shapes, fixed header and sequence fields, a pinned branch id, and
-    /// the value limits.
+    /// shapes, fixed header and sequence fields, a bounded nonzero expiry
+    /// height, a pinned branch id, and the value limits.
     pub fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
         let tx_len = bytes
             .len()
@@ -87,6 +91,20 @@ impl ZcashCarrier {
             "not the canonical encoding: non-minimal CompactSize"
         );
 
+        let input_amount = u64::from_le_bytes(
+            trailer[..8]
+                .try_into()
+                .expect("trailer was split at TRAILER_LEN (33) bytes"),
+        );
+        let input_script_pubkey: [u8; 25] = trailer[8..]
+            .try_into()
+            .expect("trailer was split at TRAILER_LEN (33) bytes");
+        Self::new(tx, input_amount, input_script_pubkey)
+    }
+
+    /// The carrier of an assembled unsigned tx and its signing trailer,
+    /// under the same admission checks as [`ZcashCarrier::parse`].
+    pub fn new(tx: Tx, input_amount: u64, input_script_pubkey: [u8; 25]) -> anyhow::Result<Self> {
         ensure!(
             tx.inputs.len() == 1,
             "expected exactly one input, got {}",
@@ -100,9 +118,11 @@ impl ZcashCarrier {
         ensure!(input.sequence == u32::MAX, "nSequence must be 0xffffffff");
         let outpoint = OutPoint::new(input.prevout_txid, input.prevout_n)?;
         ensure!(tx.lock_time == 0, "nLockTime must be zero");
-        // TODO: `D_zcashUnshielded` in doc/bidirectional-zcash.md §2 requires
-        // nonzero nExpiryHeight, make this check conformant.
-        ensure!(tx.expiry_height == 0, "nExpiryHeight must be zero");
+        ensure!(
+            (1..=MAX_EXPIRY_HEIGHT).contains(&tx.expiry_height),
+            "nExpiryHeight {} is outside 1..={MAX_EXPIRY_HEIGHT}",
+            tx.expiry_height
+        );
         ensure!(
             is_zip225_epoch(tx.consensus_branch_id),
             "consensus branch id 0x{:08x} is not a pinned ZIP-225 epoch",
@@ -127,18 +147,10 @@ impl ZcashCarrier {
             ensure!(output.value <= MAX_MONEY, "output value exceeds MAX_MONEY");
         }
 
-        let input_amount = u64::from_le_bytes(
-            trailer[..8]
-                .try_into()
-                .expect("trailer was split at TRAILER_LEN (33) bytes"),
-        );
         ensure!(
             input_amount <= MAX_MONEY,
             "input amount exceeds MAX_MONEY — ZIP-244 serializes amounts as i64"
         );
-        let input_script_pubkey: [u8; 25] = trailer[8..]
-            .try_into()
-            .expect("trailer was split at TRAILER_LEN (33) bytes");
         ensure!(
             is_p2pkh(&input_script_pubkey),
             "input scriptPubKey is not canonical P2PKH"
@@ -156,6 +168,7 @@ impl ZcashCarrier {
 
         Ok(ZcashCarrier {
             consensus_branch_id: tx.consensus_branch_id,
+            expiry_height: tx.expiry_height,
             outpoint,
             outputs: tx.outputs,
             input_amount,
@@ -169,7 +182,7 @@ impl ZcashCarrier {
         Tx {
             consensus_branch_id: self.consensus_branch_id,
             lock_time: 0,
-            expiry_height: 0,
+            expiry_height: self.expiry_height,
             inputs: vec![TxIn {
                 prevout_txid: self.outpoint.txid,
                 prevout_n: self.outpoint.n,
@@ -300,7 +313,7 @@ mod tests {
         Tx {
             consensus_branch_id: NU7,
             lock_time: 0,
-            expiry_height: 0,
+            expiry_height: 3_000_000,
             inputs: vec![TxIn {
                 prevout_txid: TxId::new([0x22; 32]),
                 prevout_n: 3,
@@ -348,6 +361,40 @@ mod tests {
                 .sighash_all(0, &[10_000_000], &[&p2pkh_script(&[0x03; 20])])
                 .unwrap()
         );
+
+        let constructed =
+            ZcashCarrier::new(carrier_tx(), 10_000_000, p2pkh_script(&[0x03; 20])).unwrap();
+        assert_eq!(constructed.unsigned_bytes(), bytes);
+        assert_eq!(constructed, carrier);
+    }
+
+    #[test]
+    fn expiry_height_is_bounded_by_zip203() {
+        let carrier = |expiry_height| {
+            ZcashCarrier::new(
+                Tx {
+                    expiry_height,
+                    ..carrier_tx()
+                },
+                10_000_000,
+                p2pkh_script(&[0x03; 20]),
+            )
+        };
+        for expiry_height in [1, MAX_EXPIRY_HEIGHT] {
+            assert!(
+                carrier(expiry_height).is_ok(),
+                "expiry {expiry_height} must admit"
+            );
+        }
+        for expiry_height in [0, MAX_EXPIRY_HEIGHT + 1] {
+            let error = format!("{:#}", carrier(expiry_height).unwrap_err());
+            assert!(
+                error.contains(&format!(
+                    "nExpiryHeight {expiry_height} is outside 1..={MAX_EXPIRY_HEIGHT}"
+                )),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -375,10 +422,6 @@ mod tests {
         let mut tx = carrier_tx();
         tx.lock_time = 1;
         let nonzero_lock_time = case(tx);
-
-        let mut tx = carrier_tx();
-        tx.expiry_height = 1;
-        let nonzero_expiry = case(tx);
 
         let mut tx = carrier_tx();
         tx.consensus_branch_id = crate::branch::ConsensusBranchId::new(0xdead_beef);
@@ -454,11 +497,6 @@ mod tests {
                 "nonzero nLockTime",
                 "nLockTime must be zero",
                 nonzero_lock_time,
-            ),
-            (
-                "nonzero nExpiryHeight",
-                "nExpiryHeight must be zero",
-                nonzero_expiry,
             ),
             (
                 "unknown branch id",

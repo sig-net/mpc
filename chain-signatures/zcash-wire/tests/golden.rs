@@ -3,7 +3,7 @@
 //! canonical re-encoding. No vector has zero transparent inputs, so the
 //! codec's empty-component digest branches stay unpinned.
 
-use mpc_zcash_wire::{AuthDigest, NU6_2, SigDigest, Tx, TxId, TxIn, TxOut, ZcashCarrier};
+use mpc_zcash_wire::{AuthDigest, NU7, SigDigest, Tx, TxId, TxIn, TxOut, ZcashCarrier};
 
 /// One librustzcash ZIP-244 test vector: the raw tx bytes, the expected
 /// txid and authorization digest, and — when the vector defines a signing
@@ -372,6 +372,13 @@ fn sign_and_hash_reproduces_the_recorded_spend() {
         carrier.txid().to_display_hex(),
         mined["result"]["txid"].as_str().unwrap()
     );
+    assert_eq!(mined["result"]["expiryheight"].as_u64(), Some(1000));
+    // the carrier's unsigned bytes are the recorded fixture: the spend with
+    // its scriptSig stripped and the coinbase trailer appended
+    assert_eq!(
+        carrier.unsigned_bytes(),
+        hex::decode(fixture("regtest-p2pkh-spend-carrier.hex").trim()).unwrap()
+    );
 
     // the key the recorded spend was signed with ([0x11; 32])
     let signing = k256::ecdsa::SigningKey::from(k256::SecretKey::from_slice(&[0x11; 32]).unwrap());
@@ -411,9 +418,9 @@ fn flat_id_pins_from_the_recorded_experiment() {
     let (prevout, amount, script) = coinbase();
     let dest = script[3..23].try_into().unwrap();
     let tx = Tx {
-        consensus_branch_id: NU6_2,
+        consensus_branch_id: NU7,
         lock_time: 0,
-        expiry_height: 0,
+        expiry_height: 1000,
         inputs: vec![TxIn {
             prevout_txid: prevout,
             prevout_n: 0,
@@ -436,11 +443,11 @@ fn flat_id_pins_from_the_recorded_experiment() {
 
     assert_eq!(
         carrier.txid().to_display_hex(),
-        "409e7a7e04921b23650a7dd897482396afc4eb256e6776667989dc199f68e8ec"
+        "7ccc9a9aa14d63650d0b5f8cd9f7143390e44f0d2b13227fa1b9a7044b71792c"
     );
     assert_eq!(
         display(carrier.sighash_all().as_bytes()),
-        "e4b824e94d3f135b4fcad7c72a78dab73e95ca2688682585a509964bdfe549a7"
+        "46e8ce86e3864142bb26df2e2067773a9107c6c00cb5e7a4af68d536ec4a2183"
     );
 
     let signing = k256::ecdsa::SigningKey::from(k256::SecretKey::from_slice(&[0x11; 32]).unwrap());
@@ -449,7 +456,7 @@ fn flat_id_pins_from_the_recorded_experiment() {
     assert_eq!(signed.txid, carrier.txid());
     assert_eq!(
         display(signed.auth_digest.as_bytes()),
-        "da9a6a257c3ea0e5cc524bc2acd373cc9c3613ddefb6fdcb87a72519d65491fc"
+        "0fed79949651737427a3e15aac438d87af83196f2f9bb853d7c3056913e54f09"
     );
 
     // the experiment's second key (0x22) signs the same digest but is not
