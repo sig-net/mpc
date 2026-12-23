@@ -215,9 +215,8 @@ impl BatchPublisher {
         std::mem::replace(actions, Vec::with_capacity(self.config.max_batch_size))
     }
 
-    /// Drop actions no longer awaited in the backlog, resolving their callers
-    /// immediately (`Ok(())` if already answered, `Err` if held), and return
-    /// the remaining actions' contract responses and sign IDs.
+    /// Resolves unawaited or held actions immediately and returns the
+    /// remaining responses and sign IDs.
     async fn retain_awaited(
         &self,
         pending: &Mutex<Vec<QueuedAction>>,
@@ -361,14 +360,12 @@ impl BatchPublisher {
             .map_err(send_error)
     }
 
-    /// Re-check the awaiter before every send attempt so responses landed on
-    /// chain during backoff are dropped before spending gas on a retry.
+    /// Re-checks the awaiter before every send attempt; returns `None` when nothing remains.
     async fn send_batch(
         &self,
         pending: &Mutex<Vec<QueuedAction>>,
     ) -> anyhow::Result<Option<(B256, Vec<SignId>)>> {
         retry_op!(
-            // Each RPC step inside is individually timeout-bounded.
             Duration::MAX,
             self.config.send_retry,
             "send tx",
@@ -1755,7 +1752,7 @@ mod tests {
             }
         }
 
-        // Port 1 is unreachable: if execute_batch_publish tried any RPC call it would fail.
+        // Unreachable port fails if any RPC is attempted.
         let mut batcher = test_publisher("http://127.0.0.1:1");
         batcher.awaiter = Arc::new(NeverAwaited);
 
@@ -2027,7 +2024,6 @@ mod tests {
         mock_nonce(&mut server, 2).await;
         let (send_mock, raw_bodies) =
             mock_scripted_sends(&mut server, vec![Ok(tx_hash_1), Ok(tx_hash_2)]).await;
-        // First tx receipt stays null (exhausting receipt_retry); second tx lands.
         mock_scripted_receipts(&mut server, vec![None, Some(tx_hash_2)]).await;
 
         let telemetry = Arc::new(RecordingTelemetry::default());
@@ -2074,7 +2070,6 @@ mod tests {
         mock_alloy_background_rpcs(&mut server).await;
         mock_nonce(&mut server, 1).await;
 
-        // First send hits 429, engaging level 0 (20ms); no second send may occur.
         let send_mock = server
             .mock("POST", "/")
             .match_body(Matcher::PartialJson(
@@ -2109,8 +2104,7 @@ mod tests {
             telemetry.published.lock().unwrap().is_empty(),
             "no publish metrics when peers landed every action"
         );
-        // Level 0 (20ms) was engaged by the 429; dropping the batch in memory must
-        // not call report_success(), so the next throttle steps up to level 1 (40ms).
+        // In-memory drop must not call report_success() and clear level 0 (20ms -> 40ms).
         assert_eq!(gate.extend_cooldown(), Duration::from_millis(40));
     }
 
@@ -2169,8 +2163,7 @@ mod tests {
         let gate =
             SharedBackoff::with_cooldowns(Duration::from_millis(80), Duration::from_millis(400));
 
-        // Simulate the indexer hitting a 429 while the first `eth_estimateGas` is in flight;
-        // once the batch shrinks from [A, B] to [B], gas is re-estimated for [B].
+        // Engage cooldown during the first estimate; once [A, B] shrinks to [B], gas re-estimates.
         let estimate_calls = Arc::new(AtomicUsize::new(0));
         let estimates = estimate_calls.clone();
         let gate_in_estimate = gate.clone();
@@ -2301,8 +2294,7 @@ mod tests {
             awaiter,
         );
 
-        // Pre-engage a 60ms cooldown (sleep <= 90ms with jitter), park `execute_batch_publish`
-        // on that initial sleep, then extend the cooldown to 240ms while it is asleep.
+        // Park on a 60ms cooldown, then extend it to 240ms while asleep.
         gate.extend_cooldown();
         let (qa, ra) = queue(mock_publish_action(0xaa));
         let (qb, rb) = queue(mock_publish_action(0xbb));

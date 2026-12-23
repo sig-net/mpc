@@ -57,9 +57,8 @@ struct RespondCall {
     signature: EcdsaSignature,
 }
 
-/// Validated local setup for [`MidnightPublisher`]: config, packaged circuit
-/// provers, and derived funding key, checked synchronously at startup before
-/// spawning background connection retries.
+/// Local config, circuit provers, and DUST key validated synchronously before
+/// background connect.
 pub(crate) struct PublisherSetup {
     config: MidnightConfig,
     provers: Arc<Provers>,
@@ -98,9 +97,7 @@ pub(crate) struct MidnightPublisher {
 }
 
 impl MidnightPublisher {
-    /// Dials the node and starts the funding wallet's DUST replay and optional
-    /// output cache from a validated [`PublisherSetup`]. The network id the node
-    /// reports is the one every transaction is built for.
+    /// Dials the node and starts the funding wallet and optional output cache.
     pub(crate) async fn connect(
         setup: &PublisherSetup,
         telemetry: Arc<dyn PublisherTelemetry>,
@@ -330,20 +327,14 @@ fn classify_connect_error(error: anyhow::Error) -> anyhow::Error {
     error
 }
 
-/// Keeps Midnight publishing recoverable when the node is unreachable at startup:
-/// local setup (config, packaged circuit artifacts, and DUST key derivation) is
-/// validated synchronously in [`Self::start`], then a background task connects with
-/// backoff (stopping if the node reports an unsupported network). While connecting,
-/// each publish fails retryably instead of blocking node startup.
+/// Connects [`MidnightPublisher`] in the background after synchronous local
+/// setup, failing publishes retryably until ready.
 pub struct RecoveringMidnightPublisher {
     inner: RecoveringPublisher<MidnightPublisher>,
 }
 
 impl RecoveringMidnightPublisher {
-    /// Validates `config`, packaged circuit artifacts, and funding key derivation
-    /// synchronously so deterministic misconfiguration fails at startup, then
-    /// connects to the Midnight node in the background. `checkpoints` keeps the
-    /// funding wallet's DUST replay across restarts.
+    /// Validates local setup synchronously, then connects in the background.
     pub fn start(
         config: &MidnightConfig,
         telemetry: Arc<dyn PublisherTelemetry>,
@@ -1869,8 +1860,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&missing_dir);
 
         let config = MidnightConfig {
-            // Unreachable port: local prover setup must fail synchronously in start()
-            // before spawning a background task or dialing RPC.
+            // Unreachable port proves start() fails before dialing RPC.
             node_url: "http://127.0.0.1:1".parse().unwrap(),
             central_address: MidnightAddress::from_hex(CENTRAL)
                 .expect("CENTRAL is a 32-byte hex address"),

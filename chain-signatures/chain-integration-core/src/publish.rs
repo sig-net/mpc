@@ -57,18 +57,14 @@ impl<P: ChainPublisher> ChainPublisher for GatedPublisher<P> {
     }
 }
 
-/// Whether this node still waits for the response an action carries.
-///
-/// Publishers that queue or batch actions internally re-check when an action's
-/// turn comes so a response another node already landed is dropped instead of
-/// published a second time.
+/// Whether this node still waits for `action`'s response, letting queuing
+/// publishers drop responses landed meanwhile.
 #[async_trait::async_trait]
 pub trait ResponseAwaiter: Send + Sync {
     async fn still_awaited(&self, action: &PublishAction) -> anyhow::Result<bool>;
 }
 
-/// [`ResponseAwaiter`] that always reports `true`, for standalone publishers or
-/// tests without a live backlog handle.
+/// [`ResponseAwaiter`] that always returns `true`, for standalone publishers and tests.
 pub struct AlwaysAwaited;
 
 #[async_trait::async_trait]
@@ -83,11 +79,8 @@ enum ConnectionState<P> {
     Failed(RpcFailure),
 }
 
-/// Extracts a terminal [`RpcFailure`] only when `error` carries an explicit
-/// terminal [`RpcFailure`] cause, preserving outer anyhow context via
-/// [`RpcFailure::from_read_chain`]. Untyped errors and bare transport statuses
-/// return `None` so background connection keeps retrying rather than permanently
-/// disabling the publisher for the lifetime of the process.
+/// Matches only an explicit terminal [`RpcFailure`] cause so untyped errors
+/// keep retrying instead of disabling the publisher forever.
 fn terminal_connect_failure(error: &anyhow::Error) -> Option<RpcFailure> {
     let has_terminal_carrier = error.chain().any(|cause| {
         cause
@@ -103,10 +96,8 @@ fn terminal_connect_failure(error: &anyhow::Error) -> Option<RpcFailure> {
     )
 }
 
-/// [`ChainPublisher`] wrapper that connects in the background so a temporarily
-/// unreachable endpoint does not block node startup, while stopping retries and
-/// surfacing failures explicitly marked terminal via [`RpcFailure`] (such as
-/// unsupported target networks).
+/// [`ChainPublisher`] that connects in the background, stopping only on
+/// explicit terminal [`RpcFailure`]s.
 pub struct RecoveringPublisher<P> {
     chain: &'static str,
     state: Arc<OnceLock<ConnectionState<P>>>,

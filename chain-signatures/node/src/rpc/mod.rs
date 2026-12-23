@@ -90,9 +90,7 @@ impl PublishKind {
     }
 }
 
-/// The backlog as a [`mpc_chain_integration_core::ResponseAwaiter`] for publishers
-/// that queue or batch actions internally, so an action re-checks its entry once its
-/// turn comes.
+/// Backlog-backed [`mpc_chain_integration_core::ResponseAwaiter`] for queuing publishers.
 pub struct BacklogAwaiter(Backlog);
 
 impl BacklogAwaiter {

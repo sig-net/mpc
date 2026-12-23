@@ -562,12 +562,9 @@ impl ChainStack {
         Arc::new(GatedPublisher::new(publisher, self.gate(chain), operation))
     }
 
-    /// Build the registry of chain publishers, keyed by chain. NEAR is always present;
-    /// each other chain is added only when configured. A configured chain whose local
-    /// setup or client construction fails aborts startup (Midnight validates local
-    /// config and artifacts synchronously, then connects its remote RPC in the
-    /// background). `backlog` lets publishers that queue or batch (Ethereum, Midnight)
-    /// re-check a response before spending on it.
+    /// Build the registry of chain publishers, keyed by chain. Local setup
+    /// failures abort startup (Midnight connects its remote RPC in the
+    /// background); `backlog` lets queuing publishers drop settled responses.
     async fn publishers(
         &self,
         near: NearClient,
@@ -1292,9 +1289,8 @@ mod tests {
         assert_eq!(tron.network, mpc_chain_tron::TronNetwork::Mainnet);
     }
 
-    /// A Midnight node that is unreachable at startup must not leave the node without a
-    /// Midnight publisher for its lifetime: once local setup succeeds, the publisher
-    /// registers and connects in the background.
+    /// Once local setup succeeds, Midnight registers and connects in the background
+    /// even if its node is unreachable at startup.
     #[tokio::test]
     async fn midnight_publisher_registers_while_its_node_is_unreachable() {
         let artifacts = tempfile::tempdir().unwrap();
