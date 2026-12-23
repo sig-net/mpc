@@ -52,11 +52,9 @@ pub fn bidirectional_payload_scalar(target: Chain, serialized: &[u8]) -> anyhow:
         Chain::Zcash => Ok(reduce(
             *ZcashCarrier::parse(serialized)?.sighash_all().as_bytes(),
         )),
-        Chain::NEAR
-        | Chain::Solana
-        | Chain::Bitcoin
-        | Chain::Canton
-        | Chain::Midnight => anyhow::bail!("no bidirectional signing scheme for {target}"),
+        Chain::NEAR | Chain::Solana | Chain::Bitcoin | Chain::Canton | Chain::Midnight => {
+            anyhow::bail!("no bidirectional signing scheme for {target}")
+        }
     }
 }
 
