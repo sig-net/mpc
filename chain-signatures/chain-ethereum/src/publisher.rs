@@ -18,10 +18,10 @@ use http::StatusCode;
 use k256::elliptic_curve::{point::AffineCoordinates, sec1::ToEncodedPoint};
 use mpc_chain_integration_core::{
     AlwaysAwaited, ChainPublisher, PublishAction, PublisherTelemetry, ResponseAwaiter,
-    utils::retry::{RpcFailure, SharedBackoff, retry_rpc},
+    utils::retry::{RpcFailure, SharedBackoff, retry_op, retry_rpc, run_gated},
 };
 use mpc_primitives::{SignId, Signature};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
@@ -215,15 +215,18 @@ impl BatchPublisher {
         std::mem::replace(actions, Vec::with_capacity(self.config.max_batch_size))
     }
 
-    /// Attempt the batch publish with a bounded retry budget, reporting the final
-    /// outcome to every awaiting caller. The budget keeps the batch grouped across
-    /// transient failures (one retried tx, not one tx per action); unbounded liveness
-    /// retries and duplicate suppression belong to the node-level publish loop.
-    async fn execute_batch_publish(&self, mut actions: Vec<QueuedAction>) {
-        let mut awaited = Vec::with_capacity(actions.len());
-        for queued in actions.drain(..) {
+    /// Drop actions no longer awaited in the backlog, resolving their callers
+    /// immediately (`Ok(())` if already answered, `Err` if held), and return
+    /// the remaining actions' contract responses and sign IDs.
+    async fn retain_awaited(
+        &self,
+        pending: &Mutex<Vec<QueuedAction>>,
+    ) -> (Vec<ChainSignatures::Response>, Vec<SignId>) {
+        let candidates = std::mem::take(&mut *pending.lock().unwrap());
+        let mut kept = Vec::with_capacity(candidates.len());
+        for queued in candidates {
             match self.awaiter.still_awaited(&queued.action).await {
-                Ok(true) => awaited.push(queued),
+                Ok(true) => kept.push(queued),
                 Ok(false) => {
                     tracing::debug!(
                         sign_id = ?queued.action.request.id,
@@ -236,29 +239,32 @@ impl BatchPublisher {
                 }
             }
         }
-        if awaited.is_empty() {
-            return;
-        }
-        let mut actions = awaited;
+        let responses = kept.iter().map(|queued| (&queued.action).into()).collect();
+        let sign_ids = kept.iter().map(|queued| queued.action.request.id).collect();
+        *pending.lock().unwrap() = kept;
+        (responses, sign_ids)
+    }
 
-        tracing::info!(
-            num_requests = actions.len(),
-            "publishing batch of ethereum signatures",
-        );
+    /// Attempt the batch publish with a bounded retry budget, reporting the final
+    /// outcome to every awaiting caller. The budget keeps the batch grouped across
+    /// transient failures (one retried tx, not one tx per action); unbounded liveness
+    /// retries and duplicate suppression belong to the node-level publish loop.
+    async fn execute_batch_publish(&self, actions: Vec<QueuedAction>) {
+        let pending = Mutex::new(actions);
         let max_attempts = self.config.batch_publish_retry.max_times;
-        let res = retry_rpc!(
+        let res = retry_op!(
             // Every step inside is individually timeout-bounded (estimate, send, receipt).
             Duration::MAX,
             self.config.batch_publish_retry,
-            self.shared_backoff,
             "batch publish",
             |attempt, err, sleep| {
+                let num_requests = pending.lock().unwrap().len();
                 tracing::warn!(
-                    num_requests = actions.len(),
+                    num_requests,
                     "batch publish failed (attempt {attempt}/{max_attempts}): {err:#}, retrying in {sleep:?}"
                 );
             },
-            { self.batch_publish_signatures(&actions).await }
+            { self.batch_publish_signatures(&pending).await }
         );
 
         if let Err(err) = &res {
@@ -266,7 +272,7 @@ impl BatchPublisher {
         }
 
         let failure = res.as_ref().err().map(batch_failure);
-        for queued in actions.drain(..) {
+        for queued in pending.into_inner().unwrap() {
             if res.is_ok() {
                 self.telemetry.record_publish_metrics(&queued.action);
             }
@@ -319,79 +325,84 @@ impl BatchPublisher {
         )
     }
 
-    async fn send_responses(
+    async fn send_once(
         &self,
-        responses: Vec<ChainSignatures::Response>,
+        responses: &[ChainSignatures::Response],
         gas: u64,
         sign_ids: &[SignId],
     ) -> anyhow::Result<B256> {
-        retry_rpc!(
-            self.config.send_timeout,
+        // TODO: fetching nonce from RPC is slow and expensive, consider better approach (fetch once, increment locally, etc.)
+        // Fetch nonce here in the retry loop, otherwise we may get the same nonce on retry
+        // TODO: proper tx lifecycle management — pin the batch nonce, track the
+        // broadcast tx hash, and unstick it with RBF fee bumps
+        let nonce = self
+            .contract
+            .provider()
+            .get_transaction_count(self.contract.provider().default_signer_address())
+            .pending()
+            .await
+            .map_err(|e| anyhow::Error::new(e).context("Failed to fetch nonce"))?;
+
+        tracing::info!(
+            nonce,
+            "will send eth tx with nonce {nonce} for sign_ids: {:?}",
+            sign_ids
+        );
+
+        self.contract
+            .respond(responses.to_vec())
+            .gas(gas)
+            .nonce(nonce)
+            .send()
+            .await
+            .map(|pending| *pending.tx_hash())
+            .map_err(send_error)
+    }
+
+    /// Re-check the awaiter before every send attempt so responses landed on
+    /// chain during backoff are dropped before spending gas on a retry.
+    async fn send_batch(
+        &self,
+        pending: &Mutex<Vec<QueuedAction>>,
+    ) -> anyhow::Result<Option<(B256, Vec<SignId>)>> {
+        retry_op!(
+            // Each RPC step inside is individually timeout-bounded.
+            Duration::MAX,
             self.config.send_retry,
-            self.shared_backoff,
             "send tx",
             |attempt, err, sleep| {
                 tracing::warn!(
-                    ?sign_ids,
                     attempt,
                     "send eth tx failed: {err:#}, retrying in {sleep:?}"
                 );
             },
             {
-                // TODO: fetching nonce from RPC is slow and expensive, consider better approach (fetch once, increment locally, etc.)
-                // Fetch nonce here in the retry loop, otherwise we may get the same nonce on retry
-                // TODO: proper tx lifecycle management — pin the batch nonce, track the
-                // broadcast tx hash, and unstick it with RBF fee bumps
-                let nonce = self
-                    .contract
-                    .provider()
-                    .get_transaction_count(self.contract.provider().default_signer_address())
-                    .pending()
+                self.shared_backoff.wait().await;
+                let (responses, sign_ids) = self.retain_awaited(pending).await;
+                if responses.is_empty() {
+                    return Ok(None);
+                }
+                let tx_hash = run_gated(&self.shared_backoff, "send tx", async {
+                    tracing::info!(
+                        num_requests = responses.len(),
+                        "publishing batch of ethereum signatures",
+                    );
+                    let gas = self
+                        .estimate_batch_gas(&responses, responses.len() as u64)
+                        .await;
+                    tokio::time::timeout(
+                        self.config.send_timeout,
+                        self.send_once(&responses, gas, &sign_ids),
+                    )
                     .await
-                    .map_err(|e| anyhow::Error::new(e).context("Failed to fetch nonce"))?;
-
-                tracing::info!(
-                    nonce,
-                    "will send eth tx with nonce {nonce} for sign_ids: {:?}",
-                    sign_ids
-                );
-
-                self.contract
-                    .respond(responses.clone()) // Need to clone because closure has to implement `FnMut` (otherwise it's `FnOnce`)
-                    .gas(gas)
-                    .nonce(nonce)
-                    .send()
-                    .await
-                    .map(|pending| *pending.tx_hash())
-                    .map_err(send_error)
+                    .map_err(|_| {
+                        anyhow::anyhow!("Operation timed out after {:?}", self.config.send_timeout)
+                    })?
+                })
+                .await?;
+                Ok(Some((tx_hash, sign_ids)))
             }
         )
-    }
-
-    /// Shared logic to send the transaction, wait for the receipt, and verify success.
-    async fn execute_publish(
-        &self,
-        responses: Vec<ChainSignatures::Response>,
-        gas: u64,
-        sign_ids: &[SignId],
-    ) -> anyhow::Result<()> {
-        let tx_hash = self.send_responses(responses, gas, sign_ids).await?;
-        let receipt = self.wait_for_transaction_receipt(tx_hash, sign_ids).await?;
-
-        if !receipt.status() {
-            tracing::error!(?sign_ids, ?tx_hash, "ethereum transaction failed");
-            // deterministic rejection: the same batch would revert again
-            return Err(anyhow::Error::new(RpcFailure::terminal(format!(
-                "Ethereum transaction {tx_hash:#x} reverted"
-            ))));
-        }
-
-        tracing::info!(
-            ?sign_ids,
-            ?tx_hash,
-            "ethereum transaction published successfully"
-        );
-        Ok(())
     }
 
     /// Estimate the gas limit for a batch of responses.
@@ -426,22 +437,31 @@ impl BatchPublisher {
         }
     }
 
-    async fn batch_publish_signatures(&self, actions: &[QueuedAction]) -> anyhow::Result<()> {
-        let num_requests = actions.len();
-        let sign_ids: Vec<_> = actions.iter().map(|a| a.action.request.id).collect();
+    async fn batch_publish_signatures(
+        &self,
+        pending: &Mutex<Vec<QueuedAction>>,
+    ) -> anyhow::Result<()> {
+        let Some((tx_hash, sign_ids)) = self.send_batch(pending).await? else {
+            return Ok(());
+        };
+        let receipt = self
+            .wait_for_transaction_receipt(tx_hash, &sign_ids)
+            .await?;
 
-        let responses: Vec<ChainSignatures::Response> = actions
-            .iter()
-            .map(|queued| (&queued.action).into())
-            .collect();
+        if !receipt.status() {
+            tracing::error!(?sign_ids, ?tx_hash, "ethereum transaction failed");
+            // deterministic rejection: the same batch would revert again
+            return Err(anyhow::Error::new(RpcFailure::terminal(format!(
+                "Ethereum transaction {tx_hash:#x} reverted"
+            ))));
+        }
 
-        let gas = self
-            .estimate_batch_gas(&responses, num_requests as u64)
-            .await;
-
-        self.execute_publish(responses, gas, &sign_ids).await?;
-
-        tracing::info!(num_requests, "batch publish complete");
+        tracing::info!(
+            num_requests = sign_ids.len(),
+            ?sign_ids,
+            ?tx_hash,
+            "ethereum transaction published successfully"
+        );
         Ok(())
     }
 }
@@ -724,11 +744,19 @@ mod tests {
         )
     }
 
+    fn single_pending(id: u8) -> Mutex<Vec<QueuedAction>> {
+        Mutex::new(vec![queue(mock_publish_action(id)).0])
+    }
+
     #[tokio::test]
     async fn publisher_429_engages_shared_backoff_gate() {
         let mut server = Server::new_async().await;
+        mock_alloy_background_rpcs(&mut server).await;
         server
             .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_getTransactionCount"}),
+            ))
             // 1 initial + max_times(2) retries per op, 2 concurrent ops.
             // Ungated, all 6 would fire within ~25ms of local backoff.
             .expect(6)
@@ -749,12 +777,9 @@ mod tests {
         let publisher = BatchPublisher::new(&cfg, Arc::new(NoopPublisherTelemetry), gate);
 
         let start = std::time::Instant::now();
-        let ids1 = [SignId::new([1u8; 32])];
-        let ids2 = [SignId::new([2u8; 32])];
-        let (r1, r2) = tokio::join!(
-            publisher.send_responses(vec![], 21000, &ids1),
-            publisher.send_responses(vec![], 21000, &ids2),
-        );
+        let batch1 = single_pending(1);
+        let batch2 = single_pending(2);
+        let (r1, r2) = tokio::join!(publisher.send_batch(&batch1), publisher.send_batch(&batch2));
 
         assert!(r1.is_err() && r2.is_err());
         assert!(format!("{:#}", r1.unwrap_err()).contains("429"));
@@ -945,7 +970,7 @@ mod tests {
         };
 
         let err = publisher
-            .send_responses(vec![], 21000, &[SignId::new([6u8; 32])])
+            .send_batch(&single_pending(6))
             .await
             .expect_err("nonce fetch must fail");
         assert!(!is_retryable(&err), "{err:#}");
@@ -980,9 +1005,7 @@ mod tests {
         let publisher = test_publisher(&server.url());
 
         // Attempt to send
-        let result = publisher
-            .send_responses(vec![], 21000, &[SignId::new([3u8; 32])])
-            .await;
+        let result = publisher.send_batch(&single_pending(3)).await;
 
         // Verify it failed completely
         assert!(result.is_err());
@@ -1098,10 +1121,11 @@ mod tests {
                 .await;
 
             let publisher = test_publisher(&server.url());
-            let hash = publisher
-                .send_responses(vec![], 21000, &[SignId::new([9u8; 32])])
+            let (hash, _) = publisher
+                .send_batch(&single_pending(9))
                 .await
-                .unwrap_or_else(|err| panic!("{case}: {err:#}"));
+                .unwrap_or_else(|err| panic!("{case}: {err:#}"))
+                .expect("action is still awaited");
             assert_eq!(hash, tx_hash, "{case}");
         }
     }
@@ -1155,9 +1179,7 @@ mod tests {
         let publisher = test_publisher(&server.url());
 
         // Execute the full publish pipeline
-        let result = publisher
-            .execute_publish(vec![], 21000, &[SignId::new([4u8; 32])])
-            .await;
+        let result = publisher.batch_publish_signatures(&single_pending(4)).await;
 
         // It should return Err(()) because the receipt status was 0x0
         assert!(result.is_err());
@@ -1397,9 +1419,7 @@ mod tests {
 
         let publisher = test_publisher(&server.url());
 
-        let result = publisher
-            .execute_publish(vec![], 21000, &[SignId::new([5u8; 32])])
-            .await;
+        let result = publisher.batch_publish_signatures(&single_pending(5)).await;
 
         // Assert the happy path returns Ok
         assert!(
@@ -1762,17 +1782,6 @@ mod tests {
             }
         }
 
-        #[derive(Default)]
-        struct RecordingTelemetry {
-            published: std::sync::Mutex<Vec<SignId>>,
-        }
-
-        impl PublisherTelemetry for RecordingTelemetry {
-            fn record_publish_metrics(&self, action: &PublishAction) {
-                self.published.lock().unwrap().push(action.request.id);
-            }
-        }
-
         let mut server = Server::new_async().await;
         mock_alloy_background_rpcs(&mut server).await;
         let tx_hash = B256::repeat_byte(0xcd);
@@ -1862,5 +1871,441 @@ mod tests {
         assert!(bodies[0].contains(&hex::encode([3u8; 32])));
         assert!(!bodies[0].contains(&hex::encode([1u8; 32])));
         assert!(!bodies[0].contains(&hex::encode([2u8; 32])));
+    }
+
+    #[derive(Default)]
+    struct RecordingTelemetry {
+        published: Mutex<Vec<SignId>>,
+    }
+
+    impl PublisherTelemetry for RecordingTelemetry {
+        fn record_publish_metrics(&self, action: &PublishAction) {
+            self.published.lock().unwrap().push(action.request.id);
+        }
+    }
+
+    struct ScriptedBatchAwaiter {
+        answers:
+            Mutex<std::collections::HashMap<u8, std::collections::VecDeque<anyhow::Result<bool>>>>,
+    }
+
+    impl ScriptedBatchAwaiter {
+        fn new(script: impl IntoIterator<Item = (u8, Vec<anyhow::Result<bool>>)>) -> Self {
+            Self {
+                answers: Mutex::new(
+                    script
+                        .into_iter()
+                        .map(|(id, seq)| (id, seq.into()))
+                        .collect(),
+                ),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ResponseAwaiter for ScriptedBatchAwaiter {
+        async fn still_awaited(&self, action: &PublishAction) -> anyhow::Result<bool> {
+            let id = action.request.id.request_id[0];
+            self.answers
+                .lock()
+                .unwrap()
+                .get_mut(&id)
+                .and_then(|seq| seq.pop_front())
+                .unwrap_or_else(|| panic!("unexpected still_awaited call for action {id}"))
+        }
+    }
+
+    #[tokio::test]
+    async fn send_retry_prunes_actions_answered_during_backoff() {
+        let mut server = Server::new_async().await;
+        mock_alloy_background_rpcs(&mut server).await;
+        let tx_hash = B256::repeat_byte(0x41);
+
+        server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_getTransactionCount"}),
+            ))
+            .with_status(200)
+            .with_body(json!({"jsonrpc": "2.0", "id": 1, "result": "0x1"}).to_string())
+            .expect(2)
+            .create_async()
+            .await;
+
+        let raw_bodies = Arc::new(Mutex::new(Vec::new()));
+        let captured = raw_bodies.clone();
+        let send_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_sendRawTransaction"}),
+            ))
+            .with_status(200)
+            .with_body_from_request(move |req| {
+                let mut bodies = captured.lock().unwrap();
+                let attempt = bodies.len();
+                bodies.push(String::from_utf8_lossy(req.body().unwrap()).into_owned());
+                if attempt == 0 {
+                    json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "transient"}})
+                        .to_string()
+                        .into_bytes()
+                } else {
+                    json!({"jsonrpc": "2.0", "id": 1, "result": format!("{tx_hash:#x}")})
+                        .to_string()
+                        .into_bytes()
+                }
+            })
+            .expect(2)
+            .create_async()
+            .await;
+
+        server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_getTransactionReceipt"}),
+            ))
+            .with_status(200)
+            .with_body(
+                json!({"jsonrpc": "2.0", "id": 1, "result": mock_receipt_json(tx_hash, "0x1")})
+                    .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let telemetry = Arc::new(RecordingTelemetry::default());
+        let awaiter = Arc::new(ScriptedBatchAwaiter::new([
+            (0xaa, vec![Ok(true), Ok(false)]),
+            (0xbb, vec![Ok(true), Ok(true)]),
+        ]));
+        let mut cfg = mock_config(&server.url());
+        cfg.publisher.send_retry = RetryConfig {
+            min_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(2),
+            max_times: 2,
+            jitter: false,
+        };
+        cfg.publisher.batch_publish_retry.max_times = 0;
+        let batcher = BatchPublisher::new_with_awaiter(
+            &cfg,
+            telemetry.clone(),
+            SharedBackoff::new(),
+            awaiter,
+        );
+
+        let (qa, ra) = queue(mock_publish_action(0xaa));
+        let (qb, rb) = queue(mock_publish_action(0xbb));
+        batcher.execute_batch_publish(vec![qa, qb]).await;
+
+        ra.await
+            .unwrap()
+            .expect("action answered during backoff resolves Ok");
+        rb.await
+            .unwrap()
+            .expect("remaining action publishes on retry");
+        send_mock.assert_async().await;
+
+        let bodies = raw_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[0].contains(&hex::encode([0xaa; 32])));
+        assert!(bodies[0].contains(&hex::encode([0xbb; 32])));
+        assert!(
+            !bodies[1].contains(&hex::encode([0xaa; 32])),
+            "retry send must omit already-answered action A"
+        );
+        assert!(bodies[1].contains(&hex::encode([0xbb; 32])));
+        assert_eq!(
+            *telemetry.published.lock().unwrap(),
+            vec![SignId::new([0xbb; 32])],
+            "metrics must only record action B"
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_publish_retry_prunes_actions_answered_after_receipt_timeout() {
+        let mut server = Server::new_async().await;
+        mock_alloy_background_rpcs(&mut server).await;
+        let tx_hash_1 = B256::repeat_byte(0x51);
+        let tx_hash_2 = B256::repeat_byte(0x52);
+
+        server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_getTransactionCount"}),
+            ))
+            .with_status(200)
+            .with_body(json!({"jsonrpc": "2.0", "id": 1, "result": "0x1"}).to_string())
+            .expect(2)
+            .create_async()
+            .await;
+
+        let raw_bodies = Arc::new(Mutex::new(Vec::new()));
+        let captured = raw_bodies.clone();
+        let send_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_sendRawTransaction"}),
+            ))
+            .with_status(200)
+            .with_body_from_request(move |req| {
+                let mut bodies = captured.lock().unwrap();
+                let hash = if bodies.is_empty() {
+                    tx_hash_1
+                } else {
+                    tx_hash_2
+                };
+                bodies.push(String::from_utf8_lossy(req.body().unwrap()).into_owned());
+                json!({"jsonrpc": "2.0", "id": 1, "result": format!("{hash:#x}")})
+                    .to_string()
+                    .into_bytes()
+            })
+            .expect(2)
+            .create_async()
+            .await;
+
+        // First tx receipt stays null (exhausting receipt_retry); second tx lands.
+        let polls = Arc::new(AtomicUsize::new(0));
+        let poll_counter = polls.clone();
+        server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_getTransactionReceipt"}),
+            ))
+            .with_status(200)
+            .with_body_from_request(move |_| {
+                if poll_counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                    json!({"jsonrpc": "2.0", "id": 1, "result": null})
+                        .to_string()
+                        .into_bytes()
+                } else {
+                    json!({"jsonrpc": "2.0", "id": 1, "result": mock_receipt_json(tx_hash_2, "0x1")})
+                        .to_string()
+                        .into_bytes()
+                }
+            })
+            .expect(2)
+            .create_async()
+            .await;
+
+        let telemetry = Arc::new(RecordingTelemetry::default());
+        let awaiter = Arc::new(ScriptedBatchAwaiter::new([
+            (0xaa, vec![Ok(true), Ok(false)]),
+            (0xbb, vec![Ok(true), Ok(true)]),
+        ]));
+        let mut cfg = mock_config(&server.url());
+        cfg.publisher.send_retry.max_times = 0;
+        cfg.publisher.receipt_retry = RetryConfig {
+            min_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(2),
+            max_times: 0,
+            jitter: false,
+        };
+        cfg.publisher.batch_publish_retry = RetryConfig {
+            min_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(2),
+            max_times: 1,
+            jitter: false,
+        };
+        let batcher = BatchPublisher::new_with_awaiter(
+            &cfg,
+            telemetry.clone(),
+            SharedBackoff::new(),
+            awaiter,
+        );
+
+        let (qa, ra) = queue(mock_publish_action(0xaa));
+        let (qb, rb) = queue(mock_publish_action(0xbb));
+        batcher.execute_batch_publish(vec![qa, qb]).await;
+
+        ra.await.unwrap().expect("action A resolves Ok");
+        rb.await
+            .unwrap()
+            .expect("action B publishes on outer retry");
+        send_mock.assert_async().await;
+
+        let bodies = raw_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[0].contains(&hex::encode([0xaa; 32])));
+        assert!(bodies[0].contains(&hex::encode([0xbb; 32])));
+        assert!(!bodies[1].contains(&hex::encode([0xaa; 32])));
+        assert!(bodies[1].contains(&hex::encode([0xbb; 32])));
+        assert_eq!(
+            *telemetry.published.lock().unwrap(),
+            vec![SignId::new([0xbb; 32])]
+        );
+    }
+
+    #[tokio::test]
+    async fn all_actions_answered_during_429_backoff_skips_retry_and_preserves_gate_penalty() {
+        let mut server = Server::new_async().await;
+        mock_alloy_background_rpcs(&mut server).await;
+
+        server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_getTransactionCount"}),
+            ))
+            .with_status(200)
+            .with_body(json!({"jsonrpc": "2.0", "id": 1, "result": "0x1"}).to_string())
+            .expect(1)
+            .create_async()
+            .await;
+
+        // First send hits 429, engaging level 0 (20ms); no second send may occur.
+        let send_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_sendRawTransaction"}),
+            ))
+            .with_status(429)
+            .with_body("Too Many Requests")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let telemetry = Arc::new(RecordingTelemetry::default());
+        let awaiter = Arc::new(ScriptedBatchAwaiter::new([
+            (0xaa, vec![Ok(true), Ok(false)]),
+            (0xbb, vec![Ok(true), Ok(false)]),
+        ]));
+        let mut cfg = mock_config(&server.url());
+        cfg.publisher.send_retry = RetryConfig {
+            min_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(2),
+            max_times: 2,
+            jitter: false,
+        };
+        let gate =
+            SharedBackoff::with_cooldowns(Duration::from_millis(20), Duration::from_millis(200));
+        let batcher =
+            BatchPublisher::new_with_awaiter(&cfg, telemetry.clone(), gate.clone(), awaiter);
+
+        let (qa, ra) = queue(mock_publish_action(0xaa));
+        let (qb, rb) = queue(mock_publish_action(0xbb));
+        batcher.execute_batch_publish(vec![qa, qb]).await;
+
+        ra.await.unwrap().expect("action A resolves Ok");
+        rb.await.unwrap().expect("action B resolves Ok");
+        send_mock.assert_async().await;
+        assert!(
+            telemetry.published.lock().unwrap().is_empty(),
+            "no publish metrics when peers landed every action"
+        );
+        // Level 0 (20ms) was engaged by the 429; dropping the batch in memory must
+        // not call report_success(), so the next throttle steps up to level 1 (40ms).
+        assert_eq!(gate.extend_cooldown(), Duration::from_millis(40));
+    }
+
+    #[tokio::test]
+    async fn send_retry_propagates_awaiter_error_without_failing_sibling() {
+        #[derive(Debug)]
+        struct HeldOnRetry;
+
+        impl std::fmt::Display for HeldOnRetry {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("source chain fell behind")
+            }
+        }
+
+        impl std::error::Error for HeldOnRetry {}
+
+        let mut server = Server::new_async().await;
+        mock_alloy_background_rpcs(&mut server).await;
+        let tx_hash = B256::repeat_byte(0x61);
+
+        server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_getTransactionCount"}),
+            ))
+            .with_status(200)
+            .with_body(json!({"jsonrpc": "2.0", "id": 1, "result": "0x1"}).to_string())
+            .expect(2)
+            .create_async()
+            .await;
+
+        let raw_bodies = Arc::new(Mutex::new(Vec::new()));
+        let captured = raw_bodies.clone();
+        let send_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_sendRawTransaction"}),
+            ))
+            .with_status(200)
+            .with_body_from_request(move |req| {
+                let mut bodies = captured.lock().unwrap();
+                let first = bodies.is_empty();
+                bodies.push(String::from_utf8_lossy(req.body().unwrap()).into_owned());
+                if first {
+                    json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "transient"}})
+                        .to_string()
+                        .into_bytes()
+                } else {
+                    json!({"jsonrpc": "2.0", "id": 1, "result": format!("{tx_hash:#x}")})
+                        .to_string()
+                        .into_bytes()
+                }
+            })
+            .expect(2)
+            .create_async()
+            .await;
+
+        server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(
+                json!({"method": "eth_getTransactionReceipt"}),
+            ))
+            .with_status(200)
+            .with_body(
+                json!({"jsonrpc": "2.0", "id": 1, "result": mock_receipt_json(tx_hash, "0x1")})
+                    .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let telemetry = Arc::new(RecordingTelemetry::default());
+        let awaiter = Arc::new(ScriptedBatchAwaiter::new([
+            (0xaa, vec![Ok(true), Err(HeldOnRetry.into())]),
+            (0xbb, vec![Ok(true), Ok(true)]),
+        ]));
+        let mut cfg = mock_config(&server.url());
+        cfg.publisher.send_retry = RetryConfig {
+            min_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(2),
+            max_times: 2,
+            jitter: false,
+        };
+        let batcher = BatchPublisher::new_with_awaiter(
+            &cfg,
+            telemetry.clone(),
+            SharedBackoff::new(),
+            awaiter,
+        );
+
+        let (qa, ra) = queue(mock_publish_action(0xaa));
+        let (qb, rb) = queue(mock_publish_action(0xbb));
+        batcher.execute_batch_publish(vec![qa, qb]).await;
+
+        let err = ra
+            .await
+            .unwrap()
+            .expect_err("held action must receive error");
+        assert!(
+            err.chain().any(|cause| cause.is::<HeldOnRetry>()),
+            "{err:#}"
+        );
+        rb.await
+            .unwrap()
+            .expect("sibling action must still publish");
+        send_mock.assert_async().await;
+
+        let bodies = raw_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert!(!bodies[1].contains(&hex::encode([0xaa; 32])));
+        assert!(bodies[1].contains(&hex::encode([0xbb; 32])));
+        assert_eq!(
+            *telemetry.published.lock().unwrap(),
+            vec![SignId::new([0xbb; 32])]
+        );
     }
 }
