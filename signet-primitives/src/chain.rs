@@ -24,10 +24,10 @@ pub enum Chain {
     Ethereum,
     Solana,
     Bitcoin,
-    Hydration,
     Canton,
     Midnight,
     Tron,
+    Zcash,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, thiserror::Error)]
@@ -45,10 +45,10 @@ impl Chain {
             Chain::Ethereum => "Ethereum",
             Chain::Solana => "Solana",
             Chain::Bitcoin => "Bitcoin",
-            Chain::Hydration => "Hydration",
             Chain::Canton => "Canton",
             Chain::Midnight => "Midnight",
             Chain::Tron => "Tron",
+            Chain::Zcash => "Zcash",
         }
     }
 
@@ -58,10 +58,10 @@ impl Chain {
             Chain::Ethereum,
             Chain::Solana,
             Chain::Bitcoin,
-            Chain::Hydration,
             Chain::Canton,
             Chain::Midnight,
             Chain::Tron,
+            Chain::Zcash,
         ]
     }
 
@@ -71,10 +71,12 @@ impl Chain {
             Chain::Ethereum => "0x1",
             Chain::Solana => "0x800001f5",
             Chain::Bitcoin => "bip122:000000000019d6689c085ae165831e93",
-            Chain::Hydration => "polkadot:2034",
             Chain::Canton => "canton:global",
             Chain::Midnight => "midnight:mainnet",
             Chain::Tron => "tron:mainnet",
+            // No key version 0 keys were ever derived for it, so it has no
+            // pre-registration id.
+            Chain::Zcash => self.caip2_chain_id(),
         }
     }
 
@@ -84,7 +86,6 @@ impl Chain {
             Chain::Ethereum => "eip155:1",
             Chain::Solana => "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
             Chain::Bitcoin => "bip122:000000000019d6689c085ae165831e93",
-            Chain::Hydration => "polkadot:2034",
             // Synthetic — Canton has no registered CAIP-2 namespace in
             // ChainAgnostic/namespaces. "canton:global" follows the
             // namespace:reference format as a project-local identifier.
@@ -97,6 +98,10 @@ impl Chain {
             // ChainAgnostic/namespaces `tron/caip2.md` (Draft): the reference is the
             // decimal chain id, the genesis block hash's last 4 bytes (TIP-474).
             Chain::Tron => "tron:728126428",
+            // ChainAgnostic/namespaces bip122/caip2.md: the first 16 bytes of
+            // the genesis block hash; must stay byte-identical to the SDK's
+            // executionDest.
+            Chain::Zcash => "bip122:00040fe8ec8471911baa1db1266ea15d",
         }
     }
 
@@ -123,10 +128,10 @@ impl FromStr for Chain {
             "ethereum" | "eth" => Ok(Chain::Ethereum),
             "solana" | "sol" => Ok(Chain::Solana),
             "bitcoin" | "btc" => Ok(Chain::Bitcoin),
-            "hydration" | "hyd" => Ok(Chain::Hydration),
             "canton" | "ctn" => Ok(Chain::Canton),
             "midnight" => Ok(Chain::Midnight),
             "tron" | "trx" => Ok(Chain::Tron),
+            "zcash" | "zec" => Ok(Chain::Zcash),
             other => Err(format!("unknown or unsupported chain {other}")),
         }
     }
@@ -144,6 +149,16 @@ mod tests {
                 Ok(chain)
             );
         }
+    }
+
+    #[test]
+    fn zcash_reference_is_the_first_16_bytes_of_its_genesis_hash() {
+        // zcash/src/chainparams.cpp:338
+        const GENESIS: &str = "00040fe8ec8471911baa1db1266ea15dd06b4a8a5c453883c000b031973dce08";
+        assert_eq!(
+            Chain::Zcash.caip2_chain_id(),
+            format!("bip122:{}", &GENESIS[..32])
+        );
     }
 
     #[test]

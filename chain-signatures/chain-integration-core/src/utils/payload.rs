@@ -7,6 +7,7 @@ use k256::elliptic_curve::{
 };
 use k256::{FieldBytes, Scalar};
 use mpc_primitives::{Chain, ScalarExt};
+use mpc_zcash_wire::ZcashCarrier;
 use sha2::{Digest, Sha256};
 use signet_crypto::derive_key;
 
@@ -36,7 +37,8 @@ pub fn derive_user_address(
 /// is deterministic, so an over-field hash has no re-nonce escape — and
 /// verification is mod n, so reduce(txid) still verifies. Ethereum signs
 /// keccak256 and rejects a non-canonical hash, as the plain signing flow
-/// does; no other chain is a bidirectional signing target.
+/// does. Zcash signs [`mpc_zcash_wire::ZcashCarrier::sighash_all`], reduced
+/// mod n as Tron's; no other chain is a bidirectional signing target.
 pub fn bidirectional_payload_scalar(target: Chain, serialized: &[u8]) -> anyhow::Result<Scalar> {
     match target {
         Chain::Tron => Ok(reduce(Sha256::digest(serialized).into())),
@@ -47,10 +49,12 @@ pub fn bidirectional_payload_scalar(target: Chain, serialized: &[u8]) -> anyhow:
             };
             Ok(payload)
         }
+        Chain::Zcash => Ok(reduce(
+            *ZcashCarrier::parse(serialized)?.sighash_all().as_bytes(),
+        )),
         Chain::NEAR
         | Chain::Solana
         | Chain::Bitcoin
-        | Chain::Hydration
         | Chain::Canton
         | Chain::Midnight => anyhow::bail!("no bidirectional signing scheme for {target}"),
     }
@@ -85,6 +89,27 @@ mod tests {
     }
 
     #[test]
+    fn zcash_signs_the_recorded_carriers_reduced_sighash() {
+        let carrier = hex::decode(
+            include_str!("../../../zcash-wire/tests/fixtures/regtest-p2pkh-spend-carrier.hex")
+                .trim(),
+        )
+        .unwrap();
+        // The digest the regtest spend Zebra accepted was signed over
+        // (zcash-wire fixture `regtest-p2pkh-spend-mined.json`), display order.
+        let mut inner: [u8; 32] =
+            hex::decode("e8b4738adf6ec6ceb1a4b54edc6535be6d4e7ce383ec1de542c073c7ec98c151")
+                .unwrap()
+                .try_into()
+                .unwrap();
+        inner.reverse();
+        assert_eq!(
+            bidirectional_payload_scalar(Chain::Zcash, &carrier).unwrap(),
+            reduce(inner)
+        );
+    }
+
+    #[test]
     fn every_chain_gets_a_deliberate_scheme() {
         let raw = [0u8; 32];
         assert!(bidirectional_payload_scalar(Chain::Tron, &raw).is_ok());
@@ -93,7 +118,6 @@ mod tests {
             Chain::NEAR,
             Chain::Solana,
             Chain::Bitcoin,
-            Chain::Hydration,
             Chain::Canton,
             Chain::Midnight,
         ] {

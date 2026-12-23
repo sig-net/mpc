@@ -227,7 +227,7 @@ pub fn checkpoint_interval(chain: Chain) -> Option<u64> {
 #[cfg(any(test, feature = "test-feature"))]
 fn mock_checkpoint_interval(chain: Chain) -> Option<u64> {
     match chain {
-        Chain::NEAR | Chain::Bitcoin | Chain::Tron => None,
+        Chain::NEAR | Chain::Bitcoin | Chain::Tron | Chain::Zcash => None,
         Chain::Ethereum => Some(2),
         Chain::Solana | Chain::Hydration | Chain::Canton | Chain::Midnight => Some(5),
     }
