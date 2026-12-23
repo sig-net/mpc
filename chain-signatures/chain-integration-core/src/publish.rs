@@ -6,7 +6,7 @@ use crate::utils::retry::{RpcFailure, SharedBackoff, run_gated};
 
 use cait_sith::protocol::Participant;
 use mpc_primitives::{IndexedSignRequest, Signature};
-use tokio::task::JoinHandle;
+use tokio_util::task::AbortOnDropHandle;
 
 /// Trait for publishing signatures to different blockchains (single attempt, caller handles retries).
 #[async_trait::async_trait]
@@ -110,7 +110,7 @@ fn terminal_connect_failure(error: &anyhow::Error) -> Option<RpcFailure> {
 pub struct RecoveringPublisher<P> {
     chain: &'static str,
     state: Arc<OnceLock<ConnectionState<P>>>,
-    connector: JoinHandle<()>,
+    _connector: AbortOnDropHandle<()>,
 }
 
 impl<P: ChainPublisher> RecoveringPublisher<P> {
@@ -155,14 +155,8 @@ impl<P: ChainPublisher> RecoveringPublisher<P> {
         Self {
             chain,
             state,
-            connector,
+            _connector: AbortOnDropHandle::new(connector),
         }
-    }
-}
-
-impl<P> Drop for RecoveringPublisher<P> {
-    fn drop(&mut self) {
-        self.connector.abort();
     }
 }
 
@@ -361,13 +355,13 @@ mod tests {
 
         done_rx.await.unwrap();
         for _ in 0..10 {
-            if recovering.connector.is_finished() {
+            if recovering._connector.is_finished() {
                 break;
             }
             tokio::task::yield_now().await;
         }
         assert!(
-            recovering.connector.is_finished(),
+            recovering._connector.is_finished(),
             "terminal connect errors must exit the background retry task"
         );
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
@@ -429,7 +423,7 @@ mod tests {
             .expect("second attempt must fire after 1s backoff")
             .unwrap();
         for _ in 0..10 {
-            if recovering.connector.is_finished() {
+            if recovering._connector.is_finished() {
                 break;
             }
             tokio::task::yield_now().await;

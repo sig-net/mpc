@@ -239,8 +239,10 @@ impl BatchPublisher {
                 }
             }
         }
-        let responses = kept.iter().map(|queued| (&queued.action).into()).collect();
-        let sign_ids = kept.iter().map(|queued| queued.action.request.id).collect();
+        let (responses, sign_ids) = kept
+            .iter()
+            .map(|queued| ((&queued.action).into(), queued.action.request.id))
+            .unzip();
         *pending.lock().unwrap() = kept;
         (responses, sign_ids)
     }
@@ -377,29 +379,28 @@ impl BatchPublisher {
                 );
             },
             {
-                self.shared_backoff.wait().await;
-                let (mut responses, mut sign_ids) = self.retain_awaited(pending).await;
-                if responses.is_empty() {
-                    return Ok(None);
-                }
-                let mut gas = self
-                    .estimate_batch_gas(&responses, responses.len() as u64)
-                    .await;
-                // If another task engaged the cooldown while `eth_estimateGas` was
-                // in flight, wait it out and re-prune before broadcasting.
-                while !self.shared_backoff.remaining().is_zero() {
-                    self.shared_backoff.wait().await;
-                    let prev_len = responses.len();
-                    (responses, sign_ids) = self.retain_awaited(pending).await;
+                let mut estimated = None;
+                let (responses, sign_ids, gas) = loop {
+                    while !self.shared_backoff.remaining().is_zero() {
+                        self.shared_backoff.wait().await;
+                    }
+                    let (responses, sign_ids) = self.retain_awaited(pending).await;
                     if responses.is_empty() {
                         return Ok(None);
                     }
-                    if responses.len() != prev_len {
-                        gas = self
-                            .estimate_batch_gas(&responses, responses.len() as u64)
-                            .await;
+                    if !self.shared_backoff.remaining().is_zero() {
+                        continue;
                     }
-                }
+                    let len = responses.len();
+                    let gas = match estimated {
+                        Some((previous_len, gas)) if previous_len == len => gas,
+                        _ => self.estimate_batch_gas(&responses, len as u64).await,
+                    };
+                    if self.shared_backoff.remaining().is_zero() {
+                        break (responses, sign_ids, gas);
+                    }
+                    estimated = Some((len, gas));
+                };
                 let tx_hash = run_gated(&self.shared_backoff, "send tx", async {
                     tracing::info!(
                         num_requests = responses.len(),
@@ -2252,6 +2253,85 @@ mod tests {
             !bodies[0].contains(&hex::encode([0xaa; 32])),
             "backlog must be rechecked after waiting out mid-estimation cooldown"
         );
+        assert!(bodies[0].contains(&hex::encode([0xbb; 32])));
+        assert_eq!(
+            *telemetry.published.lock().unwrap(),
+            vec![SignId::new([0xbb; 32])]
+        );
+    }
+
+    #[tokio::test]
+    async fn extended_cooldown_during_sleep_delays_gas_estimation() {
+        let mut server = Server::new_async().await;
+        let tx_hash = B256::repeat_byte(0x72);
+        let gate =
+            SharedBackoff::with_cooldowns(Duration::from_millis(60), Duration::from_millis(600));
+
+        let remaining_at_estimate = Arc::new(Mutex::new(None));
+        let recorded_remaining = remaining_at_estimate.clone();
+        let gate_in_estimate = gate.clone();
+        let estimate_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(json!({"method": "eth_estimateGas"})))
+            .with_status(200)
+            .with_body_from_request(move |_| {
+                *recorded_remaining.lock().unwrap() = Some(gate_in_estimate.remaining());
+                json!({"jsonrpc": "2.0", "id": 1, "result": "0x5208"})
+                    .to_string()
+                    .into_bytes()
+            })
+            .expect(1)
+            .create_async()
+            .await;
+
+        mock_alloy_background_rpcs(&mut server).await;
+        mock_nonce(&mut server, 1).await;
+        let (send_mock, raw_bodies) = mock_scripted_sends(&mut server, vec![Ok(tx_hash)]).await;
+        mock_scripted_receipts(&mut server, vec![Some(tx_hash)]).await;
+
+        let telemetry = Arc::new(RecordingTelemetry::default());
+        let awaiter = Arc::new(ScriptedBatchAwaiter::new([
+            (0xaa, vec![Ok(false)]),
+            (0xbb, vec![Ok(true)]),
+        ]));
+        let batcher = BatchPublisher::new_with_awaiter(
+            &mock_config(&server.url()),
+            telemetry.clone(),
+            gate.clone(),
+            awaiter,
+        );
+
+        // Pre-engage a 60ms cooldown (sleep <= 90ms with jitter), park `execute_batch_publish`
+        // on that initial sleep, then extend the cooldown to 240ms while it is asleep.
+        gate.extend_cooldown();
+        let (qa, ra) = queue(mock_publish_action(0xaa));
+        let (qb, rb) = queue(mock_publish_action(0xbb));
+        let publish_fut = batcher.execute_batch_publish(vec![qa, qb]);
+        tokio::pin!(publish_fut);
+        tokio::select! {
+            biased;
+            () = &mut publish_fut => panic!("publish must park on the initial cooldown"),
+            () = std::future::ready(()) => {}
+        }
+        gate.extend_cooldown();
+        gate.extend_cooldown();
+        publish_fut.await;
+
+        ra.await.unwrap().expect("action A resolves Ok");
+        rb.await
+            .unwrap()
+            .expect("action B publishes after extended cooldown");
+        estimate_mock.assert_async().await;
+        send_mock.assert_async().await;
+
+        assert_eq!(
+            *remaining_at_estimate.lock().unwrap(),
+            Some(Duration::ZERO),
+            "eth_estimateGas must not run while an extended cooldown is still active"
+        );
+        let bodies = raw_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        assert!(!bodies[0].contains(&hex::encode([0xaa; 32])));
         assert!(bodies[0].contains(&hex::encode([0xbb; 32])));
         assert_eq!(
             *telemetry.published.lock().unwrap(),
