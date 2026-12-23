@@ -13,7 +13,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures_util::FutureExt as _;
 use midnight_base_crypto::data_provider::{BASE_URL, FetchMode, MidnightDataProvider, OutputMode};
 use midnight_base_crypto::hash::HashOutput;
 use midnight_base_crypto::time::Timestamp;
@@ -28,6 +27,7 @@ use minocrab_publisher::{Deployment, InProcessProver, ManagedDir, SignerResolver
 use rand::rngs::StdRng;
 use rand::{Rng as _, SeedableRng as _};
 use tokio::time::Instant;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::funding::{FeePayer, SealedTx, UnprovenTx, dust_deficit};
 use crate::intent::{IntentRequest, RespondCircuit, Submitted};
@@ -401,26 +401,18 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
             }
         };
         let submitted = started.elapsed();
-        // Both end with the wait, so a resend held up by the node never delays the scan. One
-        // in flight is dropped, not recalled: the same-intent resend is idempotent either way.
-        let resends = resend(self.chain.as_ref(), bytes, tx_hash);
-        tokio::pin!(resends);
-
-        // `biased`: a ready watch outranks a ready resend, so a landing never loses to a
-        // coincidental throttle and the paid duplicate it would retry.
-        let end = tokio::select! {
-            biased;
-            end = watch_landing(self.chain.as_ref(), tx_hash, after, ttl, deadline) => end,
-            source = &mut resends, if unanswered => {
-                return Err(throttled_submit(tx_hash, source));
-            }
-        };
-        // Both can be ready at one wake: a throttle outranks every watch exit but a landing.
-        if !matches!(end, WatchEnd::Landed(_))
-            && let Some(source) = resends.now_or_never()
-        {
-            return Err(throttled_submit(tx_hash, source));
-        }
+        // Ends with the wait, so a resend held up by the node never delays the scan.
+        // TODO: abort-and-await the resend before returning if an exit must also
+        // quiesce the task; an RPC already in flight cannot be recalled, and the
+        // same-intent resend is idempotent either way.
+        let _resending = unanswered.then(|| {
+            AbortOnDropHandle::new(tokio::spawn(resend(
+                self.chain.clone(),
+                bytes.to_vec(),
+                tx_hash,
+            )))
+        });
+        let end = watch_landing(self.chain.as_ref(), tx_hash, after, ttl, deadline).await;
 
         let landed = match &end {
             WatchEnd::Landed(landing) => Some(landing),
@@ -574,25 +566,21 @@ where
 }
 
 /// Sends a transaction whose submit went unanswered again, `RESEND_DELAY` later and
-/// then at doubling intervals, until a node answers one or the limiter throttles one.
-/// Resolves only to that throttle, which ends the watch for the gate. The node may never
-/// have received it. The ledger applies an intent once, so a resend cannot post it twice,
-/// and a refusal may be the transaction already in a block, so only the landing scan decides.
-async fn resend<C: SubmitChain>(
-    chain: &C,
-    transaction: &[u8],
-    tx_hash: LedgerTxHash,
-) -> anyhow::Error {
+/// then at doubling intervals, until a node answers one. A throttle backs off like a
+/// non-answer: the first submit may already be in the pool. The ledger applies an intent
+/// once, so a resend cannot post it twice, and a refusal may be the transaction already
+/// in a block, so only the landing scan decides the outcome.
+async fn resend<C: SubmitChain>(chain: Arc<C>, transaction: Vec<u8>, tx_hash: LedgerTxHash) {
     let mut delay = RESEND_DELAY;
     loop {
         tokio::time::sleep(delay).await;
-        match chain.submit(transaction).await {
+        match chain.submit(&transaction).await {
             Ok(()) => {
                 tracing::info!(
                     tx_hash = %tx_hash,
                     "midnight: the node took the resent respond transaction"
                 );
-                break;
+                return;
             }
             Err(SubmitRefusal::Refused(reason)) => {
                 tracing::info!(
@@ -600,7 +588,7 @@ async fn resend<C: SubmitChain>(
                     %reason,
                     "midnight: the node refused the resent respond transaction; watching for it"
                 );
-                break;
+                return;
             }
             Err(SubmitRefusal::Mismatch(error)) => {
                 tracing::warn!(
@@ -609,10 +597,13 @@ async fn resend<C: SubmitChain>(
                     "midnight: the node cannot carry the resent respond transaction; watching \
                      for it"
                 );
-                break;
+                return;
             }
-            Err(SubmitRefusal::Throttled(source)) => return source,
-            Err(SubmitRefusal::Unanswered(error) | SubmitRefusal::Unsent(error)) => {
+            Err(
+                SubmitRefusal::Unanswered(error)
+                | SubmitRefusal::Unsent(error)
+                | SubmitRefusal::Throttled(error),
+            ) => {
                 if let Some(count) = mpc_utils::throttle::check("midnight:resend-unanswered") {
                     tracing::warn!(
                         count,
@@ -625,9 +616,6 @@ async fn resend<C: SubmitChain>(
             }
         }
     }
-
-    // An answered resend leaves the outcome to the watch, which outlives this future.
-    std::future::pending().await
 }
 
 fn node(error: anyhow::Error) -> SubmitError {
@@ -2259,94 +2247,62 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_500_on_the_submit_stays_watched_and_leaves_the_gate_alone() {
-        // Only a throttle verdict is typed apart: a 500 rides `Unanswered`, the watch runs
-        // to its budget and the gate is never engaged.
-        let client = client_over(
-            managed_dir(|_, bytes| bytes),
-            ScriptedChain::new(10, 30, None)
-                .refusing(SubmitRefusal::Unanswered(
-                    rejected_http(500).context("author_submitExtrinsic failed"),
-                ))
-                .refusing(SubmitRefusal::Unanswered(
-                    rejected_http(500).context("author_submitExtrinsic failed"),
-                )),
-        );
-        let error = client
-            .post(
-                b"tx",
-                LedgerTxHash::from_bytes(TX_HASH),
-                &spent(),
-                10,
-                Timestamp::from_secs(5000),
-                deadline(),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(error, SubmitError::Ambiguous(_)), "{error:#}");
-        assert!(
-            !client.chain.landing_reads.lock().unwrap().is_empty(),
-            "the watch ran"
-        );
-        assert_eq!(
-            client.chain.submits().len(),
-            3,
-            "the initial submit and two resends"
-        );
-        assert!(
-            client.wallet.released.lock().unwrap().is_empty(),
-            "an ambiguous submit holds its reservation: {error:#}"
-        );
-        let published = SubmitError::into_publish_error(error);
-        assert!(is_retryable(&published), "{published:#}");
-        assert!(
-            !engages_the_gate(&published),
-            "a 500 is not a throttle: {published:#}"
-        );
+    async fn a_500_or_throttled_resends_stay_watched_and_leave_the_gate_alone() {
+        // A 500 or a throttle on a resend is one more non-answer: the watch runs to its
+        // budget and the gate stays untouched.
+        for refusal in [
+            SubmitRefusal::Unanswered(rejected_http(500).context("author_submitExtrinsic failed")),
+            throttled(403),
+        ] {
+            let client = client_over(
+                managed_dir(|_, bytes| bytes),
+                ScriptedChain::new(10, 30, None)
+                    .refusing(unanswered())
+                    .refusing(refusal),
+            );
+            let error = client
+                .post(
+                    b"tx",
+                    LedgerTxHash::from_bytes(TX_HASH),
+                    &spent(),
+                    10,
+                    Timestamp::from_secs(5000),
+                    deadline(),
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(error, SubmitError::Ambiguous(_)), "{error:#}");
+            assert!(
+                !client.chain.landing_reads.lock().unwrap().is_empty(),
+                "the watch ran"
+            );
+            assert_eq!(
+                client.chain.submits().len(),
+                3,
+                "the initial submit and two resends"
+            );
+            assert!(
+                client.wallet.released.lock().unwrap().is_empty(),
+                "an ambiguous submit holds its reservation: {error:#}"
+            );
+            let published = SubmitError::into_publish_error(error);
+            assert!(is_retryable(&published), "{published:#}");
+            assert!(
+                !engages_the_gate(&published),
+                "neither refusal is a throttle on the submit: {published:#}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_throttled_resend_ends_the_watch_for_the_gate() {
-        // The first submit's delivery is unknown, so a resend the limiter throttles
-        // ends the watch with the reservation held.
+    async fn a_throttled_resend_backs_off_and_the_scan_decides() {
+        // Block 21 is read by the 20 s scan: two throttled resends back off at 6 s and
+        // 18 s, then the scan finds the landing and no third is sent.
         let client = client_over(
             managed_dir(|_, bytes| bytes),
-            ScriptedChain::new(10, 30, None)
+            ScriptedChain::new(10, 30, Some((21, Landing::Applied)))
                 .refusing(unanswered())
-                .refusing(throttled(403)),
-        );
-        let error = client
-            .post(
-                b"tx",
-                LedgerTxHash::from_bytes(TX_HASH),
-                &spent(),
-                10,
-                Timestamp::from_secs(5000),
-                deadline(),
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            !client.chain.landing_reads.lock().unwrap().is_empty(),
-            "the watch scanned until the resend's throttle"
-        );
-        assert_throttled_exit(&client.wallet, error, 403);
-        tokio::time::sleep(Duration::from_secs(20)).await;
-        assert_eq!(
-            client.chain.submits().len(),
-            2,
-            "the first resend's throttle stopped the rest"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_landing_ready_with_a_throttle_settles_the_response() {
-        // Block 14 is read by the 6 s scan, the same wake as the first resend: the landing
-        // outranks it, and the resend is never sent.
-        let client = client_over(
-            managed_dir(|_, bytes| bytes),
-            ScriptedChain::new(10, 20, Some((14, Landing::Applied)))
-                .refusing(unanswered())
+                .refusing(throttled(403))
                 .refusing(throttled(403)),
         );
         let landed = client
@@ -2361,40 +2317,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(landed, LedgerTxHash::from_bytes(TX_HASH));
+        let submits = client.chain.submits();
         assert_eq!(
-            client.chain.submits().len(),
-            1,
-            "the landing outranked the resend, which was never sent"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_throttle_ready_with_the_budget_still_engages_the_gate() {
-        // The budget ends at 18 s, the same wake as the second resend's throttle: the
-        // throttle outranks the budget, so the retry is paced rather than ambiguous.
-        let client = client_over(
-            managed_dir(|_, bytes| bytes),
-            ScriptedChain::new(10, 30, None)
-                .refusing(unanswered())
-                .refusing(unanswered())
-                .refusing(throttled(403)),
-        );
-        let error = client
-            .post(
-                b"tx",
-                LedgerTxHash::from_bytes(TX_HASH),
-                &spent(),
-                10,
-                Timestamp::from_secs(5000),
-                Instant::now() + Duration::from_secs(18),
-            )
-            .await
-            .unwrap_err();
-        assert_throttled_exit(&client.wallet, error, 403);
-        assert_eq!(
-            client.chain.submits().len(),
+            submits.len(),
             3,
-            "two resends ran, the second throttled"
+            "the first submit and two throttled resends"
+        );
+        assert_eq!(
+            gaps(&submits),
+            [Duration::from_secs(6), Duration::from_secs(12)]
         );
     }
 
@@ -2432,7 +2363,7 @@ mod tests {
             assert_eq!(
                 client.chain.submits().len(),
                 1,
-                "the resend future ended with the watch, not with the budget"
+                "no resend outlived the watch"
             );
         }
     }
