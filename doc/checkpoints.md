@@ -21,7 +21,7 @@ This doc relies on f < t ≤ n - f: fewer than t nodes cannot sign, and the corr
 Protocol upgrades, committee and threshold changes are out of scope of this doc.
 
 A correct node is told the truth by its RPC provider, and keeps up: it indexes faster than the chain produces blocks, so it reaches the head from wherever it starts.
-Its provider serves the blocks needed to process state back to the node's base, since restarts re-index from there.
+Its provider still serves all blocks above the node's base, and the state needed to process them, since a process start re-indexes from there.
 While settlement stalls, the base falls further behind the head.
 A node whose provider misleads it is faulty, one of the f.
 So a provider that misleads makes every node it serves faulty, and the model holds only if no single provider serves more than f nodes, for any source chain and for the governance chain.
