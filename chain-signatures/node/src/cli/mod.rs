@@ -563,10 +563,11 @@ impl ChainStack {
     }
 
     /// Build the registry of chain publishers, keyed by chain. NEAR is always present;
-    /// each other chain is added only when configured. A configured chain whose client
-    /// cannot be built fails startup: a node must not sign for a chain it cannot reach.
-    /// `backlog` lets publishers that queue or batch (Ethereum, Midnight) re-check a
-    /// response before spending on it.
+    /// each other chain is added only when configured. A configured chain whose local
+    /// setup or client construction fails aborts startup (Midnight validates local
+    /// config and artifacts synchronously, then connects its remote RPC in the
+    /// background). `backlog` lets publishers that queue or batch (Ethereum, Midnight)
+    /// re-check a response before spending on it.
     async fn publishers(
         &self,
         near: NearClient,
