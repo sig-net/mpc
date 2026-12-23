@@ -17,7 +17,7 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 - [Bidirectional calls](bidirectional-calls.md): entities, API and guarantees of a call signed for a target chain whose outcome is reported back to the source chain.
 - [Bidirectional calls: design](bidirectional-design.md): the library, signet contract and MPC network, why they deliver the guarantees, and the design's limits.
 - [Bidirectional calls: wire structures](bidirectional-wire.md): the canonical request, request id and response structures.
-- [Bidirectional calls: EVM](bidirectional-evm.md) and [Tron](bidirectional-tron.md): what each target chain adds, from its transaction format to output recovery.
+- [Bidirectional calls: EVM](bidirectional-evm.md), [Tron](bidirectional-tron.md) and [transparent Zcash](bidirectional-zcash.md): what each target chain adds, from its transaction format to output recovery.
 - [Checkpoints](checkpoints.md): the per-chain backlog, how nodes agree on it at fixed heights through governance votes, and how a joining or lagging node catches up from the agreed checkpoint.
 - [Mesh](mesh.md): how a node tracks each peer's status (Offline, Inactive, Syncing, Active) and which peers it may propose to.
 - [Node specification](node-specification.md): the original design of protocol invocations, artifact lifecycle and participant selection.
@@ -31,6 +31,7 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 ## Chains
 
 - [Midnight publisher](midnight-publisher.md): how the node builds, proves, pays for and posts its Midnight responses, and which events the reader supports.
+- [Midnight API conformance](midnight-api-conformance.md): the pinned Midnight interface the node follows, and the tests that show it for each requirement.
 
 ## Operations
 

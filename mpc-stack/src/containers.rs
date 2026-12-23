@@ -1,6 +1,8 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -274,6 +276,9 @@ impl DockerClient {
 }
 
 impl Default for DockerClient {
+    // Docker socket discovery reads HOME to locate the Docker Desktop
+    // socket; this is test-harness infrastructure, not node configuration.
+    #[allow(clippy::disallowed_methods)]
     fn default() -> Self {
         let timeout = 600;
         let api_version = bollard::API_DEFAULT_VERSION;
@@ -301,6 +306,85 @@ impl Default for DockerClient {
     }
 }
 
+thread_local! {
+    static THREAD_NETWORK_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
+    static THREAD_NETWORK_CLEANUP: RefCell<Option<ThreadNetworkCleanup>> = const { RefCell::new(None) };
+}
+
+static NEXT_NETWORK_SLOT: AtomicUsize = AtomicUsize::new(0);
+
+struct ThreadNetworkCleanup {
+    docker: DockerClient,
+    network: String,
+}
+
+impl Drop for ThreadNetworkCleanup {
+    fn drop(&mut self) {
+        self.docker.best_effort_remove_network(self.network.clone());
+    }
+}
+
+pub(crate) fn thread_network_name(docker: &DockerClient) -> String {
+    THREAD_NETWORK_NAME.with(|name_cell| {
+        let mut name = name_cell.borrow_mut();
+        if let Some(name) = name.as_ref() {
+            return name.clone();
+        }
+
+        let slot = NEXT_NETWORK_SLOT.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let network = format!("mpc_it_{}_{}", pid, slot);
+        THREAD_NETWORK_CLEANUP.with(|cleanup_cell| {
+            *cleanup_cell.borrow_mut() = Some(ThreadNetworkCleanup {
+                docker: docker.clone(),
+                network: network.clone(),
+            });
+        });
+        *name = Some(network.clone());
+        network
+    })
+}
+
+/// Docker bridge network for container-backed tests and clusters.
+#[derive(Clone)]
+pub struct DockerNetwork {
+    pub(crate) docker: DockerClient,
+    pub(crate) name: String,
+}
+
+impl DockerNetwork {
+    /// Creates (or reuses) a Docker network named for the current thread, removed when that thread exits.
+    ///
+    /// The name is per-thread, not per-task: under a multi-thread runtime a task can migrate
+    /// between threads across `.await` points, so this is a cleanup convenience, not an
+    /// isolation guarantee between concurrent callers.
+    pub async fn new() -> anyhow::Result<Self> {
+        let docker = DockerClient::default();
+        let name = thread_network_name(&docker);
+        docker.create_network(&name).await?;
+        Ok(Self { docker, name })
+    }
+
+    /// Creates (or reuses) a named Docker network.
+    ///
+    /// Unlike [`DockerNetwork::new`], a named network is not removed when the
+    /// current thread exits; the caller owns its cleanup.
+    pub async fn named(name: impl Into<String>) -> anyhow::Result<Self> {
+        let docker = DockerClient::default();
+        let name = name.into();
+        docker.create_network(&name).await?;
+        Ok(Self { docker, name })
+    }
+
+    /// Wraps an existing Docker client and network name without creating or registering cleanup.
+    pub fn from_parts(docker: DockerClient, name: impl Into<String>) -> Self {
+        Self {
+            docker,
+            name: name.into(),
+        }
+    }
+}
+
 pub struct Redis {
     pub container: Container,
     pub internal_address: Url,
@@ -310,16 +394,22 @@ pub struct Redis {
 impl Redis {
     const DEFAULT_REDIS_PORT: u16 = 6379;
 
-    pub async fn run(spawner: &ClusterSpawner) -> Self {
-        Self::run_with_debug(spawner, false).await
+    /// Starts a Redis container on a thread-scoped Docker network.
+    pub async fn start() -> anyhow::Result<Self> {
+        let network = DockerNetwork::new().await?;
+        Self::run(&network).await
     }
 
-    /// Start the benchmark's isolated Redis with DEBUG commands enabled.
-    pub async fn run_for_benchmark(spawner: &ClusterSpawner) -> Self {
-        Self::run_with_debug(spawner, true).await
+    pub async fn run(network: &DockerNetwork) -> anyhow::Result<Self> {
+        Self::run_with_debug(network, false).await
     }
 
-    async fn run_with_debug(spawner: &ClusterSpawner, enable_debug: bool) -> Self {
+    /// Start the benchmark Redis with DEBUG commands enabled.
+    pub async fn run_for_benchmark(network: &DockerNetwork) -> anyhow::Result<Self> {
+        Self::run_with_debug(network, true).await
+    }
+
+    async fn run_with_debug(network: &DockerNetwork, enable_debug: bool) -> anyhow::Result<Self> {
         tracing::info!("Running Redis container...");
         let password = enable_debug.then(|| uuid::Uuid::new_v4().simple().to_string());
         let container = start_container_with_network_retry(
@@ -327,7 +417,7 @@ impl Redis {
                 let container = GenericImage::new("redis", "7.4.12@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90")
                     .with_exposed_port(Self::DEFAULT_REDIS_PORT.tcp())
                     .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
-                    .with_network(&spawner.network);
+                    .with_network(&network.name);
                 if let Some(password) = &password {
                     container
                         .with_cmd(vec![
@@ -351,15 +441,15 @@ impl Redis {
                     container
                 }
             },
-            &spawner.network,
+            &network.name,
         )
         .await
-        .unwrap();
-        let network_ip = spawner
+        .context("failed to start Redis container")?;
+        let network_ip = network
             .docker
-            .get_network_ip_address(&container, &spawner.network)
+            .get_network_ip_address(&container, &network.name)
             .await
-            .unwrap();
+            .context("failed to get Redis container network IP")?;
 
         let credentials = password
             .as_ref()
@@ -383,7 +473,9 @@ impl Redis {
                         tracing::warn!(?err, attempts, "redis port not mapped yet; retrying");
                         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                     }
-                    Err(err) => panic!("redis container port mapping failed: {err:?}"),
+                    Err(err) => {
+                        anyhow::bail!("redis container port mapping failed: {err:?}")
+                    }
                 }
             }
         };
@@ -395,11 +487,11 @@ impl Redis {
 
         tracing::info!(network_ip, host_port, "Redis container is running");
 
-        Self {
+        Ok(Self {
             container,
             internal_address,
             external_address,
-        }
+        })
     }
 
     /// Wait for the Redis container to be reachable via the host port.
@@ -527,7 +619,7 @@ impl EthereumSandbox {
     const DEFAULT_MNEMONIC: &'static str =
         "test test test test test test test test test test test junk";
 
-    pub async fn run(spawner: &ClusterSpawner) -> anyhow::Result<Self> {
+    pub async fn run(network: &DockerNetwork) -> anyhow::Result<Self> {
         let chain_id_arg = Self::DEFAULT_CHAIN_ID.to_string();
         let command = format!(
             "anvil --host 0.0.0.0 --chain-id {} --mnemonic '{}' --block-time 1",
@@ -542,10 +634,10 @@ impl EthereumSandbox {
                     "v1.10.0@sha256:03ca6dc0accb53b6f67278b5a1c70bef984d5a2a2bcb197298c3b6f3b929c798",
                 )
                     .with_exposed_port(Self::RPC_PORT.tcp())
-                    .with_network(&spawner.network)
+                    .with_network(&network.name)
                     .with_cmd(vec![command.clone()])
             },
-            &spawner.network,
+            &network.name,
         )
         .await?;
 
@@ -571,6 +663,7 @@ impl EthereumSandbox {
 
 /// A TRE (Tron Runtime Environment) chain: a single-witness java-tron that packs a block
 /// only when it has a transaction to pack, and solidifies each block at once.
+/// Its genesis block 0 ID is `TronNetwork::Tre`'s pinned constant.
 pub struct TronSandbox {
     pub container: Container,
     pub external_http_endpoint: String,

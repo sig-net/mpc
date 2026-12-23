@@ -125,6 +125,7 @@ impl Args {
 
     fn tron(&mut self, tron: &TronNodeConfig) {
         self.flag("--tron-endpoint", &tron.endpoint);
+        self.flag("--tron-network", tron.network);
     }
 
     fn storage(&mut self, storage: &storage::Options, is_current_node: bool) {
