@@ -389,6 +389,7 @@ mod tests {
             ("--midnight-funding-seed", "1"),
             ("--midnight-indexer-ws-url", "ws://127.0.0.1:1"),
             ("--midnight-output-storage-bucket", "1"),
+            ("--midnight-rate-limit-bypass", "bypass-0123456789abcdef"),
         ] {
             let err = MidnightArgs::try_parse_from(["test", flag, value])
                 .expect_err("clap must reject a publisher flag supplied on its own");

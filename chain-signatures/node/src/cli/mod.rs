@@ -658,6 +658,7 @@ fn log_startup(
         sol_signer_address = %sol_signer_address.as_deref().unwrap_or("None"),
         canton_json_api_host = %chains.canton.as_ref().map_or("None", |c| host_of(&c.json_api_url)),
         midnight_node_host = %chains.midnight.as_ref().map_or("None", |c| host_of(&c.node_url)),
+        midnight_rate_limit_bypass = chains.midnight.as_ref().is_some_and(|c| c.rpc.rate_limit_bypass.is_some()),
         tron_host = %chains.tron.as_ref().map_or("None", |c| host_of(&c.endpoint)),
         "starting node",
     );

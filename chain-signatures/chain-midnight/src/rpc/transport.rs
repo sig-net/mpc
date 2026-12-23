@@ -132,8 +132,9 @@ fn build_http_client(
 ) -> anyhow::Result<HttpClient> {
     let mut headers = HeaderMap::new();
     if let Some(bypass) = &config.rate_limit_bypass {
-        // The parse error is dropped so the value cannot reach it; sensitive
-        // keeps the header out of HPACK tables and the client's `Debug`.
+        // The parse error is dropped so the value cannot reach it; `set_sensitive`
+        // redacts the client's `Debug` and, on HTTP/2 only, keeps the value out of
+        // HPACK tables.
         let mut value = HeaderValue::from_str(bypass.expose_secret()).map_err(|_| {
             anyhow::anyhow!("midnight rate-limit bypass is not a valid HTTP header value")
         })?;
@@ -215,8 +216,8 @@ mod tests {
     use super::*;
     use crate::rpc::support::*;
     use std::net::SocketAddr;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -238,8 +239,12 @@ mod tests {
     /// out of sync: every request on that connection fails as such a node fails, and
     /// every later connection answers like a healthy node. A load balancer keeps one
     /// connection on one backend, as this server does.
-    async fn stale_first_backend_server()
-    -> (SocketAddr, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    async fn stale_first_backend_server() -> (
+        SocketAddr,
+        Arc<AtomicUsize>,
+        Arc<Mutex<Vec<Option<String>>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind keep-alive HTTP server");
@@ -248,17 +253,23 @@ mod tests {
             .expect("keep-alive HTTP server address");
         let connections = Arc::new(AtomicUsize::new(0));
         let accepted = connections.clone();
+        let bypass_seen = Arc::new(Mutex::new(Vec::new()));
+        let recorder = bypass_seen.clone();
         let server = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.expect("accept HTTP connection");
                 let stale = accepted.fetch_add(1, Ordering::SeqCst) == 0;
-                tokio::spawn(serve_keep_alive(stream, stale));
+                tokio::spawn(serve_keep_alive(stream, stale, bypass_seen.clone()));
             }
         });
-        (address, connections, server)
+        (address, connections, recorder, server)
     }
 
-    async fn serve_keep_alive(mut stream: tokio::net::TcpStream, stale: bool) {
+    async fn serve_keep_alive(
+        mut stream: tokio::net::TcpStream,
+        stale: bool,
+        bypass_seen: Arc<Mutex<Vec<Option<String>>>>,
+    ) {
         let mut buffer = Vec::new();
         loop {
             let body_start = loop {
@@ -271,12 +282,14 @@ mod tests {
                     Ok(read) => buffer.extend_from_slice(&chunk[..read]),
                 }
             };
-            let headers = String::from_utf8_lossy(&buffer[..body_start]).to_ascii_lowercase();
-            let length: usize = headers
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length:"))
-                .map(|value| value.trim().parse().expect("numeric content-length"))
-                .unwrap_or(0);
+            let head = String::from_utf8_lossy(&buffer[..body_start]);
+            let bypass = header_value(&head, RATE_LIMIT_BYPASS_HEADER.as_str()).map(str::to_owned);
+            bypass_seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(bypass);
+            let length: usize = header_value(&head, "content-length")
+                .map_or(0, |value| value.parse().expect("numeric content-length"));
             while buffer.len() < body_start + length {
                 let mut chunk = [0; 1024];
                 match stream.read(&mut chunk).await {
@@ -311,11 +324,23 @@ mod tests {
         }
     }
 
+    /// Returns the value of the first header named `name` in a request head, matched
+    /// case-insensitively by name only: the value keeps the case it was sent with.
+    fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        head.lines().find_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            field.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+    }
+
     #[tokio::test]
     async fn a_failed_request_moves_off_the_backend_its_connection_reached() {
-        let (address, connections, server) = stale_first_backend_server().await;
+        let bypass = "Bypass-0123456789abcdef";
+        let (address, connections, bypass_seen, server) = stale_first_backend_server().await;
+        let mut config = http_config(address);
+        config.rpc.rate_limit_bypass = Some(bypass.into());
         let reads = Reads::new(
-            connect_http(&http_config(address)).expect("build request-only client"),
+            connect_http(&config).expect("build request-only client"),
             Duration::from_secs(1),
             attempts(0),
             SharedBackoff::new(),
@@ -336,11 +361,24 @@ mod tests {
             2,
             "a failure must open one new connection and a success must keep it"
         );
+        let seen = bypass_seen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert_eq!(
+            seen,
+            [
+                Some(bypass.to_owned()),
+                Some(bypass.to_owned()),
+                Some(bypass.to_owned())
+            ],
+            "every request on both connections must carry the configured bypass"
+        );
     }
 
     #[tokio::test]
     async fn a_retried_read_recovers_from_the_backend_its_connection_reached() {
-        let (address, connections, server) = stale_first_backend_server().await;
+        let (address, connections, _, server) = stale_first_backend_server().await;
         let reads = Reads::new(
             connect_http(&http_config(address)).expect("build request-only client"),
             Duration::from_secs(1),
@@ -597,13 +635,29 @@ mod tests {
             assert_eq!(name, "midnight");
 
             let head = server.await.expect("server task");
-            let sent = head.lines().find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case(RATE_LIMIT_BYPASS_HEADER.as_str())
-                    .then(|| value.trim().to_owned())
-            });
+            let sent = header_value(&head, RATE_LIMIT_BYPASS_HEADER.as_str()).map(str::to_owned);
             assert_eq!(sent.as_deref(), expected, "request head: {head}");
         }
+    }
+
+    #[test]
+    fn the_rate_limit_bypass_stays_out_of_the_http_clients_debug() {
+        let bypass = "Bypass-0123456789abcdef";
+        let config = RpcConfig {
+            rate_limit_bypass: Some(bypass.into()),
+            ..RpcConfig::default()
+        };
+        let client =
+            HttpRpcClient::new("http://127.0.0.1:9944", &config).expect("build HTTP client");
+        let rendered = format!("{:?}", client.current().1);
+        assert!(
+            !rendered.contains(bypass),
+            "the bypass reached the HTTP client's Debug: {rendered}"
+        );
+        assert!(
+            rendered.contains("Sensitive"),
+            "the header must render as sensitive, not as its bytes: {rendered}"
+        );
     }
 
     /// Reads one HTTP request to its end, so closing the socket after the reply
@@ -620,11 +674,8 @@ mod tests {
             request.push(byte[0]);
         }
         let head = String::from_utf8_lossy(&request).into_owned();
-        let body_len: usize = head
-            .to_ascii_lowercase()
-            .lines()
-            .find_map(|line| line.strip_prefix("content-length:"))
-            .map_or(0, |value| value.trim().parse().expect("content-length"));
+        let body_len: usize = header_value(&head, "content-length")
+            .map_or(0, |value| value.parse().expect("content-length"));
         let mut body = vec![0; body_len];
         stream.read_exact(&mut body).await.expect("read HTTP body");
         head
