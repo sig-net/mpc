@@ -8,6 +8,7 @@ use mpc_compact_hashing::HashDomain;
 use crate::records::SignBidirectionalRecord;
 use mpc_primitives::{
     Calldata, CompactMaybe, EvmType2TxParams, TronTriggerSmartContractTxParams, TxParams,
+    ZcashTxParams,
 };
 
 /// Hash `RequestIdPreimageV1`, after its domain tag, from an already decoded
@@ -17,6 +18,7 @@ pub(crate) fn compute_request_id(record: &SignBidirectionalRecord) -> anyhow::Re
     let tx_params_digest = match &record.tx_params {
         TxParams::EvmType2(tx) => compute_evm_type2_tx_params_digest_v1(tx)?,
         TxParams::TronTriggerSmartContract(tx) => compute_tron_tx_params_digest(tx)?,
+        TxParams::ZcashUnshielded(tx) => compute_zcash_tx_params_digest(tx)?,
     };
     let preimage = (
         HashDomain::RequestId as u8,
@@ -168,18 +170,98 @@ fn folded_words(calldata: &CompactMaybe<Calldata>) -> anyhow::Result<&[[u8; 32]]
     Ok(calldata.value.used_words()?)
 }
 
+/// Mirror `calculateZcashUnshieldedTxParamsDigestV1` (doc/bidirectional-zcash.md §2).
+fn compute_zcash_tx_params_digest(tx: &ZcashTxParams) -> anyhow::Result<[u8; 32]> {
+    // The spec's require list, in its order.
+    anyhow::ensure!(
+        (1..=mpc_zcash_wire::MAX_EXPIRY_HEIGHT).contains(&tx.expiry_height),
+        "nExpiryHeight {} is outside 1..={}",
+        tx.expiry_height,
+        mpc_zcash_wire::MAX_EXPIRY_HEIGHT
+    );
+    anyhow::ensure!(
+        (1..=mpc_zcash_wire::MAX_OUTPUTS).contains(&usize::from(tx.no_outputs))
+            && usize::from(tx.no_outputs) <= tx.outputs.len(),
+        "no_outputs {} is outside 1..={} or overruns the record's {} output slots",
+        tx.no_outputs,
+        mpc_zcash_wire::MAX_OUTPUTS,
+        tx.outputs.len()
+    );
+    anyhow::ensure!(
+        tx.input.amount <= mpc_zcash_wire::MAX_MONEY,
+        "input amount {} exceeds MAX_MONEY",
+        tx.input.amount
+    );
+
+    let used_outputs = &tx.outputs[..usize::from(tx.no_outputs)];
+
+    for output in used_outputs {
+        anyhow::ensure!(
+            (1..=mpc_zcash_wire::MAX_MONEY).contains(&output.value),
+            "output value {} is outside 1..={}",
+            output.value,
+            mpc_zcash_wire::MAX_MONEY
+        );
+    }
+
+    // Each value is bounded by mpc_zcash_wire::MAX_MONEY, at most MAX_OUTPUTS of them.
+    let output_sum: u64 = used_outputs.iter().map(|output| output.value).sum();
+
+    anyhow::ensure!(
+        output_sum <= tx.input.amount,
+        "outputs sum to {output_sum}, above the input amount {}",
+        tx.input.amount
+    );
+    anyhow::ensure!(
+        !(tx.input.prevout_txid == [0; 32] && tx.input.prevout_n == u32::MAX),
+        "input is the null outpoint (zero prevoutTxid, prevoutN 0xffffffff), which spends nothing"
+    );
+
+    let mut hash = transient_hash(
+        &(
+            HashDomain::ZcashUnshieldedTxHeader as u8,
+            tx.consensus_branch_id,
+            tx.expiry_height,
+            tx.input.prevout_txid,
+            tx.input.prevout_n,
+            tx.input.amount,
+            tx.no_outputs,
+        )
+            .field_vec(),
+    );
+
+    for output in used_outputs {
+        hash = transient_hash(
+            &(
+                HashDomain::ZcashUnshieldedTxOutput as u8,
+                hash,
+                output.address,
+                output.value,
+            )
+                .field_vec(),
+        );
+    }
+
+    Ok(upgrade_from_transient(hash).0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::records::{MpcDestination, MpcSignatureAlgorithm};
     use crate::test_utils::{
         golden_sample_record, sample_evm_params, sample_record,
-        sample_record_with_partial_access_list, sample_tron_params, tron_record,
+        sample_record_with_partial_access_list, sample_tron_params, sample_zcash_params,
+        sample_zcash_record, test_root_pk, tron_record, zcash_record,
     };
     use crate::tx::serialized_evm_tx;
+    use crate::tx::serialized_transaction;
     use crate::types::MidnightAddress;
+    use mpc_primitives::Chain;
+    use mpc_primitives::ZcashTxOutput;
     use mpc_tron_wire::pb::RawTransaction;
     use mpc_tron_wire::{TronAddress, parse_hex, to_unsigned_tron_tx};
+    use mpc_zcash_wire::ZcashCarrier;
 
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -284,6 +366,128 @@ mod tests {
                 vector.name
             );
         }
+    }
+
+    #[test]
+    fn zcash_request_identity_enforces_every_require_of_the_spec() {
+        let mut changes = vec![sample_zcash_params(); 10];
+        changes[0].expiry_height = 0;
+        changes[1].expiry_height = mpc_zcash_wire::MAX_EXPIRY_HEIGHT + 1;
+        changes[2].no_outputs = 0;
+        changes[3].no_outputs = 3;
+        changes[3].outputs = vec![
+            ZcashTxOutput {
+                address: [0x21; 20],
+                value: 1,
+            };
+            3
+        ];
+        changes[4].no_outputs = 2;
+        changes[4].outputs.truncate(1); // one stored slot
+        changes[5].input.amount = mpc_zcash_wire::MAX_MONEY + 1;
+        changes[6].outputs[0].value = 0;
+        changes[7].outputs[0].value = mpc_zcash_wire::MAX_MONEY + 1;
+        changes[8].outputs[0].value = changes[8].input.amount + 1;
+        changes[9].input.prevout_txid = [0; 32];
+        changes[9].input.prevout_n = u32::MAX;
+        for (params, expected) in changes.iter().zip([
+            "nExpiryHeight 0",
+            "nExpiryHeight 500000000",
+            "no_outputs 0",
+            "no_outputs 3",
+            "output slots",
+            "exceeds MAX_MONEY",
+            "output value 0",
+            "outside 1..=",
+            "outputs sum to",
+            "null outpoint",
+        ]) {
+            let err = format!(
+                "{err:#}",
+                err = compute_request_id(&zcash_record(params.clone())).unwrap_err()
+            );
+            assert!(err.contains(expected), "{expected}: {err}");
+        }
+    }
+
+    #[test]
+    fn zcash_request_identity_binds_every_field() {
+        let base = sample_zcash_params();
+        let original = compute_request_id(&zcash_record(base.clone())).unwrap();
+        let mut changes = vec![base.clone(); 8];
+        changes[0].consensus_branch_id ^= 1;
+        changes[1].expiry_height += 1;
+        changes[2].input.prevout_txid[31] ^= 1;
+        changes[3].input.prevout_n = 1;
+        changes[4].input.amount += 1;
+        changes[5].outputs[0].address[0] ^= 1;
+        changes[6].outputs[0].value -= 1;
+        changes[7].no_outputs = 2;
+        changes[7].outputs[1] = ZcashTxOutput {
+            address: [0x22; 20],
+            value: 2_000,
+        };
+        for (index, changed) in changes.iter().enumerate() {
+            assert_ne!(
+                compute_request_id(&zcash_record(changed.clone())).unwrap(),
+                original,
+                "case {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn zcash_request_identity_ignores_unused_output_capacity() {
+        let mut params = sample_zcash_params();
+        let original = compute_request_id(&zcash_record(params.clone())).unwrap();
+        params.outputs[1] = ZcashTxOutput {
+            address: [0xee; 20],
+            value: 9_999,
+        };
+        assert_eq!(
+            compute_request_id(&zcash_record(params.clone())).unwrap(),
+            original
+        );
+        params.outputs.push(ZcashTxOutput {
+            address: [0x33; 20],
+            value: 1,
+        });
+        assert_eq!(compute_request_id(&zcash_record(params)).unwrap(), original);
+    }
+
+    // TODO: circular — generated by this implementation, replace with the SDK's zcashRequestVectors.
+    #[test]
+    fn zcash_request_id_digest_and_carrier_are_pinned_until_sdk_parity() {
+        let record = sample_zcash_record();
+        let TxParams::ZcashUnshielded(params) = &record.tx_params else {
+            panic!("expected a zcash record")
+        };
+
+        let epsilon = signet_crypto::derive_epsilon(
+            mpc_primitives::LATEST_MPC_KEY_VERSION,
+            Chain::Midnight,
+            signet_crypto::KeyPurpose::Bidirectional {
+                sender: &record.sender.to_hex(),
+                path: &hex::encode(record.path),
+            },
+        )
+        .unwrap();
+
+        let serialized = serialized_transaction(&record, test_root_pk(), epsilon).unwrap();
+        let carrier = ZcashCarrier::parse(&serialized).unwrap();
+
+        assert_eq!(
+            hex::encode(compute_request_id(&record).unwrap()),
+            "554c94c73595281d36ab9ade8b6de0f3a871cf546f907672b8794a07541c3b00"
+        );
+        assert_eq!(
+            hex::encode(compute_zcash_tx_params_digest(params).unwrap()),
+            "e788f9c543a1cabce6ed8ddaf45150f3b05b3decbaa2f1c373ffa7bff22e1e00"
+        );
+        assert_eq!(
+            carrier.txid().to_display_hex(),
+            "90034a737eec9fb3aa65c78bafa017cdfb6646dc00dc9667b4314db214e6ab3b"
+        );
     }
 
     #[test]

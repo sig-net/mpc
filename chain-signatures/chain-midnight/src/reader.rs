@@ -10,7 +10,7 @@ use crate::records::{SignBidirectionalEventNotification, SignBidirectionalRecord
 use crate::types::MidnightAddress;
 use mpc_primitives::{
     Calldata, CompactMaybe, EvmAccessListEntry, EvmType2TxParams, TronTriggerSmartContractTxParams,
-    TxParamType, TxParams,
+    TxParamType, TxParams, ZcashTxInput, ZcashTxOutput, ZcashTxParams,
 };
 
 /// Atoms of an evmType2 record excluding its capacity-scaled vectors. The calldata
@@ -32,6 +32,12 @@ const TRON_HEAD_ATOMS: usize = 15;
 
 /// `execution_dest`, reserved destination/params, and the two schemas.
 const TRON_TAIL_ATOMS: usize = 5;
+
+/// `key_version` through `no_outputs`: five record atoms and six params atoms.
+const ZCASH_HEAD_ATOMS: usize = 11;
+
+/// `execution_dest`, reserved destination/params, and the two schemas.
+const ZCASH_TAIL_ATOMS: usize = 5;
 
 /// `tx_param_type`'s fixed position: fifth field of `SignBidirectionalEventV1`.
 const TX_PARAM_TYPE_ATOM: usize = 4;
@@ -165,6 +171,7 @@ fn evm_type2_capacities(widths: &[u32]) -> anyhow::Result<EvmType2Capacities> {
 enum ParamsLayout {
     EvmType2(EvmType2Capacities),
     TronTriggerSmartContract { max_calldata_words: usize },
+    Zcash { max_outputs: usize },
 }
 
 /// Read `tx_param_type` before capacity recovery, which is param-type specific:
@@ -199,6 +206,28 @@ fn tron_max_calldata_words(widths: &[u32]) -> anyhow::Result<usize> {
     Ok(tail - TRON_HEAD_ATOMS)
 }
 
+/// Recover `#maxOutputs` from the declared widths.
+fn zcash_max_outputs(widths: &[u32]) -> anyhow::Result<usize> {
+    anyhow::ensure!(
+        widths.len() >= ZCASH_HEAD_ATOMS + ZCASH_TAIL_ATOMS,
+        "request record has {} value atoms, fewer than the {} its \
+         fixed fields need",
+        widths.len(),
+        ZCASH_HEAD_ATOMS + ZCASH_TAIL_ATOMS
+    );
+
+    let slots = &widths[ZCASH_HEAD_ATOMS..widths.len() - ZCASH_TAIL_ATOMS];
+
+    anyhow::ensure!(
+        !slots.is_empty()
+            && slots.len().is_multiple_of(2)
+            && slots.chunks(2).all(|slot| matches!(slot, [20, 8])),
+        "the zcash record's output region does not hold address/value slots"
+    );
+
+    Ok(slots.len() / 2)
+}
+
 /// Decode a borrowed request-record cell in one pass, refusing declared widths that
 /// do not describe a signet record.
 fn decode_record_cell(cell: &AlignedValue) -> anyhow::Result<SignBidirectionalRecord> {
@@ -208,6 +237,9 @@ fn decode_record_cell(cell: &AlignedValue) -> anyhow::Result<SignBidirectionalRe
         TxParamType::EvmType2 => ParamsLayout::EvmType2(evm_type2_capacities(&widths)?),
         TxParamType::TronTriggerSmartContract => ParamsLayout::TronTriggerSmartContract {
             max_calldata_words: tron_max_calldata_words(&widths)?,
+        },
+        TxParamType::ZcashUnshielded => ParamsLayout::Zcash {
+            max_outputs: zcash_max_outputs(&widths)?,
         },
     };
     decode_sign_bidirectional(cell, &widths, &layout)
@@ -572,6 +604,9 @@ fn decode_tx_params(cursor: &mut AtomCursor, layout: &ParamsLayout) -> anyhow::R
             decode_tron_tx_params(cursor, *max_calldata_words)
                 .map(TxParams::TronTriggerSmartContract)
         }
+        ParamsLayout::Zcash { max_outputs } => {
+            decode_zcash_tx_params(cursor, *max_outputs).map(TxParams::ZcashUnshielded)
+        }
     }
 }
 
@@ -669,6 +704,36 @@ fn decode_tron_tx_params(
     })
 }
 
+fn decode_zcash_tx_params(
+    cursor: &mut AtomCursor,
+    max_outputs: usize,
+) -> anyhow::Result<ZcashTxParams> {
+    let consensus_branch_id = uint::<u32>(cursor, 4, "consensus_branch_id")?;
+    let expiry_height = uint::<u32>(cursor, 4, "expiry_height")?;
+    let input = ZcashTxInput {
+        prevout_txid: bytes_n::<32>(cursor, "input.prevout_txid")?,
+        prevout_n: uint::<u32>(cursor, 4, "input.prevout_n")?,
+        amount: uint::<u64>(cursor, 8, "input.amount")?,
+    };
+    let no_outputs = uint::<u16>(cursor, 2, "no_outputs")?;
+    let mut outputs = Vec::with_capacity(max_outputs);
+
+    for _ in 0..max_outputs {
+        outputs.push(ZcashTxOutput {
+            address: bytes_n::<20>(cursor, "output.address")?,
+            value: uint::<u64>(cursor, 8, "output.value")?,
+        });
+    }
+
+    Ok(ZcashTxParams {
+        consensus_branch_id,
+        expiry_height,
+        input,
+        no_outputs,
+        outputs,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,7 +743,7 @@ mod tests {
         aligned_cell, alignment_of, array_of, atoms_from_record, cell_from_atoms, cell_from_record,
         golden_sample_record, hex_32, key_of, map_of, minimal_record, sample_record,
         sample_record_with_partial_access_list, sample_record_with_unused_access_list,
-        sample_tron_record, widths_from_record,
+        sample_tron_record, sample_zcash_record, widths_from_record,
     };
     use midnight_base_crypto::fab::Alignment;
 
@@ -1095,11 +1160,11 @@ mod tests {
     fn decode_record_rejects_a_foreign_tx_param_type_by_name() {
         let record = sample_record();
         let mut atoms = atoms_from_record(&record);
-        atoms[TX_PARAM_TYPE_ATOM] = vec![2];
+        atoms[TX_PARAM_TYPE_ATOM] = vec![3];
         let err = decode_record(&cell_from_atoms(&atoms, &widths_from_record(&record)))
             .expect_err("an unknown tx_param_type must fail by name, not as capacity arithmetic")
             .to_string();
-        assert!(err.contains("tx_param_type 2"), "err: {err}");
+        assert!(err.contains("tx_param_type 3"), "err: {err}");
     }
 
     /// The refusal keeps its type in the chain: the field names the atom, the typed
@@ -1163,6 +1228,68 @@ mod tests {
             .expect_err("the word region is all Bytes<32>")
             .to_string();
         assert!(err.contains("calldata-word region"), "err: {err}");
+    }
+
+    #[test]
+    fn decode_record_round_trips_a_zcash_record() {
+        let record = sample_zcash_record();
+        assert_eq!(decode_record(&cell_from_record(&record)).unwrap(), record);
+    }
+
+    #[test]
+    fn decode_record_recovers_the_zcash_output_capacity() {
+        // A mis-recovered capacity would shift every tail atom.
+        let mut record = sample_zcash_record();
+        let TxParams::ZcashUnshielded(tx) = &mut record.tx_params else {
+            panic!("expected a zcash record")
+        };
+
+        tx.outputs.push(ZcashTxOutput {
+            address: [0x77; 20],
+            value: 0,
+        });
+
+        let decoded = decode_record(&cell_from_record(&record)).unwrap();
+        let TxParams::ZcashUnshielded(decoded_tx) = &decoded.tx_params else {
+            panic!("expected a zcash record")
+        };
+
+        assert_eq!(decoded_tx.outputs.len(), 3);
+        assert_eq!(decoded, record);
+    }
+
+    #[test]
+    fn decode_record_rejects_a_zcash_record_whose_output_region_is_not_slots() {
+        let record = sample_zcash_record();
+        let mut widths = widths_from_record(&record);
+        let slot_region = ZCASH_HEAD_ATOMS..widths.len() - ZCASH_TAIL_ATOMS;
+
+        widths[slot_region.start + 1] = 21; // a value atom that is not Uint<64>
+
+        let err = decode_record(&cell_from_atoms(&atoms_from_record(&record), &widths))
+            .expect_err("the output region is address/value pairs")
+            .to_string();
+
+        assert!(err.contains("output region"), "err: {err}");
+
+        // Zero slots would otherwise decode as a capacity-0 record.
+        let mut record = sample_zcash_record();
+        let TxParams::ZcashUnshielded(tx) = &mut record.tx_params else {
+            panic!("expected a zcash record")
+        };
+
+        tx.outputs.clear();
+
+        let mut widths = widths_from_record(&record);
+        let slot_region = ZCASH_HEAD_ATOMS..widths.len() - ZCASH_TAIL_ATOMS;
+
+        widths.drain(slot_region);
+
+        let err = decode_record(&cell_from_atoms(&atoms_from_record(&record), &widths))
+            .expect_err("a record without output slots is not a record")
+            .to_string();
+
+        assert!(err.contains("output region"), "err: {err}");
     }
 
     #[test]

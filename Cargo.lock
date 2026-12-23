@@ -6952,6 +6952,7 @@ dependencies = [
  "mpc-primitives",
  "mpc-tron-wire",
  "mpc-utils",
+ "mpc-zcash-wire",
  "rand 0.8.8",
  "rustls",
  "secrecy",

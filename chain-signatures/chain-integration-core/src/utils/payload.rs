@@ -32,6 +32,19 @@ pub fn derive_user_address(
     public_key_to_address(&user_pk.to_encoded_point(false))
 }
 
+/// The canonical P2PKH script of the request's derived key (Zcash
+/// counterpart of [`derive_user_address`]).
+pub fn derive_user_p2pkh_script(
+    mpc_pk: signet_crypto::PublicKey,
+    derivation_epsilon: Scalar,
+) -> [u8; 25] {
+    mpc_zcash_wire::p2pkh_script(&mpc_zcash_wire::hash160(
+        derive_key(mpc_pk, derivation_epsilon)
+            .to_encoded_point(true)
+            .as_bytes(),
+    ))
+}
+
 /// The scalar the MPC signs for a bidirectional request's transaction.
 /// Tron signs its transaction id (sha256 of the raw), reduced mod n: the raw
 /// is deterministic, so an over-field hash has no re-nonce escape — and
@@ -69,6 +82,21 @@ fn reduce(bytes: [u8; 32]) -> Scalar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p2pkh_script_hashes_the_compressed_derived_key() {
+        // The regtest coinbase Zebra recorded pays the address of the [0x11; 32]
+        // key (zcash-wire fixture `regtest-coinbase-1.json`,
+        // `vout[0].scriptPubKey.hex`), so the derivation must land on its hash160.
+        let key = k256::SecretKey::from_slice(&[0x11; 32])
+            .unwrap()
+            .public_key()
+            .into();
+        assert_eq!(
+            hex::encode(derive_user_p2pkh_script(key, Scalar::ZERO)),
+            "76a914fc7250a211deddc70ee5a2738de5f07817351cef88ac"
+        );
+    }
 
     #[test]
     fn tron_signs_sha256_while_other_targets_sign_keccak256() {

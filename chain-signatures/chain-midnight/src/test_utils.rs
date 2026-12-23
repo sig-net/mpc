@@ -10,8 +10,8 @@ use midnight_onchain_state::state::StateValue;
 use midnight_storage::DefaultDB;
 use midnight_storage::storage::{Array, HashMap};
 use mpc_primitives::{
-    Calldata, CompactMaybe, EvmAccessListEntry, EvmType2TxParams, KeyVersion,
-    TronTriggerSmartContractTxParams, TxParams,
+    Calldata, Chain, CompactMaybe, EvmAccessListEntry, EvmType2TxParams, KeyVersion,
+    TronTriggerSmartContractTxParams, TxParams, ZcashTxInput, ZcashTxOutput, ZcashTxParams,
 };
 use subxt::ext::subxt_rpcs::Error as RawRpcError;
 
@@ -157,6 +157,18 @@ pub(crate) fn atoms_from_record(record: &SignBidirectionalRecord) -> Vec<Vec<u8>
             atoms.push(trim(&tx.call_value.to_le_bytes()));
             push_calldata_atoms(&mut atoms, &tx.calldata);
         }
+        TxParams::ZcashUnshielded(tx) => {
+            atoms.push(trim(&tx.consensus_branch_id.to_le_bytes()));
+            atoms.push(trim(&tx.expiry_height.to_le_bytes()));
+            atoms.push(trim(&tx.input.prevout_txid));
+            atoms.push(trim(&tx.input.prevout_n.to_le_bytes()));
+            atoms.push(trim(&tx.input.amount.to_le_bytes()));
+            atoms.push(trim(&tx.no_outputs.to_le_bytes()));
+            for output in &tx.outputs {
+                atoms.push(trim(&output.address));
+                atoms.push(trim(&output.value.to_le_bytes()));
+            }
+        }
     }
     atoms.push(trim(&record.execution_dest));
     atoms.push(trim(&[record.signature_dest as u8]));
@@ -219,6 +231,21 @@ pub(crate) fn widths_from_record(record: &SignBidirectionalRecord) -> Vec<u32> {
                 8,  // call_value
             ]);
             push_calldata_widths(&mut widths, &tx.calldata);
+        }
+        TxParams::ZcashUnshielded(tx) => {
+            widths.extend([
+                4,  // consensus_branch_id
+                4,  // expiry_height
+                32, // input.prevout_txid
+                4,  // input.prevout_n
+                8,  // input.amount
+                2,  // no_outputs
+            ]);
+
+            for _ in &tx.outputs {
+                widths.push(20); // output.address
+                widths.push(8); // output.value
+            }
         }
     }
     widths.push(64); // execution_dest
@@ -440,6 +467,51 @@ pub(crate) fn tron_record(params: TronTriggerSmartContractTxParams) -> SignBidir
 /// The tron counterpart of `sample_record`.
 pub(crate) fn sample_tron_record() -> SignBidirectionalRecord {
     tron_record(sample_tron_params())
+}
+
+/// The canonical Zcash transaction parameters the unit tests build on.
+pub(crate) fn sample_zcash_params() -> ZcashTxParams {
+    ZcashTxParams {
+        consensus_branch_id: 0x7719_0ad9,
+        expiry_height: 3_600_000,
+        input: ZcashTxInput {
+            prevout_txid: [0x5a; 32],
+            prevout_n: 0,
+            amount: 100_000_000,
+        },
+        no_outputs: 1,
+        outputs: vec![
+            ZcashTxOutput {
+                address: [0x11; 20],
+                value: 100_000_000 - 2_000,
+            },
+            ZcashTxOutput {
+                address: [0; 20],
+                value: 0,
+            },
+        ],
+    }
+}
+
+/// The zcash counterpart of [`tron_record`].
+pub(crate) fn zcash_record(params: ZcashTxParams) -> SignBidirectionalRecord {
+    SignBidirectionalRecord {
+        sender: MidnightAddress::from_bytes([0xab; 32]),
+        key_version: record_key_version(mpc_primitives::LATEST_MPC_KEY_VERSION),
+        path: ascii_padded(b"caller-path"),
+        algo: MpcSignatureAlgorithm::Ecdsa,
+        signature_dest: MpcDestination::Unused,
+        params: [0u8; 64],
+        tx_params: TxParams::ZcashUnshielded(params),
+        execution_dest: ascii_padded(Chain::Zcash.caip2_chain_id().as_bytes()),
+        output_deserialization_schema: Vec::new(),
+        respond_serialization_schema: Vec::new(),
+    }
+}
+
+/// The zcash counterpart of `sample_record`.
+pub(crate) fn sample_zcash_record() -> SignBidirectionalRecord {
+    zcash_record(sample_zcash_params())
 }
 
 /// Test-only typed access to a record's evmType2 payload. Panics on a tron
