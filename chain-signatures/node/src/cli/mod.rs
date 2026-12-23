@@ -498,7 +498,7 @@ impl ChainConfigs {
             Chain::Solana => self.sol.is_some(),
             Chain::Canton => self.canton.is_some(),
             Chain::Midnight => self.midnight.is_some(),
-            Chain::NEAR | Chain::Bitcoin | Chain::Tron | Chain::Zcash => false,
+            Chain::NEAR | Chain::Hydration | Chain::Bitcoin | Chain::Tron | Chain::Zcash => false,
         }
     }
 

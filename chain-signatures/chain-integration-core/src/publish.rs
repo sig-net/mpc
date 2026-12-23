@@ -111,7 +111,7 @@ mod tests {
     }
 
     fn action() -> PublishAction {
-        make_publish_action(Chain::Ethereum, SignKind::Sign, SignId::new([0u8; 32]))
+        make_publish_action(Chain::Hydration, SignKind::Sign, SignId::new([0u8; 32]))
     }
 
     #[tokio::test]
