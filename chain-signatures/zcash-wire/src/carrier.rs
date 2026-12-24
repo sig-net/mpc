@@ -61,8 +61,8 @@ impl OutPoint {
 
 /// An unsigned single-input transparent v5 transaction plus its signing
 /// trailer (doc/bidirectional-zcash.md §2), built by [`ZcashCarrier::parse`]
-/// or [`ZcashCarrier::new`], which share the admission checks. They check
-/// only the trailer script's P2PKH shape, not its owner.
+/// or [`ZcashCarrier::new`], which run the same checks. The trailer script is
+/// checked to be P2PKH; who owns it is not checked here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZcashCarrier {
     consensus_branch_id: ConsensusBranchId,
@@ -74,11 +74,9 @@ pub struct ZcashCarrier {
 }
 
 impl ZcashCarrier {
-    /// The strict admission parse of the `serialized_transaction` bytes:
-    /// the general v5 decode, the canonical re-encode, and the admission
-    /// bounds — single unsigned input with a non-coinbase prevout, P2PKH
-    /// shapes, fixed header and sequence fields, a bounded nonzero expiry
-    /// height, a pinned branch id, and the value limits.
+    /// Parses the `serialized_transaction` bytes and checks them: the tx is a
+    /// v5 tx, re-encodes to the same bytes, and passes every check in
+    /// [`ZcashCarrier::new`].
     pub fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
         let tx_len = bytes
             .len()
@@ -102,8 +100,7 @@ impl ZcashCarrier {
         Self::new(tx, input_amount, input_script_pubkey)
     }
 
-    /// The carrier of an assembled unsigned tx and its signing trailer,
-    /// under the same admission checks as [`ZcashCarrier::parse`].
+    /// Builds the carrier of an unsigned tx and its trailer, and checks them.
     pub fn new(tx: Tx, input_amount: u64, input_script_pubkey: [u8; 25]) -> anyhow::Result<Self> {
         ensure!(
             tx.inputs.len() == 1,
@@ -123,6 +120,9 @@ impl ZcashCarrier {
             "nExpiryHeight {} is outside 1..={MAX_EXPIRY_HEIGHT}",
             tx.expiry_height
         );
+        // TODO: a known epoch is not necessarily one this deployment accepts
+        // (doc/bidirectional-zcash.md §2). Admission must check that against
+        // deployment config, switching at a source height every node agrees on.
         ensure!(
             is_zip225_epoch(tx.consensus_branch_id),
             "consensus branch id 0x{:08x} is not a pinned ZIP-225 epoch",
