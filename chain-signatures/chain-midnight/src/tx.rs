@@ -6,9 +6,12 @@ use alloy::primitives::{Address, B256, Bytes, TxKind, U256};
 
 use crate::records::SignBidirectionalRecord;
 use k256::Scalar;
-use mpc_chain_integration_core::utils::payload::derive_user_address;
-use mpc_primitives::{Calldata, CompactMaybe, EvmType2TxParams, TxParams};
+use mpc_chain_integration_core::utils::payload::{derive_user_address, derive_user_p2pkh_script};
+use mpc_primitives::{Calldata, CompactMaybe, EvmType2TxParams, TxParams, ZcashTxParams};
 use mpc_tron_wire::{TronAddress, to_unsigned_tron_tx};
+use mpc_zcash_wire::{
+    ConsensusBranchId, Tx as ZcashTx, TxId, TxIn, TxOut, ZcashCarrier, p2pkh_script,
+};
 
 fn to_eip1559(params: &EvmType2TxParams) -> anyhow::Result<TxEip1559> {
     Ok(TxEip1559 {
@@ -31,6 +34,9 @@ pub fn to_unsigned_tx(record: &SignBidirectionalRecord) -> anyhow::Result<TxEip1
         TxParams::TronTriggerSmartContract(_) => anyhow::bail!(
             "tx_params is tronTriggerSmartContract, which assembles a TriggerSmartContract raw, not an EVM transaction"
         ),
+        TxParams::ZcashUnshielded(_) => anyhow::bail!(
+            "tx_params is zcashUnshielded, which assembles a Zcash carrier, not an EVM transaction"
+        ),
     }
 }
 
@@ -45,6 +51,8 @@ pub fn serialized_evm_tx(record: &SignBidirectionalRecord) -> anyhow::Result<Vec
 /// - evmType2 assembles the EIP-1559 RLP signing payload.
 /// - tron assembles the protobuf raw with `owner_address` derived from the
 ///   request's key (bidirectional-tron §3).
+/// - zcash assembles the carrier with its input script derived from the
+///   request's key (bidirectional-zcash §2).
 pub fn serialized_transaction(
     record: &SignBidirectionalRecord,
     root_pk: mpc_primitives::PublicKey,
@@ -56,7 +64,45 @@ pub fn serialized_transaction(
             let owner = TronAddress::from_evm(derive_user_address(root_pk, epsilon));
             to_unsigned_tron_tx(params, owner)
         }
+        TxParams::ZcashUnshielded(params) => {
+            to_unsigned_zcash_tx(params, derive_user_p2pkh_script(root_pk, epsilon))
+        }
     }
+}
+
+/// Assembles the carrier a zcashUnshielded record describes
+/// (doc/bidirectional-zcash.md §2).
+pub(crate) fn to_unsigned_zcash_tx(
+    params: &ZcashTxParams,
+    input_script_pubkey: [u8; 25],
+) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(
+        usize::from(params.no_outputs) <= params.outputs.len(),
+        "no_outputs {} overruns the record's {} output slots",
+        params.no_outputs,
+        params.outputs.len()
+    );
+
+    let tx = ZcashTx {
+        consensus_branch_id: ConsensusBranchId::new(params.consensus_branch_id),
+        lock_time: 0,
+        expiry_height: params.expiry_height,
+        inputs: vec![TxIn {
+            prevout_txid: TxId::new(params.input.prevout_txid),
+            prevout_n: params.input.prevout_n,
+            script_sig: Vec::new(),
+            sequence: u32::MAX,
+        }],
+        outputs: params.outputs[..usize::from(params.no_outputs)]
+            .iter()
+            .map(|output| TxOut {
+                value: output.value,
+                script_pubkey: p2pkh_script(&output.address).to_vec(),
+            })
+            .collect(),
+    };
+
+    Ok(ZcashCarrier::new(tx, params.input.amount, input_script_pubkey)?.unsigned_bytes())
 }
 
 /// `data = selector || words[..no_words]` when present, empty otherwise.
@@ -90,15 +136,32 @@ fn assemble_access_list(params: &EvmType2TxParams) -> AccessList {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::{sample_record_with_partial_access_list, sample_tron_record};
+    use crate::test_utils::{
+        sample_record_with_partial_access_list, sample_tron_record, sample_zcash_params,
+        sample_zcash_record,
+    };
 
     #[test]
-    fn to_unsigned_tx_rejects_tron_params() {
-        let record = sample_tron_record();
-        let err = to_unsigned_tx(&record)
-            .expect_err("tron params must not assemble as an EVM transaction")
+    fn to_unsigned_tx_rejects_non_evm_params() {
+        for (record, family) in [
+            (sample_tron_record(), "tron"),
+            (sample_zcash_record(), "zcash"),
+        ] {
+            let err = to_unsigned_tx(&record)
+                .expect_err("non-EVM params must not assemble as an EVM transaction")
+                .to_string();
+            assert!(err.contains(family), "err: {err}");
+        }
+    }
+
+    #[test]
+    fn to_unsigned_zcash_tx_refuses_no_outputs_above_the_stored_slots() {
+        let mut params = sample_zcash_params();
+        params.no_outputs = 3; // two stored slots
+        let err = to_unsigned_zcash_tx(&params, [0; 25])
+            .expect_err("a used count past capacity cannot assemble")
             .to_string();
-        assert!(err.contains("tron"), "err: {err}");
+        assert!(err.contains("overruns"), "err: {err}");
     }
 
     #[test]

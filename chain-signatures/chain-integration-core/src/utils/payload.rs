@@ -7,6 +7,7 @@ use k256::elliptic_curve::{
 };
 use k256::{FieldBytes, Scalar};
 use mpc_primitives::{Chain, ScalarExt};
+use mpc_zcash_wire::{ZcashCarrier, hash160, p2pkh_script};
 use sha2::{Digest, Sha256};
 use signet_crypto::derive_key;
 
@@ -31,12 +32,26 @@ pub fn derive_user_address(
     public_key_to_address(&user_pk.to_encoded_point(false))
 }
 
+/// The canonical P2PKH script of the request's derived key (Zcash
+/// counterpart of [`derive_user_address`]).
+pub fn derive_user_p2pkh_script(
+    mpc_pk: signet_crypto::PublicKey,
+    derivation_epsilon: Scalar,
+) -> [u8; 25] {
+    p2pkh_script(&hash160(
+        derive_key(mpc_pk, derivation_epsilon)
+            .to_encoded_point(true)
+            .as_bytes(),
+    ))
+}
+
 /// The scalar the MPC signs for a bidirectional request's transaction.
 /// Tron signs its transaction id (sha256 of the raw), reduced mod n: the raw
 /// is deterministic, so an over-field hash has no re-nonce escape — and
 /// verification is mod n, so reduce(txid) still verifies. Ethereum signs
 /// keccak256 and rejects a non-canonical hash, as the plain signing flow
-/// does; no other chain is a bidirectional signing target.
+/// does. Zcash signs [`mpc_zcash_wire::ZcashCarrier::sighash_all`], reduced
+/// mod n as Tron's; no other chain is a bidirectional signing target.
 pub fn bidirectional_payload_scalar(target: Chain, serialized: &[u8]) -> anyhow::Result<Scalar> {
     match target {
         Chain::Tron => Ok(reduce(Sha256::digest(serialized).into())),
@@ -47,6 +62,9 @@ pub fn bidirectional_payload_scalar(target: Chain, serialized: &[u8]) -> anyhow:
             };
             Ok(payload)
         }
+        Chain::Zcash => Ok(reduce(
+            *ZcashCarrier::parse(serialized)?.sighash_all().as_bytes(),
+        )),
         Chain::NEAR
         | Chain::Solana
         | Chain::Bitcoin
@@ -64,6 +82,29 @@ fn reduce(bytes: [u8; 32]) -> Scalar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn recorded_carrier() -> Vec<u8> {
+        hex::decode(
+            include_str!("../../../zcash-wire/tests/fixtures/regtest-p2pkh-spend-carrier.hex")
+                .trim(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn p2pkh_script_hashes_the_compressed_derived_key() {
+        // The regtest coinbase Zebra recorded pays the address of the [0x11; 32]
+        // key (zcash-wire fixture `regtest-coinbase-1.json`,
+        // `vout[0].scriptPubKey.hex`), so the derivation must land on its hash160.
+        let key = k256::SecretKey::from_slice(&[0x11; 32])
+            .unwrap()
+            .public_key()
+            .into();
+        assert_eq!(
+            hex::encode(derive_user_p2pkh_script(key, Scalar::ZERO)),
+            "76a914fc7250a211deddc70ee5a2738de5f07817351cef88ac"
+        );
+    }
 
     #[test]
     fn tron_signs_sha256_while_other_targets_sign_keccak256() {
@@ -85,21 +126,35 @@ mod tests {
     }
 
     #[test]
+    fn zcash_signs_the_recorded_carriers_reduced_sighash() {
+        let carrier = recorded_carrier();
+        // The digest the regtest spend Zebra accepted was signed over
+        // (zcash-wire fixture `regtest-p2pkh-spend-mined.json`), display order.
+        let mut inner: [u8; 32] =
+            hex::decode("e8b4738adf6ec6ceb1a4b54edc6535be6d4e7ce383ec1de542c073c7ec98c151")
+                .unwrap()
+                .try_into()
+                .unwrap();
+        inner.reverse();
+        assert_eq!(
+            bidirectional_payload_scalar(Chain::Zcash, &carrier).unwrap(),
+            reduce(inner)
+        );
+    }
+
+    #[test]
     fn every_chain_gets_a_deliberate_scheme() {
         let raw = [0u8; 32];
-        assert!(bidirectional_payload_scalar(Chain::Tron, &raw).is_ok());
-        assert!(bidirectional_payload_scalar(Chain::Ethereum, &raw).is_ok());
-        for chain in [
-            Chain::NEAR,
-            Chain::Solana,
-            Chain::Bitcoin,
-            Chain::Hydration,
-            Chain::Canton,
-            Chain::Midnight,
-        ] {
-            assert!(
-                bidirectional_payload_scalar(chain, &raw).is_err(),
-                "{chain} must have no scheme"
+        let zcash = recorded_carrier();
+        for chain in Chain::iter() {
+            let bytes: &[u8] = match chain {
+                Chain::Zcash => &zcash,
+                _ => &raw,
+            };
+            assert_eq!(
+                bidirectional_payload_scalar(chain, bytes).is_ok(),
+                matches!(chain, Chain::Tron | Chain::Ethereum | Chain::Zcash),
+                "{chain}"
             );
         }
     }

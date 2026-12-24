@@ -17,6 +17,8 @@ pub enum HashDomain {
     AttestedOutput = 6,
     TronTriggerSmartContractTxHeader = 7,
     TronTriggerSmartContractTxWord = 8,
+    ZcashUnshieldedTxHeader = 9,
+    ZcashUnshieldedTxOutput = 10,
 }
 
 /// Matches the SDK's `calculateAttestedOutputHashV1` tuple:
@@ -244,5 +246,25 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn hash_domain_indices_match_the_wire_table() {
+        use HashDomain::*;
+        let indices = [
+            RequestId,
+            AttestationDigest,
+            EvmType2TxHeader,
+            EvmType2TxWord,
+            EvmType2TxAccessEntry,
+            EvmType2TxStorageKey,
+            AttestedOutput,
+            TronTriggerSmartContractTxHeader,
+            TronTriggerSmartContractTxWord,
+            ZcashUnshieldedTxHeader,
+            ZcashUnshieldedTxOutput,
+        ]
+        .map(|domain| domain as u8);
+        assert_eq!(indices, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     }
 }

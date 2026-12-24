@@ -21,8 +21,9 @@ use crate::types::MidnightAddress;
 
 /// Converts a verified record into the [`IndexedSignRequest`] the signing pipeline
 /// consumes (kind `SignBidirectional`). `root_pk` is the network's public
-/// root key: a tron record's `owner_address` is derived from it (bidirectional-tron §3),
-/// never carried by the record.
+/// root key: a tron record's `owner_address` and a zcash record's trailer script
+/// are derived from it (bidirectional-tron §3, bidirectional-zcash §2), never
+/// carried by the record.
 pub fn generate_sign_request(
     record: &SignBidirectionalRecord,
     read_address: &MidnightAddress,
@@ -82,6 +83,7 @@ pub fn generate_sign_request(
     let target = match &record.tx_params {
         TxParams::EvmType2(_) => Chain::Ethereum,
         TxParams::TronTriggerSmartContract(_) => Chain::Tron,
+        TxParams::ZcashUnshielded(_) => Chain::Zcash,
     };
 
     // The node admits and signs under the dest's family, via this same mapping;
@@ -155,18 +157,37 @@ fn render_padded_ascii(bytes: &[u8], field: &str) -> anyhow::Result<String> {
 mod tests {
     use super::*;
     use crate::records::SignBidirectionalRecord;
-    use crate::test_utils::{ascii_padded, record_key_version, sample_tron_record, test_root_pk};
+    use crate::test_utils::{
+        ascii_padded, record_key_version, sample_tron_record, sample_zcash_params,
+        sample_zcash_record, test_root_pk,
+    };
     use k256::elliptic_curve::bigint::U256;
     use k256::elliptic_curve::ops::Reduce;
     use k256::{FieldBytes, Scalar};
-    use mpc_chain_integration_core::utils::{hashing::hash_payload, payload::derive_user_address};
+    use mpc_chain_integration_core::utils::{
+        hashing::hash_payload, payload::derive_user_address, payload::derive_user_p2pkh_script,
+    };
     use mpc_primitives::{Chain, SignKind};
     use mpc_tron_wire::TronAddress;
+    use mpc_zcash_wire::{OutPoint, TxId, ZcashCarrier};
 
     const READ_ADDRESS: MidnightAddress = MidnightAddress::from_bytes([0xab; 32]);
     const REQUEST_ID: [u8; 32] = [0x77; 32];
     const BLOCK_HASH: [u8; 32] = [0x88; 32];
     const INDEXED_TS: u64 = 1_753_000_000;
+
+    fn bidirectional_epsilon(path: &str) -> Scalar {
+        signet_crypto::derive_epsilon(
+            mpc_primitives::LATEST_MPC_KEY_VERSION,
+            Chain::Midnight,
+            signet_crypto::KeyPurpose::Bidirectional {
+                sender: &READ_ADDRESS.to_hex(),
+                path,
+            },
+        )
+        .unwrap()
+    }
+
     fn caller_record() -> SignBidirectionalRecord {
         let mut record = crate::test_utils::sample_record();
         // sample_record's dest is pinned by the Compact golden rid vector
@@ -181,13 +202,25 @@ mod tests {
         // for, and an id the node's own mapping cannot resolve at all.
         let mut tron_record = sample_tron_record();
         tron_record.execution_dest = ascii_padded(b"eip155:1");
+
         let mut evm_record = caller_record();
         evm_record.execution_dest = ascii_padded(b"tron:728126428");
+
+        let mut zcash_record = sample_zcash_record();
+        zcash_record.execution_dest = ascii_padded(b"eip155:1");
+
+        let mut evm_record_zcash_dest = caller_record();
+        evm_record_zcash_dest.execution_dest =
+            ascii_padded(Chain::Zcash.caip2_chain_id().as_bytes());
+
         let mut unknown_dest = caller_record();
         unknown_dest.execution_dest = ascii_padded(b"eip155:31337");
+
         for (record, expected) in [
             (tron_record, "eip155:1"),
             (evm_record, "tron:728126428"),
+            (zcash_record, "eip155:1"),
+            (evm_record_zcash_dest, Chain::Zcash.caip2_chain_id()),
             (unknown_dest, "eip155:31337"),
         ] {
             let err = generate_sign_request(
@@ -226,15 +259,7 @@ mod tests {
         let raw = mpc_tron_wire::pb::RawTransaction::parse(&event.serialized_transaction).unwrap();
         // `owned_by_requester` recomputes the owner from the same public
         // inputs; pinning it here keeps the two crates on one formula.
-        let epsilon = signet_crypto::derive_epsilon(
-            mpc_primitives::LATEST_MPC_KEY_VERSION,
-            Chain::Midnight,
-            signet_crypto::KeyPurpose::Bidirectional {
-                sender: &READ_ADDRESS.to_hex(),
-                path: &event.path,
-            },
-        )
-        .unwrap();
+        let epsilon = bidirectional_epsilon(&event.path);
         let owner = TronAddress::from_evm(derive_user_address(test_root_pk(), epsilon));
         assert_eq!(raw.owner_address().unwrap(), owner.as_bytes().to_vec());
 
@@ -251,6 +276,51 @@ mod tests {
             hash_payload(&[BLOCK_HASH, [0x78; 32]].concat()),
             "request IDs spread entropy for proposer election within one block"
         );
+    }
+
+    #[test]
+    fn zcash_record_assembles_owned_carrier_and_signs_its_sighash() {
+        let record = sample_zcash_record();
+        let request = generate_sign_request(
+            &record,
+            &READ_ADDRESS,
+            REQUEST_ID,
+            BLOCK_HASH,
+            INDEXED_TS,
+            test_root_pk(),
+        )
+        .expect("the zcash record converts");
+
+        let mpc_primitives::SignKind::SignBidirectional(event) = request.kind else {
+            panic!("expected SignBidirectional kind");
+        };
+
+        let carrier = ZcashCarrier::parse(&event.serialized_transaction).unwrap();
+        let epsilon = bidirectional_epsilon(&event.path);
+
+        let script = derive_user_p2pkh_script(test_root_pk(), epsilon);
+
+        assert_eq!(
+            event.serialized_transaction,
+            crate::tx::to_unsigned_zcash_tx(&sample_zcash_params(), script).unwrap()
+        );
+
+        let TxParams::ZcashUnshielded(params) = &record.tx_params else {
+            panic!("expected a zcash record")
+        };
+
+        assert_eq!(
+            carrier.outpoint(),
+            OutPoint::new(TxId::new(params.input.prevout_txid), params.input.prevout_n).unwrap()
+        );
+
+        assert_eq!(event.caip2_id, Chain::Zcash.caip2_chain_id());
+
+        let expected = <Scalar as Reduce<U256>>::reduce_bytes(&FieldBytes::from(
+            *carrier.sighash_all().as_bytes(),
+        ));
+
+        assert_eq!(request.args.payload, expected);
     }
 
     #[test]

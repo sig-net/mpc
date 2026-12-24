@@ -323,7 +323,9 @@ fn calculate_respond_bidirectional_hash_message_for_chain(
             request_id,
             serialized_output,
         )),
-        Chain::Tron => anyhow::bail!("Tron is not a supported source chain"),
+        Chain::Tron | Chain::Zcash => {
+            anyhow::bail!("{source_chain} is not a supported source chain")
+        }
     }
 }
 

@@ -33,5 +33,6 @@ pub use events::{ChainEvent, ExecutionOutcome, SignatureRespondedEvent};
 pub use requests::{IndexedSignRequest, RequestKind, SignKind};
 pub use tx_params::{
     Calldata, CalldataError, CompactMaybe, EvmAccessListEntry, EvmType2TxParams,
-    TronTriggerSmartContractTxParams, TxParamType, TxParamTypeError, TxParams,
+    TronTriggerSmartContractTxParams, TxParamType, TxParamTypeError, TxParams, ZcashTxInput,
+    ZcashTxOutput, ZcashTxParams,
 };

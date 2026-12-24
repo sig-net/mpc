@@ -40,7 +40,7 @@ pub trait ChainConfig {
 impl ChainConfig for Chain {
     fn checkpoint_interval(&self) -> Option<u64> {
         match self {
-            Chain::NEAR | Chain::Bitcoin | Chain::Tron => None,
+            Chain::NEAR | Chain::Bitcoin | Chain::Tron | Chain::Zcash => None,
             Chain::Ethereum => Some(20),
             Chain::Solana => Some(1200),
             Chain::Hydration => Some(240),
@@ -88,6 +88,8 @@ impl ChainConfig for Chain {
             // Tron solidification: >=19 active SRs at/above a height, ~1 min
             // on mainnet.
             Chain::Tron => 60,
+            // k = 72 confirmations at 25 s each (doc/bidirectional-zcash.md §3).
+            Chain::Zcash => 30 * 60,
         }
     }
 
@@ -131,7 +133,8 @@ impl ChainConfig for Chain {
             | Chain::Bitcoin
             | Chain::Hydration
             | Chain::Canton
-            | Chain::Tron => false,
+            | Chain::Tron
+            | Chain::Zcash => false,
         }
     }
 }
@@ -151,6 +154,7 @@ mod tests {
         assert_eq!(Chain::Bitcoin.sli_response_budget_secs(), 4820);
         assert_eq!(Chain::Canton.sli_response_budget_secs(), 35);
         assert_eq!(Chain::Tron.sli_response_budget_secs(), 80);
+        assert_eq!(Chain::Zcash.sli_response_budget_secs(), 1820);
     }
 
     /// Pins the cadence-derived defaults
@@ -164,6 +168,7 @@ mod tests {
         // Finality-derived default for the non-indexed chains.
         assert_eq!(Chain::NEAR.stall_timeout_secs(), 3 + 300);
         assert_eq!(Chain::Tron.stall_timeout_secs(), 60 + 300);
+        assert_eq!(Chain::Zcash.stall_timeout_secs(), 30 * 60 + 300);
     }
 
     #[test]
@@ -183,5 +188,6 @@ mod tests {
         assert_eq!(Chain::NEAR.checkpoint_interval(), None);
         assert_eq!(Chain::Bitcoin.checkpoint_interval(), None);
         assert_eq!(Chain::Tron.checkpoint_interval(), None);
+        assert_eq!(Chain::Zcash.checkpoint_interval(), None);
     }
 }
