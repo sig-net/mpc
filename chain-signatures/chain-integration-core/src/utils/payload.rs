@@ -83,6 +83,14 @@ fn reduce(bytes: [u8; 32]) -> Scalar {
 mod tests {
     use super::*;
 
+    fn recorded_carrier() -> Vec<u8> {
+        hex::decode(
+            include_str!("../../../zcash-wire/tests/fixtures/regtest-p2pkh-spend-carrier.hex")
+                .trim(),
+        )
+        .unwrap()
+    }
+
     #[test]
     fn p2pkh_script_hashes_the_compressed_derived_key() {
         // The regtest coinbase Zebra recorded pays the address of the [0x11; 32]
@@ -119,11 +127,7 @@ mod tests {
 
     #[test]
     fn zcash_signs_the_recorded_carriers_reduced_sighash() {
-        let carrier = hex::decode(
-            include_str!("../../../zcash-wire/tests/fixtures/regtest-p2pkh-spend-carrier.hex")
-                .trim(),
-        )
-        .unwrap();
+        let carrier = recorded_carrier();
         // The digest the regtest spend Zebra accepted was signed over
         // (zcash-wire fixture `regtest-p2pkh-spend-mined.json`), display order.
         let mut inner: [u8; 32] =
@@ -141,19 +145,16 @@ mod tests {
     #[test]
     fn every_chain_gets_a_deliberate_scheme() {
         let raw = [0u8; 32];
-        assert!(bidirectional_payload_scalar(Chain::Tron, &raw).is_ok());
-        assert!(bidirectional_payload_scalar(Chain::Ethereum, &raw).is_ok());
-        for chain in [
-            Chain::NEAR,
-            Chain::Solana,
-            Chain::Bitcoin,
-            Chain::Hydration,
-            Chain::Canton,
-            Chain::Midnight,
-        ] {
-            assert!(
-                bidirectional_payload_scalar(chain, &raw).is_err(),
-                "{chain} must have no scheme"
+        let zcash = recorded_carrier();
+        for chain in Chain::iter() {
+            let bytes: &[u8] = match chain {
+                Chain::Zcash => &zcash,
+                _ => &raw,
+            };
+            assert_eq!(
+                bidirectional_payload_scalar(chain, bytes).is_ok(),
+                matches!(chain, Chain::Tron | Chain::Ethereum | Chain::Zcash),
+                "{chain}"
             );
         }
     }
