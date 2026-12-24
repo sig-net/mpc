@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicU64;
 
 use crate::config::MidnightConfig;
 use crate::emissions::ContractCallEmissions;
+use crate::progress::Progress;
 use crate::reader::Node;
 use crate::rpc::reader::{BlockRef, MidnightRpc};
 use crate::state::decode_contract_state;
@@ -12,18 +13,6 @@ use crate::types::{BlockHash, LedgerTxHash, MidnightAddress};
 use mpc_chain_integration_core::utils::retry::SharedBackoff;
 
 use async_trait::async_trait;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct BlockProofSeed {
-    pub reported_genesis_hash: [u8; 32],
-    pub reported_block_number: u64,
-    pub reported_block_hash: [u8; 32],
-    pub singleton_address: [u8; 32],
-    pub responder_address: [u8; 32],
-    pub scale_header: Vec<u8>,
-    pub scale_body: Vec<Vec<u8>>,
-    pub scale_system_events: Vec<u8>,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CandidateTransactionEmissions {
@@ -43,7 +32,6 @@ pub(crate) struct CandidateTransactionEmissions {
 pub(crate) struct BlockEmissions {
     /// The block's timestamp inherent (`Timestamp::set`), unix ms, if it decodes.
     pub block_time_ms: Option<u64>,
-    pub proof_seed: BlockProofSeed,
     pub candidates: Vec<CandidateTransactionEmissions>,
 }
 
@@ -56,7 +44,8 @@ pub(crate) enum ContractState {
     Undecodable(anyhow::Error),
 }
 
-/// The node reads `run()` consumes, as a test seam.
+/// The node reads `run()` consumes, as a test seam. The live source verifies every block
+/// it returns and everything it decodes from one, except a contract's state.
 #[async_trait]
 pub(crate) trait ChainSource: Send + Sync {
     async fn finalized_head(&self) -> anyhow::Result<BlockRef>;
@@ -67,7 +56,9 @@ pub(crate) trait ChainSource: Send + Sync {
         singleton: &MidnightAddress,
         responder: &MidnightAddress,
     ) -> anyhow::Result<Option<BlockEmissions>>;
-    /// The decoded state tree of `address` at `at_hash`.
+    /// The decoded state tree of `address` at `at_hash`, as the RPC serves it. No Midnight
+    /// node up to 3.0.0-beta.1 proves `midnight_contractState` against a block, so this one
+    /// read is trusted.
     async fn contract_state_tree(
         &self,
         address: &MidnightAddress,
@@ -80,13 +71,14 @@ pub(crate) struct LiveSource {
 }
 
 impl LiveSource {
-    pub(crate) async fn connect(
+    pub(crate) fn new(
         config: &MidnightConfig,
         gate: SharedBackoff,
         parked_ms: Arc<AtomicU64>,
+        progress: Arc<Progress>,
     ) -> anyhow::Result<Self> {
         Ok(Self {
-            rpc: MidnightRpc::connect(config, gate, parked_ms).await?,
+            rpc: MidnightRpc::new(config, gate, parked_ms, progress)?,
         })
     }
 }

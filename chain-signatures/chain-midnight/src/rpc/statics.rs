@@ -56,6 +56,34 @@ impl subxt::events::StaticEvent for TxPartialSuccess {
     const EVENT: &'static str = "TxPartialSuccess";
 }
 
+/// Checks that a runtime still names what is read here. A name it dropped is otherwise
+/// just not found, and the block would pass as one without protocol calls.
+pub(super) fn names_transactions(metadata: &subxt::Metadata) -> anyhow::Result<()> {
+    use subxt::blocks::StaticExtrinsic as _;
+    use subxt::events::StaticEvent as _;
+    let pallet = metadata
+        .pallet_by_name(SendMnTransaction::PALLET)
+        .context("it has no Midnight pallet")?;
+    anyhow::ensure!(
+        pallet
+            .call_variant_by_name(SendMnTransaction::CALL)
+            .is_some(),
+        "it has no call {}",
+        SendMnTransaction::CALL
+    );
+    for event in [TxApplied::EVENT, TxPartialSuccess::EVENT] {
+        anyhow::ensure!(
+            pallet
+                .event_variants()
+                .into_iter()
+                .flatten()
+                .any(|variant| variant.name == event),
+            "it has no event {event}"
+        );
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AppliedStatus {
     Applied,
@@ -63,7 +91,7 @@ pub(super) enum AppliedStatus {
 }
 
 /// Accept only one unambiguous applied status from this extrinsic, with its ledger hash.
-/// These are RPC-reported events; this check does not verify their inclusion.
+/// The caller answers for the events: the indexer proves them, the landing watch does not.
 pub(super) fn applied_status(
     events: &subxt::blocks::ExtrinsicEvents<SubstrateConfig>,
 ) -> anyhow::Result<Option<(LedgerTxHash, AppliedStatus)>> {
@@ -95,6 +123,20 @@ pub(super) fn applied_status(
     Ok(applied
         .map(|hash| (hash, AppliedStatus::Applied))
         .or(partial.map(|hash| (hash, AppliedStatus::PartialSuccess))))
+}
+
+/// Whether the runtime reports that this extrinsic succeeded. `Midnight.send_mn_transaction`
+/// then always has one of the statuses above.
+pub(super) fn succeeded(
+    events: &subxt::blocks::ExtrinsicEvents<SubstrateConfig>,
+) -> anyhow::Result<bool> {
+    for event in events.iter() {
+        let event = event.context("events did not match metadata")?;
+        if event.pallet_name() == "System" && event.variant_name() == "ExtrinsicSuccess" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn decode_applied_transaction(

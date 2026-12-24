@@ -13,13 +13,12 @@ use jsonrpsee::core::client::Error as JsonrpseeClientError;
 use mpc_chain_integration_core::utils::retry::RetryConfig;
 use subxt::SubstrateConfig;
 use subxt::backend::rpc::{RawRpcFuture, RawRpcSubscription, RawValue, RpcClient, RpcClientT};
-use subxt::client::OnlineClient;
+use subxt::client::{OfflineClient, RuntimeVersion};
 use subxt::ext::codec::{DecodeAll as _, Encode as _};
 use subxt::ext::scale_decode::DecodeAsType;
 use subxt::ext::subxt_rpcs::{Error as RawRpcError, UserError};
 use subxt::utils::H256;
 
-use crate::rpc::statics::TxApplied;
 use crate::types::{BlockHash, MidnightAddress};
 
 /// The `Timestamp::set` moment the synthetic test body carries, unix ms.
@@ -33,11 +32,21 @@ pub enum FixtureTimestamp {
     Absent,
 }
 
+fn offline_client(metadata: subxt::Metadata) -> OfflineClient<SubstrateConfig> {
+    let version = RuntimeVersion {
+        spec_version: 1,
+        transaction_version: 1,
+    };
+    OfflineClient::new(H256([0x11; 32]), version, metadata)
+}
+
+/// A block body with `transaction` in extrinsic 4, encoded for the runtime of `metadata`.
 pub fn fallible_block_body(
-    client: &OnlineClient<SubstrateConfig>,
+    metadata: subxt::Metadata,
     transaction: &[u8],
     timestamp: FixtureTimestamp,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<Vec<Vec<u8>>> {
+    let client = offline_client(metadata);
     let filler = client.tx().create_unsigned(&subxt::dynamic::tx(
         "System",
         "remark",
@@ -53,10 +62,10 @@ pub fn fallible_block_body(
         "set",
         vec![subxt::dynamic::Value::from(FIXTURE_BLOCK_TIME_MS)],
     ))?;
-    let mut body = vec![format!("0x{}", hex::encode(filler.encoded())); 4];
-    body.push(format!("0x{}", hex::encode(candidate.encoded())));
+    let mut body = vec![filler.encoded().to_vec(); 4];
+    body.push(candidate.encoded().to_vec());
     match timestamp {
-        FixtureTimestamp::Set => body.push(format!("0x{}", hex::encode(set_call.encoded()))),
+        FixtureTimestamp::Set => body.push(set_call.encoded().to_vec()),
         FixtureTimestamp::Corrupted => {
             let encoded = set_call.encoded();
             let (prefix, payload) = encoded.split_first().expect("encoded extrinsic");
@@ -64,7 +73,7 @@ pub fn fallible_block_body(
             let mut corrupted = vec![prefix + 4];
             corrupted.extend_from_slice(payload);
             corrupted.push(0x00);
-            body.push(format!("0x{}", hex::encode(corrupted)));
+            body.push(corrupted);
         }
         FixtureTimestamp::Absent => {}
     }
@@ -404,14 +413,23 @@ pub fn stub_rpc(reply: Canned) -> (RpcClient, Arc<AtomicUsize>) {
     (RpcClient::new(node), calls)
 }
 pub fn captured_applied_status_record() -> Vec<u8> {
+    captured_record("TxApplied")
+}
+
+pub fn captured_success_record() -> Vec<u8> {
+    captured_record("ExtrinsicSuccess")
+}
+
+/// The captured record of `event` for the candidate transaction.
+fn captured_record(event: &str) -> Vec<u8> {
     captured_status_events(
         include_bytes!("../../fixtures/fallible-block-432-events.scale").to_vec(),
         4,
     )
     .iter()
     .map(Result::unwrap)
-    .find(|event| event.as_event::<TxApplied>().unwrap().is_some())
-    .expect("captured applied status")
+    .find(|found| found.variant_name() == event)
+    .expect("captured record")
     .bytes()
     .to_vec()
 }

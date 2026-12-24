@@ -1,26 +1,34 @@
-//! The indexer-facing subxt client: finalized head and block reads, and the
-//! block-emission extraction the indexer consumes.
+//! The indexer-facing node client: what each verified finalized block did, decoded from
+//! its proven bytes.
 
 use anyhow::Context as _;
-use std::sync::Arc;
+use sp_core::storage::well_known_keys::{CODE, PENDING_CODE};
 use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use subxt::SubstrateConfig;
 use subxt::backend::legacy::rpc_methods::BlockDetails;
-use subxt::client::OnlineClient;
-use subxt::ext::codec::Encode as _;
+use subxt::config::substrate::DigestItem;
+use subxt::events::Events;
 use subxt::utils::H256;
 
-use super::reads::{Reads, attach_read_carrier};
+use super::finalized::{BlockMissing, checked, rejected};
+use super::reads::Reads;
 use super::statics::{
     AppliedStatus, SendMnTransaction, TimestampSet, applied_status, decode_applied_transaction,
+    names_transactions, succeeded,
 };
 use super::transport::connect_http;
 use crate::config::MidnightConfig;
 use crate::emissions::{emissions_in, partial_success_emissions_in};
 use crate::indexer::BlockHold;
-use crate::source::{BlockEmissions, BlockProofSeed, CandidateTransactionEmissions};
+use crate::progress::Progress;
+use crate::proofs::finality::verify_child;
+use crate::proofs::runtime::{Runtime, RuntimeSpec};
+use crate::proofs::state::{storage_key, verify_body};
+use crate::proofs::{Header, ProofError, verify_header};
+use crate::source::{BlockEmissions, CandidateTransactionEmissions};
 use crate::types::{BlockHash, MidnightAddress};
-use mpc_chain_integration_core::utils::retry::{SharedBackoff, run_gated};
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 
 /// One finalized block as plain data: the number plus the hashes of the block and
 /// its parent, detached from any subxt handle so fixtures can mint them.
@@ -32,78 +40,30 @@ pub struct BlockRef {
 }
 
 pub struct MidnightRpc {
-    client: OnlineClient<SubstrateConfig>,
-    reads: Reads,
-    head: std::sync::Mutex<Option<FinalizedHead>>,
-    /// The block a lookup by number last read, until the indexer processes it.
-    walked: std::sync::Mutex<Option<(BlockHash, BlockDetails<SubstrateConfig>)>>,
-}
-
-/// The finalized head last read, with its block until the indexer processes it.
-struct FinalizedHead {
-    block_ref: BlockRef,
-    block: Option<BlockDetails<SubstrateConfig>>,
+    pub(super) reads: Reads,
+    pub(super) progress: Arc<Progress>,
+    /// The block read while verifying the head, until the indexer processes it.
+    kept: Mutex<Option<(BlockHash, BlockDetails<SubstrateConfig>)>>,
 }
 
 impl MidnightRpc {
-    /// The handshake runs under [`run_gated`] with its verdict carried like any read, so
-    /// a throttling 403 engages `gate`: every `run()` restart passes through here, and an
-    /// ungated handshake restart-loops under a standing limiter window.
-    pub async fn connect(
+    /// Builds the client. It sends nothing: the first read reports an unusable node.
+    pub(crate) fn new(
         config: &MidnightConfig,
         gate: SharedBackoff,
         parked_ms: Arc<AtomicU64>,
+        progress: Arc<Progress>,
     ) -> anyhow::Result<Self> {
-        let rpc = connect_http(config)?;
-        let client = run_gated(&gate, "midnight_connect", async {
-            tokio::time::timeout(
-                config.rpc.connect_timeout,
-                OnlineClient::<SubstrateConfig>::from_rpc_client(rpc.clone()),
-            )
-            .await
-            .context("timed out initialising the midnight subxt client")?
-            .context("failed to initialise the midnight subxt client")
-            .map_err(attach_read_carrier)
-        })
-        .await?;
-
+        let reads = Reads::new(
+            connect_http(config)?,
+            config.rpc.request_timeout,
+            config.rpc.retry,
+            gate,
+        );
         Ok(Self {
-            client,
-            reads: Reads::new(rpc, config.rpc.request_timeout, config.rpc.retry, gate)
-                .with_park_register(parked_ms),
-            head: Default::default(),
-            walked: Default::default(),
-        })
-    }
-
-    /// Builds a captured-metadata client without a handshake.
-    #[cfg(test)]
-    pub(crate) fn fixture_rpc(
-        config: &MidnightConfig,
-        gate: SharedBackoff,
-        parked_ms: Arc<AtomicU64>,
-    ) -> anyhow::Result<Self> {
-        let transport = connect_http(config)?;
-        let client = OnlineClient::<SubstrateConfig>::from_rpc_client_with(
-            H256([0x11; 32]),
-            subxt::client::RuntimeVersion {
-                spec_version: 1,
-                transaction_version: 1,
-            },
-            crate::rpc::support::captured_metadata(),
-            transport.clone(),
-        )?;
-        Ok(Self {
-            client,
-            reads: Reads::new(
-                transport,
-                crate::rpc::support::READ_TIMEOUT,
-                crate::rpc::support::attempts(2),
-                gate,
-            )
-            .with_park_register(parked_ms),
-            head: Default::default(),
-            walked: Default::default(),
+            reads: reads.with_park_register(parked_ms),
+            progress,
+            kept: Default::default(),
         })
     }
 
@@ -117,104 +77,100 @@ impl MidnightRpc {
         self.reads.contract_state(address, at_block_hash).await
     }
 
-    /// The finalized head as a [`BlockRef`]: the head hash, then, when it moved, its
-    /// number and parent from [`block_or_header`](Self::block_or_header). The block is
-    /// kept for [`block_emissions`](Self::block_emissions) of that head.
-    pub async fn finalized_block_ref(&self) -> anyhow::Result<BlockRef> {
-        let head = self.reads.finalized_head().await?;
-        let hash: BlockHash = head.into();
-        if let Some(known) = self.head().as_ref()
-            && known.block_ref.hash == hash
-        {
-            return Ok(known.block_ref.clone());
-        }
-        let (number, parent_hash, block) = self
-            .block_or_header(head)
-            .await?
-            .context("midnight node returned no header for its own finalized head")?;
-        let block_ref = BlockRef {
-            number,
-            hash,
-            parent_hash: parent_hash.into(),
-        };
-        *self.head() = Some(FinalizedHead {
-            block_ref: block_ref.clone(),
-            block,
-        });
-        Ok(block_ref)
+    pub(super) fn kept_block(
+        &self,
+    ) -> MutexGuard<'_, Option<(BlockHash, BlockDetails<SubstrateConfig>)>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Returns a block's number, parent, and optionally its body for later processing.
-    /// Ordinary body-read failures fall back to the header. Throttles retry inside
-    /// [`Reads::retry_read`] without reaching that fallback. `None` means neither read found it.
-    async fn block_or_header(
-        &self,
-        hash: H256,
-    ) -> anyhow::Result<Option<(u64, H256, Option<BlockDetails<SubstrateConfig>>)>> {
-        let error = match self.reads.block_once(hash).await {
-            Ok(Some(block)) => {
-                let header = &block.block.header;
-                return Ok(Some((
-                    u64::from(header.number),
-                    header.parent_hash,
-                    Some(block),
-                )));
+    /// The header and the extrinsics of the verified block `block_ref`, both checked.
+    async fn verified_block(&self, block_ref: &BlockRef) -> anyhow::Result<(Header, Vec<Vec<u8>>)> {
+        let hash = H256::from(block_ref.hash);
+        let number = u32::try_from(block_ref.number).context("midnight block number")?;
+        checked(|| async {
+            let kept = self
+                .kept_block()
+                .take_if(|(hash, _)| *hash == block_ref.hash);
+            let block = match kept {
+                Some((_, block)) => block,
+                None => self
+                    .reads
+                    .block(hash)
+                    .await?
+                    .ok_or(BlockMissing(block_ref.number))?,
             }
-            Ok(None) => "the node has no block for it".to_owned(),
-            Err(error) => format!("{error:#}"),
-        };
-        if let Some(count) = mpc_utils::throttle::check("midnight:block-unread") {
-            tracing::warn!(
-                count,
-                block_hash = %BlockHash::from(hash),
-                error,
-                "midnight: a block could not be read; reading its header"
-            );
-        }
-        Ok(self
-            .reads
-            .header(hash)
-            .await?
-            .map(|header| (u64::from(header.number), header.parent_hash, None)))
+            .block;
+            let extrinsics: Vec<_> = block.extrinsics.into_iter().map(|bytes| bytes.0).collect();
+            verify_child(&block.header, hash, number, block_ref.parent_hash.into())
+                .and_then(|()| verify_body(&block.header, &extrinsics))
+                .map_err(|err| rejected(number, err))?;
+            Ok((block.header, extrinsics))
+        })
+        .await
     }
 
-    fn head(&self) -> std::sync::MutexGuard<'_, Option<FinalizedHead>> {
-        self.head
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn walked(
+    /// The runtime that produced `block_ref`. `ran` is the one its proven state names.
+    async fn runtime(
         &self,
-    ) -> std::sync::MutexGuard<'_, Option<(BlockHash, BlockDetails<SubstrateConfig>)>> {
-        self.walked
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// The block at `number` as a [`BlockRef`], for the catchup range walk. The block
-    /// read for it is kept for [`block_emissions`](Self::block_emissions) of that block.
-    pub async fn block_ref_at(&self, number: u64) -> anyhow::Result<BlockRef> {
-        let hash = self
-            .reads
-            .block_hash_at(number)
-            .await?
-            .with_context(|| format!("midnight node has no block hash for height {number}"))?;
-        let (returned_number, parent_hash, block) = self
-            .block_or_header(hash)
-            .await?
-            .with_context(|| format!("midnight node has no header for height {number}"))?;
-        anyhow::ensure!(
-            returned_number == number,
-            "midnight block lookup requested height {number} but returned height {returned_number}"
-        );
-        let block_ref = BlockRef {
-            number: returned_number,
-            hash: hash.into(),
-            parent_hash: parent_hash.into(),
-        };
-        *self.walked() = block.map(|block| (block_ref.hash, block));
-        Ok(block_ref)
+        block_ref: &BlockRef,
+        ran: RuntimeSpec,
+    ) -> anyhow::Result<Arc<Runtime>> {
+        let number = u32::try_from(block_ref.number).context("midnight block number")?;
+        if let Some(runtime) = self.progress.runtime(number, &ran) {
+            return Ok(runtime);
+        }
+        // A block runs the code its parent's state holds. A new runtime waits in
+        // `:pending_code`, which the block after the one that set it already runs, while
+        // `:code` still holds the old one.
+        let parent_hash = H256::from(block_ref.parent_hash);
+        let parent_number = number.saturating_sub(1);
+        let parent = self
+            .header_at(parent_hash, parent_number, |header| {
+                verify_header(header, parent_hash, parent_number)
+            })
+            .await?;
+        let upgrade_key = storage_key("System", "LastRuntimeUpgrade");
+        let [pending, code, upgrade] = self
+            .prove_state(&parent, parent_hash, [PENDING_CODE, CODE, &upgrade_key])
+            .await?;
+        let code = pending.or(code).ok_or_else(|| {
+            let error = ProofError::RuntimeUnusable("the state has no code".to_owned());
+            rejected(number, error)
+        })?;
+        let mut runtime = tokio::task::spawn_blocking(move || Runtime::from_code(&code))
+            .await
+            .context("reading the midnight runtime's metadata was cut short")?
+            .map_err(|err| rejected(number, err))?;
+        names_transactions(&runtime.metadata)
+            .map_err(|err| rejected(number, ProofError::RuntimeUnusable(format!("{err:#}"))))?;
+        if runtime.spec != ran {
+            // Only a higher version or another name is recorded. After a step back to a lower
+            // version the entry stays as the parent has it.
+            let before = upgrade
+                .map(|upgrade| RuntimeSpec::from_last_upgrade(&upgrade))
+                .transpose()
+                .map_err(|err| rejected(number, err))?;
+            let stepped_back = runtime.spec.name == ran.name
+                && runtime.spec.version < ran.version
+                && before.as_ref() == Some(&ran);
+            if !stepped_back {
+                let proven = runtime.spec;
+                return Err(rejected(
+                    number,
+                    ProofError::RuntimeMismatch {
+                        number,
+                        ran,
+                        proven,
+                    },
+                ));
+            }
+        }
+        tracing::info!(height = number, runtime = %runtime.spec, "midnight: using a proven runtime");
+        // Kept under the recorded name, which the next blocks ask for.
+        runtime.spec = ran;
+        let runtime = Arc::new(runtime);
+        self.progress.use_runtime(number, runtime.clone());
+        Ok(runtime)
     }
 
     pub async fn block_emissions(
@@ -223,49 +179,90 @@ impl MidnightRpc {
         singleton: &MidnightAddress,
         responder: &MidnightAddress,
     ) -> anyhow::Result<Option<BlockEmissions>> {
-        let hash = H256::from(block_ref.hash);
-        let read = self
-            .head()
-            .as_mut()
-            .filter(|head| head.block_ref.hash == block_ref.hash)
-            .and_then(|head| head.block.take())
-            .or_else(|| {
-                self.walked()
-                    .take_if(|(hash, _)| *hash == block_ref.hash)
-                    .map(|(_, block)| block)
-            });
-        let block = match read {
-            Some(block) => block,
-            None => self
-                .reads
-                .block(hash)
+        let (header, extrinsics) = self.verified_block(block_ref).await?;
+        // A transaction that calls either contract carries its address, so a body without
+        // both is settled before anything is read to decode it.
+        let emissions = if extrinsics
+            .iter()
+            .any(|bytes| names_either(bytes, singleton, responder))
+        {
+            self.decode_emissions(block_ref, &header, extrinsics, singleton, responder)
                 .await?
-                .with_context(|| format!("midnight node has no block {}", block_ref.hash))?,
-        }
-        .block;
-        let header = block.header;
-        let extrinsics = subxt::ext::subxt_core::blocks::decode_from::<SubstrateConfig>(
-            block.extrinsics.into_iter().map(|bytes| bytes.0).collect(),
-            self.client.metadata(),
-        )
-        .map_err(anyhow::Error::new)
-        .context("failed to decode a midnight block body")?;
+        } else {
+            None
+        };
+        let runtime_replaced = header
+            .digest
+            .logs
+            .contains(&DigestItem::RuntimeEnvironmentUpdated);
+        self.progress.processed(header.number, runtime_replaced);
+        Ok(emissions)
+    }
+
+    /// Decodes the verified `extrinsics` with the block's own runtime, and its proven events.
+    async fn decode_emissions(
+        &self,
+        block_ref: &BlockRef,
+        header: &Header,
+        extrinsics: Vec<Vec<u8>>,
+        singleton: &MidnightAddress,
+        responder: &MidnightAddress,
+    ) -> anyhow::Result<Option<BlockEmissions>> {
         let height = u64::from(header.number);
+        let (events_key, upgrade_key) = (
+            storage_key("System", "Events"),
+            storage_key("System", "LastRuntimeUpgrade"),
+        );
+        let [events, upgrade] = self
+            .prove_state(header, block_ref.hash.into(), [&events_key, &upgrade_key])
+            .await?;
+        let ran = upgrade
+            .ok_or_else(|| ProofError::StateProofInvalid("the block names no runtime".to_owned()))
+            .and_then(|upgrade| RuntimeSpec::from_last_upgrade(&upgrade))
+            .map_err(|err| rejected(height, err))?;
+        // Unset is no events, and so are no bytes to `Events::decode_from`.
+        let events = events.unwrap_or_default();
+        let runtime = self.runtime(block_ref, ran).await?;
+
+        let extrinsics = subxt::ext::subxt_core::blocks::decode_from::<SubstrateConfig>(
+            extrinsics,
+            runtime.metadata.clone(),
+        )
+        .map_err(|err| {
+            BlockHold::new(
+                "body-undecodable",
+                height,
+                anyhow::Error::new(err).context("failed to decode a midnight block body"),
+            )
+        })?;
 
         let mut candidates = Vec::new();
-        for found in extrinsics.find::<SendMnTransaction>() {
-            let found = found.map_err(|err| {
-                BlockHold::new(
-                    "emission-schema-hold",
+        for extrinsic in extrinsics.iter() {
+            if !names_either(extrinsic.bytes(), singleton, responder) {
+                continue;
+            }
+            let transaction = extrinsic
+                .as_extrinsic::<SendMnTransaction>()
+                .map_err(|err| {
+                    BlockHold::new(
+                        "emission-schema-hold",
+                        height,
+                        anyhow::Error::new(err)
+                            .context("send_mn_transaction did not match metadata"),
+                    )
+                })?;
+            match transaction {
+                Some(transaction) => candidates.push((extrinsic, transaction.midnight_tx)),
+                // Governance can run a transaction inside its own call, which is not
+                // supported. Holding would let whoever gets 32 bytes into a block stop the
+                // reader.
+                None => tracing::warn!(
+                    reason = "protocol-address-in-another-call",
                     height,
-                    anyhow::Error::new(err).context("send_mn_transaction did not match metadata"),
-                )
-            })?;
-            let tx = &found.value.midnight_tx;
-            if memchr::memmem::find(tx, singleton.as_bytes()).is_some()
-                || memchr::memmem::find(tx, responder.as_bytes()).is_some()
-            {
-                candidates.push(found);
+                    block_hash = %block_ref.hash,
+                    extrinsic_index = extrinsic.index(),
+                    "midnight extrinsic skipped: it names a protocol contract but is no transaction"
+                ),
             }
         }
         if candidates.is_empty() {
@@ -278,49 +275,46 @@ impl MidnightRpc {
             .next()
             .and_then(Result::ok)
             .map(|found| found.value.now);
-        let block_events = self
-            .reads
-            .retry_read("midnight_block_events", || async {
-                self.client
-                    .events()
-                    .at(hash)
-                    .await
-                    .map_err(anyhow::Error::new)
-                    .context("failed to fetch midnight block events")
-            })
-            .await?;
+        let block_events = Events::<SubstrateConfig>::decode_from(events, runtime.metadata.clone());
         let mut decoded_candidates = Vec::with_capacity(candidates.len());
-        for found in candidates {
+        for (extrinsic, transaction) in candidates {
             let events = subxt::blocks::ExtrinsicEvents::new(
-                found.details.hash(),
-                found.details.index(),
+                extrinsic.hash(),
+                extrinsic.index(),
                 block_events.clone(),
             );
             let applied = applied_status(&events)
                 .map_err(|err| BlockHold::new("emission-schema-hold", height, err))?;
             let Some((ledger_tx_hash, status)) = applied else {
+                let succeeded = succeeded(&events)
+                    .map_err(|err| BlockHold::new("emission-schema-hold", height, err))?;
+                if succeeded {
+                    let error = anyhow::anyhow!(
+                        "extrinsic {} succeeded without a known Midnight status",
+                        extrinsic.index()
+                    );
+                    return Err(BlockHold::new("emission-schema-hold", height, error).into());
+                }
                 tracing::warn!(
                     reason = "unsupported-midnight-status",
                     status = "NoTxApplied",
                     height,
                     block_hash = %block_ref.hash,
-                    extrinsic_index = found.details.index(),
+                    extrinsic_index = extrinsic.index(),
                     "midnight transaction skipped: it has no applied status"
                 );
                 continue;
             };
-            let tx = decode_applied_transaction(&found.value.midnight_tx, ledger_tx_hash).map_err(
-                |err| {
-                    BlockHold::new(
-                        "contract-tx-undecodable",
-                        height,
-                        err.context(format!(
-                            "candidate extrinsic {} ledger transaction {ledger_tx_hash}",
-                            found.details.index()
-                        )),
-                    )
-                },
-            )?;
+            let tx = decode_applied_transaction(&transaction, ledger_tx_hash).map_err(|err| {
+                BlockHold::new(
+                    "contract-tx-undecodable",
+                    height,
+                    err.context(format!(
+                        "candidate extrinsic {} ledger transaction {ledger_tx_hash}",
+                        extrinsic.index()
+                    )),
+                )
+            })?;
             let decode = |contract: &MidnightAddress| {
                 let schema_hold = |err: anyhow::Error| {
                     BlockHold::new(
@@ -328,7 +322,7 @@ impl MidnightRpc {
                         height,
                         err.context(format!(
                             "candidate extrinsic {} transaction {ledger_tx_hash} emissions of contract {contract}",
-                            found.details.index()
+                            extrinsic.index()
                         )),
                     )
                 };
@@ -346,7 +340,7 @@ impl MidnightRpc {
                                 tx_hash = %ledger_tx_hash,
                                 height,
                                 block_hash = %block_ref.hash,
-                                extrinsic_index = found.details.index(),
+                                extrinsic_index = extrinsic.index(),
                                 contract = %contract,
                                 call_index = skipped.call_index,
                                 physical_segment = skipped.physical_segment,
@@ -360,7 +354,7 @@ impl MidnightRpc {
             };
             decoded_candidates.push(CandidateTransactionEmissions {
                 ledger_tx_hash,
-                extrinsic_index: found.details.index(),
+                extrinsic_index: extrinsic.index(),
                 partial_success: status == AppliedStatus::PartialSuccess,
                 singleton_calls: decode(singleton)?,
                 responder_calls: decode(responder)?,
@@ -369,38 +363,32 @@ impl MidnightRpc {
 
         Ok(Some(BlockEmissions {
             block_time_ms,
-            proof_seed: BlockProofSeed {
-                reported_genesis_hash: *self.client.genesis_hash().as_fixed_bytes(),
-                reported_block_number: height,
-                reported_block_hash: *hash.as_fixed_bytes(),
-                singleton_address: *singleton.as_bytes(),
-                responder_address: *responder.as_bytes(),
-                scale_header: header.encode(),
-                scale_body: extrinsics
-                    .iter()
-                    .map(|extrinsic| extrinsic.bytes().to_vec())
-                    .collect(),
-                scale_system_events: block_events.bytes().to_vec(),
-            },
             candidates: decoded_candidates,
         }))
     }
+}
+
+fn names_either(bytes: &[u8], one: &MidnightAddress, other: &MidnightAddress) -> bool {
+    [one, other]
+        .iter()
+        .any(|address| memchr::memmem::find(bytes, address.as_bytes()).is_some())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rpc::support::*;
-    use jsonrpsee::RpcModule;
-    use jsonrpsee::server::ServerBuilder;
-    use serde_json::json;
+    use mpc_chain_integration_core::utils::retry::RetryConfig;
+
     use std::io::Write as _;
     use std::path::PathBuf;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicU64;
+
     use std::time::Duration;
 
     use crate::emissions::DecodedTransaction;
+
+    use crate::proofs::testing::{Contents, TestChain, TestNode};
+
     use crate::rpc::statics::TxApplied;
     use crate::types::LedgerTxHash;
 
@@ -441,90 +429,58 @@ mod tests {
         responder: [u8; 32],
         timestamp: FixtureTimestamp,
     ) -> anyhow::Result<Option<BlockEmissions>> {
-        let server = ServerBuilder::default().build("127.0.0.1:0").await?;
-        let mut config = http_config(server.local_addr()?);
-        config.rpc.retry = attempts(0);
-        let transport = connect_http(&config)?;
-        let client = OnlineClient::<SubstrateConfig>::from_rpc_client_with(
-            H256([0x11; 32]),
-            subxt::client::RuntimeVersion {
-                spec_version: 1,
-                transaction_version: 1,
-            },
-            captured_metadata(),
-            transport.clone(),
-        )?;
-        let body = fallible_block_body(&client, transaction, timestamp)?;
-        let header = json!({
-            "parentHash": hash_of_byte(0x42),
-            "number": "0x1b0",
-            "stateRoot": hash_of_byte(0x44),
-            "extrinsicsRoot": hash_of_byte(0x45),
-            "digest": { "logs": [] }
-        });
-        // No chain_getHeader: the block read takes the header from chain_getBlock.
-        let mut module = RpcModule::new(());
-        module.register_method("chain_getBlock", move |params, _, _| {
-            assert_eq!(params.parse::<Vec<String>>().unwrap(), [hash_of_byte(0x43)]);
-            json!({ "block": { "header": header, "extrinsics": body }, "justifications": null })
-        })?;
-        let events_key = client.storage().address_bytes(&subxt::dynamic::storage(
-            "System",
-            "Events",
-            Vec::<subxt::dynamic::Value>::new(),
-        ))?;
-        module.register_method("state_getStorage", move |params, _, _| {
-            assert_eq!(
-                params.parse::<Vec<String>>().unwrap(),
-                [
-                    format!("0x{}", hex::encode(&events_key)),
-                    hash_of_byte(0x43)
-                ]
-            );
-            format!("0x{}", hex::encode(&events))
-        })?;
-        let handle = server.start(module);
-        let rpc = MidnightRpc {
-            client,
-            reads: Reads::new(
-                transport,
-                config.rpc.request_timeout,
-                config.rpc.retry,
-                SharedBackoff::new(),
-            ),
-            head: Default::default(),
-            walked: Default::default(),
-        };
-        let block = BlockRef {
-            number: 432,
-            hash: BlockHash::from_bytes([0x43; 32]),
-            parent_hash: BlockHash::from_bytes([0x42; 32]),
-        };
-        let result = tokio::time::timeout(
-            Duration::from_secs(5),
-            rpc.block_emissions(
-                &block,
-                &MidnightAddress::from_bytes(singleton),
-                &MidnightAddress::from_bytes(responder),
-            ),
+        let node = TestNode::start(fallible_chain(events, transaction, timestamp)?).await;
+        let rpc = rpc_on(&node, attempts(0));
+        let head = rpc.finalized_block_ref().await?;
+        rpc.block_emissions(
+            &head,
+            &MidnightAddress::from_bytes(singleton),
+            &MidnightAddress::from_bytes(responder),
         )
-        .await;
-        handle.stop()?;
-        handle.stopped().await;
-        result.context("block reader timed out")?
+        .await
+    }
+
+    /// A chain whose block 1 has `transaction` in extrinsic 4, with these events.
+    fn fallible_chain(
+        events: Vec<u8>,
+        transaction: &[u8],
+        timestamp: FixtureTimestamp,
+    ) -> anyhow::Result<TestChain> {
+        let mut chain = TestChain::new(&[(1, 1)]);
+        chain.push(Contents {
+            extrinsics: fallible_block_body(captured_metadata(), transaction, timestamp)?,
+            events: Some(events),
+            ..Default::default()
+        });
+        Ok(chain)
+    }
+
+    /// A client that trusts `node`'s genesis.
+    fn rpc_on(node: &TestNode, retry: RetryConfig) -> MidnightRpc {
+        rpc_with(node, retry, SharedBackoff::new(), Default::default())
+    }
+
+    fn rpc_with(
+        node: &TestNode,
+        retry: RetryConfig,
+        gate: SharedBackoff,
+        parked_ms: Arc<AtomicU64>,
+    ) -> MidnightRpc {
+        let mut config = http_config(node.address);
+        config.rpc.retry = retry;
+        // The largest answers here take seconds in a debug build.
+        config.rpc.request_timeout = Duration::from_secs(60);
+        let progress = Arc::new(Progress::new(node.block(0).hash, None));
+        MidnightRpc::new(&config, gate, parked_ms, progress).expect("a client sends nothing")
     }
 
     #[tokio::test]
     async fn block_reader_extracts_captured_applied_fallible_notification() {
         let events = include_bytes!("../../fixtures/fallible-block-432-events.scale").to_vec();
-        let block = read_fallible_capture(events.clone())
+        let block = read_fallible_capture(events)
             .await
             .expect("read captured fallible transaction")
             .expect("block contains a singleton candidate");
-        assert_eq!(block.proof_seed.reported_block_number, 432);
-        assert_eq!(block.proof_seed.reported_block_hash, [0x43; 32]);
-        assert_eq!(block.proof_seed.scale_body.len(), 6);
-        assert_eq!(block.proof_seed.scale_system_events, events);
         assert_eq!(block.block_time_ms, Some(FIXTURE_BLOCK_TIME_MS));
         assert_eq!(block.candidates.len(), 1);
         let candidate = &block.candidates[0];
@@ -568,10 +524,6 @@ mod tests {
         .await
         .expect("read captured fallible transaction")
         .expect("block contains a responder candidate");
-        assert_eq!(
-            block.proof_seed.responder_address,
-            crate::test_utils::hex_32(CAPTURE_SINGLETON)
-        );
         let [candidate] = block.candidates.as_slice() else {
             panic!("expected one candidate: {:?}", block.candidates);
         };
@@ -598,18 +550,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn corrupted_timestamp_arguments_fail_the_body_fetch() {
-        // subxt eagerly decodes call data at the body fetch, so arg
-        // corruption never reaches the reader — the fetch fails and the
-        // supervised run restarts.
+    async fn a_verified_body_its_runtime_cannot_decode_holds_the_block() {
+        // The body is the block's own, so its runtime cannot read it: a hold, not a read
+        // to try again.
         let events = include_bytes!("../../fixtures/fallible-block-432-events.scale").to_vec();
         let transaction = include_bytes!("../../fixtures/fallible-deposit-tx-432.mn");
         let err = read_fallible_transaction(events, transaction, FixtureTimestamp::Corrupted)
             .await
             .expect_err("corrupted call data fails the body decode");
         assert!(
-            err.downcast_ref::<BlockHold>().is_none(),
-            "arg corruption is a fetch failure, not a hold: {err:#}"
+            err.downcast_ref::<BlockHold>()
+                .is_some_and(|hold| hold.reason == "body-undecodable"),
+            "{err:#}"
         );
         assert!(format!("{err:#}").contains("failed to decode a midnight block body"));
         assert!(format!("{err:#}").contains("bytes were left"));
@@ -922,6 +874,13 @@ mod tests {
             expected[0].partial_success = true;
             assert_eq!(block.candidates, expected);
         }
+        // Without a status only a failed transaction is skipped.
+        let success = captured_success_record();
+        let err = read_fallible_capture(encode_status_records(&[success]))
+            .await
+            .expect_err("a success has a status");
+        let hold = err.downcast_ref::<BlockHold>().expect("a hold");
+        assert_eq!(hold.reason, "emission-schema-hold", "{err:#}");
         let block = read_fallible_capture(encode_status_records(&[other_extrinsic]))
             .await
             .expect("an unapplied candidate is skipped")
@@ -938,7 +897,7 @@ mod tests {
             .await
             .expect_err("a different transaction's status must hold the block");
         let hold = err.downcast_ref::<BlockHold>().expect("typed block hold");
-        assert_eq!(hold.height, 432);
+        assert_eq!(hold.height, 1);
         assert_eq!(hold.reason, "contract-tx-undecodable");
         assert!(format!("{:#}", hold.cause).contains("hash does not match"));
     }
@@ -1041,16 +1000,20 @@ mod tests {
             rpc: Default::default(),
             indexer: Default::default(),
         };
-        let rpc = MidnightRpc::connect(&config, SharedBackoff::new(), Arc::new(AtomicU64::new(0)))
+        let client = subxt::client::OnlineClient::<SubstrateConfig>::from_rpc_client(
+            connect_http(&config).expect("build the capture client"),
+        )
+        .await
+        .expect("connect to capture node");
+        let legacy = subxt::backend::legacy::LegacyRpcMethods::<SubstrateConfig>::new(
+            connect_http(&config).expect("build the capture client"),
+        );
+        let block_hash = legacy
+            .chain_get_block_hash(Some(height.into()))
             .await
-            .expect("connect to capture node");
-        let block_ref = rpc
-            .block_ref_at(height)
-            .await
-            .expect("resolve capture block");
-        let block_hash = H256::from(block_ref.hash);
-        let block = rpc
-            .client
+            .expect("resolve capture block")
+            .expect("the capture block exists");
+        let block = client
             .blocks()
             .at(block_hash)
             .await
@@ -1097,7 +1060,7 @@ mod tests {
             println!(
                 "capture block={height} hash={} extrinsic_index={extrinsic_index} \
                  status={status} tx_hash=0x{} contract_calls={contract_calls:?} file={}",
-                block_ref.hash,
+                BlockHash::from(block_hash),
                 hex::encode(status_hash),
                 path.display()
             );
@@ -1114,8 +1077,11 @@ mod tests {
                 .expect("MIDNIGHT_CAPTURE_CALLER must be hex")
                 .try_into()
                 .expect("MIDNIGHT_CAPTURE_CALLER must be exactly 32 bytes");
+            let progress = Arc::new(Progress::new(config.trusted_block_hash, None));
+            let rpc = MidnightRpc::new(&config, SharedBackoff::new(), Default::default(), progress)
+                .expect("build the capture client");
             let caller_state = rpc
-                .contract_state(&MidnightAddress::from_bytes(caller), &block_ref.hash)
+                .contract_state(&MidnightAddress::from_bytes(caller), &block_hash.into())
                 .await
                 .expect("read caller state at capture block")
                 .expect("caller contract must exist at capture block");

@@ -109,8 +109,7 @@ impl MidnightPublisherRpc {
 
     pub async fn connect(config: &MidnightConfig) -> anyhow::Result<Self> {
         // TODO: take the chain's `SharedBackoff` and run these reads and the subxt client
-        // init under `run_gated` with `attach_read_carrier`, as `MidnightRpc::connect`
-        // does.
+        // init under `run_gated` with `attach_read_carrier`, as `Reads::retry_read` does.
         tokio::time::timeout(config.rpc.connect_timeout, async {
             let rpc = connect_http(config)?;
             let legacy = LegacyRpcMethods::<SubstrateConfig>::new(rpc.clone());
