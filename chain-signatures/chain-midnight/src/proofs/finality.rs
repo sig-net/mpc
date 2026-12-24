@@ -1,5 +1,5 @@
-//! GRANDPA finality: the answer of `grandpa_proveFinality`, checked against an
-//! authority set. The vote rules follow `sc-consensus-grandpa`'s
+//! GRANDPA finality: the answer of `grandpa_proveFinality`, and the authority sets it is
+//! checked against. The vote rules follow `sc-consensus-grandpa`'s
 //! `GrandpaJustification::verify_with_voter_set`, which Midnight's own nodes apply.
 
 use std::collections::{HashMap, HashSet};
@@ -9,7 +9,7 @@ use finality_grandpa::{Commit, Message, Precommit};
 use sp_core::{Pair as _, ed25519};
 use sp_crypto_hashing::blake2_256;
 use subxt::config::substrate::DigestItem;
-use subxt::ext::codec::{self, Compact, Decode, Encode};
+use subxt::ext::codec::{self, Compact, Decode, DecodeAll as _, Encode};
 use subxt::utils::H256;
 
 use super::{Header, ProofError, header_hash, verify_header};
@@ -326,6 +326,69 @@ pub(crate) struct ScheduledChange {
     pub delay: u32,
 }
 
+impl AuthoritySet {
+    /// The set that finalizes the blocks after `headers`, the last blocks this set
+    /// finalized, or `None` while it stays the same. A set's last block announces the next
+    /// set, so a change before the last header cannot come from an honest set.
+    pub(crate) fn after(&self, headers: &[ProofHeader]) -> Result<Option<Self>, ProofError> {
+        let Some((last, earlier)) = headers.split_last() else {
+            return Ok(None);
+        };
+        for header in earlier {
+            self.goes_on_after(header)?;
+        }
+        let Some(authorities) = scheduled_change(last)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            id: self.id + 1,
+            authorities,
+        }))
+    }
+
+    /// Checks that `header`, which this set finalized a later block of, does not end it.
+    pub(crate) fn goes_on_after(&self, header: &ProofHeader) -> Result<(), ProofError> {
+        if scheduled_change(header)?.is_some() {
+            return Err(ProofError::FinalityProofInvalid(format!(
+                "set {} ended at block {}, before the block it was asked to finalize",
+                self.id, header.number
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The authorities `header` hands over to. Like the nodes, only the first change of a
+/// block counts.
+fn scheduled_change(header: &ProofHeader) -> Result<Option<Vec<(AuthorityId, u64)>>, ProofError> {
+    let mut next = None;
+    for payload in &header.grandpa_logs {
+        let log = ConsensusLog::decode_all(&mut payload.as_slice()).map_err(|err| {
+            ProofError::FinalityProofMalformed(format!(
+                "the GRANDPA digest of block {}: {err}",
+                header.number
+            ))
+        })?;
+        match log {
+            ConsensusLog::ScheduledChange(change) if change.delay != 0 => {
+                return Err(ProofError::AuthorityChangeDelayed(header.number));
+            }
+            ConsensusLog::ScheduledChange(change) => {
+                next.get_or_insert(change.next_authorities);
+            }
+            ConsensusLog::ForcedChange(..) => {
+                return Err(ProofError::AuthorityChangeForced(header.number));
+            }
+            ConsensusLog::Pause(_) | ConsensusLog::Resume(_) => {
+                return Err(ProofError::AuthoritySetPaused(header.number));
+            }
+            // It asks an authority to stop voting; the set and its weights stay.
+            ConsensusLog::OnDisabled(_) => {}
+        }
+    }
+    Ok(next)
+}
+
 /// Checks a header read by hash, and that it follows the block `parent`.
 pub(crate) fn verify_child(
     header: &Header,
@@ -345,10 +408,13 @@ pub(crate) fn verify_child(
 
 #[cfg(test)]
 mod tests {
+    use super::super::state::{StateProof, storage_key};
     use super::super::testing::{
-        TestChain, Voter, authority_id, encode_proof, set_of, sign, sign_commit,
+        TestChain, Voter, authority_id, change_to, encode_proof, grandpa_log, set_of, sign,
+        sign_commit, unhex,
     };
     use super::*;
+    use serde_json::Value;
 
     const VOTERS: &[Voter] = &[(1, 1), (2, 1), (3, 1), (4, 1)];
 
@@ -368,6 +434,64 @@ mod tests {
         let error = result.expect_err("the proof must be refused");
         assert_eq!(error.reason(), reason, "{error}");
         assert!(error.to_string().contains(detail), "{error}");
+    }
+
+    fn fixture(json: &str) -> Value {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn proven_set(header: &Header, proof: &Value) -> AuthoritySet {
+        let nodes = proof.as_array().unwrap().iter().map(unhex).collect();
+        let state = StateProof::new(header.state_root, nodes).unwrap();
+        let read = |entry| {
+            state
+                .read(&storage_key("Grandpa", entry))
+                .unwrap()
+                .expect("the entry is set")
+        };
+        AuthoritySet {
+            id: u64::decode_all(&mut read("CurrentSetId").as_slice()).unwrap(),
+            authorities: Vec::decode_all(&mut read("Authorities").as_slice()).unwrap(),
+        }
+    }
+
+    /// Preview's sets 7612 and 7613: the first one's last block hands over to the second,
+    /// which finalizes a block after it.
+    #[test]
+    fn preview_authority_sets_are_followed_through_their_change() {
+        let change = fixture(include_str!(
+            "../../fixtures/preview-set-change-648492.json"
+        ));
+        let header: Header = serde_json::from_value(change["header"].clone()).unwrap();
+        let set = proven_set(&header, &change["stateProof"]);
+        assert_eq!((set.id, set.authorities.len()), (7612, 6));
+
+        let bytes = unhex(&change["finalityProof"]);
+        let proof = FinalityProof::decode(&bytes, 648_491).unwrap();
+        proof.verify(&set).unwrap();
+        assert_eq!(proof.headers.len(), 1);
+        assert_eq!(proof.hashes[0], header_hash(&header));
+        let next = set.after(&proof.headers).unwrap().expect("the set ends");
+        let (_, _, headers) = <(H256, Vec<u8>, Vec<Header>)>::decode_all(&mut &bytes[..]).unwrap();
+        assert_eq!(proof.headers[0].hash, header_hash(&headers[0]));
+        assert_eq!(next, proven_set(&headers[0], &change["nextStateProof"]));
+        assert_eq!(next.id, 7613);
+        let other_id = AuthoritySet {
+            id: 7613,
+            ..set.clone()
+        };
+        refused(
+            proof.verify(&other_id),
+            "finality-proof-invalid",
+            "signature",
+        );
+
+        let block = fixture(include_str!("../../fixtures/preview-block-648658.json"));
+        let bytes = unhex(&block["finalityProof"]);
+        let proof = FinalityProof::decode(&bytes, 648_658).unwrap();
+        proof.verify(&next).unwrap();
+        assert_eq!(serde_json::json!(proof.hashes[0]), block["finalizedHead"]);
+        refused(proof.verify(&set), "finality-proof-invalid", "signature");
     }
 
     #[test]
@@ -654,6 +778,28 @@ mod tests {
         }
     }
 
+    /// Digest items of other engines are hashed and dropped, however many there are.
+    #[test]
+    fn a_header_keeps_only_its_grandpa_messages() {
+        let next = grandpa_log(ConsensusLog::Resume(3));
+        let mut logs = vec![DigestItem::RuntimeEnvironmentUpdated; 100_000];
+        logs.push(DigestItem::Consensus(*b"BEEF", vec![1]));
+        logs.push(next);
+        let header = header_with(9, logs);
+        let encoded = header.encode();
+        let decoded = ProofHeader::decode(&mut encoded.as_slice()).unwrap();
+        assert_eq!(decoded.hash, header_hash(&header));
+        assert_eq!(
+            (decoded.number, decoded.parent_hash),
+            (9, header.parent_hash)
+        );
+        assert_eq!(decoded.grandpa_logs, [ConsensusLog::Resume(3).encode()]);
+        assert_eq!(
+            ProofHeader::from(&header).grandpa_logs,
+            decoded.grandpa_logs
+        );
+    }
+
     #[test]
     fn the_headers_must_lead_from_the_asked_block_to_the_justified_one() {
         let chain = chain(4);
@@ -727,5 +873,92 @@ mod tests {
         ] {
             refused(decode(&bytes, 1), "finality-proof-malformed", detail);
         }
+    }
+
+    fn proof_headers(headers: &[Header]) -> Vec<ProofHeader> {
+        headers.iter().map(ProofHeader::from).collect()
+    }
+
+    fn header_with(number: u32, logs: Vec<DigestItem>) -> Header {
+        let mut header = chain(0).blocks[0].header.clone();
+        header.number = number;
+        header.digest.logs = logs;
+        header
+    }
+
+    #[test]
+    fn the_last_block_of_a_set_names_the_next_one() {
+        let set = set_of(4, VOTERS);
+        let next: &[Voter] = &[(2, 1), (3, 2), (7, 1)];
+        let change = |delay| grandpa_log(ConsensusLog::ScheduledChange(change_to(next, delay)));
+        let plain = header_with(8, vec![]);
+
+        assert_eq!(set.after(&[]).unwrap(), None);
+        assert_eq!(
+            set.after(&proof_headers(std::slice::from_ref(&plain)))
+                .unwrap(),
+            None
+        );
+        let last = header_with(9, vec![change(0)]);
+        assert_eq!(
+            set.after(&proof_headers(&[plain.clone(), last.clone()]))
+                .unwrap(),
+            Some(set_of(5, next))
+        );
+        // The first change of a block counts, and other engines' messages do not.
+        let later = grandpa_log(ConsensusLog::ScheduledChange(change_to(VOTERS, 0)));
+        let foreign = DigestItem::Consensus(*b"BEEF", vec![1]);
+        let disabled = grandpa_log(ConsensusLog::OnDisabled(0));
+        let several = header_with(9, vec![foreign, disabled, change(0), later]);
+        assert_eq!(
+            set.after(&proof_headers(&[several])).unwrap(),
+            Some(set_of(5, next))
+        );
+
+        let after = |headers: &[Header]| set.after(&proof_headers(headers)).map(|_| ());
+        refused(
+            after(&[last, plain]),
+            "finality-proof-invalid",
+            "ended at block 9",
+        );
+    }
+
+    #[test]
+    fn a_change_this_node_cannot_follow_has_its_own_reason() {
+        let set = set_of(4, VOTERS);
+        let next = || change_to(VOTERS, 0);
+        for (log, reason) in [
+            (
+                ConsensusLog::ScheduledChange(change_to(VOTERS, 1)),
+                "authority-change-delayed",
+            ),
+            (
+                ConsensusLog::ForcedChange(3, next()),
+                "authority-change-forced",
+            ),
+            (ConsensusLog::Pause(0), "authority-set-paused"),
+            (ConsensusLog::Resume(0), "authority-set-paused"),
+        ] {
+            let header = header_with(9, vec![grandpa_log(log)]);
+            refused(
+                set.after(&proof_headers(std::slice::from_ref(&header)))
+                    .map(|_| ()),
+                reason,
+                "block 9",
+            );
+            let after = [header, header_with(10, vec![])];
+            refused(
+                set.after(&proof_headers(&after)).map(|_| ()),
+                reason,
+                "block 9",
+            );
+        }
+        let garbage = DigestItem::Consensus(GRANDPA_ENGINE_ID, vec![1, 0xff]);
+        refused(
+            set.after(&proof_headers(&[header_with(9, vec![garbage])]))
+                .map(|_| ()),
+            "finality-proof-malformed",
+            "digest of block 9",
+        );
     }
 }

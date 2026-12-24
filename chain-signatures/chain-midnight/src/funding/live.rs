@@ -9,7 +9,7 @@ use tokio::time::Instant;
 struct FileCheckpoints(std::path::PathBuf);
 
 #[async_trait::async_trait]
-impl DustCheckpointStore for FileCheckpoints {
+impl CheckpointStore for FileCheckpoints {
     async fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
         match std::fs::read(&self.0) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -42,7 +42,7 @@ async fn a_wallet_replays_a_live_indexer_to_its_newest_event() {
     let resuming = file.as_ref().is_some_and(|file| file.exists());
     let checkpoints = file
         .clone()
-        .map(|file| Arc::new(FileCheckpoints(file)) as Arc<dyn DustCheckpointStore>);
+        .map(|file| Arc::new(FileCheckpoints(file)) as Arc<dyn CheckpointStore>);
     let started = std::time::Instant::now();
     let key = dust_secret_key(&[0x42; 32]).unwrap();
     let wallet = FundingWallet::start(

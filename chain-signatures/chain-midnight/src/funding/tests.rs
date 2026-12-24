@@ -840,7 +840,7 @@ struct MemoryCheckpoints {
 }
 
 #[async_trait]
-impl DustCheckpointStore for MemoryCheckpoints {
+impl CheckpointStore for MemoryCheckpoints {
     async fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(self.held.lock().unwrap().clone())
     }
@@ -2250,7 +2250,7 @@ async fn a_resumed_replay_checks_only_its_first_delivery_against_the_checkpoint(
 struct CountingCheckpoints(Mutex<Vec<u64>>);
 
 #[async_trait]
-impl DustCheckpointStore for CountingCheckpoints {
+impl CheckpointStore for CountingCheckpoints {
     async fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(None)
     }
@@ -2430,7 +2430,7 @@ struct LoggingCheckpoints {
 }
 
 #[async_trait]
-impl DustCheckpointStore for LoggingCheckpoints {
+impl CheckpointStore for LoggingCheckpoints {
     async fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(self.held.lock().unwrap().clone())
     }
@@ -2911,7 +2911,7 @@ struct SlowCheckpoints {
 }
 
 #[async_trait]
-impl DustCheckpointStore for SlowCheckpoints {
+impl CheckpointStore for SlowCheckpoints {
     async fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
         self.held.load().await
     }
@@ -2972,7 +2972,7 @@ async fn a_third_strike_during_a_checkpoint_save_still_leaves_the_store_cleared(
 struct SlowClear(MemoryCheckpoints);
 
 #[async_trait]
-impl DustCheckpointStore for SlowClear {
+impl CheckpointStore for SlowClear {
     async fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
         self.0.load().await
     }

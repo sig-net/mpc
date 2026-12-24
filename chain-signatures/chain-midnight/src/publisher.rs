@@ -19,9 +19,10 @@ use mpc_utils::time::current_unix_timestamp;
 use secrecy::ExposeSecret as _;
 
 use crate::attestation::validate_attestation_response;
+use crate::checkpoint::CheckpointStore;
 use crate::config::{MidnightConfig, PublisherConfig};
 use crate::dust_feed::IndexerDustEvents;
-use crate::funding::{DustCheckpointStore, FundingWallet, dust_secret_key, parse_seed};
+use crate::funding::{FundingWallet, dust_secret_key, parse_seed};
 use crate::intent::{IntentRequest, RespondCircuit, Submitted};
 use crate::native::{NativeIntentClient, Provers};
 use crate::output_storage::{OutputStore, RecoveringOutputStore};
@@ -102,7 +103,7 @@ impl MidnightPublisher {
         setup: &PublisherSetup,
         telemetry: Arc<dyn PublisherTelemetry>,
         awaiter: Arc<dyn ResponseAwaiter>,
-        checkpoints: Option<Arc<dyn DustCheckpointStore>>,
+        checkpoints: Option<Arc<dyn CheckpointStore>>,
     ) -> anyhow::Result<Self> {
         // The refusal an unsupported network meets: connect() fails on the id the
         // node reports, before anything starts.
@@ -339,7 +340,7 @@ impl RecoveringMidnightPublisher {
         config: &MidnightConfig,
         telemetry: Arc<dyn PublisherTelemetry>,
         awaiter: Arc<dyn ResponseAwaiter>,
-        checkpoints: Option<Arc<dyn DustCheckpointStore>>,
+        checkpoints: Option<Arc<dyn CheckpointStore>>,
     ) -> anyhow::Result<Self> {
         let setup = Arc::new(PublisherSetup::new(config)?);
         Ok(Self::spawn(move || {

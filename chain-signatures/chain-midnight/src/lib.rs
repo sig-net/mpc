@@ -15,6 +15,7 @@
 mod attestation;
 #[cfg(test)]
 mod chain_mock;
+mod checkpoint;
 mod config;
 mod convert;
 mod dust_feed;
@@ -26,6 +27,8 @@ mod intent;
 mod landing_watch;
 mod native;
 mod output_storage;
+#[expect(dead_code, reason = "the indexer does not read through it yet")]
+mod progress;
 #[expect(dead_code, reason = "the indexer does not read through it yet")]
 mod proofs;
 mod publisher;
@@ -41,8 +44,8 @@ mod tx;
 pub(crate) mod types;
 
 pub use attestation::validate_attestation_response;
+pub use checkpoint::CheckpointStore;
 pub use config::{IndexerConfig, MidnightConfig, OutputStorageConfig, PublisherConfig, RpcConfig};
-pub use funding::DustCheckpointStore;
 pub use indexer::MidnightIndexer;
 pub use output_storage::OUTPUT_OBJECT_PREFIX;
 pub use publisher::RecoveringMidnightPublisher;
