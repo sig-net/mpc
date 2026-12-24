@@ -1037,6 +1037,8 @@ mod tests {
 
         let config = crate::config::MidnightConfig {
             node_url,
+            // Unread: the capture takes the node's word for the block.
+            trusted_block_hash: BlockHash::from_bytes([0; 32]),
             central_address: MidnightAddress::from_bytes(singleton),
             // Unread: the capture reads only the singleton's calls.
             responder_address: MidnightAddress::from_bytes([0; 32]),

@@ -51,4 +51,4 @@ pub use output_storage::OUTPUT_OBJECT_PREFIX;
 pub use publisher::RecoveringMidnightPublisher;
 #[cfg(feature = "sandbox")]
 pub use rpc::reads::probe_network_id;
-pub use types::{MidnightAddress, NetworkId, UnsupportedNetwork};
+pub use types::{BlockHash, BlockHashError, MidnightAddress, NetworkId, UnsupportedNetwork};

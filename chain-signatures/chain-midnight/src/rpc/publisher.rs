@@ -488,6 +488,7 @@ mod tests {
         });
         let mut config = crate::config::MidnightConfig {
             node_url: format!("http://{address}").parse().unwrap(),
+            trusted_block_hash: crate::BlockHash::from_bytes([0xef; 32]),
             central_address: MidnightAddress::from_bytes([0xab; 32]),
             responder_address: MidnightAddress::from_bytes([0xcd; 32]),
             publisher: Default::default(),

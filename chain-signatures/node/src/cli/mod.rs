@@ -659,6 +659,7 @@ fn log_startup(
         sol_signer_address = %sol_signer_address.as_deref().unwrap_or("None"),
         canton_json_api_host = %chains.canton.as_ref().map_or("None", |c| host_of(&c.json_api_url)),
         midnight_node_host = %chains.midnight.as_ref().map_or("None", |c| host_of(&c.node_url)),
+        midnight_trusted_block = %chains.midnight.as_ref().map(|c| c.trusted_block_hash.to_string()).unwrap_or_else(|| "None".to_string()),
         midnight_rate_limit_bypass = chains.midnight.as_ref().is_some_and(|c| c.rpc.rate_limit_bypass.is_some()),
         tron_host = %chains.tron.as_ref().map_or("None", |c| host_of(&c.endpoint)),
         "starting node",
@@ -1219,6 +1220,7 @@ mod tests {
     pub(super) fn assert_midnight_env_unset() {
         for var in [
             "MPC_MIDNIGHT_NODE_URL",
+            "MPC_MIDNIGHT_TRUSTED_BLOCK_HASH",
             "MPC_MIDNIGHT_CENTRAL_ADDRESS",
             "MPC_MIDNIGHT_RESPONDER_ADDRESS",
             "MPC_MIDNIGHT_FUNDING_SEED",
@@ -1342,6 +1344,7 @@ mod tests {
             midnight: Some(MidnightConfig {
                 // Nothing listens on port 1, so the startup dial is refused.
                 node_url: "http://127.0.0.1:1".parse().unwrap(),
+                trusted_block_hash: mpc_chain_midnight::BlockHash::from_bytes([0xef; 32]),
                 central_address: mpc_chain_midnight::MidnightAddress::from_bytes([0xab; 32]),
                 responder_address: mpc_chain_midnight::MidnightAddress::from_bytes([0xcd; 32]),
                 publisher: mpc_chain_midnight::PublisherConfig {

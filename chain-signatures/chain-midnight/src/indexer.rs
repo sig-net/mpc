@@ -888,6 +888,7 @@ mod tests {
     fn test_config() -> MidnightConfig {
         MidnightConfig {
             node_url: "http://127.0.0.1:1".parse().unwrap(),
+            trusted_block_hash: hash_of(0),
             central_address: crate::MidnightAddress::from_bytes(SINGLETON),
             responder_address: crate::MidnightAddress::from_bytes(RESPONDER),
             publisher: crate::PublisherConfig {

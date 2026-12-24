@@ -1,6 +1,6 @@
 //! Midnight node configuration.
 
-use crate::types::MidnightAddress;
+use crate::types::{BlockHash, MidnightAddress};
 use http::HeaderValue;
 use mpc_chain_integration_core::utils::retry::RetryConfig;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -148,6 +148,9 @@ impl Default for PublisherConfig {
 #[derive(Clone, Debug)]
 pub struct MidnightConfig {
     pub node_url: Url,
+    /// A block the operator knows Midnight finalized. Every block the indexer accepts is
+    /// verified from it.
+    pub trusted_block_hash: BlockHash,
     /// Address of the central singleton contract, where clients notify their requests.
     pub central_address: MidnightAddress,
     /// Address of the signet responder contract, where responses are posted and read.
@@ -235,6 +238,7 @@ mod tests {
     fn valid_config() -> MidnightConfig {
         MidnightConfig {
             node_url: "http://127.0.0.1:9944".parse().unwrap(),
+            trusted_block_hash: BlockHash::from_bytes([0xef; 32]),
             central_address: MidnightAddress::from_bytes([0xab; 32]),
             responder_address: MidnightAddress::from_bytes([0xcd; 32]),
             publisher: PublisherConfig {
