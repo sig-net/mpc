@@ -85,6 +85,64 @@ runs `mpc-node start` with no arguments. Flags serve tests and local runs.
 pub example_account_sk: Option<SecretString>, // E2
 ```
 
+### The trusted Midnight block
+
+`MPC_MIDNIGHT_TRUSTED_BLOCK_HASH` decides which chain the Midnight indexer follows.
+Every block it reads from the node URL, and all it takes from one except a caller's
+contract state, is verified from that block
+([what the reader verifies](midnight-publisher.md#what-the-reader-verifies)); the
+hash itself is taken on the operator's word.
+
+- **Pick** a finalized block from the last few days. The indexer verifies each
+  authority set since then once, a set lasts about half an hour today, and what it
+  has verified is kept in Redis, so an old block costs one long first start. An
+  old block is also worth less: whoever holds the keys of its former authorities
+  can sign another history after it. Never use the genesis block or one just
+  after it on a public network: Preview was replaced by a new chain on 7 November
+  2026, and its blocks up to 28 are the same on both. The block may be above or
+  below the height the node has processed.
+- **Read** it with three calls: `chain_getFinalizedHead` names a recent block,
+  `chain_getHeader` gives its height in hexadecimal, and `chain_getBlockHash` the
+  hash at a height.
+- **Check** the hash at that height against sources that do not get it from the
+  node URL's provider: best a node you run, else another provider or a block
+  explorer with its own node. Polkadot.js Apps is no such source: it shows what
+  the RPC it is pointed at says.
+- **The endpoint** must serve `grandpa_proveFinality` for the blocks after that
+  one, and `state_getReadProof` at the block and at every block the node catches up
+  through. A Midnight node keeps the state of the last 256 blocks by default, about
+  26 minutes. `--state-pruning` with a larger number keeps more from then on; with
+  `archive` it keeps all, which needs a new database. Take a node that synced every
+  block: after a warp sync it lacks old states. Where a finality proof is over the
+  endpoint's response cap (15 MiB on a Midnight node by default), or is missing for
+  blocks before the trusted one, the node reads each header instead of one proof per
+  authority set.
+- **Change** it when the network replaced its authorities other than through a
+  normal change of set, which holds the indexer, or started again as a new chain:
+  then the height stands still, and once the new chain is past the old one's height
+  the indexer is held. Take a block of the chain as it goes on, checked in the same
+  way. It also has to change when the endpoint no longer serves the state at the
+  block and Redis has lost the verified progress, and to a block after the authority
+  set whose `finality-proof-too-large` holds the indexer on every node. Progress
+  reached from another trusted block is not used.
+- **A new chain** also needs its own contract addresses and a new processed height:
+  below the old one nothing is indexed, and requests there are lost. The signer
+  contract's account sets it for the whole network with `reset_checkpoints`.
+- **A local chain** can use its genesis hash. A Midnight node proves no finality
+  until the chain's first authority set ends, so the indexer waits for that. A node
+  without a processed height then starts at the head of that moment: requests from
+  before it are not indexed.
+
+What does not verify [holds the indexer](midnight-publisher.md#what-the-reader-verifies)
+with a `reason`: a hash the endpoint does not have ends there. What the endpoint
+refuses to answer, such as the state of a pruned block, or of one that was never
+finalized, or a proof before the first set ends, is a failed read instead:
+`RPC call failed, retrying`, then `chain run() failed; restarting`. A 402, 403 or
+429 counts as a rate limit, which the indexer waits out with
+`provider throttled, engaging shared cooldown`. A provider also answers 403 to a
+missing or wrong token, and a Midnight node without `--rpc-cors all` to any
+address but a loopback one with its own RPC port: then that wait does not end.
+
 ## Contract
 
 The node reads three things from the signer contract:
