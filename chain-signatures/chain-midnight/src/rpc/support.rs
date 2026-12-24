@@ -19,7 +19,6 @@ use subxt::ext::scale_decode::DecodeAsType;
 use subxt::ext::subxt_rpcs::{Error as RawRpcError, UserError};
 use subxt::utils::H256;
 
-use crate::rpc::reader::BlockRef;
 use crate::rpc::statics::TxApplied;
 use crate::types::{BlockHash, MidnightAddress};
 
@@ -167,7 +166,6 @@ pub type ScriptedReply = Result<serde_json::Value, u16>;
 /// Scripts repeat their last reply when exhausted, and the server aborts on drop.
 pub struct ScriptedRpcNode {
     pub address: SocketAddr,
-    scripts: Arc<Mutex<HashMap<&'static str, VecDeque<ScriptedReply>>>>,
     calls: Arc<Mutex<HashMap<String, Arc<AtomicUsize>>>>,
     server: tokio::task::JoinHandle<()>,
 }
@@ -179,13 +177,6 @@ impl Drop for ScriptedRpcNode {
 }
 
 impl ScriptedRpcNode {
-    pub fn script(&self, method: &'static str, replies: Vec<ScriptedReply>) {
-        self.scripts
-            .lock()
-            .expect("scripted rpc scripts")
-            .insert(method, replies.into());
-    }
-
     pub fn calls(&self, method: &str) -> usize {
         self.calls
             .lock()
@@ -224,7 +215,6 @@ pub async fn scripted_rpc_node(script: &[(&'static str, Vec<ScriptedReply>)]) ->
     ));
     let calls: Arc<Mutex<HashMap<String, Arc<AtomicUsize>>>> = Arc::new(Mutex::new(HashMap::new()));
     let server = tokio::spawn({
-        let scripts = scripts.clone();
         let calls = calls.clone();
         async move {
             loop {
@@ -275,7 +265,6 @@ pub async fn scripted_rpc_node(script: &[(&'static str, Vec<ScriptedReply>)]) ->
     });
     ScriptedRpcNode {
         address,
-        scripts,
         calls,
         server,
     }
@@ -414,18 +403,6 @@ pub fn stub_rpc(reply: Canned) -> (RpcClient, Arc<AtomicUsize>) {
     };
     (RpcClient::new(node), calls)
 }
-pub fn addr(byte: u8) -> MidnightAddress {
-    MidnightAddress::from_bytes([byte; 32])
-}
-
-pub fn numbered_block_ref(byte: u8) -> BlockRef {
-    BlockRef {
-        number: 0x1b0 + u64::from(byte) - 0x43,
-        hash: BlockHash::from_bytes([byte; 32]),
-        parent_hash: BlockHash::from_bytes([byte - 1; 32]),
-    }
-}
-
 pub fn captured_applied_status_record() -> Vec<u8> {
     captured_status_events(
         include_bytes!("../../fixtures/fallible-block-432-events.scale").to_vec(),
