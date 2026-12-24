@@ -379,16 +379,16 @@ mod tests {
     use super::*;
     use crate::rpc::support::*;
     use mpc_chain_integration_core::utils::retry::RetryConfig;
-
+    use serde_json::Value;
     use std::io::Write as _;
     use std::path::PathBuf;
-
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     use crate::emissions::DecodedTransaction;
-
-    use crate::proofs::testing::{Contents, TestChain, TestNode};
-
+    use crate::proofs::finality::MAX_PROOF_BYTES;
+    use crate::proofs::testing::{Contents, TestChain, TestNode, hex_of};
+    use crate::rpc::reads::FinalityAnswer;
     use crate::rpc::statics::TxApplied;
     use crate::types::LedgerTxHash;
 
@@ -453,6 +453,13 @@ mod tests {
             ..Default::default()
         });
         Ok(chain)
+    }
+
+    fn captured_fallible_chain() -> TestChain {
+        let events = include_bytes!("../../fixtures/fallible-block-432-events.scale");
+        let transaction = include_bytes!("../../fixtures/fallible-deposit-tx-432.mn");
+        fallible_chain(events.to_vec(), transaction, FixtureTimestamp::Set)
+            .expect("the captured block encodes")
     }
 
     /// A client that trusts `node`'s genesis.
@@ -1094,6 +1101,198 @@ mod tests {
                 "capture block={height} caller_state={}",
                 caller_path.display()
             );
+        }
+    }
+
+    const HEAD: &str = "chain_getFinalizedHead";
+    const HEADER: &str = "chain_getHeader";
+    const BLOCK: &str = "chain_getBlock";
+    const FINALITY: &str = "grandpa_proveFinality";
+    const STATE: &str = "state_getReadProof";
+
+    /// Four authorities, and `blocks` empty blocks after genesis.
+    fn empty_chain(blocks: usize) -> TestChain {
+        let mut chain = TestChain::new(&[(1, 1), (2, 1), (3, 1), (4, 1)]);
+        chain.push_empty(blocks);
+        chain
+    }
+
+    async fn emissions(rpc: &MidnightRpc, block: &BlockRef) -> anyhow::Result<bool> {
+        let found = rpc.block_emissions(block, &addr(0xab), &addr(0xcd)).await?;
+        Ok(found.is_some())
+    }
+
+    /// An empty block costs its read, and a new head one finality proof. The trusted
+    /// block costs two reads once, and a standing head nothing more.
+    #[tokio::test]
+    async fn an_empty_block_costs_one_proof_and_one_read() {
+        let node = TestNode::start(empty_chain(1)).await;
+        let rpc = rpc_on(&node, attempts(0));
+        let head = rpc.finalized_block_ref().await.unwrap();
+        assert_eq!(head, node.block(1));
+        assert!(!emissions(&rpc, &head).await.unwrap());
+        assert_eq!(node.take_calls(), [HEADER, STATE, HEAD, FINALITY, BLOCK]);
+
+        assert_eq!(rpc.finalized_block_ref().await.unwrap(), head);
+        assert_eq!(node.take_calls(), [HEAD]);
+
+        node.update(|chain| chain.push_empty(3));
+        assert_eq!(rpc.finalized_block_ref().await.unwrap(), node.block(4));
+        assert_eq!(node.take_calls(), [HEAD, FINALITY, BLOCK]);
+        for number in 2..=4 {
+            let block = rpc.block_ref_at(number).await.unwrap();
+            assert_eq!(block, node.block(number as usize));
+            assert!(!emissions(&rpc, &block).await.unwrap());
+        }
+        assert_eq!(node.take_calls(), [BLOCK; 2], "block 2 came with the proof");
+    }
+
+    /// A block with a protocol call costs one proof of its state, and a runtime not seen
+    /// before one header and one proof of its code.
+    #[tokio::test]
+    async fn a_candidate_block_costs_one_state_proof_more() {
+        let mut chain = captured_fallible_chain();
+        let traffic = chain.tip().clone();
+        chain.push(Contents {
+            extrinsics: traffic.extrinsics.clone(),
+            events: traffic.state.get(&storage_key("System", "Events")).cloned(),
+            ..Default::default()
+        });
+        let node = TestNode::start(chain).await;
+        let rpc = rpc_on(&node, attempts(0));
+        rpc.finalized_block_ref().await.unwrap();
+        node.take_calls();
+        // Block 1 came with the finality proof.
+        for (number, calls) in [
+            (1, [STATE, HEADER, STATE].as_slice()),
+            (2, [BLOCK, STATE].as_slice()),
+        ] {
+            let block = rpc.block_ref_at(number).await.unwrap();
+            assert!(!fallible_emissions(&rpc, &block).await.unwrap().is_empty());
+            assert_eq!(node.take_calls(), calls, "block {number}");
+        }
+    }
+
+    /// A block read again, as a retry makes, is fetched again and checked again.
+    #[tokio::test]
+    async fn the_kept_head_block_serves_that_head_once() {
+        let node = TestNode::start(empty_chain(1)).await;
+        let rpc = rpc_on(&node, attempts(0));
+        let head = rpc.finalized_block_ref().await.unwrap();
+        node.take_calls();
+        emissions(&rpc, &head).await.unwrap();
+        assert_eq!(node.take_calls(), [""; 0]);
+        emissions(&rpc, &head).await.unwrap();
+        assert_eq!(node.take_calls(), [BLOCK]);
+    }
+
+    /// A head whose block cannot be read is verified by its header after one try, whatever
+    /// the retry budget; its block is fetched when it is processed.
+    #[tokio::test]
+    async fn a_head_whose_block_read_fails_is_read_by_its_header() {
+        for missing in [false, true] {
+            let node = TestNode::start(empty_chain(1)).await;
+            if missing {
+                node.lie(BLOCK, |_, _, _| Value::Null);
+            } else {
+                node.refuse(BLOCK, &[500]);
+            }
+            let rpc = rpc_on(&node, attempts(3));
+            let head = rpc.finalized_block_ref().await.unwrap();
+            assert_eq!(head, node.block(1));
+            let expected = [HEADER, STATE, HEAD, FINALITY, BLOCK, HEADER];
+            assert_eq!(node.take_calls(), expected);
+
+            let processed = emissions(&rpc, &head).await;
+            match processed {
+                Ok(_) => assert_eq!(node.take_calls(), [BLOCK]),
+                Err(error) => {
+                    assert!(missing && error.is::<BlockMissing>(), "{error:#}");
+                    assert_eq!(node.take_calls(), [BLOCK; 2]);
+                }
+            }
+        }
+    }
+
+    /// Each read is reattempted alone when the gate's window ends: a 403 neither repeats
+    /// the reads before it nor reaches the header fallback nor spends a retry.
+    #[tokio::test]
+    async fn a_throttled_read_reattempts_alone_and_charges_its_window() {
+        for throttled in [HEADER, STATE, HEAD, FINALITY, BLOCK] {
+            let node = TestNode::start(empty_chain(1)).await;
+            node.refuse(throttled, &[403]);
+            let gate = SharedBackoff::with_cooldowns(
+                Duration::from_millis(100),
+                Duration::from_millis(200),
+            );
+            let parked_ms = Arc::new(AtomicU64::new(0));
+            let rpc = rpc_with(&node, attempts(0), gate, parked_ms.clone());
+
+            let head = tokio::time::timeout(Duration::from_secs(5), rpc.finalized_block_ref())
+                .await
+                .expect("the gate-paced reattempt stays bounded")
+                .expect("the throttled read reattempts until it succeeds");
+
+            assert_eq!(head, node.block(1));
+            let expected: Vec<_> = [HEADER, STATE, HEAD, FINALITY, BLOCK]
+                .into_iter()
+                .flat_map(|method| vec![method; if method == throttled { 2 } else { 1 }])
+                .collect();
+            assert_eq!(node.take_calls(), expected);
+            let parked = parked_ms.load(Ordering::SeqCst);
+            assert!(parked >= 50, "{throttled} charged {parked} ms");
+        }
+    }
+
+    async fn fallible_emissions(
+        rpc: &MidnightRpc,
+        block: &BlockRef,
+    ) -> anyhow::Result<Vec<CandidateTransactionEmissions>> {
+        let singleton = MidnightAddress::from_bytes(crate::test_utils::hex_32(CAPTURE_SINGLETON));
+        let responder = MidnightAddress::from_bytes(ABSENT_RESPONDER);
+        let found = rpc.block_emissions(block, &singleton, &responder).await?;
+        Ok(found.expect("the block holds a candidate").candidates)
+    }
+
+    /// A finality proof over the size limit, and one the client does not even take in, are
+    /// too large and not malformed or a failed read.
+    #[tokio::test]
+    async fn a_proof_over_a_limit_of_this_side_is_too_large() {
+        let node = TestNode::start(empty_chain(1)).await;
+        let rpc = rpc_on(&node, attempts(0));
+        for bytes in [MAX_PROOF_BYTES + 1, 17 * 1024 * 1024] {
+            let proof = hex_of(&vec![0; bytes]);
+            node.lie(FINALITY, move |_, _, _| Value::String(proof.clone()));
+            let answer = rpc.reads.finality_proof(1).await.unwrap();
+            assert!(matches!(answer, FinalityAnswer::TooLarge), "{bytes} bytes");
+        }
+    }
+
+    /// Ordinary failures before and after a 403 share one retry ladder, and the 403 takes
+    /// no rung of it.
+    #[tokio::test]
+    async fn a_throttle_neither_spends_nor_resets_the_retry_budget() {
+        for statuses in [[403, 500, 500, 500], [500, 403, 500, 500]] {
+            let node = TestNode::start(captured_fallible_chain()).await;
+            let rpc = rpc_on(&node, attempts(2));
+            let head = rpc.finalized_block_ref().await.unwrap();
+            node.take_calls();
+            node.refuse(STATE, &statuses);
+
+            let error =
+                tokio::time::timeout(Duration::from_secs(10), fallible_emissions(&rpc, &head))
+                    .await
+                    .expect("the exhausted ladder stays bounded")
+                    .expect_err("the standing 500s exhaust the ladder");
+
+            let rendered = format!("{error:#}");
+            assert!(
+                rendered.contains("exhausted after 3 attempts"),
+                "{rendered}"
+            );
+            assert!(rendered.contains("midnight state proof"), "{rendered}");
+            assert!(error.downcast_ref::<BlockHold>().is_none(), "{rendered}");
+            assert_eq!(node.take_calls(), [STATE; 4], "{statuses:?}");
         }
     }
 }

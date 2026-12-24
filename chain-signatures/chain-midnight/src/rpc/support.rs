@@ -412,6 +412,10 @@ pub fn stub_rpc(reply: Canned) -> (RpcClient, Arc<AtomicUsize>) {
     };
     (RpcClient::new(node), calls)
 }
+pub fn addr(byte: u8) -> MidnightAddress {
+    MidnightAddress::from_bytes([byte; 32])
+}
+
 pub fn captured_applied_status_record() -> Vec<u8> {
     captured_record("TxApplied")
 }
