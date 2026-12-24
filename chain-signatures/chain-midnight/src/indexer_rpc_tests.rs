@@ -726,6 +726,31 @@ async fn a_catchup_follows_every_change_of_authorities() {
     assert_eq!(count(&calls, HEADER), 2);
 }
 
+/// A state that proves to lack what every Midnight block has gives no reader to go on with.
+#[tokio::test]
+async fn a_state_without_a_needed_entry_is_held() {
+    for (block, key) in [
+        (0, storage_key("Grandpa", "Authorities")),
+        (2, storage_key("System", "LastRuntimeUpgrade")),
+    ] {
+        let mut chain = TestChain::new(VOTERS);
+        chain.push_empty(1);
+        chain.push(response(CAPTURED_METADATA));
+        chain.blocks[block].state.remove(&key);
+        for number in block..chain.blocks.len() {
+            if number == block {
+                let root = state_nodes(&chain.blocks[number].state).0;
+                chain.blocks[number].header.state_root = root;
+            } else {
+                chain.blocks[number].header.parent_hash = chain.hash(number - 1);
+            }
+        }
+        let node = TestNode::start(chain).await;
+        let harness = Harness::new(&node, 0, 1).await;
+        harness.holds_for("state-proof-invalid").await;
+    }
+}
+
 /// An old set cannot finalize blocks after it handed over, even with all its votes.
 #[tokio::test]
 async fn a_former_set_finalizes_nothing() {
@@ -979,6 +1004,23 @@ async fn every_second_proof_too_large_is_no_standstill() {
         assert!(error.is_none(), "{length} {bad}: {:#}", error.unwrap());
         let blocks = seen.iter().filter(|event| event.starts_with("block"));
         assert_eq!(blocks.count(), last - 1, "{length} {bad}: {seen:?}");
+    }
+}
+
+/// As many headers as fit a run's time are read below the first proof that is small enough.
+#[tokio::test]
+async fn the_longest_set_of_too_large_proofs_is_followed() {
+    for (length, last) in [(480, Some("block 480")), (500, None)] {
+        let mut chain = TestChain::new(VOTERS);
+        chain.push_empty(length);
+        let cap = chain.proof_between(length - 15, length).len();
+        let node = TestNode::start(chain).await;
+        node.cap_proofs(cap);
+        let harness = Harness::new(&node, 0, length as u64 - 1).await;
+        match last {
+            Some(last) => harness.emits(&[last, "caught up"]).await,
+            None => harness.holds_for("finality-proof-too-large").await,
+        }
     }
 }
 
