@@ -55,6 +55,28 @@ impl ChainTelemetry for RecordedHolds {
     }
 }
 
+#[derive(Default)]
+struct MemoryStore {
+    kept: Mutex<Option<Vec<u8>>>,
+    fails: bool,
+}
+
+#[async_trait]
+impl CheckpointStore for MemoryStore {
+    async fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        anyhow::ensure!(!self.fails, "the store is down");
+        Ok(self.kept.lock().unwrap().clone())
+    }
+    async fn save(&self, checkpoint: &[u8]) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.fails, "the store is down");
+        *self.kept.lock().unwrap() = Some(checkpoint.to_vec());
+        Ok(())
+    }
+    async fn clear(&self) -> anyhow::Result<()> {
+        unreachable!("nothing clears the finality checkpoint")
+    }
+}
+
 /// An indexer, and the node side that consumes its events and advances the height.
 struct Harness {
     indexer: MidnightIndexer<MockStateManager, RecordedHolds>,
@@ -89,6 +111,11 @@ impl Harness {
             height,
             holds,
         }
+    }
+
+    fn with_store(mut self, store: &Arc<MemoryStore>) -> Self {
+        self.indexer = self.indexer.with_checkpoints(store.clone());
+        self
     }
 
     /// Runs the indexer until it emitted the event `last` or failed. Returns the events and
@@ -420,6 +447,126 @@ async fn an_old_justification_does_not_cover_a_new_head() {
         .await;
 }
 
+/// The events up to `last`, which a few runs reach while the chain grows. Which heads they
+/// catch up to depends on the answers, so that is left out.
+async fn seen_within_some_runs(node: &TestNode, harness: &Harness, last: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        seen.extend(harness.run_until(last).await.0);
+        if let Some(at) = seen.iter().position(|event| event == last) {
+            seen.truncate(at + 1);
+            break;
+        }
+        node.update(|chain| chain.push_empty(1));
+    }
+    seen.retain(|event| event != "caught up");
+    seen
+}
+
+/// Two nodes behind one endpoint that answer in turn, one of them with nonsense or without
+/// the newer blocks, delay the indexer and do not stop it, whichever calls reach that one.
+#[tokio::test]
+async fn every_second_answer_wrong_is_no_standstill() {
+    let long = long_sets();
+    // The proof of a whole set does not fit, so the reader goes header by header.
+    let cap = long.proof_between(1, 17).len();
+    let chains = [
+        (many_sets(), usize::MAX, events_of_many_sets(2)),
+        (long, cap, events_of_long_sets()),
+    ];
+    let cases = [(0, false), (1, false), (0, true), (1, true)];
+    let cases = cases.map(|(bad, lags)| chains.clone().map(|chain| (bad, lags, chain)));
+    for (bad, lags, (chain, cap, mut events)) in cases.into_iter().flatten() {
+        let node = TestNode::start(chain).await;
+        node.cap_proofs(cap);
+        let harness = Harness::new(&node, 0, 1).await;
+        let calls = Arc::new(AtomicU64::new(0));
+        for method in [HEAD, HEADER, BLOCK, FINALITY, STATE] {
+            let calls = calls.clone();
+            node.lie(method, move |chain, _, answer| {
+                if calls.fetch_add(1, Ordering::SeqCst) % 2 != bad {
+                    return answer;
+                }
+                match method {
+                    HEAD if lags => json!(chain.hash(3)),
+                    HEADER | BLOCK if lags => Value::Null,
+                    FINALITY | STATE if lags => answer,
+                    FINALITY if cap < usize::MAX => {
+                        json!({ "error": { "code": -32008, "message": "Response is too big" } })
+                    }
+                    HEAD => json!(BlockHash::from_bytes([9; 32]).to_string()),
+                    HEADER => json!(chain.blocks[5].header),
+                    BLOCK => json!({
+                        "block": { "header": chain.blocks[5].header, "extrinsics": [] },
+                        "justifications": null,
+                    }),
+                    FINALITY => json!("0x00"),
+                    _ => json!({ "at": chain.hash(0), "proof": [] }),
+                }
+            });
+        }
+        // After the last block comes only that the run caught up.
+        let last = events[events.len() - 2].clone();
+        let seen = seen_within_some_runs(&node, &harness, &last).await;
+        events.pop();
+        assert_eq!(seen, events, "{bad} {lags} {cap}");
+    }
+}
+
+/// `chain` with another state root in block 2, so other hashes from there on.
+fn forked(chain: &TestChain) -> TestChain {
+    let mut fork = chain.clone();
+    fork.blocks[2].header.state_root = Default::default();
+    for number in 3..fork.blocks.len() {
+        fork.blocks[number].header.parent_hash = fork.hash(number - 1);
+    }
+    fork
+}
+
+/// The same with a second node on another chain of the same authorities, which parted from
+/// this one before the trusted block. Its proofs all verify, and do not lead to the blocks
+/// verified here from either side.
+#[tokio::test]
+async fn every_second_answer_from_another_chain_is_no_standstill() {
+    for (trusted, processed) in [(9, 1), (9, 7), (5, 5)] {
+        for bad in [0, 1] {
+            let fork = forked(&many_sets());
+            let node = TestNode::start(many_sets()).await;
+            let harness = Harness::new(&node, trusted, processed).await;
+            let calls = Arc::new(AtomicU64::new(0));
+            for method in [HEAD, HEADER, BLOCK, FINALITY] {
+                let (fork, calls) = (fork.clone(), calls.clone());
+                node.lie(method, move |_, params, answer| {
+                    if calls.fetch_add(1, Ordering::SeqCst) % 2 != bad {
+                        return answer;
+                    }
+                    let mut blocks = fork.blocks.iter();
+                    let block = blocks.find(|block| json!(block.hash()) == params[0]);
+                    match method {
+                        HEAD => json!(fork.hash(12)),
+                        HEADER => json!(block.map(|block| &block.header)),
+                        BLOCK => json!(block.map(|block| json!({
+                            "block": {
+                                "header": block.header,
+                                "extrinsics": hex_list(&block.extrinsics),
+                            },
+                            "justifications": null,
+                        }))),
+                        _ => {
+                            let first = params[0].as_u64().unwrap() as usize;
+                            json!(hex_of(&fork.finality_proof(first, 12)))
+                        }
+                    }
+                });
+            }
+            let seen = seen_within_some_runs(&node, &harness, "block 12").await;
+            let mut events = events_of_many_sets(processed + 1);
+            events.pop();
+            assert_eq!(seen, events, "{trusted} {processed} {bad}");
+        }
+    }
+}
+
 /// A head that goes back, as a lagging node behind a load balancer names one, is no news
 /// and no fault; neither is asking for a proof again.
 #[tokio::test]
@@ -463,6 +610,16 @@ async fn a_failing_proof_beside_an_unknown_head_ends_the_run() {
     let (seen, error) = harness.run_until("never").await;
     assert_eq!(seen, [""; 0]);
     assert!(error.unwrap().downcast_ref::<BlockHold>().is_none());
+}
+
+/// Naming an old head is no excuse for a proof that does not verify.
+#[tokio::test]
+async fn a_bad_proof_beside_an_old_head_is_held() {
+    let node = TestNode::start(many_sets()).await;
+    let harness = Harness::new(&node, 9, 9).await;
+    node.lie(HEAD, |chain, _, _| json!(chain.hash(3)));
+    node.lie(FINALITY, |_, _, _| json!("0x00"));
+    harness.holds_for("finality-proof-malformed").await;
 }
 
 /// An RPC that fails is no liar: the run ends with its error and no hold.
@@ -509,6 +666,614 @@ async fn an_unsupported_authority_change_holds_the_chain() {
         for trusted in [0, 1] {
             let harness = Harness::new(&node, trusted, 1).await;
             harness.holds_for(reason).await;
+        }
+    }
+}
+
+/// Four sets of three blocks, whose members come, go and change weight, with a response
+/// in the second block of each.
+fn many_sets() -> TestChain {
+    let sets: [&[Voter]; 4] = [
+        &[(1, 1), (2, 1), (3, 1), (4, 1)],
+        &[(3, 1), (4, 1), (5, 1), (6, 1), (7, 1)],
+        &[(7, 5), (8, 1)],
+        &[(9, 1)],
+    ];
+    let mut chain = TestChain::new(sets[0]);
+    for next in 1..=4 {
+        chain.push_empty(1);
+        chain.push(response(CAPTURED_METADATA));
+        chain.push(Contents {
+            next_voters: sets.get(next).map(|voters| voters.to_vec()),
+            ..Default::default()
+        });
+    }
+    chain
+}
+
+fn events_of_many_sets(first: u64) -> Vec<String> {
+    let mut events: Vec<_> = (first..=12)
+        .flat_map(|number| {
+            let response = (number % 3 == 2).then(|| "response".to_owned());
+            response.into_iter().chain([format!("block {number}")])
+        })
+        .collect();
+    events.push("caught up".to_owned());
+    events
+}
+
+fn refs(events: &[String]) -> Vec<&str> {
+    events.iter().map(String::as_str).collect()
+}
+
+fn count(calls: &[String], method: &str) -> usize {
+    calls.iter().filter(|call| *call == method).count()
+}
+
+/// A catchup over several sets asks one finality proof per set and one read per block,
+/// and reads the first block of each set while following them, which only the last keeps.
+#[tokio::test]
+async fn a_catchup_follows_every_change_of_authorities() {
+    let node = TestNode::start(many_sets()).await;
+    let harness = Harness::new(&node, 0, 1).await;
+    harness.emits(&refs(&events_of_many_sets(2))).await;
+    let calls = node.take_calls();
+    assert_eq!(count(&calls, FINALITY), 4);
+    assert_eq!(count(&calls, BLOCK), 11 + 3);
+    // The trusted block's authorities, four responses, and the runtime once.
+    assert_eq!(count(&calls, STATE), 6);
+    assert_eq!(count(&calls, HEADER), 2);
+}
+
+/// An old set cannot finalize blocks after it handed over, even with all its votes.
+#[tokio::test]
+async fn a_former_set_finalizes_nothing() {
+    let node = TestNode::start(many_sets()).await;
+    let harness = Harness::new(&node, 0, 1).await;
+    node.lie(FINALITY, |chain, params, answer| {
+        if params[0].as_u64() < Some(4) {
+            return answer;
+        }
+        let mut chain = chain.clone();
+        chain.blocks[4].set = (1, VOTERS.to_vec());
+        json!(hex_of(&chain.proof_between(4, 4)))
+    });
+    let (seen, error) = harness.run_until("never").await;
+    let error = error.expect("the run fails");
+    assert_eq!(seen, [""; 0]);
+    let hold = error.downcast_ref::<BlockHold>().unwrap();
+    assert_eq!((hold.reason, hold.height), ("finality-proof-invalid", 4));
+}
+
+/// GRANDPA votes name no chain. The same authorities, as set 0 of another network, sign its
+/// blocks with votes that also verify here; the chain they belong to must be this one.
+/// Nothing of the other chain is kept, in memory or in the store, so an honest node is
+/// followed again at once.
+#[tokio::test]
+async fn votes_of_the_same_authorities_for_another_chain_are_refused() {
+    let mut other = TestChain::new(VOTERS);
+    other.blocks[0].header.state_root = [5; 32].into();
+    other.push(response(CAPTURED_METADATA));
+    other.push_empty(2);
+    for (processed, trusted, last) in [(0, 0, 3), (1, 0, 3), (0, 0, 1)] {
+        let node = TestNode::start(traffic_chain()).await;
+        let store = Arc::new(MemoryStore::default());
+        let harness = Harness::new(&node, trusted, processed).await;
+        let harness = harness.with_store(&store);
+        let head = other.hash(last);
+        node.lie(HEAD, move |_, _, _| json!(head));
+        let proof = hex_of(&other.finality_proof(1, last));
+        node.lie(FINALITY, move |_, _, _| json!(proof));
+        let blocks = other.blocks.clone();
+        node.lie(BLOCK, move |_, params, _| {
+            let block = blocks.iter().find(|block| json!(block.hash()) == params[0]);
+            json!(block.map(|block| json!({
+                "block": { "header": block.header, "extrinsics": hex_list(&block.extrinsics) },
+                "justifications": null,
+            })))
+        });
+        harness.holds_for("header-mismatch").await;
+        assert!(store.kept.lock().unwrap().is_none());
+
+        node.be_honest();
+        let restarted = Harness::new(&node, trusted, processed).await;
+        for harness in [harness, restarted.with_store(&store)] {
+            let (seen, error) = harness.run_until("caught up").await;
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(seen.contains(&"response".to_owned()), processed > 0);
+        }
+    }
+}
+
+/// Waits for the second poll, which a run only makes once it is caught up.
+async fn until_caught_up(node: &TestNode) {
+    let mut polls = 0;
+    while polls < 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        polls += count(&node.take_calls(), HEAD);
+    }
+}
+
+/// A run held at the first block after a fresh start does not start further on.
+#[tokio::test]
+async fn a_fresh_node_does_not_skip_the_block_it_was_held_at() {
+    let node = TestNode::start(traffic_chain()).await;
+    let harness = Harness::new(&node, 0, 0).await;
+    let traffic = async {
+        until_caught_up(&node).await;
+        node.lie(BLOCK, |_, _, mut answer| {
+            answer["block"]["extrinsics"] = json!([]);
+            answer
+        });
+        node.update(|chain| chain.push(response(CAPTURED_METADATA)));
+    };
+    let ((seen, error), ()) = tokio::join!(harness.run_until("never"), traffic);
+    assert_eq!(seen, ["caught up"]);
+    let error = error.expect("the run is held");
+    assert_eq!(
+        error.downcast_ref::<BlockHold>().unwrap().reason,
+        "body-mismatch"
+    );
+    node.update(|chain| chain.push_empty(2));
+    node.be_honest();
+    harness
+        .emits(&["response", "block 5", "block 6", "block 7", "caught up"])
+        .await;
+}
+
+/// Nor does one that started at genesis, on a chain too young to prove its first blocks.
+#[tokio::test]
+async fn a_node_started_at_genesis_waits_for_the_first_proof() {
+    let node = TestNode::start(TestChain::new(VOTERS)).await;
+    let harness = Harness::new(&node, 0, 0).await;
+    let traffic = async {
+        until_caught_up(&node).await;
+        node.lie(FINALITY, |_, _, _| Value::Null);
+        node.update(|chain| chain.push(response(CAPTURED_METADATA)));
+    };
+    let ((seen, error), ()) = tokio::join!(harness.run_until("never"), traffic);
+    assert_eq!(seen, ["caught up"]);
+    let error = error.expect("the run is held");
+    assert_eq!(
+        error.downcast_ref::<BlockHold>().unwrap().reason,
+        "finality-proof-missing"
+    );
+    node.update(|chain| chain.push_empty(1));
+    node.be_honest();
+    harness
+        .emits(&["response", "block 1", "block 2", "caught up"])
+        .await;
+}
+
+/// The start only stands in for a processed height until there was one.
+#[tokio::test]
+async fn a_height_reset_after_processing_is_a_fresh_start() {
+    let node = TestNode::start(traffic_chain()).await;
+    let harness = Harness::new(&node, 0, 0).await;
+    let more = async {
+        until_caught_up(&node).await;
+        node.update(|chain| chain.push(response(CAPTURED_METADATA)));
+    };
+    tokio::join!(harness.emits(&["caught up", "response", "block 5"]), more);
+    harness.height.set_processed_block(Chain::Midnight, 0).await;
+    harness.emits(&["caught up"]).await;
+}
+
+/// With nothing processed yet the indexer starts at the head it verified.
+#[tokio::test]
+async fn a_fresh_node_starts_at_the_verified_head() {
+    let node = TestNode::start(many_sets()).await;
+    let harness = Harness::new(&node, 0, 0).await;
+    let more = async {
+        until_caught_up(&node).await;
+        node.update(|chain| chain.push(response(CAPTURED_METADATA)));
+    };
+    tokio::join!(harness.emits(&["caught up", "response", "block 13"]), more);
+}
+
+/// Blocks at or below the trusted one are ancestors of it, so they are processed too.
+#[tokio::test]
+async fn blocks_below_the_trusted_one_are_linked_to_it() {
+    for (trusted, processed) in [(9, 1), (6, 5), (7, 5), (12, 2), (2, 1)] {
+        let node = TestNode::start(many_sets()).await;
+        let harness = Harness::new(&node, trusted, processed).await;
+        harness
+            .emits(&refs(&events_of_many_sets(processed + 1)))
+            .await;
+    }
+}
+
+/// Two sets of forty blocks, each with a response in its middle.
+fn long_sets() -> TestChain {
+    let mut chain = TestChain::new(VOTERS);
+    for _ in 0..2 {
+        chain.push_empty(20);
+        chain.push(response(CAPTURED_METADATA));
+        chain.push_empty(18);
+        chain.push(Contents {
+            next_voters: Some(VOTERS.to_vec()),
+            ..Default::default()
+        });
+    }
+    chain
+}
+
+fn events_of_long_sets() -> Vec<String> {
+    let mut events: Vec<_> = (2..=80).map(|number| format!("block {number}")).collect();
+    events.insert(60 - 1, "response".to_owned());
+    events.insert(21 - 2, "response".to_owned());
+    events.push("caught up".to_owned());
+    events
+}
+
+/// A set whose headers do not fit one proof is read header by header, up from the verified
+/// tip and down from the verified block, and gives the same events.
+#[tokio::test]
+async fn a_set_too_large_for_one_proof_is_followed() {
+    let chain = long_sets();
+    let events = events_of_long_sets();
+    // Room for the headers between two blocks that are asked for, and for twice as many.
+    for others in [15, 30] {
+        let cap = chain.proof_between(1, 1 + others).len();
+        for trusted in [0, 80, 50] {
+            let node = TestNode::start(chain.clone()).await;
+            node.cap_proofs(cap);
+            let harness = Harness::new(&node, trusted, 1).await;
+            harness.emits(&refs(&events)).await;
+            let calls = node.take_calls();
+            assert!(count(&calls, HEADER) >= 9, "{others} {trusted}");
+        }
+    }
+}
+
+/// The same in a set that has not ended, whose head can lie anywhere between two proofs. The
+/// node has newer blocks, and no proof for them.
+#[tokio::test]
+async fn an_open_set_too_large_for_one_proof_is_followed_to_the_head() {
+    for head in [17, 18, 32, 33, 34, 37] {
+        let mut chain = TestChain::new(VOTERS);
+        chain.push_empty(head + 3);
+        let cap = chain.proof_between(1, 16).len();
+        let node = TestNode::start(chain).await;
+        node.cap_proofs(cap);
+        node.finalize(head);
+        let harness = Harness::new(&node, 0, 1).await;
+        let blocks = (2..=head).map(|number| format!("block {number}"));
+        let events: Vec<_> = blocks.chain(["caught up".to_owned()]).collect();
+        harness.emits(&refs(&events)).await;
+    }
+}
+
+/// Of two nodes that answer in turn, one calls every proof too large. The other has them
+/// all, whatever the length of the set makes of who is asked when.
+#[tokio::test]
+async fn every_second_proof_too_large_is_no_standstill() {
+    for (length, bad) in [1, 2, 3, 4, 15, 16, 17, 18, 40]
+        .map(|length| [(length, 0), (length, 1)])
+        .concat()
+    {
+        let mut chain = TestChain::new(VOTERS);
+        for _ in 0..2 {
+            chain.push_empty(length - 1);
+            chain.push(Contents {
+                next_voters: Some(VOTERS.to_vec()),
+                ..Default::default()
+            });
+        }
+        chain.push_empty(1);
+        let last = chain.blocks.len() - 1;
+        let node = TestNode::start(chain).await;
+        let harness = Harness::new(&node, 0, 1).await;
+        let calls = Arc::new(AtomicU64::new(0));
+        for method in [HEAD, HEADER, BLOCK, FINALITY, STATE] {
+            let calls = calls.clone();
+            node.lie(method, move |_, _, answer| {
+                if calls.fetch_add(1, Ordering::SeqCst) % 2 == bad && method == FINALITY {
+                    return json!({ "error": { "code": -32008, "message": "Response is too big" } });
+                }
+                answer
+            });
+        }
+        let (seen, error) = harness.run_until(&format!("block {last}")).await;
+        assert!(error.is_none(), "{length} {bad}: {:#}", error.unwrap());
+        let blocks = seen.iter().filter(|event| event.starts_with("block"));
+        assert_eq!(blocks.count(), last - 1, "{length} {bad}: {seen:?}");
+    }
+}
+
+/// The last proof of a set can be too large by itself, as a peer can pad it. Those of the
+/// next set do not change the reason.
+#[tokio::test]
+async fn a_set_that_ends_with_too_large_a_proof_is_held() {
+    for (length, after) in [(3, 5), (3, 20), (12, 40), (40, 40)] {
+        let mut chain = TestChain::new(VOTERS);
+        chain.push_empty(length - 1);
+        chain.push(Contents {
+            next_voters: Some(ATTACKERS.to_vec()),
+            ..Default::default()
+        });
+        chain.push_empty(after);
+        let node = TestNode::start(chain).await;
+        node.lie(FINALITY, move |_, params, answer| {
+            if params[0].as_u64() <= Some(length as u64) {
+                return json!({ "error": { "code": -32008, "message": "Response is too big" } });
+            }
+            answer
+        });
+        let harness = Harness::new(&node, 0, 1).await;
+        harness.holds_for("finality-proof-too-large").await;
+    }
+}
+
+/// Of two nodes that answer in turn, one finds the proof too large and the other sends
+/// nonsense. A proof that is small enough is still looked for.
+#[tokio::test]
+async fn a_bad_answer_does_not_hide_that_a_proof_is_too_large() {
+    let chain = long_sets();
+    let cap = chain.proof_between(1, 17).len();
+    for bad in [0, 1] {
+        let node = TestNode::start(chain.clone()).await;
+        node.cap_proofs(cap);
+        let harness = Harness::new(&node, 0, 1).await;
+        let calls = AtomicU64::new(0);
+        node.lie(FINALITY, move |_, _, answer| {
+            if calls.fetch_add(1, Ordering::SeqCst) % 2 == bad {
+                return json!("0x00");
+            }
+            answer
+        });
+        harness.emits(&refs(&events_of_long_sets())).await;
+    }
+}
+
+/// A header read alone below a verified block must be the one its child names.
+#[tokio::test]
+async fn a_lie_in_a_single_header_below_is_held() {
+    let chain = long_sets();
+    let alone = chain.finality_proof(40, 40).len();
+    let node = TestNode::start(chain).await;
+    node.cap_proofs(alone);
+    let harness = Harness::new(&node, 80, 60).await;
+    node.lie(HEADER, |chain, params, mut answer| {
+        if params[0] == json!(chain.hash(70)) {
+            answer["parentHash"] = json!(hex_of(&[9; 32]));
+        }
+        answer
+    });
+    harness.holds_for("header-mismatch").await;
+    node.be_honest();
+    harness.emits(&["response", "block 61"]).await;
+}
+
+/// A change that is not supported is also seen in headers read one at a time.
+#[tokio::test]
+async fn an_unsupported_change_among_single_headers_holds() {
+    for (log, reason) in [
+        (
+            ConsensusLog::ForcedChange(0, change_to(ATTACKERS, 0)),
+            "authority-change-forced",
+        ),
+        (
+            ConsensusLog::ScheduledChange(change_to(ATTACKERS, 2)),
+            "authority-change-delayed",
+        ),
+        (ConsensusLog::Pause(0), "authority-set-paused"),
+    ] {
+        let mut chain = TestChain::new(VOTERS);
+        chain.push_empty(4);
+        chain.push(Contents {
+            logs: vec![grandpa_log(log)],
+            ..Default::default()
+        });
+        chain.push_empty(30);
+        // Room for the proof of the block with the change, but not of the first one.
+        let cap = chain.proof_between(5, 35).len();
+        let node = TestNode::start(chain).await;
+        node.cap_proofs(cap);
+        let harness = Harness::new(&node, 0, 1).await;
+        harness.holds_for(reason).await;
+    }
+}
+
+/// The head can move while the headers up to it are read, and its proof grow over the cap.
+/// The node has newer blocks, which are not final.
+#[tokio::test]
+async fn a_head_that_moves_during_the_walk_is_no_end() {
+    let mut chain = TestChain::new(VOTERS);
+    chain.push_empty(60);
+    let cap = chain.proof_between(1, 16).len();
+    for (named, last) in [(20, 24), (17, 32), (33, 36)] {
+        let node = TestNode::start(chain.clone()).await;
+        node.cap_proofs(cap);
+        node.finalize(last);
+        let harness = Harness::new(&node, 0, 1).await;
+        // The head of some blocks ago, as it was when the run asked for it.
+        node.lie(HEAD, move |chain, _, _| json!(chain.hash(named)));
+        let (seen, error) = harness.run_until(&format!("block {named}")).await;
+        assert!(error.is_none(), "{named} {last}: {:#}", error.unwrap());
+        assert_eq!(seen.len(), named - 1, "{named} {last}: {seen:?}");
+    }
+}
+
+/// An RPC that calls every proof too large is held after a bounded number of questions,
+/// however long or short the set is, and has not ended.
+#[tokio::test]
+async fn a_lie_about_the_size_of_a_proof_is_held() {
+    for length in [1, 2, 16, 17, 40, 600] {
+        let mut chain = TestChain::new(VOTERS);
+        chain.push_empty(length + 3);
+        let node = TestNode::start(chain).await;
+        node.finalize(length);
+        node.cap_proofs(0);
+        let harness = Harness::new(&node, 0, 0).await;
+        harness.holds_for("finality-proof-too-large").await;
+        let calls = node.take_calls();
+        assert!(count(&calls, FINALITY) <= 2 * 480 / 16);
+        // Nothing vouches for a header before a proof does.
+        assert!(count(&calls, HEADER) <= 6, "{calls:?}");
+    }
+}
+
+/// A long gap is linked down in parts, by proofs or by single headers, and the blocks on
+/// either side of where two parts meet follow each other.
+#[tokio::test]
+async fn a_long_gap_is_linked_in_parts() {
+    let mut chain = TestChain::new(VOTERS);
+    for _ in 0..4 {
+        chain.push_empty(299);
+        chain.push(Contents {
+            next_voters: Some(VOTERS.to_vec()),
+            ..Default::default()
+        });
+    }
+    let few_headers = chain.proof_between(1, 40).len();
+    for (trusted, parts_meet_at, cap) in [(1200, 1200 - 1024, usize::MAX), (590, 334, few_headers)]
+    {
+        let node = TestNode::start(chain.clone()).await;
+        node.cap_proofs(cap);
+        let harness = Harness::new(&node, trusted, parts_meet_at - 4).await;
+        let last = format!("block {}", parts_meet_at + 4);
+        let (seen, error) = harness.run_until(&last).await;
+        assert!(error.is_none(), "{:#}", error.unwrap());
+        let blocks = parts_meet_at - 3..=parts_meet_at + 4;
+        let expected: Vec<_> = blocks.map(|number| format!("block {number}")).collect();
+        assert_eq!(seen, expected);
+    }
+}
+
+/// What was linked of a long gap is kept when the run ends before the rest.
+#[tokio::test]
+async fn a_long_gap_is_not_started_over() {
+    let mut chain = TestChain::new(VOTERS);
+    for _ in 0..11 {
+        chain.push_empty(99);
+        chain.push(Contents {
+            next_voters: Some(VOTERS.to_vec()),
+            ..Default::default()
+        });
+    }
+    chain.push_empty(50);
+    let node = TestNode::start(chain).await;
+    let harness = Harness::new(&node, 1150, 1).await;
+    let fail = || json!({ "error": { "code": 1, "message": "no" } });
+    node.lie(FINALITY, move |_, params, answer| {
+        if params[0].as_u64().unwrap() < 50 {
+            return fail();
+        }
+        answer
+    });
+    node.lie(HEADER, move |chain, params, answer| {
+        if params[0] == json!(chain.hash(50)) {
+            return fail();
+        }
+        answer
+    });
+    let (seen, error) = harness.run_until("never").await;
+    assert_eq!(seen, [""; 0]);
+    assert!(error.is_some());
+    // Only the second part, below block 126, needed single headers.
+    assert!(count(&node.take_calls(), HEADER) < 150);
+    node.be_honest();
+    let (seen, error) = harness.run_until("block 3").await;
+    assert!(error.is_none(), "{:#}", error.unwrap());
+    assert_eq!(seen, ["block 2", "block 3"]);
+    // The twelve sets take a proof each, of which only the first was left.
+    assert_eq!(count(&node.take_calls(), FINALITY), 1);
+}
+
+/// The same where the headers are read one at a time.
+#[tokio::test]
+async fn a_long_gap_of_single_headers_is_not_started_over() {
+    let mut chain = TestChain::new(VOTERS);
+    chain.push_empty(700);
+    let alone = chain.proof_between(700, 700).len();
+    let node = TestNode::start(chain).await;
+    node.cap_proofs(alone);
+    let harness = Harness::new(&node, 700, 1).await;
+    node.lie(HEADER, |chain, params, answer| {
+        if params[0] == json!(chain.hash(100)) {
+            return json!({ "error": { "code": 1, "message": "no" } });
+        }
+        answer
+    });
+    let (seen, error) = harness.run_until("never").await;
+    assert_eq!(seen, [""; 0]);
+    assert!(error.is_some());
+    node.be_honest();
+    node.take_calls();
+    let (seen, error) = harness.run_until("block 3").await;
+    assert!(error.is_none(), "{:#}", error.unwrap());
+    assert_eq!(seen, ["block 2", "block 3"]);
+    // The first run read 600 of the 699 headers, and lost less than one part of them.
+    assert!(count(&node.take_calls(), HEADER) <= 99 + 64);
+}
+
+/// The headers that link old blocks to a verified one come without votes to check. Proofs
+/// of another chain are passed over, and a header of one is refused.
+#[tokio::test]
+async fn a_lie_below_the_verified_block_is_held() {
+    /// The fork's proofs for blocks up to `last`; honest ones above.
+    fn fork_proofs(node: &TestNode, last: u64) {
+        node.lie(FINALITY, move |chain, params, answer| {
+            let first = params[0].as_u64().unwrap();
+            if first > last {
+                return answer;
+            }
+            json!(hex_of(&forked(chain).finality_proof(first as usize, 12)))
+        });
+    }
+    type Tell = fn(&TestNode, u64);
+    let lies: [(&str, bool, Tell); 5] = [
+        ("a fork with its headers", false, |node, trusted| {
+            fork_proofs(node, trusted);
+            node.lie(HEADER, |chain, params, answer| {
+                let fork = forked(chain);
+                let mut blocks = fork.blocks.iter();
+                let block = blocks.find(|block| json!(block.hash()) == params[0]);
+                block.map_or(answer, |block| json!(block.header))
+            });
+        }),
+        ("a fork of the first set alone", false, |node, _| {
+            fork_proofs(node, 1)
+        }),
+        ("no proof", false, |node, trusted| {
+            node.lie(FINALITY, move |_, params, answer| {
+                if params[0].as_u64() > Some(trusted) {
+                    return answer;
+                }
+                Value::Null
+            })
+        }),
+        ("an error for a proof", false, |node, trusted| {
+            node.lie(FINALITY, move |_, params, answer| {
+                if params[0].as_u64() > Some(trusted) {
+                    return answer;
+                }
+                json!({ "error": { "code": 4, "message": "Block not covered by authority set changes" } })
+            })
+        }),
+        ("another first header of the second set", true, |node, _| {
+            node.lie(HEADER, |chain, params, answer| {
+                if params[0] != json!(chain.hash(4)) {
+                    return answer;
+                }
+                json!(forked(chain).blocks[4].header)
+            })
+        }),
+    ];
+    // The links end at the parent of the trusted block. Block 8 is inside a set and block 7
+    // starts one, so each kind of link is made.
+    for trusted in [9, 8] {
+        for (lie, held, tell) in lies {
+            println!("below block {trusted} the node serves {lie}");
+            let node = TestNode::start(many_sets()).await;
+            let harness = Harness::new(&node, trusted, 1).await;
+            tell(&node, trusted as u64);
+            if held {
+                harness.holds_for("header-mismatch").await;
+                node.be_honest();
+            }
+            harness.emits(&refs(&events_of_many_sets(2))).await;
         }
     }
 }
