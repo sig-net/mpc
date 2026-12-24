@@ -1323,7 +1323,7 @@ async fn a_point_inside_a_set_is_stored() {
 async fn a_new_process_resumes_from_the_stored_point() {
     let store = Arc::new(MemoryStore::default());
     let mut chain = many_sets();
-    let rest = chain.blocks.split_off(8);
+    chain.blocks.truncate(8);
     let node = TestNode::start(chain).await;
     let first = Harness::new(&node, 0, 6).await.with_store(&store);
     first.emits(&["block 7", "caught up"]).await;
@@ -1334,10 +1334,10 @@ async fn a_new_process_resumes_from_the_stored_point() {
     let point = FinalizedPoint::decode_for(&kept, trusted).unwrap().unwrap();
     assert_eq!((point.number, point.authorities.id), (3, 1));
 
-    node.update(|chain| chain.blocks.extend(rest));
     for processed in [2, 7] {
         *store.kept.lock().unwrap() = Some(kept.clone());
-        node.take_calls();
+        // A new node, which no call of an earlier run can still reach.
+        let node = TestNode::start(many_sets()).await;
         let second = Harness::new(&node, 0, processed).await.with_store(&store);
         second
             .emits(&refs(&events_of_many_sets(processed + 1)))
@@ -1417,7 +1417,8 @@ async fn an_unusable_stored_point_is_ignored() {
         ..Default::default()
     });
     for store in [elsewhere, garbage, failing] {
-        node.take_calls();
+        // A new node, which no call of an earlier run can still reach.
+        let node = TestNode::start(many_sets()).await;
         let harness = Harness::new(&node, 0, 1).await.with_store(&store);
         harness.emits(&refs(&events_of_many_sets(2))).await;
         assert_eq!(node.take_calls()[..4], [HEADER, STATE, HEAD, FINALITY]);
