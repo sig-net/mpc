@@ -50,3 +50,5 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 ## Benchmarking
 
 - [Benchmarking & behavioral tracking design](bench.md): target architecture for multi-layer harnesses, CI delta tracking, baseline storage, production calibration, and optional LLM-assisted triage.
+
+<!-- ci path check -->
