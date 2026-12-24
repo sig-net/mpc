@@ -176,8 +176,9 @@ impl ZcashCarrier {
         })
     }
 
-    /// The unsigned v5 tx, rebuilt from the checked fields — the
-    /// re-encoded bytes are exactly what [`ZcashCarrier::parse`] verified.
+    /// The unsigned v5 tx, rebuilt from the checked fields. Its encoding is the
+    /// carrier's tx bytes, whether it came from [`ZcashCarrier::parse`] or
+    /// [`ZcashCarrier::new`].
     fn tx(&self) -> Tx {
         Tx {
             consensus_branch_id: self.consensus_branch_id,

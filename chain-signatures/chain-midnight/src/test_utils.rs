@@ -515,7 +515,7 @@ pub(crate) fn sample_zcash_record() -> SignBidirectionalRecord {
 }
 
 /// Test-only typed access to a record's evmType2 payload. Panics on a tron
-/// record, which no evm-shape test builds.
+/// or zcash record, which no evm-shape test builds.
 #[cfg(test)]
 impl SignBidirectionalRecord {
     pub(crate) fn evm(&self) -> &EvmType2TxParams {
