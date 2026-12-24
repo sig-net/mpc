@@ -13,6 +13,11 @@ pub enum TxParamType {
     ZcashUnshielded = 2,
 }
 
+// TODO: derive all error enums in this crate with `thiserror` instead of the
+// hand-written Display impls.
+// Include the Zcash record error: a `used_outputs()` counterpart of
+// `Calldata::used_words`, so the digest and the carrier assembler share one
+// overrun error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TxParamTypeError {
     Unsupported(u8),
