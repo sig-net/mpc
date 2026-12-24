@@ -342,3 +342,390 @@ pub(crate) fn verify_child(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{
+        TestChain, Voter, authority_id, encode_proof, set_of, sign, sign_commit,
+    };
+    use super::*;
+
+    const VOTERS: &[Voter] = &[(1, 1), (2, 1), (3, 1), (4, 1)];
+
+    fn chain(blocks: usize) -> TestChain {
+        let mut chain = TestChain::new(VOTERS);
+        chain.push_empty(blocks);
+        chain
+    }
+
+    /// Verifies a proof for block 1 of `chain` against its genesis set.
+    fn check(proof: &[u8]) -> Result<(), ProofError> {
+        FinalityProof::decode(proof, 1)?.verify(&set_of(0, VOTERS))
+    }
+
+    #[track_caller]
+    fn refused(result: Result<(), ProofError>, reason: &str, detail: &str) {
+        let error = result.expect_err("the proof must be refused");
+        assert_eq!(error.reason(), reason, "{error}");
+        assert!(error.to_string().contains(detail), "{error}");
+    }
+
+    #[test]
+    fn a_proof_covers_every_block_up_to_its_target() {
+        let chain = chain(4);
+        let proof = FinalityProof::decode(&chain.proof_between(1, 4), 1).unwrap();
+        proof.verify(&set_of(0, VOTERS)).unwrap();
+        let hashes: Vec<_> = (1..=4).map(|number| chain.hash(number)).collect();
+        assert_eq!(proof.hashes, hashes);
+    }
+
+    /// Four votes of weight 1 need three.
+    #[test]
+    fn the_votes_must_reach_the_threshold() {
+        let chain = chain(1);
+        let target = &chain.blocks[1].header;
+        let commit = |voters: &[u8]| {
+            let votes: Vec<_> = voters.iter().map(|voter| (*voter, target)).collect();
+            check(&encode_proof(
+                &sign_commit(target, &votes, 1, 0, vec![]),
+                &[],
+            ))
+        };
+        let too_few = |voters| refused(commit(voters), "finality-proof-invalid", "do not finalize");
+
+        commit(&[1, 2, 3]).unwrap();
+        too_few(&[1, 2]);
+        // The same vote again and a stranger's vote add no weight.
+        too_few(&[1, 2, 2]);
+        too_few(&[1, 2, 9]);
+        too_few(&[]);
+    }
+
+    #[test]
+    fn a_vote_weighs_what_its_authority_does() {
+        let voters: &[Voter] = &[(1, 5), (2, 1), (3, 1)];
+        let mut chain = TestChain::new(voters);
+        chain.push_empty(1);
+        let target = &chain.blocks[1].header;
+        // The total is 7, so 5 are needed.
+        for (voter, enough) in [(vec![1], true), (vec![2, 3], false)] {
+            let votes: Vec<_> = voter.iter().map(|voter| (*voter, target)).collect();
+            let proof = encode_proof(&sign_commit(target, &votes, 1, 0, vec![]), &[]);
+            let proof = FinalityProof::decode(&proof, 1).unwrap();
+            assert_eq!(
+                proof.verify(&set_of(0, voters)).is_ok(),
+                enough,
+                "{votes:?}"
+            );
+        }
+    }
+
+    /// A local Midnight chain lists its one authority ten times.
+    #[test]
+    fn an_authority_listed_twice_votes_with_both_weights() {
+        let mut chain = TestChain::new(&[(1, 1), (1, 1), (2, 1)]);
+        chain.push_empty(1);
+        let set = set_of(0, &[(1, 1), (1, 1), (2, 1), (1, 1)]);
+        let target = &chain.blocks[1].header;
+        for (voter, enough) in [(1, true), (2, false)] {
+            let commit = sign_commit(target, &[(voter, target)], 1, 0, vec![]);
+            let proof = FinalityProof::decode(&encode_proof(&commit, &[]), 1).unwrap();
+            assert_eq!(proof.verify(&set).is_ok(), enough, "voter {voter}");
+        }
+    }
+
+    #[test]
+    fn a_signature_is_for_one_block_round_and_set() {
+        let chain = chain(1);
+        let honest = chain.justification(1);
+        check(&encode_proof(&honest, &[])).unwrap();
+
+        let mut other_round = chain.justification(1);
+        other_round.round += 1;
+        let mut swapped = chain.justification(1);
+        swapped.commit.precommits[0].id = authority_id(2);
+        swapped.commit.precommits[1].id = authority_id(1);
+        let mut corrupted = chain.justification(1);
+        corrupted.commit.precommits[3].signature[0] ^= 1;
+        for wrong in [other_round, swapped, corrupted] {
+            refused(
+                check(&encode_proof(&wrong, &[])),
+                "finality-proof-invalid",
+                "signature",
+            );
+        }
+        let other_set = FinalityProof::decode(&encode_proof(&honest, &[]), 1).unwrap();
+        refused(
+            other_set.verify(&set_of(1, VOTERS)),
+            "finality-proof-invalid",
+            "signature",
+        );
+        refused(
+            other_set.verify(&set_of(0, &[])),
+            "finality-proof-invalid",
+            "no voters",
+        );
+    }
+
+    /// Voters may vote for later blocks of the same chain; the headers show they are.
+    #[test]
+    fn votes_on_later_blocks_count_with_their_headers() {
+        let chain = chain(3);
+        let at = |number: usize| &chain.blocks[number].header;
+        let votes = [(1, at(1)), (2, at(2)), (3, at(3))];
+        let commit = |ancestries| encode_proof(&sign_commit(at(1), &votes, 1, 0, ancestries), &[]);
+
+        check(&commit(chain.headers(2..=3))).unwrap();
+        refused(
+            check(&commit(vec![])),
+            "finality-proof-invalid",
+            "do not finalize",
+        );
+        refused(
+            check(&commit(chain.headers(3..=3))),
+            "finality-proof-invalid",
+            "do not finalize",
+        );
+        // A header nobody voted past, and a vote off the chain.
+        let mut unused = chain.headers(2..=3);
+        unused.push(at(0).clone());
+        refused(
+            check(&commit(unused)),
+            "finality-proof-invalid",
+            "no vote needs",
+        );
+        let mut fork = at(2).clone();
+        fork.parent_hash = H256::repeat_byte(9);
+        let votes = [(1, at(1)), (2, at(1)), (3, at(1)), (4, &fork)];
+        let commit = sign_commit(at(1), &votes, 1, 0, vec![fork.clone()]);
+        assert!(check(&encode_proof(&commit, &[])).is_err());
+    }
+
+    #[test]
+    fn a_vote_below_the_block_does_not_finalize_it() {
+        let chain = chain(2);
+        let (below, target) = (&chain.blocks[1].header, &chain.blocks[2].header);
+        let votes = [(1, target), (2, target), (3, below)];
+        let commit = sign_commit(target, &votes, 1, 0, chain.headers(2..=2));
+        refused(
+            check(&encode_proof(&commit, &chain.headers(2..=2))),
+            "finality-proof-invalid",
+            "do not finalize",
+        );
+    }
+
+    /// What honest nodes keep and serve when a peer added to an honest justification.
+    #[test]
+    fn a_justification_padded_by_a_peer_still_counts() {
+        let chain = chain(1);
+        let target = &chain.blocks[1].header;
+        let mut votes: Vec<_> = VOTERS.iter().map(|(voter, _)| (*voter, target)).collect();
+        votes.extend(vec![(1, target); 100]);
+        check(&encode_proof(
+            &sign_commit(target, &votes, 1, 0, vec![]),
+            &[],
+        ))
+        .unwrap();
+
+        // A stranger votes for the end of a long made-up branch, and carries its headers.
+        let mut branch = vec![target.clone()];
+        for _ in 0..5_000 {
+            let parent = branch.last().unwrap();
+            let mut header = parent.clone();
+            header.parent_hash = header_hash(parent);
+            header.number += 1;
+            branch.push(header);
+        }
+        votes.push((9, branch.last().unwrap()));
+        let mut commit = sign_commit(target, &votes, 1, 0, branch[1..].to_vec());
+        check(&encode_proof(&commit, &[])).unwrap();
+        // The stranger's signature does not matter; the headers do.
+        commit.commit.precommits.last_mut().unwrap().signature = [0; 64];
+        check(&encode_proof(&commit, &[])).unwrap();
+        commit.votes_ancestries.pop();
+        refused(
+            check(&encode_proof(&commit, &[])),
+            "finality-proof-invalid",
+            "off the voted chain",
+        );
+    }
+
+    /// A voter's second vote is the one that counts where the first is for an earlier block.
+    #[test]
+    fn a_second_vote_counts() {
+        let chain = chain(2);
+        let (below, target) = (&chain.blocks[1].header, &chain.blocks[2].header);
+        for first in [&[(3, below)][..], &[(3, below), (3, below)]] {
+            let votes = [&[(1, target), (2, target)], first, &[(3, target)]].concat();
+            let commit = sign_commit(target, &votes, 1, 0, chain.headers(2..=2));
+            check(&encode_proof(&commit, &chain.headers(2..=2))).unwrap();
+        }
+    }
+
+    /// A voter that signs for two blocks counts for both, as in the nodes; a third is ignored.
+    #[test]
+    fn an_equivocating_voter_counts_once_for_each_block() {
+        let chain = chain(1);
+        let target = &chain.blocks[1].header;
+        let fork = |byte| {
+            let mut header = target.clone();
+            header.number += 1;
+            header.parent_hash = header_hash(target);
+            header.state_root = H256::repeat_byte(byte);
+            header
+        };
+        let (one, other, third) = (fork(1), fork(2), fork(3));
+        let commit = |votes: &[(u8, &Header)], ancestries: &[&Header]| {
+            let ancestries = ancestries.iter().map(|header| (*header).clone()).collect();
+            check(&encode_proof(
+                &sign_commit(target, votes, 1, 0, ancestries),
+                &[],
+            ))
+        };
+        let honest = [(1, target), (2, target)];
+        let equivocation = [(3, &one), (3, &other), (3, &third)];
+        commit(
+            &[&honest[..], &equivocation].concat(),
+            &[&one, &other, &third],
+        )
+        .unwrap();
+        refused(
+            commit(
+                &[&honest[..1], &equivocation].concat(),
+                &[&one, &other, &third],
+            ),
+            "finality-proof-invalid",
+            "do not finalize",
+        );
+    }
+
+    /// The votes are measured from the lowest block a member voted for, even by a vote that
+    /// does not count.
+    #[test]
+    fn a_vote_that_does_not_count_can_set_the_base() {
+        let chain = chain(2);
+        let (below, target) = (&chain.blocks[1].header, &chain.blocks[2].header);
+        let fork = |byte| {
+            let mut header = target.clone();
+            header.state_root = H256::repeat_byte(byte);
+            header
+        };
+        let (one, other) = (fork(1), fork(2));
+        let honest = [(1, target), (2, target), (3, target)];
+        let commit = |votes: &[(u8, &Header)]| {
+            let ancestries = [target, &one, &other].map(Clone::clone).to_vec();
+            check(&encode_proof(
+                &sign_commit(target, &[&honest[..], votes].concat(), 1, 0, ancestries),
+                &chain.headers(2..=2),
+            ))
+        };
+        commit(&[(4, &one), (4, &other), (4, below)]).unwrap();
+        refused(
+            commit(&[(4, &one), (4, &other)]),
+            "finality-proof-invalid",
+            "do not finalize",
+        );
+    }
+
+    /// With two numbers signed for one block above the lowest vote, the first one counts.
+    #[test]
+    fn votes_count_in_the_order_they_are_served() {
+        let chain = chain(2);
+        let (below, target) = (&chain.blocks[1].header, &chain.blocks[2].header);
+        let votes = [(1, below), (2, target), (3, target), (4, target)];
+        let proof = |wrong_first: bool| {
+            let mut commit = sign_commit(target, &votes, 1, 0, chain.headers(2..=2));
+            let last = commit.commit.precommits.last_mut().unwrap();
+            last.precommit.target_number += 1;
+            let payload = (Message::Precommit(last.precommit.clone()), 1u64, 0u64).encode();
+            last.signature = sign(4, &payload);
+            if wrong_first {
+                commit.commit.precommits.reverse();
+            }
+            encode_proof(&commit, &chain.headers(2..=2))
+        };
+        for _ in 0..20 {
+            check(&proof(false)).unwrap();
+            refused(
+                check(&proof(true)),
+                "finality-proof-invalid",
+                "do not finalize",
+            );
+        }
+    }
+
+    #[test]
+    fn the_headers_must_lead_from_the_asked_block_to_the_justified_one() {
+        let chain = chain(4);
+        let proof = |headers: &[Header]| {
+            FinalityProof::decode(&encode_proof(&chain.justification(4), headers), 1).map(|_| ())
+        };
+        let honest = chain.headers(2..=4);
+        proof(&honest).unwrap();
+
+        let malformed = "finality-proof-malformed";
+        refused(proof(&honest[..2]), malformed, "2 headers");
+        refused(proof(&[]), malformed, "0 headers");
+        let swapped = [&honest[1], &honest[0], &honest[2]].map(Clone::clone);
+        refused(proof(&swapped), malformed, "does not follow");
+        let mut renumbered = honest.clone();
+        renumbered[0].number = 9;
+        refused(proof(&renumbered), malformed, "does not follow");
+        let mut altered = honest.clone();
+        altered[1].state_root = H256::repeat_byte(1);
+        refused(proof(&altered), malformed, "does not follow");
+        let mut altered = honest.clone();
+        altered[2].state_root = H256::repeat_byte(1);
+        refused(proof(&altered), malformed, "do not lead");
+    }
+
+    /// Even a justified run of linked headers is refused if one misstates its number.
+    #[test]
+    fn a_linked_header_must_have_its_number() {
+        let chain = chain(3);
+        let mut headers = chain.headers(2..=3);
+        headers[0].number = 9;
+        headers[1].parent_hash = header_hash(&headers[0]);
+        let votes = VOTERS.iter().map(|(voter, _)| (*voter, &headers[1]));
+        let votes: Vec<_> = votes.collect();
+        let justification = sign_commit(&headers[1], &votes, 1, 0, vec![]);
+        let decoded = FinalityProof::decode(&encode_proof(&justification, &headers), 1);
+        refused(
+            decoded.map(|_| ()),
+            "finality-proof-malformed",
+            "does not follow",
+        );
+    }
+
+    #[test]
+    fn a_proof_of_an_earlier_block_is_stale_and_garbage_is_malformed() {
+        let chain = chain(3);
+        let decode = |bytes: &[u8], first| FinalityProof::decode(bytes, first).map(|_| ());
+        refused(
+            decode(&chain.proof_between(2, 2), 3),
+            "finality-proof-stale",
+            "only reaches block 2",
+        );
+        let honest = chain.proof_between(1, 1);
+        let mut trailing = honest.clone();
+        trailing.push(0);
+        let mut renamed = honest.clone();
+        renamed[0] ^= 1;
+        let justification = chain.justification(1);
+        let padded = [justification.encode(), vec![0]].concat();
+        let inner_trailing = (
+            justification.commit.target_hash,
+            padded,
+            Vec::<Header>::new(),
+        );
+        for (bytes, detail) in [
+            (vec![], ""),
+            (honest[..honest.len() - 1].to_vec(), ""),
+            (trailing, "left over"),
+            (inner_trailing.encode(), "left over"),
+            (renamed, "names another block"),
+        ] {
+            refused(decode(&bytes, 1), "finality-proof-malformed", detail);
+        }
+    }
+}

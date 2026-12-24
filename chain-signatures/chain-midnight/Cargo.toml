@@ -80,6 +80,7 @@ zstd = { version = "0.14", default-features = false }
 sandbox = ["dep:google-cloud-auth"]
 
 [dev-dependencies]
+ed25519-zebra = { version = "4.2", default-features = false }
 google-cloud-auth.workspace = true
 mockito.workspace = true
 jsonrpsee = { workspace = true, features = ["server"] }
