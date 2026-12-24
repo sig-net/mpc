@@ -2,6 +2,7 @@
 //! chain honestly or lies about one thing.
 
 use super::*;
+use crate::proofs::chain::FinalizedPoint;
 use crate::proofs::finality::ConsensusLog;
 use crate::proofs::state::storage_key;
 use crate::proofs::testing::{
@@ -10,7 +11,7 @@ use crate::proofs::testing::{
 };
 use crate::rpc::support::{
     FixtureTimestamp, attempts, captured_applied_status_record, encode_status_records,
-    fallible_block_body, http_config,
+    fallible_block_body, http_config, remark_extrinsic,
 };
 use crate::test_utils::{hex_32, test_root_pk};
 use mpc_chain_integration_core::MockStateManager;
@@ -1276,4 +1277,454 @@ async fn a_lie_below_the_verified_block_is_held() {
             harness.emits(&refs(&events_of_many_sets(2))).await;
         }
     }
+}
+
+/// A supervised restart goes on from what the last run verified, twice over.
+#[tokio::test]
+async fn a_restarted_run_keeps_its_verified_progress() {
+    let node = TestNode::start(many_sets()).await;
+    let harness = Harness::new(&node, 0, 1).await;
+    harness.run_until("block 5").await;
+    for first in [6, 9] {
+        node.take_calls();
+        let processed = harness
+            .height
+            .get_processed_block(Chain::Midnight)
+            .await
+            .unwrap();
+        assert!(processed >= first - 1);
+        harness.run_until(&format!("block {}", first + 2)).await;
+        let calls = node.take_calls();
+        assert_eq!(count(&calls, FINALITY), 0, "{calls:?}");
+        assert_eq!(count(&calls, HEADER), 0, "{calls:?}");
+    }
+    // A height set back, as a checkpoint regression does, is served from memory too.
+    harness.height.set_processed_block(Chain::Midnight, 1).await;
+    node.take_calls();
+    harness.emits(&refs(&events_of_many_sets(2))).await;
+    assert_eq!(count(&node.take_calls(), FINALITY), 0);
+}
+
+/// The point is also stored inside a set, which can be the one a node follows for long.
+#[tokio::test]
+async fn a_point_inside_a_set_is_stored() {
+    let node = TestNode::start(traffic_chain()).await;
+    let store = Arc::new(MemoryStore::default());
+    let harness = Harness::new(&node, 0, 3).await.with_store(&store);
+    harness.emits(&["block 4", "caught up"]).await;
+    let kept = store.kept.lock().unwrap().clone().expect("a stored point");
+    let point = FinalizedPoint::decode_for(&kept, node.block(0).hash).unwrap();
+    assert_eq!(point.unwrap().number, 4);
+}
+
+/// A new process goes on from the stored point: it reads neither the trusted block nor
+/// the sets before the point, and links the unprocessed blocks below it.
+#[tokio::test]
+async fn a_new_process_resumes_from_the_stored_point() {
+    let store = Arc::new(MemoryStore::default());
+    let mut chain = many_sets();
+    let rest = chain.blocks.split_off(8);
+    let node = TestNode::start(chain).await;
+    let first = Harness::new(&node, 0, 6).await.with_store(&store);
+    first.emits(&["block 7", "caught up"]).await;
+
+    // The first point is stored at once: the end of the first set, block 3.
+    let kept = store.kept.lock().unwrap().clone().expect("a stored point");
+    let trusted = node.block(0).hash;
+    let point = FinalizedPoint::decode_for(&kept, trusted).unwrap().unwrap();
+    assert_eq!((point.number, point.authorities.id), (3, 1));
+
+    node.update(|chain| chain.blocks.extend(rest));
+    for processed in [2, 7] {
+        *store.kept.lock().unwrap() = Some(kept.clone());
+        node.take_calls();
+        let second = Harness::new(&node, 0, processed).await.with_store(&store);
+        second
+            .emits(&refs(&events_of_many_sets(processed + 1)))
+            .await;
+        let calls = node.take_calls();
+        // The three sets after the point; block 3's parent is stored with it.
+        assert_eq!(count(&calls, FINALITY), 3, "{calls:?}");
+        assert_eq!(calls[..2], [HEAD, FINALITY]);
+    }
+}
+
+/// After a restart the RPC may be a node that does not have the stored point yet. There is
+/// nothing new to index, so the run waits for it instead of failing.
+#[tokio::test]
+async fn a_new_process_waits_for_a_node_that_lags() {
+    for behind in 1..=4 {
+        let store = Arc::new(MemoryStore::default());
+        let node = TestNode::start(traffic_chain()).await;
+        let first = Harness::new(&node, 0, 1).await.with_store(&store);
+        let events = ["response", "block 2", "block 3", "block 4", "caught up"];
+        first.emits(&events).await;
+
+        let mut missing = Vec::new();
+        node.update(|chain| missing = chain.blocks.split_off(chain.blocks.len() - behind));
+        let second = Harness::new(&node, 0, 4).await.with_store(&store);
+        second.emits(&["caught up"]).await;
+        node.update(|chain| {
+            chain.blocks.extend(missing);
+            chain.push(response(CAPTURED_METADATA));
+        });
+        second.emits(&["response", "block 5", "caught up"]).await;
+    }
+}
+
+/// The same for an older head named once blocks were added to the stored point.
+#[tokio::test]
+async fn an_older_head_after_a_process_restart_is_ignored() {
+    let store = Arc::new(MemoryStore::default());
+    let node = TestNode::start(traffic_chain()).await;
+    let first = Harness::new(&node, 0, 1).await.with_store(&store);
+    let events = ["response", "block 2", "block 3", "block 4", "caught up"];
+    first.emits(&events).await;
+
+    node.update(|chain| chain.push_empty(1));
+    let second = Harness::new(&node, 0, 4).await.with_store(&store);
+    let polls = Arc::new(AtomicU64::new(0));
+    let lags = async {
+        until_caught_up(&node).await;
+        let counted = polls.clone();
+        node.lie(HEAD, move |chain, _, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            json!(chain.hash(2))
+        });
+        while polls.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        node.update(|chain| chain.push_empty(1));
+        node.be_honest();
+    };
+    tokio::join!(second.emits(&["block 5", "caught up", "block 6"]), lags);
+}
+
+/// A point reached from another trusted block, garbage, and a store that fails all lead
+/// to a walk from the trusted block.
+#[tokio::test]
+async fn an_unusable_stored_point_is_ignored() {
+    let node = TestNode::start(many_sets()).await;
+    let elsewhere = Arc::new(MemoryStore::default());
+    let from_block_3 = Harness::new(&node, 3, 1).await.with_store(&elsewhere);
+    from_block_3.run_until("block 2").await;
+    assert!(elsewhere.kept.lock().unwrap().is_some());
+
+    let garbage = Arc::new(MemoryStore::default());
+    *garbage.kept.lock().unwrap() = Some(b"garbage".to_vec());
+    let failing = Arc::new(MemoryStore {
+        fails: true,
+        ..Default::default()
+    });
+    for store in [elsewhere, garbage, failing] {
+        node.take_calls();
+        let harness = Harness::new(&node, 0, 1).await.with_store(&store);
+        harness.emits(&refs(&events_of_many_sets(2))).await;
+        assert_eq!(node.take_calls()[..4], [HEADER, STATE, HEAD, FINALITY]);
+    }
+}
+
+/// Blocks before and after a runtime upgrade are decoded with the runtime that ran them.
+/// The first block of the new runtime runs it while the state still has the old `:code`.
+#[tokio::test]
+async fn a_catchup_decodes_each_block_with_its_own_runtime() {
+    let newer = metadata_of(CAPTURED_SPEC + 1, 99);
+    let mut chain = TestChain::new(VOTERS);
+    chain.push(response(CAPTURED_METADATA));
+    chain.push(Contents {
+        new_runtime: Some((runtime_code(&newer), CAPTURED_SPEC + 1)),
+        ..response(CAPTURED_METADATA)
+    });
+    chain.push(response(&newer));
+    chain.push(response(&newer));
+    chain.push(response(&newer));
+    let events: Vec<_> = (2..=5)
+        .flat_map(|number| ["response".to_owned(), format!("block {number}")])
+        .chain(["caught up".to_owned()])
+        .collect();
+
+    let node = TestNode::start(chain).await;
+    let harness = Harness::new(&node, 0, 1).await;
+    harness.emits(&refs(&events)).await;
+    // Genesis, four responses, and the code of each runtime once.
+    assert_eq!(count(&node.take_calls(), STATE), 1 + 4 + 2);
+
+    // Going back over the upgrade does not reuse the newer runtime.
+    harness.height.set_processed_block(Chain::Midnight, 1).await;
+    harness.emits(&refs(&events)).await;
+
+    // Starting at either side of it does not matter.
+    for processed in [2, 3, 4] {
+        let harness = Harness::new(&node, 0, processed).await;
+        harness
+            .emits(&refs(&events[2 * (processed as usize - 1)..]))
+            .await;
+    }
+}
+
+/// A runtime replaced without a new version, as governance can do, is still noticed.
+#[tokio::test]
+async fn code_replaced_under_the_same_version_is_read_again() {
+    let other = metadata_of(CAPTURED_SPEC, 99);
+    let mut chain = TestChain::new(VOTERS);
+    chain.push_empty(1);
+    chain.push(Contents {
+        new_runtime: Some((runtime_code(&other), CAPTURED_SPEC)),
+        ..response(CAPTURED_METADATA)
+    });
+    chain.push(response(&other));
+    let node = TestNode::start(chain).await;
+    let harness = Harness::new(&node, 0, 1).await;
+    for _ in 0..2 {
+        harness
+            .emits(&["response", "block 2", "response", "block 3", "caught up"])
+            .await;
+        harness.height.set_processed_block(Chain::Midnight, 1).await;
+    }
+}
+
+/// A runtime that calls a transaction or its outcome by another name would hide them.
+#[tokio::test]
+async fn a_runtime_without_the_names_read_here_is_held() {
+    for name in ["send_mn_transaction", "TxApplied", "TxPartialSuccess"] {
+        let mut renamed = metadata_of(CAPTURED_SPEC + 1, 0);
+        let found: Vec<_> = memchr::memmem::find_iter(&renamed, name).collect();
+        for at in found {
+            renamed[at] = b'x';
+        }
+        let mut chain = TestChain::new(VOTERS);
+        chain.push(Contents {
+            new_runtime: Some((runtime_code(&renamed), CAPTURED_SPEC + 1)),
+            ..Default::default()
+        });
+        chain.push(response(CAPTURED_METADATA));
+        let node = TestNode::start(chain).await;
+        let harness = Harness::new(&node, 0, 1).await;
+        println!("without {name}");
+        harness.holds_for("runtime-unusable").await;
+    }
+}
+
+/// Anyone may get an address into a block, so it alone neither makes a request nor holds.
+#[tokio::test]
+async fn an_address_outside_a_transaction_is_passed() {
+    let metadata = subxt::Metadata::decode_all(&mut &CAPTURED_METADATA[..]).unwrap();
+    let remark = remark_extrinsic(metadata, &hex_32(RESPONDER));
+    let mut chain = TestChain::new(VOTERS);
+    chain.push_empty(1);
+    chain.push(Contents {
+        extrinsics: vec![remark],
+        ..Default::default()
+    });
+    chain.push(response(CAPTURED_METADATA));
+    let node = TestNode::start(chain).await;
+    let harness = Harness::new(&node, 0, 1).await;
+    harness
+        .emits(&["block 2", "response", "block 3", "caught up"])
+        .await;
+    // Both blocks were decoded.
+    assert_eq!(count(&node.take_calls(), STATE), 1 + 2 + 1);
+}
+
+/// A transaction of other contracts next to a protocol call is not decoded, and a protocol
+/// call that left no event behind is passed.
+#[tokio::test]
+async fn only_applied_protocol_calls_are_decoded() {
+    let metadata = subxt::Metadata::decode_all(&mut &CAPTURED_METADATA[..]).unwrap();
+    let foreign = fallible_block_body(metadata, b"undecodable", FixtureTimestamp::Absent).unwrap();
+    let mut both = response(CAPTURED_METADATA);
+    let index = (both.extrinsics.len() + foreign.len() - 1) as u32;
+    both.extrinsics.extend(foreign);
+    let mut applied = captured_applied_status_record();
+    applied[7..39].copy_from_slice(&hex_32(RESPOND_TX_HASH));
+    let at = |index: u32| {
+        let mut record = applied.clone();
+        record[1..5].copy_from_slice(&index.to_le_bytes());
+        record
+    };
+    both.events = Some(encode_status_records(&[applied.clone(), at(index)]));
+    // Two protocol calls, of which the first failed.
+    let mut failed_first = response(CAPTURED_METADATA);
+    failed_first
+        .extrinsics
+        .push(failed_first.extrinsics[4].clone());
+    failed_first.events = Some(encode_status_records(&[at(6)]));
+
+    let mut chain = TestChain::new(VOTERS);
+    chain.push_empty(1);
+    chain.push(both);
+    chain.push(Contents {
+        events: None,
+        ..response(CAPTURED_METADATA)
+    });
+    chain.push(failed_first);
+    let node = TestNode::start(chain).await;
+    let harness = Harness::new(&node, 0, 1).await;
+    let events = [
+        "response",
+        "block 2",
+        "block 3",
+        "response",
+        "block 4",
+        "caught up",
+    ];
+    harness.emits(&events).await;
+}
+
+/// The height can move past the block that replaced the code, as adopting the network's
+/// checkpoint does. The runtime from before it is not used again.
+#[tokio::test]
+async fn a_height_moved_past_a_code_change_does_not_reuse_the_runtime() {
+    let other = metadata_of(CAPTURED_SPEC, 99);
+    let mut chain = TestChain::new(VOTERS);
+    chain.push_empty(1);
+    chain.push(response(CAPTURED_METADATA));
+    let node = TestNode::start(chain).await;
+    let harness = Harness::new(&node, 0, 1).await;
+    harness.emits(&["response", "block 2", "caught up"]).await;
+
+    node.update(|chain| {
+        chain.push(Contents {
+            new_runtime: Some((runtime_code(&other), CAPTURED_SPEC)),
+            ..Default::default()
+        });
+        chain.push(response(&other));
+    });
+    harness.height.set_processed_block(Chain::Midnight, 3).await;
+    harness.emits(&["response", "block 4", "caught up"]).await;
+}
+
+/// The proven code must be the runtime the block's state says it ran.
+#[tokio::test]
+async fn a_runtime_that_did_not_run_the_block_is_held() {
+    // Each code waits for the next block, whose state names another version: a higher one,
+    // or still the parent's although a higher version of the code would be recorded.
+    // One of another name would be recorded whatever its version is.
+    let higher = metadata_of(CAPTURED_SPEC + 1, 91);
+    let mut renamed = metadata_of(CAPTURED_SPEC - 1, 91);
+    let at = memchr::memmem::find(&renamed, b"\x20midnight\x20midnight").unwrap();
+    renamed[at..at + 9].copy_from_slice(b"\x20daylight");
+    for (code, named) in [
+        (CAPTURED_METADATA, CAPTURED_SPEC + 1),
+        (&higher[..], CAPTURED_SPEC),
+        (&renamed[..], CAPTURED_SPEC),
+    ] {
+        let mut chain = TestChain::new(VOTERS);
+        chain.push_empty(1);
+        chain.push(Contents {
+            new_runtime: Some((runtime_code(code), named)),
+            ..Default::default()
+        });
+        chain.push(response(code));
+        let node = TestNode::start(chain).await;
+        let harness = Harness::new(&node, 0, 2).await;
+        harness.holds_for("runtime-mismatch").await;
+    }
+}
+
+/// Two upgrades in consecutive blocks: each block runs what the one before it left.
+#[tokio::test]
+async fn upgrades_in_a_row_are_followed() {
+    let (one, other) = (
+        metadata_of(CAPTURED_SPEC + 1, 91),
+        metadata_of(CAPTURED_SPEC + 2, 92),
+    );
+    let mut chain = TestChain::new(VOTERS);
+    chain.push(Contents {
+        new_runtime: Some((runtime_code(&one), CAPTURED_SPEC + 1)),
+        ..response(CAPTURED_METADATA)
+    });
+    chain.push(Contents {
+        new_runtime: Some((runtime_code(&other), CAPTURED_SPEC + 2)),
+        ..response(&one)
+    });
+    chain.push(response(&other));
+    chain.push_empty(1);
+    let node = TestNode::start(chain).await;
+    let harness = Harness::new(&node, 0, 1).await;
+    let events = [
+        "response",
+        "block 2",
+        "response",
+        "block 3",
+        "block 4",
+        "caught up",
+    ];
+    harness.emits(&events).await;
+}
+
+/// A step back to code of a lower version is not recorded in the state, and is followed.
+#[tokio::test]
+async fn code_of_a_lower_version_is_used() {
+    let lower = metadata_of(CAPTURED_SPEC - 1, 91);
+    let mut chain = TestChain::new(VOTERS);
+    chain.push_empty(1);
+    chain.push(Contents {
+        new_runtime: Some((runtime_code(&lower), CAPTURED_SPEC)),
+        ..Default::default()
+    });
+    chain.push(response(&lower));
+    chain.push(response(&lower));
+    let node = TestNode::start(chain).await;
+    let harness = Harness::new(&node, 0, 1).await;
+    harness
+        .emits(&[
+            "block 2",
+            "response",
+            "block 3",
+            "response",
+            "block 4",
+            "caught up",
+        ])
+        .await;
+    // The trusted block, the events of blocks 3 and 4, and the code they share.
+    assert_eq!(count(&node.take_calls(), STATE), 4);
+}
+
+/// Follows a deployed network and prints what the indexer emits. The addresses are the
+/// network's protocol contracts, and the run starts after the processed block.
+#[tokio::test]
+#[ignore = "live: MIDNIGHT_NODE_URL, MIDNIGHT_TRUSTED_BLOCK_HASH, MIDNIGHT_PROCESSED_BLOCK, MIDNIGHT_LAST_BLOCK, MIDNIGHT_SINGLETON, MIDNIGHT_RESPONDER"]
+async fn follow_a_deployed_network() {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is unset"));
+    let number = |name: &str| var(name).parse::<u64>().unwrap();
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let mut config = http_config("127.0.0.1:1".parse().unwrap());
+    config.node_url = var("MIDNIGHT_NODE_URL").parse().unwrap();
+    config.trusted_block_hash =
+        BlockHash::from_0x_hex(&var("MIDNIGHT_TRUSTED_BLOCK_HASH")).unwrap();
+    config.central_address = MidnightAddress::from_hex(&var("MIDNIGHT_SINGLETON")).unwrap();
+    config.responder_address = MidnightAddress::from_hex(&var("MIDNIGHT_RESPONDER")).unwrap();
+    config.publisher.funding_seed = "ab".repeat(32).into();
+    let height = MockStateManager::new();
+    let processed = number("MIDNIGHT_PROCESSED_BLOCK");
+    height.set_processed_block(Chain::Midnight, processed).await;
+    let holds = RecordedHolds::default();
+    let (pk, gate) = (test_root_pk(), SharedBackoff::new());
+    let indexer = MidnightIndexer::new(config, height, holds.clone(), pk, gate)
+        .await
+        .unwrap();
+
+    let last = number("MIDNIGHT_LAST_BLOCK");
+    let (events_tx, mut events_rx) = chain_event_channel();
+    let cancel = CancellationToken::new();
+    let run = indexer.run(events_tx, cancel.clone());
+    let print = async {
+        let mut next = processed + 1;
+        while let Some(event) = events_rx.recv().await {
+            println!("{event:?}");
+            if let ChainEvent::Block(number) = event {
+                assert_eq!(number, next, "blocks come in order");
+                next += 1;
+                if number >= last {
+                    cancel.cancel();
+                }
+            }
+        }
+        next
+    };
+    let (result, next) = tokio::join!(run, print);
+    result.unwrap();
+    assert!(next > last, "the run stopped at block {}", next - 1);
+    assert!(holds.0.lock().unwrap().is_empty());
 }
