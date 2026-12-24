@@ -230,7 +230,7 @@ async fn an_answered_leg_is_forgotten() {
 
 #[tokio::test(start_paused = true)]
 async fn a_leg_admitted_after_its_deadline_counts_at_once() {
-    let (chain, kind) = (Chain::Hydration, RequestKind::RespondBidirectional);
+    let (chain, kind) = (Chain::Canton, RequestKind::RespondBidirectional);
     let monitor = DelayMonitor::spawn();
     settle(50).await;
 
@@ -405,7 +405,7 @@ fn burst_id(index: u32) -> SignId {
 #[tokio::test(start_paused = true)]
 async fn a_late_burst_past_the_old_cap_is_not_recounted_on_catch_up() {
     const BURST: u32 = 8_193;
-    let (chain, kind) = (Chain::Hydration, RequestKind::Sign);
+    let (chain, kind) = (Chain::Canton, RequestKind::Sign);
     let monitor = DelayMonitor::spawn();
     for index in 0..BURST {
         monitor.watch_until(burst_id(index), kind, chain, 0, after(10));
@@ -607,7 +607,7 @@ async fn superseding_at_deadline_before_timer_runs_counts_as_delayed() {
 /// and its registration: the stale registration does not watch it.
 #[tokio::test(start_paused = true)]
 async fn a_leg_superseded_before_it_is_watched_is_not_watched_later() {
-    let (chain, kind) = (Chain::Hydration, RequestKind::SignBidirectional);
+    let (chain, kind) = (Chain::Canton, RequestKind::SignBidirectional);
     let monitor = DelayMonitor::spawn();
 
     monitor.superseded(chain, sign_id(20), None);
