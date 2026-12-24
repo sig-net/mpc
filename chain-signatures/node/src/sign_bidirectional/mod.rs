@@ -255,6 +255,7 @@ mod tests {
     fn validate_rejects_unsupported_target_chain() {
         assert!(solana_event(Chain::Ethereum).validate().is_ok());
         assert!(solana_event(Chain::Solana).validate().is_err());
+        assert!(solana_event(Chain::Zcash).validate().is_err());
     }
 
     #[test]
