@@ -529,11 +529,11 @@ fn forked(chain: &TestChain) -> TestChain {
 /// verified here from either side.
 #[tokio::test]
 async fn every_second_answer_from_another_chain_is_no_standstill() {
-    for (trusted, processed) in [(9, 1), (9, 7), (5, 5)] {
+    for (root, processed) in [(9, 1), (9, 7), (5, 5)] {
         for bad in [0, 1] {
             let fork = forked(&many_sets());
             let node = TestNode::start(many_sets()).await;
-            let harness = Harness::new(&node, trusted, processed).await;
+            let harness = Harness::new(&node, root, processed).await;
             let calls = Arc::new(AtomicU64::new(0));
             for method in [HEAD, HEADER, BLOCK, FINALITY] {
                 let (fork, calls) = (fork.clone(), calls.clone());
@@ -563,7 +563,7 @@ async fn every_second_answer_from_another_chain_is_no_standstill() {
             let seen = seen_within_some_runs(&node, &harness, "block 12").await;
             let mut events = events_of_many_sets(processed + 1);
             events.pop();
-            assert_eq!(seen, events, "{trusted} {processed} {bad}");
+            assert_eq!(seen, events, "{root} {processed} {bad}");
         }
     }
 }
@@ -941,13 +941,13 @@ async fn a_set_too_large_for_one_proof_is_followed() {
     // Room for the headers between two blocks that are asked for, and for twice as many.
     for others in [15, 30] {
         let cap = chain.proof_between(1, 1 + others).len();
-        for trusted in [0, 80, 50] {
+        for root in [0, 80, 50] {
             let node = TestNode::start(chain.clone()).await;
             node.cap_proofs(cap);
-            let harness = Harness::new(&node, trusted, 1).await;
+            let harness = Harness::new(&node, root, 1).await;
             harness.emits(&refs(&events)).await;
             let calls = node.take_calls();
-            assert!(count(&calls, HEADER) >= 9, "{others} {trusted}");
+            assert!(count(&calls, HEADER) >= 9, "{others} {root}");
         }
     }
 }
@@ -1306,12 +1306,12 @@ async fn a_lie_below_the_verified_block_is_held() {
     ];
     // The links end at the parent of the trusted block. Block 8 is inside a set and block 7
     // starts one, so each kind of link is made.
-    for trusted in [9, 8] {
+    for root in [9, 8] {
         for (lie, held, tell) in lies {
-            println!("below block {trusted} the node serves {lie}");
+            println!("below block {root} the node serves {lie}");
             let node = TestNode::start(many_sets()).await;
-            let harness = Harness::new(&node, trusted, 1).await;
-            tell(&node, trusted as u64);
+            let harness = Harness::new(&node, root, 1).await;
+            tell(&node, root as u64);
             if held {
                 harness.holds_for("header-mismatch").await;
                 node.be_honest();
