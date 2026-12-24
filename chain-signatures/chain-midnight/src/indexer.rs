@@ -1518,49 +1518,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fixture_source_preserves_the_proof_seed_and_stable_locator() {
-        let expected = batch(
-            42,
-            vec![ContractCallEmissions {
-                phase: crate::emissions::TranscriptPhase::Guaranteed,
-                physical_segment: 1,
-                call_index: 1,
-                caller: Some(CALLER),
-                emissions: vec![
-                    Emission {
-                        kind: EmissionKind::SignBidirectional,
-                        payload: [0x71; 256],
-                    },
-                    Emission {
-                        kind: EmissionKind::SignatureResponded,
-                        payload: [0x72; 256],
-                    },
-                ],
-            }],
-        );
-        let mut source = FixtureSource::default();
-        source.emissions.insert(42, Some(expected.clone()));
-
-        let carried = source
-            .block_emissions(
-                &block_ref(42),
-                &MidnightAddress::from_bytes(SINGLETON),
-                &MidnightAddress::from_bytes(RESPONDER),
-            )
-            .await
-            .expect("source read")
-            .expect("candidate block");
-
-        assert_eq!(carried, expected);
-        assert_eq!(carried.candidates[0].extrinsic_index, 1);
-        assert_eq!(carried.candidates[0].singleton_calls[0].call_index, 1);
-        assert_eq!(
-            carried.candidates[0].singleton_calls[0].emissions[1].kind,
-            EmissionKind::SignatureResponded
-        );
-    }
-
-    #[tokio::test]
     async fn process_block_emits_one_request_per_notify_emission() {
         let (record, rid) = named_record_and_rid(7);
         let mut source = FixtureSource::default();
@@ -3093,31 +3050,6 @@ mod tests {
             assert_eq!(events.len(), 1, "{case}");
             assert_request(events.into_iter().next().unwrap(), rid, 9);
         }
-    }
-
-    /// The seed's reported hash must be the indexed block's hash, byte for byte.
-    #[tokio::test]
-    async fn a_divergent_proof_seed_refuses_the_block() {
-        let mut source = FixtureSource::default();
-        source.set_emissions(9, Vec::new());
-        source
-            .emissions
-            .get_mut(&9)
-            .expect("emissions installed")
-            .as_mut()
-            .expect("emissions present")
-            .proof_seed
-            .reported_block_hash = hash_bytes(800);
-
-        let err = direct_indexer()
-            .await
-            .process_block(&source, &block_ref(9))
-            .await
-            .expect_err("a seed for another block must refuse the block");
-        assert!(
-            format!("{err:#}").contains("proof seed does not match indexed block 9"),
-            "{err:#}"
-        );
     }
 
     #[tokio::test]

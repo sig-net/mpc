@@ -195,7 +195,7 @@ struct ScriptedRequest {
 }
 
 /// Wraps a JSON-RPC payload in an HTTP reply sized by its own byte length.
-fn http_json(payload: String) -> String {
+pub fn http_json(payload: String) -> String {
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
@@ -271,7 +271,7 @@ pub async fn scripted_rpc_node(script: &[(&'static str, Vec<ScriptedReply>)]) ->
 }
 
 /// Reads one HTTP body, preserving bytes received with the headers.
-async fn read_request_body(stream: &mut tokio::net::TcpStream) -> anyhow::Result<Vec<u8>> {
+pub async fn read_request_body(stream: &mut tokio::net::TcpStream) -> anyhow::Result<Vec<u8>> {
     let mut buf = Vec::with_capacity(1024);
     let head_end = loop {
         let mut chunk = [0u8; 1024];
