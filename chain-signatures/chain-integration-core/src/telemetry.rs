@@ -28,6 +28,10 @@ pub trait ChainTelemetry: Send + Sync + Clone + 'static {
     /// per polled id, classification failures once per watched request.
     fn bidirectional_extraction_failed(&self, kind: ExtractionFailureKind);
 
+    /// Counts a block the indexer refused to pass, by reason: its RPC served something
+    /// that does not verify or that this node cannot read.
+    fn block_held(&self, _reason: &'static str) {}
+
     /// Counts a deferred Tron expiry scan, by the deferral's class.
     fn expiry_scan_deferred(&self, _kind: ExpiryDeferralKind) {}
 }

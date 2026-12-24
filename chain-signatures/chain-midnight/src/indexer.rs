@@ -18,8 +18,8 @@ use crate::source::{BlockEmissions, ChainSource, ContractState, LiveSource};
 use crate::types::BlockHash;
 use crate::types::MidnightAddress;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -80,6 +80,9 @@ pub struct MidnightIndexer<S: StateManager, T: ChainTelemetry> {
     gate: SharedBackoff,
     /// Gate windows armed by fixture and live reads, in milliseconds.
     parked_ms: Arc<AtomicU64>,
+    /// Where a node without a processed block started. Until it has processed one, a
+    /// restarted run starts there again instead of skipping what stopped the last run.
+    started_at: Mutex<Option<u64>>,
 }
 
 impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
@@ -98,6 +101,7 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
             root_pk,
             gate,
             parked_ms: Arc::new(AtomicU64::new(0)),
+            started_at: Default::default(),
         })
     }
 }
@@ -582,13 +586,7 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
             match result {
                 Ok(requests) => return Ok(Some(requests)),
                 Err(err) => {
-                    if let Some(block_hold) = err.downcast_ref::<BlockHold>() {
-                        tracing::error!(
-                            reason = block_hold.reason,
-                            height = block_hold.height,
-                            error = %format_args!("{:#}", block_hold.cause),
-                            "midnight block processing held"
-                        );
+                    if err.downcast_ref::<BlockHold>().is_some() {
                         return Err(err);
                     }
                     let parked = Duration::from_millis(self.parked_ms.swap(0, Ordering::Relaxed));
@@ -727,11 +725,52 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         events_tx: mpsc::Sender<ChainEvent>,
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
-        let checkpoint = self
+        let result = self.follow(source, events_tx, cancel).await;
+        // Drops the start once a height is processed, so that a height reset before the
+        // next run is a fresh start.
+        self.resume_height().await;
+        if let Some(hold) = result
+            .as_ref()
+            .err()
+            .and_then(|err| err.downcast_ref::<BlockHold>())
+        {
+            tracing::error!(
+                reason = hold.reason,
+                height = hold.height,
+                error = %format_args!("{:#}", hold.cause),
+                "midnight block processing held"
+            );
+            self.telemetry.block_held(hold.reason);
+        }
+        result
+    }
+
+    /// The height to go on from: the processed one, or else where this node started.
+    /// `None` is a fresh start. A processed height ends the start's use for good.
+    async fn resume_height(&self) -> Option<u64> {
+        let processed = self
             .state_manager
             .get_processed_block(Chain::Midnight)
             .await
-            .unwrap_or(0);
+            .filter(|processed| *processed > 0);
+        let mut started_at = self
+            .started_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if processed.is_some() {
+            *started_at = None;
+        }
+        processed.or(*started_at)
+    }
+
+    /// Catches up to the finalized head, then follows it until `cancel` or an error.
+    async fn follow<C: ChainSource>(
+        &self,
+        source: &C,
+        events_tx: mpsc::Sender<ChainEvent>,
+        cancel: CancellationToken,
+    ) -> anyhow::Result<()> {
+        let checkpoint = self.resume_height().await;
         let Some(anchor) = Self::through_throttle(&cancel, || source.finalized_head())
             .await
             .map_err(|err| err.context("failed to sample the midnight anchor"))?
@@ -739,17 +778,20 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
             return Ok(());
         };
 
-        let mut last_processed = checkpoint;
-        if checkpoint == 0 {
+        let mut last_processed = checkpoint.unwrap_or(anchor.number);
+        if checkpoint.is_none() {
             // A fresh node has no gap to close, and walking from genesis would
             // reprocess the whole chain, so catchup anchors at the finalized head.
             tracing::info!(
                 anchor = anchor.number,
                 "midnight fresh start: no checkpoint, anchoring at the finalized head"
             );
-            last_processed = anchor.number;
+            *self
+                .started_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(anchor.number);
         } else {
-            for number in checkpoint.saturating_add(1)..anchor.number {
+            for number in last_processed.saturating_add(1)..anchor.number {
                 match self
                     .index_height(source, &events_tx, number, &cancel)
                     .await?
@@ -758,7 +800,7 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
                     Indexed::Cancelled => return Ok(()),
                 }
             }
-            if anchor.number > checkpoint {
+            if anchor.number > last_processed {
                 match self
                     .index_block(source, &events_tx, &anchor, &cancel)
                     .await?
