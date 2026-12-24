@@ -43,7 +43,7 @@ pub use config::{IndexerConfig, MidnightConfig, OutputStorageConfig, PublisherCo
 pub use funding::DustCheckpointStore;
 pub use indexer::MidnightIndexer;
 pub use output_storage::OUTPUT_OBJECT_PREFIX;
-pub use publisher::{RecoveringMidnightPublisher, ResponseAwaiter};
+pub use publisher::RecoveringMidnightPublisher;
 #[cfg(feature = "sandbox")]
 pub use rpc::reads::probe_network_id;
 pub use types::{MidnightAddress, NetworkId, UnsupportedNetwork};

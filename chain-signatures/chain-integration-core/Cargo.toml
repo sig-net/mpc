@@ -21,7 +21,8 @@ signet-crypto.workspace = true
 rand.workspace = true
 tracing.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
+# `AbortOnDropHandle` lives behind tokio-util's `rt` feature.
+tokio-util = { workspace = true, features = ["rt"] }
 reqwest.workspace = true
 
 [dev-dependencies]
