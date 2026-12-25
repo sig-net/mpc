@@ -7,9 +7,11 @@
 #   ./scripts/setup-deps.sh --install-act   # act CI runner only (never part of --check/--install)
 #   SETUP_DEPS_SKIP=1 ./scripts/setup-deps.sh --install  # no-op for fast loops
 #
-# scope is "" (core) or "all" / "extended" (core + Solana, Anchor, Java,
-# dpm/Canton SDK, Compact). Core covers building the workspace, unit tests,
-# fixture/cluster integration tests, and Anvil EVM tests.
+# scope is "" (core), "midnight" (--check only: Node.js/npm + Compact),
+# "node" (--check only: Node.js >= 22.13), or "all" / "extended" (core +
+# Solana, Anchor, Java, dpm/Canton SDK, Node.js/npm, Compact). Core covers
+# building the workspace, unit tests, fixture/cluster integration tests, and
+# Anvil EVM tests.
 
 set -u
 
@@ -26,10 +28,6 @@ CARGO_NEAR_VERSION="$(sed -n 's/^VERSION="\(.*\)"/\1/p' "$(dirname "$0")/install
 
 MODE="${1:-}"
 SCOPE="${2:-}"
-EXTENDED=0
-if [ "$SCOPE" = "all" ] || [ "$SCOPE" = "extended" ] || [ "$SCOPE" = "--extended" ]; then
-    EXTENDED=1
-fi
 
 OS="$(uname -s)"
 FAIL=0
@@ -53,6 +51,18 @@ note_path_dir() {
     fi
 }
 
+# Matches chain-signatures/midnight-devtools/package.json ("node": ">=22.13.0").
+node_meets_min() {
+    have node || return 1
+    VER="$(node -v 2>/dev/null || true)"
+    MAJOR="$(printf '%s\n' "$VER" | sed -n 's/^v\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1/p')"
+    MINOR="$(printf '%s\n' "$VER" | sed -n 's/^v\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\2/p')"
+    if [ -z "$MAJOR" ] || [ -z "$MINOR" ]; then
+        return 1
+    fi
+    [ "$MAJOR" -gt 22 ] || { [ "$MAJOR" -eq 22 ] && [ "$MINOR" -ge 13 ]; }
+}
+
 check_core() {
     if have rustup; then ok "rustup $(rustup --version 2>/dev/null | head -n 1)"; else miss "rustup"; hint "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal"; fi
     if have cargo; then ok "cargo $(cargo --version)"; else miss "cargo (via rustup)"; fi
@@ -72,14 +82,25 @@ check_core() {
     if have docker && docker info >/dev/null 2>&1; then
         if docker image inspect "$REDIS_IMAGE" >/dev/null 2>&1; then ok "${REDIS_IMAGE} image"; else printf 'note - %s image not cached; testcontainers pulls it on first run\n' "$REDIS_IMAGE"; fi
     fi
-    if have node; then
-        MAJOR="$(node -v 2>/dev/null | sed 's/^v\([0-9]*\).*/\1/')"
-        if [ -n "$MAJOR" ] && [ "$MAJOR" -ge 22 ]; then ok "node $(node -v)"; else miss "node >= 22 (found $(node -v))"; fi
-    else
-        miss "node >= 22"
-    fi
-    if have npm; then ok "npm"; else miss "npm (ships with node)"; fi
     if anvil --version 2>/dev/null | grep -qF "${FOUNDRY_VERSION#v}"; then ok "anvil ${FOUNDRY_VERSION}"; else miss "anvil (foundry ${FOUNDRY_VERSION})"; hint "curl -L https://foundry.paradigm.xyz | bash && foundryup --install ${FOUNDRY_VERSION}"; fi
+}
+
+check_node() {
+    if node_meets_min; then
+        ok "node $(node -v)"
+    elif have node; then
+        miss "node >= 22.13 (found $(node -v))"
+        hint "install Node.js >= 22.13 (https://nodejs.org/) or run: just setup \"\" all"
+    else
+        miss "node >= 22.13"
+        hint "install Node.js >= 22.13 (https://nodejs.org/) or run: just setup \"\" all"
+    fi
+}
+
+check_midnight() {
+    check_node
+    if have npm; then ok "npm $(npm -v 2>/dev/null)"; else miss "npm (ships with node)"; fi
+    if have compact; then ok "compact"; else miss "compact launcher 0.5.3 + compactc ${COMPACTC_VERSION}"; hint "see .github/workflows/test-chain-midnight.yml (Linux pins)"; fi
 }
 
 check_extended() {
@@ -87,7 +108,7 @@ check_extended() {
     if have anchor && anchor --version 2>/dev/null | grep -q "$ANCHOR_VERSION"; then ok "anchor $(anchor --version)"; else miss "anchor ${ANCHOR_VERSION}"; hint "cargo install --git https://github.com/solana-foundation/anchor --tag v${ANCHOR_VERSION} avm --locked && avm install ${ANCHOR_VERSION} && avm use ${ANCHOR_VERSION}"; fi
     if java -version 2>&1 | grep -q "21"; then ok "java 21"; else miss "java 21 (temurin)"; fi
     if have dpm; then ok "dpm $(dpm --version 2>/dev/null | head -n 1)"; else miss "dpm (Canton SDK ${CANTON_SDK})"; hint "curl -fsSL https://get.digitalasset.com/install/install.sh | sh && dpm install ${CANTON_SDK}"; fi
-    if have compact; then ok "compact"; else miss "compact launcher 0.5.3 + compactc ${COMPACTC_VERSION}"; hint "see .github/workflows/test-chain-midnight.yml (Linux pins)"; fi
+    check_midnight
 }
 
 apt_install() {
@@ -156,12 +177,15 @@ ensure_act() {
 }
 
 ensure_node() {
-    if have node; then
-        MAJOR="$(node -v 2>/dev/null | sed 's/^v\([0-9]*\).*/\1/')"
-        if [ -n "$MAJOR" ] && [ "$MAJOR" -ge 22 ]; then return 0; fi
-    fi
+    if node_meets_min && have npm; then return 0; fi
     case "$OS" in
-        Darwin) brew install node ;;
+        Darwin)
+            if brew list --formula node >/dev/null 2>&1; then
+                brew upgrade node
+            else
+                brew install node
+            fi
+            ;;
         Linux) curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs ;;
         *) return 1 ;;
     esac
@@ -216,6 +240,7 @@ ensure_extended() {
         "$HOME/.dpm/bin/dpm" install "$CANTON_SDK" || dpm install "$CANTON_SDK"
         note_path_dir "$HOME/.dpm/bin"
     fi
+    ensure_node
     if [ "$OS" = "Linux" ] && ! have compact; then
         curl --proto '=https' --tlsv1.2 -LsSf --retry 4 -o /tmp/compact-installer.sh https://github.com/midnightntwrk/compact/releases/download/compact-v0.5.3/compact-installer.sh
         sh /tmp/compact-installer.sh
@@ -232,13 +257,44 @@ ensure_extended() {
 
 case "$MODE" in
     --check)
-        printf 'checking %s dependencies on %s...\n' "$([ "$EXTENDED" = 1 ] && echo core+extended || echo core)" "$OS"
-        check_core
-        [ "$EXTENDED" = 1 ] && check_extended
+        case "$SCOPE" in
+            "")
+                printf 'checking core dependencies on %s...\n' "$OS"
+                check_core
+                ;;
+            all|extended|--extended)
+                printf 'checking core+extended dependencies on %s...\n' "$OS"
+                check_core
+                check_extended
+                ;;
+            midnight)
+                printf 'checking midnight dependencies on %s...\n' "$OS"
+                check_midnight
+                ;;
+            node)
+                check_node
+                ;;
+            *)
+                printf 'unknown --check scope: %s (expected "", "all", "extended", "midnight", or "node")\n' "$SCOPE" >&2
+                exit 2
+                ;;
+        esac
         if [ "$FAIL" -gt 0 ]; then printf '%d missing requirement(s)\n' "$FAIL"; exit 1; fi
-        printf 'all requirements met\n'
+        [ "$SCOPE" = "node" ] || printf 'all requirements met\n'
         ;;
     --install)
+        case "$SCOPE" in
+            "") EXTENDED=0 ;;
+            all|extended|--extended) EXTENDED=1 ;;
+            midnight|node)
+                printf "scope '%s' is check-only; use --install all instead\n" "$SCOPE" >&2
+                exit 2
+                ;;
+            *)
+                printf 'unknown --install scope: %s (expected "", "all", or "extended")\n' "$SCOPE" >&2
+                exit 2
+                ;;
+        esac
         if [ "${SETUP_DEPS_SKIP:-0}" = "1" ]; then printf 'skipping dependency install (SETUP_DEPS_SKIP=1)\n'; exit 0; fi
         if [ "${SETUP_DEPS_FORCE:-0}" != "1" ] && { [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-}" = "true" ]; }; then
             printf 'skipping dependency install (CI detected; SETUP_DEPS_FORCE=1 to override)\n'
@@ -253,7 +309,6 @@ case "$MODE" in
         ensure_nextest
         ensure_cargo_near
         ensure_cargo_deny
-        ensure_node
         ensure_foundry
         ensure_docker || true
         [ "$EXTENDED" = 1 ] && ensure_extended
@@ -274,7 +329,7 @@ case "$MODE" in
         exit 1
         ;;
     *)
-        printf 'usage: %s --check|--install [all|extended]|--install-act\n' "$0"
+        printf 'usage: %s --check [all|extended|midnight|node]|--install [all|extended]|--install-act\n' "$0"
         exit 2
         ;;
 esac
