@@ -123,6 +123,8 @@ jobs:
         run: just build midnight
         env:
           REAL_STACK_CONTRACTS_RESTORED: ${{ steps.real-stack-contracts.outputs.cache-hit }}
+          # Node and Compact are pinned above; skip invoking cargo xtask before rust-cache restores.
+          SETUP_DEPS_SKIP: "1"
 
       # Catches Compact ⇄ TS SDK drift before Rust tests embed a stale fixture.
       # `just build midnight` just compiled `api-parity-oracle` via `postcompile:real-stack-caller`,

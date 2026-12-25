@@ -71,7 +71,7 @@ sha2.workspace = true                                # M1
 - **T1. One Rust version.** The exact release in `rust-toolchain.toml`. The
   workflows and the `Dockerfile` repeat it and change in the same PR. *(review)*
 - **T2. Exact versions.** A tool that a workflow downloads names an exact
-  version, and `scripts/setup-deps.sh` installs the same ones. An image names
+  version, and `xtask` (`xtask/src/deps.rs`) checks and installs the same ones. An image names
   its tag and digest: `redis:7.4.12@sha256:…`. A runner label names its
   Ubuntu release (`ubuntu-24.04`); `apt-get` packages come from that release
   or the pinned base image. *(review)*
