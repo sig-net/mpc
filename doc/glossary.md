@@ -30,20 +30,10 @@ A one-shot input generated ahead of time and consumed by at most one
 `storage/protocol_storage.rs`). Each artifact has a single [owner](#owner) and
 a set of [holders](#holder).
 
-Its states are `Generating` (the [generation](#generation) protocol that
-produces it is still running), `Available` (stored and ready to use) and
-`Using` (taken by a running generation), with implicit `init` and `done`. The
-explicit states are stored and ideally persisted, and the change to `Using`
-must be persisted as soon as the artifact leaves storage. See
-[node-specification.md](node-specification.md) and
-[state-sync.md](state-sync.md).
-
-*Code today:* artifacts are stored in Redis, and their marks `Generating`,
-`Pending` (a [reservation](#reservation)) and `Using` live only in memory
-(`ReservedKind`, `storage/protocol_storage.rs`). There is no `Available`
-mark: an artifact in Redis with no mark plays that role. A crash loses an
-artifact in `Using`, and `Using` clears whenever the consuming generation
-ends, even when it fails.
+Its states at a node are stored (in Redis), `Generating`, `Pending`,
+`Using` and absent; the three in code font live only in memory
+(`ReservedKind`, `storage/protocol_storage.rs`). See
+[state-sync.md](state-sync.md#1-artifacts-and-their-states).
 
 ## Attestation
 
@@ -339,8 +329,8 @@ same one (`SignId`, `signet-primitives/src/crypto.rs`). See
 A [proposer](#proposer)'s claim on one of its own stored
 [artifacts](#artifact) for a [posit](#posit), so that its other posits
 running at the same time do not pick the same artifact. The artifact stays
-stored and, in the spec's terms, `Available`. The START commit removes it and
-makes it `Using`; a posit that ends before START releases it. A reservation
+stored. The START commit removes it from Redis and makes it `Using`; a posit
+that ends before START releases it. A reservation
 is local to the proposer and kept only in memory, so a restart drops it
 (`ArtifactReservation`, `ReservedKind::Pending`,
 `storage/protocol_storage.rs`). See
@@ -386,7 +376,7 @@ The chain a [request](#request) is made on and answered on.
 ## State sync
 
 The exchange in which an [artifact](#artifact)'s [owner](#owner) and its
-[holders](#holder) repair the holder directory after one of them lost data.
+[holders](#holder) repair their records after one of them lost data.
 It runs whenever a node connects or reconnects to a peer, and when a sign
 [posit](#posit) fails on REJECTs: the peers that rejected its
 [presignature](#presignature) as missing (`MissingArtifact`) are synced again

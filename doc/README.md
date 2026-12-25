@@ -20,8 +20,7 @@ How to write and update these docs: [Documentation conventions](../CONTRIBUTING.
 - [Bidirectional calls: EVM](bidirectional-evm.md), [Tron](bidirectional-tron.md) and [transparent Zcash](bidirectional-zcash.md): what each target chain adds, from its transaction format to output recovery.
 - [Checkpoints](checkpoints.md): the per-chain backlog, how nodes agree on it at fixed heights through governance votes, and how a joining or lagging node catches up from the agreed checkpoint.
 - [Mesh](mesh.md): how a node tracks each peer's status (Offline, Inactive, Syncing, Active) and which peers it may propose to.
-- [Node specification](node-specification.md): the original design of protocol invocations, artifact lifecycle and participant selection.
-- [State sync](state-sync.md): how an artifact's owner and its holders repair the share holder directory after one of them lost data, and why that never deletes a share still in use.
+- [State sync](state-sync.md): artifact lifecycle, and how an artifact's owner and its holders repair their records after one of them lost data without ever making an artifact usable twice.
 
 ## Keys
 
