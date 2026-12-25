@@ -550,6 +550,10 @@ impl TestNode {
         self.state.lock().unwrap().proof_cap = bytes;
     }
 
+    pub(crate) fn be_honest(&self) {
+        self.state.lock().unwrap().lies.clear();
+    }
+
     /// Changes the chain; every block it then has is final.
     pub(crate) fn update(&self, update: impl FnOnce(&mut TestChain)) {
         let mut state = self.state.lock().unwrap();
