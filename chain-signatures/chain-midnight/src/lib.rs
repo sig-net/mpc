@@ -43,8 +43,7 @@ mod test_utils;
 mod tx;
 pub(crate) mod types;
 
-pub use attestation::validate_attestation_response;
-pub use checkpoint::CheckpointStore;
+pub use attestation::{ATTESTATION_HASHER, validate_attestation_response};
 pub use config::{IndexerConfig, MidnightConfig, OutputStorageConfig, PublisherConfig, RpcConfig};
 pub use indexer::MidnightIndexer;
 pub use output_storage::OUTPUT_OBJECT_PREFIX;
