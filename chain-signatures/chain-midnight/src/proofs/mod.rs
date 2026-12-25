@@ -2,10 +2,12 @@
 //! the RPC serves. Nothing here does I/O: every function takes served bytes and what is
 //! already verified, and returns verified data or a [`ProofError`].
 //!
-//! A verified header fixes the block's body and, through a read proof, any entry of its
-//! state ([`state`]), which includes the runtime code that explains the bytes of the blocks
-//! after it ([`runtime`]).
+//! A verified header comes from a GRANDPA justification ([`finality`]) or from the
+//! parent hash of another verified header. It fixes the block's body and, through a read
+//! proof, any entry of its state ([`state`]), which includes the runtime code that
+//! explains the bytes of the blocks after it ([`runtime`]).
 
+pub(crate) mod finality;
 pub(crate) mod runtime;
 pub(crate) mod state;
 #[cfg(test)]

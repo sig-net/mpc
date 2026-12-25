@@ -3990,6 +3990,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "finality-grandpa"
+version = "0.16.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4f8f43dc520133541781ec03a8cab158ae8b7f7169cdf22e9050aa6cf0fbdfc"
+dependencies = [
+ "either",
+ "futures",
+ "num-traits",
+ "parity-scale-codec",
+ "scale-info",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6993,6 +7006,8 @@ dependencies = [
  "bip32",
  "bytes",
  "crc32c",
+ "ed25519-zebra",
+ "finality-grandpa",
  "futures-util",
  "google-cloud-auth",
  "google-cloud-storage",
