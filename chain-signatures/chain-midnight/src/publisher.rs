@@ -2,19 +2,21 @@
 //! intent per signature, built, proven, paid for and posted in process.
 
 use std::future::Future;
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::Context as _;
 use async_trait::async_trait;
 use k256::elliptic_curve::sec1::ToEncodedPoint as _;
+use midnight_ledger_v9::dust::DustSecretKey;
 use minocrab_publisher::{Attestation, EcdsaSignature};
 use mpc_chain_integration_core::utils::retry::RpcFailure;
-use mpc_chain_integration_core::{ChainPublisher, PublishAction, PublisherTelemetry};
+use mpc_chain_integration_core::{
+    ChainPublisher, PublishAction, PublisherTelemetry, RecoveringPublisher, ResponseAwaiter,
+};
 use mpc_primitives::{Chain, SignKind, Signature};
 use mpc_utils::time::current_unix_timestamp;
 use secrecy::ExposeSecret as _;
-use tokio_util::task::AbortOnDropHandle;
 
 use crate::attestation::validate_attestation_response;
 use crate::config::{MidnightConfig, PublisherConfig};
@@ -48,16 +50,6 @@ pub(crate) trait IntentClient: Send + Sync {
     async fn submit(&self, intent: &[u8]) -> anyhow::Result<Submitted>;
 }
 
-/// Whether this node still waits for the response an action carries. A publish waits
-/// behind the flow lock for every attempt queued ahead of it, each one or more proofs
-/// long, so another node's response can land in the meantime; the publisher asks again
-/// once its turn comes and before it submits, and drops a response no longer awaited
-/// instead of proving, paying for and posting it a second time.
-#[async_trait]
-pub trait ResponseAwaiter: Send + Sync {
-    async fn still_awaited(&self, action: &PublishAction) -> anyhow::Result<bool>;
-}
-
 /// One respond call, marshalled off the action before anything is read.
 struct RespondCall {
     circuit: RespondCircuit,
@@ -65,8 +57,33 @@ struct RespondCall {
     signature: EcdsaSignature,
 }
 
+/// Local config, circuit provers, and DUST key validated synchronously before
+/// background connect.
+pub(crate) struct PublisherSetup {
+    config: MidnightConfig,
+    provers: Arc<Provers>,
+    key: DustSecretKey,
+}
+
+impl PublisherSetup {
+    pub(crate) fn new(config: &MidnightConfig) -> anyhow::Result<Self> {
+        config.validate()?;
+        let provers = Arc::new(Provers::new(
+            &config.publisher.contract_artifacts_dir,
+            &config.publisher.zk_params_dir,
+        )?);
+        let key = parse_seed(config.publisher.funding_seed.expose_secret())
+            .and_then(|seed| dust_secret_key(&seed))?;
+        Ok(Self {
+            config: config.clone(),
+            provers,
+            key,
+        })
+    }
+}
+
 /// Posts MPC responses to the Midnight signet responder.
-pub struct MidnightPublisher {
+pub(crate) struct MidnightPublisher {
     config: PublisherConfig,
     reads: Arc<dyn PinnedReads>,
     client: Arc<dyn IntentClient>,
@@ -80,34 +97,30 @@ pub struct MidnightPublisher {
 }
 
 impl MidnightPublisher {
-    /// Dials the node, starts the funding wallet's DUST replay, and loads the provers.
-    /// The network id the node reports is the one every transaction is built for.
-    pub async fn connect(
-        config: &MidnightConfig,
+    /// Dials the node and starts the funding wallet and optional output cache.
+    pub(crate) async fn connect(
+        setup: &PublisherSetup,
         telemetry: Arc<dyn PublisherTelemetry>,
         awaiter: Arc<dyn ResponseAwaiter>,
         checkpoints: Option<Arc<dyn DustCheckpointStore>>,
     ) -> anyhow::Result<Self> {
-        config.publisher.validate_output_storage()?;
         // The refusal an unsupported network meets: connect() fails on the id the
         // node reports, before anything starts.
-        let rpc = Arc::new(MidnightPublisherRpc::connect(config).await?);
+        let rpc = Arc::new(
+            MidnightPublisherRpc::connect(&setup.config)
+                .await
+                .map_err(classify_connect_error)?,
+        );
         let output_store = RecoveringOutputStore::start(
-            config.publisher.output_storage.as_ref(),
+            setup.config.publisher.output_storage.as_ref(),
             rpc.network_id(),
-            config.central_address,
+            setup.config.central_address,
         )?
         .map(|store| Arc::new(store) as Arc<dyn OutputStore>);
-        // Before the wallet starts: a failed connect leaves nothing replaying.
-        let provers = Arc::new(Provers::new(
-            &config.publisher.contract_artifacts_dir,
-            &config.publisher.zk_params_dir,
-        )?);
-        let key = dust_secret_key(&parse_seed(config.publisher.funding_seed.expose_secret())?)?;
         let wallet = FundingWallet::start(
-            key,
+            setup.key.clone(),
             Arc::new(IndexerDustEvents::new(
-                config.publisher.indexer_ws_url.clone(),
+                setup.config.publisher.indexer_ws_url.clone(),
             )),
             checkpoints,
             telemetry.clone(),
@@ -115,13 +128,13 @@ impl MidnightPublisher {
         let client = Arc::new(NativeIntentClient::new(
             rpc.clone(),
             wallet,
-            provers,
+            setup.provers.clone(),
             rpc.network_id(),
-            config.publisher.submit_timeout,
+            setup.config.publisher.submit_timeout,
         ));
         Ok(Self::new(
-            &config.publisher,
-            config.responder_address,
+            &setup.config.publisher,
+            setup.config.responder_address,
             rpc,
             client,
             output_store,
@@ -304,67 +317,47 @@ impl ChainPublisher for MidnightPublisher {
     }
 }
 
-/// Keeps Midnight publishing recoverable when the node is unreachable or the provers
-/// cannot load at startup: a background task connects with backoff, and until it has,
-/// each publish fails retryably instead of the chain going unpublished until a restart.
+fn classify_connect_error(error: anyhow::Error) -> anyhow::Error {
+    if error
+        .chain()
+        .any(|cause| cause.is::<crate::types::UnsupportedNetwork>())
+    {
+        return anyhow::Error::new(RpcFailure::terminal(format!("{error:#}")));
+    }
+    error
+}
+
+/// Connects [`MidnightPublisher`] in the background after synchronous local
+/// setup, failing publishes retryably until ready.
 pub struct RecoveringMidnightPublisher {
-    ready: Arc<OnceLock<MidnightPublisher>>,
-    _connector: AbortOnDropHandle<()>,
+    inner: RecoveringPublisher<MidnightPublisher>,
 }
 
 impl RecoveringMidnightPublisher {
-    /// Validates `config` now, so a configuration that can never publish still fails at
-    /// startup, then connects in the background. `checkpoints` keeps the funding
-    /// wallet's DUST replay across restarts.
+    /// Validates local setup synchronously, then connects in the background.
     pub fn start(
         config: &MidnightConfig,
         telemetry: Arc<dyn PublisherTelemetry>,
         awaiter: Arc<dyn ResponseAwaiter>,
         checkpoints: Option<Arc<dyn DustCheckpointStore>>,
     ) -> anyhow::Result<Self> {
-        config.validate()?;
-        let config = config.clone();
+        let setup = Arc::new(PublisherSetup::new(config)?);
         Ok(Self::spawn(move || {
-            let config = config.clone();
+            let setup = setup.clone();
             let telemetry = telemetry.clone();
             let awaiter = awaiter.clone();
             let checkpoints = checkpoints.clone();
-            async move { MidnightPublisher::connect(&config, telemetry, awaiter, checkpoints).await }
+            async move { MidnightPublisher::connect(&setup, telemetry, awaiter, checkpoints).await }
         }))
     }
 
-    fn spawn<F, Fut>(mut connect: F) -> Self
+    fn spawn<F, Fut>(connect: F) -> Self
     where
         F: FnMut() -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<MidnightPublisher>> + Send,
     {
-        let ready = Arc::new(OnceLock::new());
-        let connected = ready.clone();
-        let connector = tokio::spawn(async move {
-            let mut delay = Duration::from_secs(1);
-            loop {
-                match connect().await {
-                    Ok(publisher) => {
-                        // Only this task fills the slot; publishes only read it.
-                        let _ = connected.set(publisher);
-                        tracing::info!("midnight publisher connected");
-                        return;
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            ?error,
-                            retry_in = ?delay,
-                            "midnight publisher failed to connect; retrying in background"
-                        );
-                    }
-                }
-                tokio::time::sleep(delay).await;
-                delay = (delay * 2).min(Duration::from_secs(60));
-            }
-        });
         Self {
-            ready,
-            _connector: AbortOnDropHandle::new(connector),
+            inner: RecoveringPublisher::spawn("midnight", connect),
         }
     }
 }
@@ -372,12 +365,7 @@ impl RecoveringMidnightPublisher {
 #[async_trait]
 impl ChainPublisher for RecoveringMidnightPublisher {
     async fn publish_signature(&self, action: &PublishAction) -> anyhow::Result<()> {
-        let publisher = self.ready.get().ok_or_else(|| {
-            anyhow::Error::new(RpcFailure::retryable(
-                "midnight publisher is still connecting".to_string(),
-            ))
-        })?;
-        publisher.publish_signature(action).await
+        self.inner.publish_signature(action).await
     }
 }
 
@@ -1826,5 +1814,80 @@ mod tests {
         .err()
         .expect("an ftp node_url is refused before any connection attempt");
         assert!(format!("{error:#}").contains("node_url"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn unsupported_network_connect_failure_stops_retrying_and_fails_terminally() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let calls = attempts.clone();
+        tokio::time::pause();
+        let recovering = RecoveringMidnightPublisher::spawn(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async {
+                let err = anyhow::Error::new(crate::types::UnsupportedNetwork("devnet-v99".into()))
+                    .context("the midnight node reported an unknown network");
+                Err(classify_connect_error(err))
+            }
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+        let error = recovering
+            .publish_signature(&respond_action())
+            .await
+            .expect_err("unsupported network must fail publish");
+        assert!(
+            !is_retryable(&error),
+            "unsupported network must be terminal: {error:#}"
+        );
+        assert!(format!("{error:#}").contains("devnet-v99"), "{error:#}");
+
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "unsupported network must not retry in background"
+        );
+    }
+
+    #[test]
+    fn start_rejects_missing_prover_artifacts_synchronously() {
+        let missing_dir = std::env::temp_dir().join(format!(
+            "signet-missing-midnight-artifacts-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&missing_dir);
+
+        let config = MidnightConfig {
+            // Unreachable port proves start() fails before dialing RPC.
+            node_url: "http://127.0.0.1:1".parse().unwrap(),
+            central_address: MidnightAddress::from_hex(CENTRAL)
+                .expect("CENTRAL is a 32-byte hex address"),
+            responder_address: MidnightAddress::from_hex(RESPONDER)
+                .expect("RESPONDER is a 32-byte hex address"),
+            publisher: PublisherConfig {
+                funding_seed: "ab".repeat(32).into(),
+                indexer_ws_url: "ws://127.0.0.1:1/api/v3/graphql/ws".parse().unwrap(),
+                contract_artifacts_dir: missing_dir.clone(),
+                zk_params_dir: missing_dir,
+                ..Default::default()
+            },
+            rpc: Default::default(),
+            indexer: Default::default(),
+        };
+
+        let error = RecoveringMidnightPublisher::start(
+            &config,
+            Arc::new(NoopPublisherTelemetry),
+            ScriptedAwaiter::new(&[]),
+            None,
+        )
+        .err()
+        .expect("missing prover artifacts must fail start() synchronously");
+        assert!(
+            format!("{error:#}").contains("packaged contract artifact"),
+            "{error:#}"
+        );
     }
 }

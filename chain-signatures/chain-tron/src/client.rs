@@ -24,7 +24,7 @@ pub struct TronHttp {
 }
 
 impl TronHttp {
-    pub fn new(config: &TronConfig) -> anyhow::Result<Self> {
+    pub fn new(config: &TronConfig, gate: SharedBackoff) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(config.request_timeout)
             .build()
@@ -36,7 +36,7 @@ impl TronHttp {
             api_key: config.api_key.clone(),
             request_timeout: config.request_timeout,
             retry: config.retry,
-            gate: SharedBackoff::new(),
+            gate,
         })
     }
 
@@ -513,12 +513,15 @@ mod tests {
     /// Generates a deterministic test client with the given retry configuration.
     async fn test_client(retry: RetryConfig) -> (mockito::ServerGuard, TronHttp) {
         let server = mockito::Server::new_async().await;
-        let client = TronHttp::new(&TronConfig {
-            endpoint: Url::parse(&server.url()).unwrap(),
-            api_key: Some("test-key".into()),
-            retry,
-            ..TronConfig::default()
-        })
+        let client = TronHttp::new(
+            &TronConfig {
+                endpoint: Url::parse(&server.url()).unwrap(),
+                api_key: Some("test-key".into()),
+                retry,
+                ..TronConfig::default()
+            },
+            SharedBackoff::new(),
+        )
         .unwrap();
         (server, client)
     }
@@ -823,11 +826,14 @@ mod tests {
     #[tokio::test]
     async fn a_failed_request_does_not_name_the_endpoint() {
         // Nothing listens on port 1; the path stands in for a provider key.
-        let client = TronHttp::new(&TronConfig {
-            endpoint: Url::parse("http://127.0.0.1:1/provider-key/").unwrap(),
-            retry: once_retry(),
-            ..TronConfig::default()
-        })
+        let client = TronHttp::new(
+            &TronConfig {
+                endpoint: Url::parse("http://127.0.0.1:1/provider-key/").unwrap(),
+                retry: once_retry(),
+                ..TronConfig::default()
+            },
+            SharedBackoff::new(),
+        )
         .unwrap();
 
         let err = client.get_now_block().await.unwrap_err();

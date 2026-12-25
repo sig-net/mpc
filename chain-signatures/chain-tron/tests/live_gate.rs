@@ -11,6 +11,7 @@
 
 use anyhow::{Context, bail};
 use k256::ecdsa::SigningKey;
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 use mpc_chain_integration_core::{ChainIndexer, MockStateManager, StateManager};
 use mpc_chain_tron::{
     BroadcastOutcome, TronConfig, TronExecutionResult, TronHttp, TronNetwork, TronReceipt,
@@ -171,6 +172,7 @@ fn spawn_watcher(config: TronConfig, state: MockStateManager) -> anyhow::Result<
         config,
         state,
         mpc_chain_integration_core::NoopChainTelemetry,
+        SharedBackoff::new(),
     )?;
     let (events_tx, events) = tokio::sync::mpsc::channel(64);
     let cancel = CancellationToken::new();
@@ -292,7 +294,7 @@ impl Gate {
             ..Default::default()
         };
         let owner = TronAddress::from_evm(derive_address(&key));
-        let client = TronHttp::new(&config)?;
+        let client = TronHttp::new(&config, SharedBackoff::new())?;
         anyhow::ensure!(
             client.get_account_balance(&owner).await? > 0,
             "owner {owner} holds no TRX — fund it at the testnet faucet \
@@ -879,7 +881,7 @@ async fn relay_sequence_runs_against_recorded_nile_responses() -> anyhow::Result
 
     let config = mock_config(endpoint.clone());
     let gate = Gate {
-        client: TronHttp::new(&config).unwrap(),
+        client: TronHttp::new(&config, SharedBackoff::new()).unwrap(),
         config,
         key,
         owner,
@@ -992,7 +994,7 @@ async fn expiry_leg_runs_against_recorded_nile_responses() -> anyhow::Result<()>
             .await;
     }
 
-    let client = TronHttp::new(&mock_config(endpoint.clone()))?;
+    let client = TronHttp::new(&mock_config(endpoint.clone()), SharedBackoff::new())?;
     match client.broadcast_transaction(&signed).await? {
         BroadcastOutcome::Rejected { code, .. } => {
             anyhow::ensure!(code == "TRANSACTION_EXPIRATION_ERROR", "refused as {code}");
@@ -1053,7 +1055,10 @@ async fn inner_call_receipt_attests_the_top_return() -> anyhow::Result<()> {
 
     let mut server = mockito::Server::new_async().await;
     receipt_stub(&mut server, &txid, body, None).await;
-    let client = TronHttp::new(&mock_config(server.url().parse().unwrap()))?;
+    let client = TronHttp::new(
+        &mock_config(server.url().parse().unwrap()),
+        SharedBackoff::new(),
+    )?;
     let receipt = client
         .get_transaction_info_solidity(&B256::from(txid))
         .await?

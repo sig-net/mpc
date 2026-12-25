@@ -420,6 +420,7 @@ async fn test_ethereum_stream_resume_starts_after_checkpoint_height() -> Result<
             .checkpoints_rx(checkpoints_rx.clone())
             .build(),
         NoopChainTelemetry,
+        SharedBackoff::new(),
     ));
 
     let mut saw_replayed_payload = false;
@@ -573,6 +574,7 @@ async fn test_ethereum_stream_linear_catchup_from_checkpoint() -> Result<()> {
             .checkpoints_rx(checkpoints_rx.clone())
             .build(),
         NoopChainTelemetry,
+        SharedBackoff::new(),
     ));
 
     let mut saw_resolved_completion = false;
@@ -729,6 +731,7 @@ async fn test_ethereum_stream_backfills_late_execution_watcher_after_catchup() -
             .checkpoints_rx(checkpoints_rx.clone())
             .build(),
         NoopChainTelemetry,
+        SharedBackoff::new(),
     ));
 
     let mut saw_catchup_flush = false;

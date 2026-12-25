@@ -79,9 +79,10 @@ fmt:
 # parallel but skips doctests, so those run separately.
 # Usage: just test-unit [filter]
 test-unit filter="":
-    cargo nextest run --workspace --exclude integration-tests --no-tests=warn {{filter}}
+    cargo nextest run --workspace --exclude integration-tests --exclude mpc-stack --no-tests=warn {{filter}}
+    cargo nextest run -p mpc-stack --no-tests=warn {{filter}}
     cargo nextest run -p mpc-node --lib --features test-feature --no-tests=warn {{filter}}
-    cargo test --workspace --exclude integration-tests --doc {{filter}}
+    cargo test --workspace --exclude integration-tests --exclude mpc-stack --doc {{filter}}
 alias tu := test-unit
 
 # Full CI gate locally: format check + clippy + unit tests

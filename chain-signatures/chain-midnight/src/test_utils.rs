@@ -25,12 +25,18 @@ pub(crate) fn record_key_version(version: KeyVersion) -> u8 {
 /// jsonrpsee's `Rejected` wire shape (jsonrpsee-http-client 0.24.10
 /// transport.rs:376), as the node boundary returns it. Callers attach their
 /// own context or read carrier.
-pub(crate) fn rejected_http(status: u16) -> anyhow::Error {
+pub(crate) fn rejected(status: u16) -> RawRpcError {
     let transport = jsonrpsee::http_client::transport::Error::Rejected {
         status_code: status,
     };
-    let client = JsonrpseeClientError::Transport(Box::new(transport));
-    anyhow::Error::new(RawRpcError::Client(Box::new(client)))
+    RawRpcError::Client(Box::new(JsonrpseeClientError::Transport(Box::new(
+        transport,
+    ))))
+}
+
+/// `rejected` as the error type the submit and read paths carry.
+pub(crate) fn rejected_http(status: u16) -> anyhow::Error {
+    anyhow::Error::new(rejected(status))
 }
 
 pub(crate) fn hex_32(value: &str) -> [u8; 32] {

@@ -10,7 +10,7 @@ use std::time::Duration;
 use alloy::primitives::B256;
 use anyhow::Context;
 use futures_util::stream::{Stream, StreamExt, iter};
-use mpc_chain_integration_core::utils::retry::retry_until_some_or_terminal;
+use mpc_chain_integration_core::utils::retry::{SharedBackoff, retry_until_some_or_terminal};
 use mpc_chain_integration_core::{
     ChainIndexer, ChainTelemetry, ExtractionFailure, StateManager, WatchedExecution,
 };
@@ -54,9 +54,14 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
     // carries its own `TronConfig::retry` backoff.
     const GENESIS_RETRY_DELAY: Duration = Duration::from_millis(500);
 
-    pub fn new(config: TronConfig, state_manager: S, telemetry: T) -> anyhow::Result<Self> {
+    pub fn new(
+        config: TronConfig,
+        state_manager: S,
+        telemetry: T,
+        gate: SharedBackoff,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
-            client: TronHttp::new(&config)?,
+            client: TronHttp::new(&config, gate)?,
             cache: SolidityCache::default(),
             config,
             state_manager,
@@ -478,7 +483,10 @@ mod tests {
         telemetry: impl ChainTelemetry + 'static,
     ) -> WatcherRun {
         spawn_watcher_with_capacity(
-            Arc::new(TronWatcher::new(config, state, telemetry).expect("tron watcher")),
+            Arc::new(
+                TronWatcher::new(config, state, telemetry, SharedBackoff::new())
+                    .expect("tron watcher"),
+            ),
             64,
         )
     }
@@ -1139,8 +1147,13 @@ mod tests {
             .expect(0)
             .create();
 
-        let watcher = TronWatcher::new(config, MockStateManager::new(), NoopChainTelemetry)
-            .expect("tron watcher");
+        let watcher = TronWatcher::new(
+            config,
+            MockStateManager::new(),
+            NoopChainTelemetry,
+            SharedBackoff::new(),
+        )
+        .expect("tron watcher");
         let (events_tx, mut events_rx) = mpsc::channel(64);
         let cancel = CancellationToken::new();
         cancel.cancel();
@@ -1155,6 +1168,51 @@ mod tests {
             events_rx.try_recv().is_err(),
             "no readiness event may follow a cancelled verification"
         );
+    }
+
+    #[tokio::test]
+    async fn a_throttled_genesis_read_engages_the_injected_gate() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("POST", "/wallet/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 0 })))
+            .with_status(429)
+            .create_async()
+            .await;
+
+        let gate = SharedBackoff::new();
+        let watcher = TronWatcher::new(
+            test_config(server.url().parse().unwrap()),
+            MockStateManager::new(),
+            NoopChainTelemetry,
+            gate.clone(),
+        )
+        .expect("tron watcher");
+        let (events_tx, _events_rx) = mpsc::channel(64);
+        let cancel = CancellationToken::new();
+        let run = tokio::spawn({
+            let run_cancel = cancel.clone();
+            async move { watcher.run(events_tx, run_cancel).await }
+        });
+
+        // The 429 is a throttle: run_gated extends the injected window before
+        // the read ladder retries.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while gate.remaining().is_zero() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the throttled genesis read engaged the injected gate");
+
+        // The verification loop retries the retryable read until cancelled;
+        // the next gate wait is not cancellation-aware, hence the bound.
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("the cancelled run drains")
+            .expect("run task joined")
+            .expect("a cancelled run is not an error");
     }
 
     /// Solidity-only outage: no resolution, no shutdown, one ladder and
@@ -1519,7 +1577,8 @@ mod tests {
         state.watch_execution(Arc::new(twin)).await;
         let receipt = receipt_for_once(&mut server, &id, success_receipt(&id));
 
-        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, NoopChainTelemetry, SharedBackoff::new()).unwrap();
         let confirmed: Vec<SignId> = watcher
             .poll_watchers()
             .await
@@ -1551,7 +1610,8 @@ mod tests {
         let receipt = receipt_for_once(&mut server, &id, success_receipt(&id));
 
         let telemetry = CountingTelemetry::default();
-        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, telemetry.clone(), SharedBackoff::new()).unwrap();
         let outcomes: Vec<(SignId, ExecutionOutcome)> = watcher
             .poll_watchers()
             .await
@@ -1697,7 +1757,8 @@ mod tests {
     #[tokio::test]
     async fn a_blocked_send_observes_cancellation() {
         let (_server, config, state) = expiry_stack().await;
-        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, NoopChainTelemetry, SharedBackoff::new()).unwrap();
         let stream = futures_util::stream::iter([ChainEvent::Block(1)])
             .chain(futures_util::stream::pending::<ChainEvent>());
         let (events_tx, mut rx) = mpsc::channel(1);
@@ -1743,7 +1804,9 @@ mod tests {
         solid_block_ladder(&mut server, &[]);
         let telemetry = CountingTelemetry::default();
         let mut run = spawn_watcher_with_capacity(
-            Arc::new(TronWatcher::new(config, state, telemetry.clone()).unwrap()),
+            Arc::new(
+                TronWatcher::new(config, state, telemetry.clone(), SharedBackoff::new()).unwrap(),
+            ),
             1,
         );
         first_is_catchup_completed(&mut run).await;
@@ -1880,7 +1943,8 @@ mod tests {
             .create();
         solid_block_ladder(&mut server, &[]);
         let telemetry = CountingTelemetry::default();
-        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, telemetry.clone(), SharedBackoff::new()).unwrap();
 
         let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
         assert!(events.is_empty(), "{events:?}");
@@ -1920,7 +1984,8 @@ mod tests {
         // in the first pass; the second pass must hit only the cache.
         solid_block_ladder(&mut server, &[]);
         pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
-        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, NoopChainTelemetry, SharedBackoff::new()).unwrap();
 
         for pass in 0..2 {
             let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
@@ -1960,7 +2025,8 @@ mod tests {
         let (id, _, _) =
             pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
         let telemetry = CountingTelemetry::default();
-        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, telemetry.clone(), SharedBackoff::new()).unwrap();
 
         let deferred: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
         assert!(
@@ -2034,7 +2100,8 @@ mod tests {
         let (id2, _, _) =
             pending_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 43_000).await;
 
-        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, NoopChainTelemetry, SharedBackoff::new()).unwrap();
         for pass in 0..2 {
             let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
             let [event2, event1] = events.as_slice() else {
@@ -2080,7 +2147,8 @@ mod tests {
             solid_block_mock(&mut server, number, &[]);
         }
 
-        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, NoopChainTelemetry, SharedBackoff::new()).unwrap();
         let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
         assert!(
             events.is_empty(),
@@ -2134,7 +2202,8 @@ mod tests {
             pending_expiry_entry(&state, 3, Chain::Midnight, SOLIDITY_TS - 110_000).await;
 
         let telemetry = CountingTelemetry::default();
-        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, telemetry.clone(), SharedBackoff::new()).unwrap();
         let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
         let [event] = events.as_slice() else {
             panic!("only the id below the failed block attests: {events:?}")
@@ -2197,7 +2266,8 @@ mod tests {
             pending_expiry_entry(&state, 3, Chain::Midnight, SOLIDITY_TS - 110_000).await;
         pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
 
-        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, NoopChainTelemetry, SharedBackoff::new()).unwrap();
         let mut scan = watcher.expiry_scan().await;
         let first = tokio::time::timeout(Duration::from_millis(600), scan.next())
             .await
@@ -2255,7 +2325,8 @@ mod tests {
             pending_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 43_000).await;
 
         let telemetry = CountingTelemetry::default();
-        let watcher = TronWatcher::new(config, state, telemetry.clone()).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, telemetry.clone(), SharedBackoff::new()).unwrap();
         let events: Vec<ChainEvent> = watcher.expiry_scan().await.collect().await;
         let [event] = events.as_slice() else {
             panic!("the failed derivation must not defer its sibling: {events:?}")
@@ -2306,7 +2377,8 @@ mod tests {
         pending_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
         pending_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 43_000).await;
 
-        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, NoopChainTelemetry, SharedBackoff::new()).unwrap();
         let mut scan = watcher.expiry_scan().await;
         let withheld = tokio::time::timeout(Duration::from_millis(400), scan.next()).await;
         assert!(
@@ -2342,7 +2414,8 @@ mod tests {
             solid_block_mock_at(&mut server, mid, ladder_ts(mid), &[]).create();
         }
 
-        let watcher = TronWatcher::new(config, state, NoopChainTelemetry).unwrap();
+        let watcher =
+            TronWatcher::new(config, state, NoopChainTelemetry, SharedBackoff::new()).unwrap();
         watcher
             .cache
             .seed_membership(id, (3..32).map(|number| (number, false)).collect())

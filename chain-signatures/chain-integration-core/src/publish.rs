@@ -1,10 +1,12 @@
-use std::sync::Arc;
-use std::time::Instant;
+use std::future::Future;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
-use crate::utils::retry::{SharedBackoff, run_gated};
+use crate::utils::retry::{RpcFailure, SharedBackoff, run_gated};
 
 use cait_sith::protocol::Participant;
 use mpc_primitives::{IndexedSignRequest, Signature};
+use tokio_util::task::AbortOnDropHandle;
 
 /// Trait for publishing signatures to different blockchains (single attempt, caller handles retries).
 #[async_trait::async_trait]
@@ -55,6 +57,116 @@ impl<P: ChainPublisher> ChainPublisher for GatedPublisher<P> {
     }
 }
 
+/// Whether this node still waits for `action`'s response, letting queuing
+/// publishers drop responses landed meanwhile.
+#[async_trait::async_trait]
+pub trait ResponseAwaiter: Send + Sync {
+    async fn still_awaited(&self, action: &PublishAction) -> anyhow::Result<bool>;
+}
+
+/// [`ResponseAwaiter`] that always returns `true`, for standalone publishers and tests.
+pub struct AlwaysAwaited;
+
+#[async_trait::async_trait]
+impl ResponseAwaiter for AlwaysAwaited {
+    async fn still_awaited(&self, _action: &PublishAction) -> anyhow::Result<bool> {
+        Ok(true)
+    }
+}
+
+enum ConnectionState<P> {
+    Connected(P),
+    Failed(RpcFailure),
+}
+
+/// Matches only an explicit terminal [`RpcFailure`] cause so untyped errors
+/// keep retrying instead of disabling the publisher forever.
+fn terminal_connect_failure(error: &anyhow::Error) -> Option<RpcFailure> {
+    let has_terminal_carrier = error.chain().any(|cause| {
+        cause
+            .downcast_ref::<RpcFailure>()
+            .is_some_and(RpcFailure::is_terminal)
+    });
+    if !has_terminal_carrier {
+        return None;
+    }
+    Some(
+        RpcFailure::from_read_chain(error)
+            .unwrap_or_else(|| RpcFailure::terminal(format!("{error:#}"))),
+    )
+}
+
+/// [`ChainPublisher`] that connects in the background, stopping only on
+/// explicit terminal [`RpcFailure`]s.
+pub struct RecoveringPublisher<P> {
+    chain: &'static str,
+    state: Arc<OnceLock<ConnectionState<P>>>,
+    _connector: AbortOnDropHandle<()>,
+}
+
+impl<P: ChainPublisher> RecoveringPublisher<P> {
+    pub fn spawn<F, Fut>(chain: &'static str, mut connect: F) -> Self
+    where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = anyhow::Result<P>> + Send,
+    {
+        let state = Arc::new(OnceLock::new());
+        let slot = state.clone();
+        let connector = tokio::spawn(async move {
+            let mut delay = Duration::from_secs(1);
+            loop {
+                match connect().await {
+                    Ok(publisher) => {
+                        let _ = slot.set(ConnectionState::Connected(publisher));
+                        tracing::info!(chain, "publisher connected");
+                        return;
+                    }
+                    Err(error) => {
+                        if let Some(failure) = terminal_connect_failure(&error) {
+                            tracing::error!(
+                                chain,
+                                error = %format_args!("{error:#}"),
+                                "publisher failed to connect terminally; stopping background retries"
+                            );
+                            let _ = slot.set(ConnectionState::Failed(failure));
+                            return;
+                        }
+                        tracing::warn!(
+                            chain,
+                            error = %format_args!("{error:#}"),
+                            retry_in = ?delay,
+                            "publisher failed to connect; retrying in background"
+                        );
+                    }
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(60));
+            }
+        });
+        Self {
+            chain,
+            state,
+            _connector: AbortOnDropHandle::new(connector),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl<P: ChainPublisher> ChainPublisher for RecoveringPublisher<P> {
+    async fn publish_signature(&self, action: &PublishAction) -> anyhow::Result<()> {
+        match self.state.get() {
+            Some(ConnectionState::Connected(publisher)) => {
+                publisher.publish_signature(action).await
+            }
+            Some(ConnectionState::Failed(failure)) => Err(anyhow::Error::new(failure.clone())),
+            None => Err(anyhow::Error::new(RpcFailure::retryable(format!(
+                "{} publisher is still connecting",
+                self.chain
+            )))),
+        }
+    }
+}
+
 /// Represents a signature that is ready to be published to a blockchain.
 #[derive(Clone)]
 pub struct PublishAction {
@@ -71,7 +183,7 @@ pub struct PublishAction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::retry::RpcFailure;
+    use crate::utils::retry::{RpcFailure, is_retryable};
     use crate::utils::test::make_publish_action;
     use mpc_primitives::{Chain, SignId, SignKind};
     use std::time::Duration;
@@ -208,5 +320,109 @@ mod tests {
             base,
             "success must reset the escalation level"
         );
+    }
+
+    #[tokio::test]
+    async fn recovering_publisher_stops_retrying_on_terminal_connect_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let calls = attempts.clone();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let mut done_tx = Some(done_tx);
+        let recovering = RecoveringPublisher::<OkPublisher>::spawn("midnight", move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let done = done_tx.take();
+            async move {
+                if let Some(done) = done {
+                    let _ = done.send(());
+                }
+                Err(anyhow::Error::new(RpcFailure::terminal(
+                    "unsupported network devnet-v99".to_string(),
+                ))
+                .context("probing network"))
+            }
+        });
+
+        done_rx.await.unwrap();
+        for _ in 0..10 {
+            if recovering._connector.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            recovering._connector.is_finished(),
+            "terminal connect errors must exit the background retry task"
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+        let err = recovering
+            .publish_signature(&action())
+            .await
+            .expect_err("terminal connect error must fail publishes");
+        assert!(
+            !is_retryable(&err),
+            "terminal connect error must stay terminal on publish: {err:#}"
+        );
+        assert!(format!("{err:#}").contains("probing network"), "{err:#}");
+        assert!(format!("{err:#}").contains("devnet-v99"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn recovering_publisher_retries_untyped_errors_carrying_status_like_numbers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let calls = attempts.clone();
+        let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+        let (connected_tx, connected_rx) = tokio::sync::oneshot::channel();
+        let mut first_tx = Some(first_tx);
+        let mut connected_tx = Some(connected_tx);
+        let recovering = RecoveringPublisher::spawn("midnight", move || {
+            let attempt = calls.fetch_add(1, Ordering::SeqCst);
+            let first = first_tx.take();
+            let connected = if attempt > 0 {
+                connected_tx.take()
+            } else {
+                None
+            };
+            async move {
+                if attempt == 0 {
+                    if let Some(first) = first {
+                        let _ = first.send(());
+                    }
+                    anyhow::bail!("connect timed out after 404 ms; proxy answered 403");
+                }
+                if let Some(connected) = connected {
+                    let _ = connected.send(());
+                }
+                Ok(OkPublisher)
+            }
+        });
+
+        first_rx.await.unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        let err = recovering
+            .publish_signature(&action())
+            .await
+            .expect_err("still connecting after first transient failure");
+        assert!(is_retryable(&err), "{err:#}");
+
+        tokio::time::timeout(Duration::from_secs(5), connected_rx)
+            .await
+            .expect("second attempt must fire after 1s backoff")
+            .unwrap();
+        for _ in 0..10 {
+            if recovering._connector.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        recovering
+            .publish_signature(&action())
+            .await
+            .expect("second attempt connects and publishes");
     }
 }
