@@ -969,12 +969,12 @@ mod tests {
         notification_payload(1, rid, CALLER, &[REQUESTS_FIELD])
     }
 
-    fn named_record_and_rid(nonce: u64) -> (crate::records::SignBidirectionalRecord, [u8; 32]) {
+    fn named_record_and_rid(sequence: u64) -> (crate::records::SignBidirectionalRecord, [u8; 32]) {
         let mut record = sample_record();
         // sample_record's dest is pinned by the Compact golden rid vector
         // (eip155:31337); conversion admits the fixed family id only.
         record.execution_dest = ascii_padded(b"eip155:1");
-        record.evm_mut().nonce = nonce;
+        record.evm_mut().nonce = sequence;
         let rid = crate::hashing::compute_request_id(&record).unwrap();
         (record, rid)
     }
