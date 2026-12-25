@@ -18,7 +18,8 @@ mod tx_params;
 pub use signet_primitives::*;
 
 pub use attestation::{
-    AttestationError, AttestationMetadata, AttestationOutcomeKind, PublishedAttestation,
+    AttestationError, AttestationHasher, AttestationMetadata, AttestationOutcomeKind,
+    PublishedAttestation,
 };
 
 pub use backlog::{
