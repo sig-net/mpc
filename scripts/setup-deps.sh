@@ -7,10 +7,11 @@
 #   ./scripts/setup-deps.sh --install-act   # act CI runner only (never part of --check/--install)
 #   SETUP_DEPS_SKIP=1 ./scripts/setup-deps.sh --install  # no-op for fast loops
 #
-# scope is "" (core), "midnight" (--check only: Node.js/npm + Compact), or
-# "all" / "extended" (core + Solana, Anchor, Java, dpm/Canton SDK, Node.js/npm,
-# Compact). Core covers building the workspace, unit tests, fixture/cluster
-# integration tests, and Anvil EVM tests.
+# scope is "" (core), "midnight" (--check only: Node.js/npm + Compact),
+# "node" (--check only: Node.js >= 22.13), or "all" / "extended" (core +
+# Solana, Anchor, Java, dpm/Canton SDK, Node.js/npm, Compact). Core covers
+# building the workspace, unit tests, fixture/cluster integration tests, and
+# Anvil EVM tests.
 
 set -u
 
@@ -27,10 +28,6 @@ CARGO_NEAR_VERSION="$(sed -n 's/^VERSION="\(.*\)"/\1/p' "$(dirname "$0")/install
 
 MODE="${1:-}"
 SCOPE="${2:-}"
-EXTENDED=0
-if [ "$SCOPE" = "all" ] || [ "$SCOPE" = "extended" ] || [ "$SCOPE" = "--extended" ]; then
-    EXTENDED=1
-fi
 
 OS="$(uname -s)"
 FAIL=0
@@ -286,6 +283,18 @@ case "$MODE" in
         [ "$SCOPE" = "node" ] || printf 'all requirements met\n'
         ;;
     --install)
+        case "$SCOPE" in
+            "") EXTENDED=0 ;;
+            all|extended|--extended) EXTENDED=1 ;;
+            midnight|node)
+                printf "scope '%s' is check-only; use --install all instead\n" "$SCOPE" >&2
+                exit 2
+                ;;
+            *)
+                printf 'unknown --install scope: %s (expected "", "all", or "extended")\n' "$SCOPE" >&2
+                exit 2
+                ;;
+        esac
         if [ "${SETUP_DEPS_SKIP:-0}" = "1" ]; then printf 'skipping dependency install (SETUP_DEPS_SKIP=1)\n'; exit 0; fi
         if [ "${SETUP_DEPS_FORCE:-0}" != "1" ] && { [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-}" = "true" ]; }; then
             printf 'skipping dependency install (CI detected; SETUP_DEPS_FORCE=1 to override)\n'
