@@ -1259,6 +1259,9 @@ mod tests {
     use near_sdk::test_utils::VMContextBuilder;
     use near_sdk::testing_env;
 
+    use crate::migration::{PreviousChain, PreviousCheckpointDigest, PreviousCheckpointVotes};
+    use std::collections::HashMap;
+
     #[derive(BorshSerialize)]
     struct IterableMapValueAndIndexForTest<V> {
         value: V,
@@ -1280,9 +1283,12 @@ mod tests {
     // key entry. This reproduces the observed deployed state where
     // `latest_checkpoint(chain)` works because it uses `.get()`, while
     // `IterableMap::iter()` returns no checkpoints.
-    fn seed_checkpoint_lookup_without_iterable_key(chain: Chain, checkpoint: CheckpointDigest) {
+    fn seed_checkpoint_lookup_without_iterable_key(
+        key: PreviousChain,
+        checkpoint: CheckpointDigest,
+    ) {
         let mut key_bytes = latest_checkpoints_map_prefix();
-        chain.serialize(&mut key_bytes).unwrap();
+        key.serialize(&mut key_bytes).unwrap();
         let storage_key = env::sha256_array(&key_bytes);
 
         let value = IterableMapValueAndIndexForTest {
@@ -1307,7 +1313,7 @@ mod tests {
             proposed_updates: ProposedUpdates::default(),
             config: ProtocolConfig::default().into(),
             latest_checkpoints: IterableMap::new(StorageKey::LatestCheckpointDigests),
-            checkpoint_votes: CheckpointVotes::new(),
+            checkpoint_votes: PreviousCheckpointVotes::default(),
         };
         let prev_bytes = borsh::to_vec(&previous_contract).unwrap();
         env::storage_write(b"STATE", &prev_bytes);
@@ -1341,6 +1347,148 @@ mod tests {
         assert!(second_migrated.latest_checkpoints.is_empty());
     }
 
+    const LIVE_CHECKPOINTS: [(PreviousChain, Chain, u64); 3] = [
+        (PreviousChain::Canton, Chain::Canton, 50_000),
+        (PreviousChain::Midnight, Chain::Midnight, 6_000_000),
+        (PreviousChain::Tron, Chain::Tron, 70_000_000),
+    ];
+
+    fn deployed_digest(chain: PreviousChain, height: u64) -> PreviousCheckpointDigest {
+        PreviousCheckpointDigest {
+            chain,
+            height,
+            digest: [chain as u8; 32],
+        }
+    }
+
+    fn seed_live_checkpoints() -> IterableMap<PreviousChain, PreviousCheckpointDigest> {
+        let mut deployed = IterableMap::new(StorageKey::LatestCheckpointDigests);
+        for (chain, _, height) in LIVE_CHECKPOINTS {
+            deployed.insert(chain, deployed_digest(chain, height));
+        }
+        deployed
+    }
+
+    fn write_previous_state(
+        protocol_state: ProtocolContractState,
+        latest_checkpoints: IterableMap<PreviousChain, PreviousCheckpointDigest>,
+        checkpoint_votes: PreviousCheckpointVotes,
+    ) {
+        env::storage_write(
+            b"STATE",
+            &borsh::to_vec(&migration::PreviousDevnet {
+                protocol_state,
+                pending_requests: IterableMap::new(StorageKey::PendingRequests),
+                proposed_updates: ProposedUpdates::default(),
+                config: ProtocolConfig::default().into(),
+                latest_checkpoints,
+                checkpoint_votes,
+            })
+            .unwrap(),
+        );
+    }
+
+    fn assert_live_checkpoints(contract: &MpcContract) {
+        let views = contract.read(vec![Read::Checkpoints]);
+        let View::Checkpoints(checkpoints) = &views[0] else {
+            panic!("read should return a Checkpoints view");
+        };
+        for (_, chain, height) in LIVE_CHECKPOINTS {
+            assert_eq!(
+                checkpoints.get(&chain),
+                Some(&CheckpointDigest::new(chain, height, [chain as u8; 32])),
+                "{chain} must keep its own checkpoint"
+            );
+        }
+        assert_eq!(checkpoints.len(), LIVE_CHECKPOINTS.len());
+    }
+
+    fn iterated_chains(contract: &MpcContract) -> HashSet<Chain> {
+        contract
+            .latest_checkpoints()
+            .iter()
+            .map(|(chain, _)| *chain)
+            .collect()
+    }
+
+    #[test]
+    fn test_migrate_retires_the_hydration_checkpoint_and_votes() {
+        testing_env!(
+            VMContextBuilder::new()
+                .current_account_id("contract.near".parse().unwrap())
+                .build()
+        );
+        assert_eq!(borsh::to_vec(&PreviousChain::Hydration).unwrap(), [4]);
+        let mut deployed = seed_live_checkpoints();
+        deployed.insert(
+            PreviousChain::Hydration,
+            deployed_digest(PreviousChain::Hydration, 120_000),
+        );
+
+        // `MpcContract::migrate` drops only non-member votes, so the upgrade must
+        // drop this one.
+        let alice: AccountId = "alice.near".parse().unwrap();
+        write_previous_state(
+            running_protocol_state(1),
+            deployed,
+            PreviousCheckpointVotes {
+                votes: HashMap::from([
+                    (
+                        deployed_digest(PreviousChain::Midnight, 6_000_000),
+                        HashSet::from([alice.clone()]),
+                    ),
+                    (
+                        deployed_digest(PreviousChain::Hydration, 120_000),
+                        HashSet::from([alice]),
+                    ),
+                ]),
+            },
+        );
+
+        let migrated = MpcContract::migrate().expect("migration should succeed");
+        assert_live_checkpoints(&migrated);
+        assert_eq!(
+            iterated_chains(&migrated),
+            HashSet::from([Chain::Canton, Chain::Midnight, Chain::Tron]),
+            "iteration must cover exactly the live chains"
+        );
+        let surviving: HashSet<(Chain, u64, usize)> = migrated
+            .checkpoint_votes
+            .votes
+            .iter()
+            .map(|(digest, voters)| (digest.chain, digest.height, voters.len()))
+            .collect();
+        assert_eq!(surviving, HashSet::from([(Chain::Midnight, 6_000_000, 1)]));
+    }
+
+    // A lookup-only entry's index points at a live key.
+    #[test]
+    fn test_migrate_leaves_a_lookup_only_retired_entry_alone() {
+        testing_env!(
+            VMContextBuilder::new()
+                .current_account_id("contract.near".parse().unwrap())
+                .build()
+        );
+        let deployed = seed_live_checkpoints();
+        seed_checkpoint_lookup_without_iterable_key(
+            PreviousChain::Hydration,
+            CheckpointDigest::new(Chain::Canton, 120_000, [4; 32]),
+        );
+        write_previous_state(
+            ProtocolContractState::NotInitialized,
+            deployed,
+            PreviousCheckpointVotes::default(),
+        );
+
+        let migrated = MpcContract::migrate().expect("migration should succeed");
+        assert_live_checkpoints(&migrated);
+        assert_eq!(
+            iterated_chains(&migrated),
+            HashSet::from([Chain::Canton, Chain::Midnight, Chain::Tron]),
+            "no live key may be evicted"
+        );
+    }
+
     #[test]
     fn test_checkpoint_read_handles_missing_iterable_keys() {
         let context = VMContextBuilder::new()
@@ -1349,7 +1497,7 @@ mod tests {
         testing_env!(context);
 
         let checkpoint = CheckpointDigest::new(Chain::Solana, 120, [7u8; 32]);
-        seed_checkpoint_lookup_without_iterable_key(Chain::Solana, checkpoint);
+        seed_checkpoint_lookup_without_iterable_key(PreviousChain::Solana, checkpoint);
 
         // Construct a contract whose `latest_checkpoints` map points at the
         // seeded storage. The map itself has an empty iterable key vector.
@@ -1391,17 +1539,10 @@ mod tests {
         assert_eq!(stored.digest, checkpoint.digest);
     }
 
-    // A Running-state contract with `alice.near` as sole participant, so that
+    // A Running protocol state with `alice.near` as sole participant, so that
     // `vote_checkpoint` gets past the voter and protocol-state checks.
-    fn running_contract(threshold: usize) -> MpcContract {
+    fn running_protocol_state(threshold: usize) -> ProtocolContractState {
         use std::str::FromStr;
-
-        testing_env!(
-            VMContextBuilder::new()
-                .current_account_id("contract.near".parse().unwrap())
-                .signer_account_id("alice.near".parse().unwrap())
-                .build()
-        );
 
         let public_key =
             PublicKey::from_str("ed25519:J75xXmF7WUPS3xCm3hy2tgwLCKdYM1iJd4BWF8sWVnae").unwrap();
@@ -1417,16 +1558,27 @@ mod tests {
             },
         );
 
+        ProtocolContractState::Running(RunningContractState {
+            epoch: 0,
+            participants,
+            threshold,
+            public_key,
+            candidates: Candidates::new(),
+            threshold_votes: ThresholdVotes::new(),
+            reshare_votes: ReshareVotes::new(),
+        })
+    }
+
+    fn running_contract(threshold: usize) -> MpcContract {
+        testing_env!(
+            VMContextBuilder::new()
+                .current_account_id("contract.near".parse().unwrap())
+                .signer_account_id("alice.near".parse().unwrap())
+                .build()
+        );
+
         MpcContract {
-            protocol_state: ProtocolContractState::Running(RunningContractState {
-                epoch: 0,
-                participants,
-                threshold,
-                public_key,
-                candidates: Candidates::new(),
-                threshold_votes: ThresholdVotes::new(),
-                reshare_votes: ReshareVotes::new(),
-            }),
+            protocol_state: running_protocol_state(threshold),
             pending_requests: IterableMap::new(StorageKey::PendingRequests),
             proposed_updates: ProposedUpdates::default(),
             config: ProtocolConfig::default(),
