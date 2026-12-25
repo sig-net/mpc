@@ -132,6 +132,9 @@ hash itself is taken on the operator's word.
 - **A new chain** also needs its own contract addresses and a new processed height:
   below the old one nothing is indexed, and requests there are lost. The signer
   contract's account sets it for the whole network with `reset_checkpoints`.
+- **A reset** on a public network must not go below the first block with the contracts.
+  Blocks of runtimes with `system_version` 1, such as Preview's first 500, are refused
+  as `body-mismatch`, and the indexer is held there until another reset.
 - **A local chain** can use its genesis hash. A Midnight node proves no finality
   until the chain's first authority set ends, so the indexer waits for that. A node
   without a processed height then starts at the head of that moment: requests from
