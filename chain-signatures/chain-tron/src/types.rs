@@ -232,7 +232,7 @@ mod tests {
             ExecutionOutcome::Success { output } if output.is_empty()
         ));
 
-        // contractResult[0] decoded and re-serialized: Fab `false`.
+        // contractResult[0] decoded and re-serialized: Borsh `false` (`OutputSchemaBorsh`).
         let returning = receipt_returning(vec![vec![0u8; 32]]);
         assert!(matches!(
             returning

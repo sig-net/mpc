@@ -124,8 +124,8 @@ impl ChainConfig for Chain {
         match self {
             Chain::Midnight => RespondEncoding::OutputSchemaBorsh,
             Chain::Canton => RespondEncoding::RespondSchema(SerDeserFormat::Abi),
-            // Solana and Hydration use Borsh for bidirectional responses;
-            // non-bidirectional source variants keep the legacy Borsh default.
+            // Solana uses Borsh for bidirectional responses; non-bidirectional
+            // and retired variants keep the legacy Borsh default.
             Chain::Solana
             | Chain::Hydration
             | Chain::NEAR
