@@ -86,9 +86,8 @@ async fn view_state(
     Ok(state)
 }
 
-/// `read([Checkpoints])` of the contract at `contract_id`. Returned as JSON
-/// rather than [`View`] so a chain missing from this crate's `Chain` does not
-/// fail the parse.
+/// Parsed as JSON rather than [`View`]: a chain absent from `Chain` must not fail
+/// the parse.
 async fn deployed_checkpoints(
     rpc_url: &str,
     contract_id: &AccountId,
@@ -126,8 +125,8 @@ async fn deployed_checkpoints(
     Ok(checkpoints)
 }
 
-/// Checkpoints only advance, so equal reads bracketing the state fetch prove the
-/// snapshot matches them; a chain settling in between would read as drift.
+/// A snapshot taken between two identical reads is internally consistent;
+/// checkpoints only advance.
 async fn stable_snapshot(
     rpc_url: &str,
     contract_id: &AccountId,
@@ -142,8 +141,7 @@ async fn stable_snapshot(
     anyhow::bail!("checkpoints of {contract_id} kept advancing; no stable snapshot")
 }
 
-/// Every chain must come out on the checkpoint it went in with: none lost, none
-/// handed another chain's entry.
+/// No chain loses its checkpoint or gets another chain's.
 fn assert_checkpoints_survive(
     deployed: &serde_json::Value,
     migrated: &HashMap<Chain, CheckpointDigest>,
