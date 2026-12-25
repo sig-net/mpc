@@ -20,7 +20,7 @@ use crate::rpc::{self, ContractStateWatcher, NearGovernanceClient, RpcChannel, R
 use crate::storage::Initializing;
 use crate::storage::checkpoint_storage::CheckpointStorage;
 use crate::storage::keystore::Keystore;
-use crate::storage::midnight_dust_storage::MidnightDustStorage;
+use crate::storage::midnight_checkpoint_storage::MidnightCheckpointStorage;
 use crate::storage::presignature_storage::PresignatureStorage;
 use crate::storage::triple_storage::{TriplePair, TripleStorage};
 use crate::stream::{StreamContext, supervisor::run_supervised};
@@ -251,6 +251,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
                 presignature_storage,
                 backlog,
                 midnight_dust,
+                midnight_finality,
             } = StorageHandles::new(&account_id, &storage_options).await?;
 
             // NEAR as a source chain exists for the integration tests only, and the
@@ -277,7 +278,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             } = MeshHandles::new(&account_id);
 
             let stack = ChainStack::new(ChainConfigs::from_args(eth, sol, canton, midnight, tron)?)
-                .with_midnight_dust(midnight_dust);
+                .with_midnight_checkpoints(midnight_dust, midnight_finality);
             let network = NetworkConfig {
                 cipher_sk: cipher_sk.into_inner(),
                 sign_sk: sign_sk.into_inner(),
@@ -527,6 +528,8 @@ struct ChainStack {
     gates: EnumMap<Chain, SharedBackoff>,
     /// Where the Midnight funding wallet keeps its DUST replay across restarts.
     midnight_dust: Option<Arc<dyn CheckpointStore>>,
+    /// Where the Midnight indexer keeps how far it verified the chain.
+    midnight_finality: Option<Arc<dyn CheckpointStore>>,
 }
 
 impl ChainStack {
@@ -535,11 +538,17 @@ impl ChainStack {
             configs,
             gates: EnumMap::from_fn(|_| SharedBackoff::new()),
             midnight_dust: None,
+            midnight_finality: None,
         }
     }
 
-    fn with_midnight_dust(mut self, store: Arc<dyn CheckpointStore>) -> Self {
-        self.midnight_dust = Some(store);
+    fn with_midnight_checkpoints(
+        mut self,
+        dust: Arc<dyn CheckpointStore>,
+        finality: Arc<dyn CheckpointStore>,
+    ) -> Self {
+        self.midnight_dust = Some(dust);
+        self.midnight_finality = Some(finality);
         self
     }
 
@@ -659,6 +668,7 @@ fn log_startup(
         sol_signer_address = %sol_signer_address.as_deref().unwrap_or("None"),
         canton_json_api_host = %chains.canton.as_ref().map_or("None", |c| host_of(&c.json_api_url)),
         midnight_node_host = %chains.midnight.as_ref().map_or("None", |c| host_of(&c.node_url)),
+        midnight_trusted_block = %chains.midnight.as_ref().map(|c| c.trusted_block_hash.to_string()).unwrap_or_else(|| "None".to_string()),
         midnight_rate_limit_bypass = chains.midnight.as_ref().is_some_and(|c| c.rpc.rate_limit_bypass.is_some()),
         tron_host = %chains.tron.as_ref().map_or("None", |c| host_of(&c.endpoint)),
         "starting node",
@@ -758,6 +768,7 @@ struct StorageHandles {
     presignature_storage: PresignatureStorage<Initializing>,
     backlog: Backlog,
     midnight_dust: Arc<dyn CheckpointStore>,
+    midnight_finality: Arc<dyn CheckpointStore>,
 }
 
 /// How long a Redis pool wait, connect, recycle or command may take before it
@@ -793,13 +804,19 @@ impl StorageHandles {
             redis_pool.clone(),
             account_id.clone(),
         ));
-        let midnight_dust = Arc::new(MidnightDustStorage::new(redis_pool, account_id));
+        let midnight_dust = Arc::new(MidnightCheckpointStorage::dust(
+            redis_pool.clone(),
+            account_id,
+        ));
+        let midnight_finality =
+            Arc::new(MidnightCheckpointStorage::finality(redis_pool, account_id));
         Ok(Self {
             keystore,
             triple_storage,
             presignature_storage,
             backlog,
             midnight_dust,
+            midnight_finality,
         })
     }
 }
@@ -891,7 +908,12 @@ async fn spawn_indexers(
     node_client: NodeClient,
     checkpoints_rx: EnumMap<Chain, watch::Receiver<Option<CheckpointDigest>>>,
 ) -> anyhow::Result<()> {
-    let ChainStack { configs, gates, .. } = stack;
+    let ChainStack {
+        configs,
+        gates,
+        midnight_finality,
+        ..
+    } = stack;
     let ChainConfigs {
         eth,
         sol,
@@ -1039,7 +1061,7 @@ async fn spawn_indexers(
                 .wait_public_key()
                 .await
                 .context("midnight indexer: no network public key")?;
-            let midnight_indexer = MidnightIndexer::new(
+            let mut midnight_indexer = MidnightIndexer::new(
                 midnight_config,
                 backlog,
                 midnight_telemetry.clone(),
@@ -1048,6 +1070,9 @@ async fn spawn_indexers(
             )
             .await
             .context("failed to create midnight indexer")?;
+            if let Some(store) = midnight_finality {
+                midnight_indexer = midnight_indexer.with_checkpoints(store);
+            }
             tracing::info!("midnight indexer created successfully");
             run_supervised(midnight_indexer, ctx, midnight_telemetry, midnight_gate).await
         });
@@ -1219,6 +1244,7 @@ mod tests {
     pub(super) fn assert_midnight_env_unset() {
         for var in [
             "MPC_MIDNIGHT_NODE_URL",
+            "MPC_MIDNIGHT_TRUSTED_BLOCK_HASH",
             "MPC_MIDNIGHT_CENTRAL_ADDRESS",
             "MPC_MIDNIGHT_RESPONDER_ADDRESS",
             "MPC_MIDNIGHT_FUNDING_SEED",
@@ -1342,6 +1368,7 @@ mod tests {
             midnight: Some(MidnightConfig {
                 // Nothing listens on port 1, so the startup dial is refused.
                 node_url: "http://127.0.0.1:1".parse().unwrap(),
+                trusted_block_hash: mpc_chain_midnight::BlockHash::from_bytes([0xef; 32]),
                 central_address: mpc_chain_midnight::MidnightAddress::from_bytes([0xab; 32]),
                 responder_address: mpc_chain_midnight::MidnightAddress::from_bytes([0xcd; 32]),
                 publisher: mpc_chain_midnight::PublisherConfig {

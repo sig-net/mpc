@@ -606,7 +606,7 @@ async fn spawn_sandbox_with_retry() -> anyhow::Result<Worker<Sandbox>> {
 
 #[cfg(test)]
 mod tests {
-    use mpc_chain_midnight::{MidnightAddress, MidnightConfig, PublisherConfig};
+    use mpc_chain_midnight::{BlockHash, MidnightAddress, MidnightConfig, PublisherConfig};
 
     use super::node_config;
     use crate::NodeConfig;
@@ -616,6 +616,7 @@ mod tests {
         NodeConfig {
             midnight: Some(MidnightConfig {
                 node_url: "http://127.0.0.1:9944".parse().unwrap(),
+                trusted_block_hash: BlockHash::from_bytes([2; 32]),
                 central_address: MidnightAddress::from_bytes([0; 32]),
                 responder_address: MidnightAddress::from_bytes([1; 32]),
                 publisher: PublisherConfig {

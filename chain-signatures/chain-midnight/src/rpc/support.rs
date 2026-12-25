@@ -13,14 +13,12 @@ use jsonrpsee::core::client::Error as JsonrpseeClientError;
 use mpc_chain_integration_core::utils::retry::RetryConfig;
 use subxt::SubstrateConfig;
 use subxt::backend::rpc::{RawRpcFuture, RawRpcSubscription, RawValue, RpcClient, RpcClientT};
-use subxt::client::OnlineClient;
+use subxt::client::{OfflineClient, RuntimeVersion};
 use subxt::ext::codec::{DecodeAll as _, Encode as _};
 use subxt::ext::scale_decode::DecodeAsType;
 use subxt::ext::subxt_rpcs::{Error as RawRpcError, UserError};
 use subxt::utils::H256;
 
-use crate::rpc::reader::BlockRef;
-use crate::rpc::statics::TxApplied;
 use crate::types::{BlockHash, MidnightAddress};
 
 /// The `Timestamp::set` moment the synthetic test body carries, unix ms.
@@ -34,11 +32,21 @@ pub enum FixtureTimestamp {
     Absent,
 }
 
+fn offline_client(metadata: subxt::Metadata) -> OfflineClient<SubstrateConfig> {
+    let version = RuntimeVersion {
+        spec_version: 1,
+        transaction_version: 1,
+    };
+    OfflineClient::new(H256([0x11; 32]), version, metadata)
+}
+
+/// A block body with `transaction` in extrinsic 4, encoded for the runtime of `metadata`.
 pub fn fallible_block_body(
-    client: &OnlineClient<SubstrateConfig>,
+    metadata: subxt::Metadata,
     transaction: &[u8],
     timestamp: FixtureTimestamp,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<Vec<Vec<u8>>> {
+    let client = offline_client(metadata);
     let filler = client.tx().create_unsigned(&subxt::dynamic::tx(
         "System",
         "remark",
@@ -54,10 +62,10 @@ pub fn fallible_block_body(
         "set",
         vec![subxt::dynamic::Value::from(FIXTURE_BLOCK_TIME_MS)],
     ))?;
-    let mut body = vec![format!("0x{}", hex::encode(filler.encoded())); 4];
-    body.push(format!("0x{}", hex::encode(candidate.encoded())));
+    let mut body = vec![filler.encoded().to_vec(); 4];
+    body.push(candidate.encoded().to_vec());
     match timestamp {
-        FixtureTimestamp::Set => body.push(format!("0x{}", hex::encode(set_call.encoded()))),
+        FixtureTimestamp::Set => body.push(set_call.encoded().to_vec()),
         FixtureTimestamp::Corrupted => {
             let encoded = set_call.encoded();
             let (prefix, payload) = encoded.split_first().expect("encoded extrinsic");
@@ -65,7 +73,7 @@ pub fn fallible_block_body(
             let mut corrupted = vec![prefix + 4];
             corrupted.extend_from_slice(payload);
             corrupted.push(0x00);
-            body.push(format!("0x{}", hex::encode(corrupted)));
+            body.push(corrupted);
         }
         FixtureTimestamp::Absent => {}
     }
@@ -117,6 +125,7 @@ pub fn encode_status_records(records: &[Vec<u8>]) -> Vec<u8> {
 pub fn http_config(address: SocketAddr) -> crate::config::MidnightConfig {
     crate::config::MidnightConfig {
         node_url: format!("http://{address}").parse().unwrap(),
+        trusted_block_hash: BlockHash::from_bytes([0xef; 32]),
         central_address: MidnightAddress::from_bytes([0xab; 32]),
         responder_address: MidnightAddress::from_bytes([0xcd; 32]),
         publisher: Default::default(),
@@ -166,7 +175,6 @@ pub type ScriptedReply = Result<serde_json::Value, u16>;
 /// Scripts repeat their last reply when exhausted, and the server aborts on drop.
 pub struct ScriptedRpcNode {
     pub address: SocketAddr,
-    scripts: Arc<Mutex<HashMap<&'static str, VecDeque<ScriptedReply>>>>,
     calls: Arc<Mutex<HashMap<String, Arc<AtomicUsize>>>>,
     server: tokio::task::JoinHandle<()>,
 }
@@ -178,13 +186,6 @@ impl Drop for ScriptedRpcNode {
 }
 
 impl ScriptedRpcNode {
-    pub fn script(&self, method: &'static str, replies: Vec<ScriptedReply>) {
-        self.scripts
-            .lock()
-            .expect("scripted rpc scripts")
-            .insert(method, replies.into());
-    }
-
     pub fn calls(&self, method: &str) -> usize {
         self.calls
             .lock()
@@ -203,7 +204,7 @@ struct ScriptedRequest {
 }
 
 /// Wraps a JSON-RPC payload in an HTTP reply sized by its own byte length.
-fn http_json(payload: String) -> String {
+pub fn http_json(payload: String) -> String {
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
@@ -223,7 +224,6 @@ pub async fn scripted_rpc_node(script: &[(&'static str, Vec<ScriptedReply>)]) ->
     ));
     let calls: Arc<Mutex<HashMap<String, Arc<AtomicUsize>>>> = Arc::new(Mutex::new(HashMap::new()));
     let server = tokio::spawn({
-        let scripts = scripts.clone();
         let calls = calls.clone();
         async move {
             loop {
@@ -274,14 +274,13 @@ pub async fn scripted_rpc_node(script: &[(&'static str, Vec<ScriptedReply>)]) ->
     });
     ScriptedRpcNode {
         address,
-        scripts,
         calls,
         server,
     }
 }
 
 /// Reads one HTTP body, preserving bytes received with the headers.
-async fn read_request_body(stream: &mut tokio::net::TcpStream) -> anyhow::Result<Vec<u8>> {
+pub async fn read_request_body(stream: &mut tokio::net::TcpStream) -> anyhow::Result<Vec<u8>> {
     let mut buf = Vec::with_capacity(1024);
     let head_end = loop {
         let mut chunk = [0u8; 1024];
@@ -417,23 +416,24 @@ pub fn addr(byte: u8) -> MidnightAddress {
     MidnightAddress::from_bytes([byte; 32])
 }
 
-pub fn numbered_block_ref(byte: u8) -> BlockRef {
-    BlockRef {
-        number: 0x1b0 + u64::from(byte) - 0x43,
-        hash: BlockHash::from_bytes([byte; 32]),
-        parent_hash: BlockHash::from_bytes([byte - 1; 32]),
-    }
+pub fn captured_applied_status_record() -> Vec<u8> {
+    captured_record("TxApplied")
 }
 
-pub fn captured_applied_status_record() -> Vec<u8> {
+pub fn captured_success_record() -> Vec<u8> {
+    captured_record("ExtrinsicSuccess")
+}
+
+/// The captured record of `event` for the candidate transaction.
+fn captured_record(event: &str) -> Vec<u8> {
     captured_status_events(
         include_bytes!("../../fixtures/fallible-block-432-events.scale").to_vec(),
         4,
     )
     .iter()
     .map(Result::unwrap)
-    .find(|event| event.as_event::<TxApplied>().unwrap().is_some())
-    .expect("captured applied status")
+    .find(|found| found.variant_name() == event)
+    .expect("captured record")
     .bytes()
     .to_vec()
 }

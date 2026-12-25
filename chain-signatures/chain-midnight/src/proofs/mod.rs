@@ -12,6 +12,7 @@ pub(crate) mod finality;
 pub(crate) mod runtime;
 pub(crate) mod state;
 #[cfg(test)]
+#[expect(dead_code, reason = "some of it serves later tests")]
 pub(crate) mod testing;
 
 use sp_crypto_hashing::blake2_256;

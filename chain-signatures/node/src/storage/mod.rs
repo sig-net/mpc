@@ -1,7 +1,7 @@
 pub(crate) mod cbor;
 pub mod checkpoint_storage;
 pub mod keystore;
-pub mod midnight_dust_storage;
+pub mod midnight_checkpoint_storage;
 pub mod presignature_storage;
 pub mod protocol_storage;
 pub mod triple_storage;
@@ -43,7 +43,8 @@ pub struct Options {
     pub sk_share_local_path: Option<PathBuf>,
     /// The URL may carry a password, so it is carried as a [`SecretString`]
     /// and only exposed where the pool is built. Redis holds triples,
-    /// presignatures, checkpoints and the Midnight wallet's DUST checkpoint.
+    /// presignatures, checkpoints, the Midnight wallet's DUST checkpoint and
+    /// the Midnight indexer's finality checkpoint.
     #[arg(
         long,
         env("MPC_REDIS_URL"),

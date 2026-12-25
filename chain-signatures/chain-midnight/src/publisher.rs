@@ -1793,6 +1793,7 @@ mod tests {
     async fn start_rejects_a_configuration_that_can_never_publish() {
         let config = MidnightConfig {
             node_url: "ftp://127.0.0.1:1".parse().unwrap(),
+            trusted_block_hash: crate::BlockHash::from_bytes([0xef; 32]),
             central_address: MidnightAddress::from_hex(CENTRAL)
                 .expect("CENTRAL is a 32-byte hex address"),
             responder_address: MidnightAddress::from_hex(RESPONDER)
@@ -1863,6 +1864,7 @@ mod tests {
         let config = MidnightConfig {
             // Unreachable port proves start() fails before dialing RPC.
             node_url: "http://127.0.0.1:1".parse().unwrap(),
+            trusted_block_hash: crate::BlockHash::from_bytes([0xef; 32]),
             central_address: MidnightAddress::from_hex(CENTRAL)
                 .expect("CENTRAL is a 32-byte hex address"),
             responder_address: MidnightAddress::from_hex(RESPONDER)

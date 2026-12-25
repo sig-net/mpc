@@ -2784,6 +2784,7 @@ mod live {
         let _ = tracing_subscriber::fmt().with_env_filter("info").try_init();
         let config = MidnightConfig {
             node_url: env("MIDNIGHT_LIVE_NODE_URL").parse().unwrap(),
+            trusted_block_hash: crate::BlockHash::from_bytes([0xef; 32]),
             // Unread: this test only posts.
             central_address: MidnightAddress::from_bytes([0; 32]),
             responder_address: MidnightAddress::from_hex(&env("MIDNIGHT_LIVE_RESPONDER")).unwrap(),

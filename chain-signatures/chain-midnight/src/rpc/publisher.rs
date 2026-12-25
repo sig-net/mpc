@@ -109,8 +109,7 @@ impl MidnightPublisherRpc {
 
     pub async fn connect(config: &MidnightConfig) -> anyhow::Result<Self> {
         // TODO: take the chain's `SharedBackoff` and run these reads and the subxt client
-        // init under `run_gated` with `attach_read_carrier`, as `MidnightRpc::connect`
-        // does.
+        // init under `run_gated` with `attach_read_carrier`, as `Reads::retry_read` does.
         tokio::time::timeout(config.rpc.connect_timeout, async {
             let rpc = connect_http(config)?;
             let legacy = LegacyRpcMethods::<SubstrateConfig>::new(rpc.clone());
@@ -488,6 +487,7 @@ mod tests {
         });
         let mut config = crate::config::MidnightConfig {
             node_url: format!("http://{address}").parse().unwrap(),
+            trusted_block_hash: crate::BlockHash::from_bytes([0xef; 32]),
             central_address: MidnightAddress::from_bytes([0xab; 32]),
             responder_address: MidnightAddress::from_bytes([0xcd; 32]),
             publisher: Default::default(),

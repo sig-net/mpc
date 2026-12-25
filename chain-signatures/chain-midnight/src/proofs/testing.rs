@@ -1,21 +1,27 @@
 //! A chain finalized by test keys, with real headers, state tries, justifications and
-//! runtime code.
+//! runtime code, and a JSON-RPC node that serves it and can be told to lie.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 
 use ed25519_zebra::{SigningKey, VerificationKey};
 use finality_grandpa::{Commit, Message, Precommit, SignedPrecommit};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sp_core::Blake2Hasher;
 use sp_trie::trie_types::TrieDBMutBuilderV1;
 use sp_trie::{LayoutV1, StorageProof, TrieConfiguration as _, TrieMut as _};
 use subxt::config::substrate::{Digest, DigestItem};
 use subxt::ext::codec::{Compact, Encode};
 use subxt::utils::H256;
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpListener;
+use tokio_util::task::AbortOnDropHandle;
 
 use super::finality::{AuthoritySet, ConsensusLog, GRANDPA_ENGINE_ID, ScheduledChange};
 use super::state::storage_key;
 use super::{Header, header_hash};
+use crate::rpc::reader::BlockRef;
+use crate::rpc::support::{http_json, read_request_body};
 
 pub(crate) const CAPTURED_METADATA: &[u8] =
     include_bytes!("../../fixtures/fallible-block-432-metadata.scale");
@@ -354,6 +360,11 @@ impl TestChain {
         self.blocks[number].hash()
     }
 
+    fn numbers(&self) -> HashMap<String, usize> {
+        let hashes = self.blocks.iter().map(|block| hex_of(&block.hash().0));
+        hashes.zip(0..).collect()
+    }
+
     pub(crate) fn push_empty(&mut self, count: usize) {
         for _ in 0..count {
             self.push(Contents::default());
@@ -449,6 +460,191 @@ impl TestChain {
             .map(|block| block.header.clone())
             .collect()
     }
+}
+
+/// Replaces the honest answer to one method, given its parameters. An object with an
+/// `error` is the error the node answers with.
+type Lie = Arc<dyn Fn(&TestChain, &Value, Value) -> Value + Send + Sync>;
+
+struct NodeState {
+    chain: TestChain,
+    /// The number of each block by the hash a request names, hex.
+    numbers: HashMap<String, usize>,
+    finalized: usize,
+    lies: HashMap<&'static str, Lie>,
+    /// HTTP statuses the next calls of a method are refused with.
+    refusals: HashMap<&'static str, VecDeque<u16>>,
+    /// The longest finality proof served, in bytes.
+    proof_cap: usize,
+    calls: Vec<String>,
+}
+
+/// A JSON-RPC node over HTTP that serves a [`TestChain`]. It stops when dropped.
+pub(crate) struct TestNode {
+    pub address: std::net::SocketAddr,
+    state: Arc<Mutex<NodeState>>,
+    _server: AbortOnDropHandle<()>,
+}
+
+impl TestNode {
+    pub(crate) async fn start(chain: TestChain) -> Self {
+        let state = Arc::new(Mutex::new(NodeState {
+            finalized: chain.blocks.len() - 1,
+            numbers: chain.numbers(),
+            chain,
+            lies: HashMap::new(),
+            refusals: HashMap::new(),
+            proof_cap: usize::MAX,
+            calls: Vec::new(),
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn({
+            let state = state.clone();
+            async move {
+                loop {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    // A client that gave up on its request is no failure of the node.
+                    let Ok(body) = read_request_body(&mut stream).await else {
+                        continue;
+                    };
+                    let request: Value = serde_json::from_slice(&body).unwrap();
+                    let response = state.lock().unwrap().respond(&request);
+                    let _ = stream.write_all(response.as_bytes()).await;
+                }
+            }
+        });
+        Self {
+            address,
+            state,
+            _server: AbortOnDropHandle::new(server),
+        }
+    }
+
+    /// Answers `method` with what `lie` makes of the parameters and the honest answer.
+    pub(crate) fn lie(
+        &self,
+        method: &'static str,
+        lie: impl Fn(&TestChain, &Value, Value) -> Value + Send + Sync + 'static,
+    ) {
+        self.state
+            .lock()
+            .unwrap()
+            .lies
+            .insert(method, Arc::new(lie));
+    }
+
+    /// Refuses the next calls of `method` with these HTTP statuses.
+    pub(crate) fn refuse(&self, method: &'static str, statuses: &[u16]) {
+        let statuses = statuses.iter().copied().collect();
+        self.state.lock().unwrap().refusals.insert(method, statuses);
+    }
+
+    /// Makes `number` the finalized head; the blocks after it stay in the chain.
+    pub(crate) fn finalize(&self, number: usize) {
+        self.state.lock().unwrap().finalized = number;
+    }
+
+    /// Refuses finality proofs over `bytes`, as a node does whose response cap they exceed.
+    pub(crate) fn cap_proofs(&self, bytes: usize) {
+        self.state.lock().unwrap().proof_cap = bytes;
+    }
+
+    /// Changes the chain; every block it then has is final.
+    pub(crate) fn update(&self, update: impl FnOnce(&mut TestChain)) {
+        let mut state = self.state.lock().unwrap();
+        update(&mut state.chain);
+        state.numbers = state.chain.numbers();
+        state.finalized = state.chain.blocks.len() - 1;
+    }
+
+    /// Block `number` as the indexer names it.
+    pub(crate) fn block(&self, number: usize) -> BlockRef {
+        let state = self.state.lock().unwrap();
+        let header = &state.chain.blocks[number].header;
+        BlockRef {
+            number: header.number.into(),
+            hash: header_hash(header).into(),
+            parent_hash: header.parent_hash.into(),
+        }
+    }
+
+    /// The methods called since the last time, in order.
+    pub(crate) fn take_calls(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.lock().unwrap().calls)
+    }
+}
+
+impl NodeState {
+    /// The HTTP response to one JSON-RPC request.
+    fn respond(&mut self, request: &Value) -> String {
+        let method = request["method"].as_str().unwrap();
+        self.calls.push(method.to_owned());
+        if let Some(status) = self.refusals.get_mut(method).and_then(VecDeque::pop_front) {
+            return format!(
+                "HTTP/1.1 {status} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+        let params = &request["params"];
+        let mut answer = self.answer(method, params).unwrap_or_else(
+            |(code, message)| json!({ "error": { "code": code, "message": message } }),
+        );
+        if let Some(lie) = self.lies.get(method) {
+            answer = lie(&self.chain, params, answer);
+        }
+        let mut reply = json!({ "jsonrpc": "2.0", "id": request["id"] });
+        match answer.get_mut("error") {
+            Some(error) => reply["error"] = error.take(),
+            None => reply["result"] = answer,
+        }
+        http_json(reply.to_string())
+    }
+
+    /// What an honest node answers, errors with their codes included.
+    fn answer(&self, method: &str, params: &Value) -> Result<Value, (i32, &'static str)> {
+        let block_at = |hash: &Value| {
+            let number = self.numbers.get(hash.as_str()?)?;
+            self.chain.blocks.get(*number)
+        };
+        Ok(match method {
+            "chain_getFinalizedHead" => json!(self.chain.hash(self.finalized)),
+            "chain_getHeader" => json!(block_at(&params[0]).map(|block| &block.header)),
+            "chain_getBlock" => json!(block_at(&params[0]).map(|block| json!({
+                "block": { "header": block.header, "extrinsics": hex_list(&block.extrinsics) },
+                "justifications": null,
+            }))),
+            "grandpa_proveFinality" => {
+                let first = params[0].as_u64().unwrap() as usize;
+                if first > self.finalized {
+                    return Err((
+                        4,
+                        "GRANDPA prove finality rpc failed: Block not yet finalized",
+                    ));
+                }
+                let proof = self.chain.finality_proof(first, self.finalized);
+                if proof.len() > self.proof_cap {
+                    return Err((-32008, "Response is too big"));
+                }
+                json!(hex_of(&proof))
+            }
+            "state_getReadProof" => {
+                let block = block_at(&params[1]).ok_or((4003, "State already discarded"))?;
+                json!({ "at": params[1], "proof": hex_list(&block.state_proof()) })
+            }
+            "midnight_contractState" => {
+                return Err((-32602, "Contract not present at the requested address"));
+            }
+            _ => return Err((-32601, "Method not found")),
+        })
+    }
+}
+
+pub(crate) fn hex_of(bytes: &[u8]) -> String {
+    format!("0x{}", hex::encode(bytes))
+}
+
+pub(crate) fn hex_list(items: &[Vec<u8>]) -> Vec<String> {
+    items.iter().map(|item| hex_of(item)).collect()
 }
 
 pub(crate) fn unhex(value: &Value) -> Vec<u8> {
