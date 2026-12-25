@@ -126,6 +126,9 @@ hash itself is taken on the operator's word.
   block and Redis has lost the verified progress, and to a block after the authority
   set whose `finality-proof-too-large` holds the indexer on every node. Progress
   reached from another trusted block is not used.
+- **After a stop** of more than a few days, take a recent block too: the progress in
+  Redis is then as old as the stop, and worth less like any old block. The processed
+  height stays, so the blocks of the stop are still indexed.
 - **A new chain** also needs its own contract addresses and a new processed height:
   below the old one nothing is indexed, and requests there are lost. The signer
   contract's account sets it for the whole network with `reset_checkpoints`.
