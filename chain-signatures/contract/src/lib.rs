@@ -1259,6 +1259,8 @@ mod tests {
     use near_sdk::test_utils::VMContextBuilder;
     use near_sdk::testing_env;
 
+    use crate::migration::PreviousChain;
+
     #[derive(BorshSerialize)]
     struct IterableMapValueAndIndexForTest<V> {
         value: V,
@@ -1339,6 +1341,62 @@ mod tests {
 
         // Verify the second migrated state matches
         assert!(second_migrated.latest_checkpoints.is_empty());
+    }
+
+    #[test]
+    fn test_migrate_keeps_each_chain_on_its_deployed_checkpoint() {
+        testing_env!(
+            VMContextBuilder::new()
+                .current_account_id("contract.near".parse().unwrap())
+                .build()
+        );
+        let live = [
+            (PreviousChain::Canton, Chain::Canton, 50_000u64),
+            (PreviousChain::Midnight, Chain::Midnight, 6_000_000),
+            (PreviousChain::Tron, Chain::Tron, 70_000_000),
+        ];
+        let checkpoint =
+            |chain: Chain, height| CheckpointDigest::new(chain, height, [chain as u8; 32]);
+
+        let mut deployed = IterableMap::<PreviousChain, CheckpointDigest>::new(
+            StorageKey::LatestCheckpointDigests,
+        );
+        assert_eq!(borsh::to_vec(&PreviousChain::Hydration).unwrap(), [4]);
+        deployed.insert(
+            PreviousChain::Hydration,
+            checkpoint(Chain::Canton, 4_000_000),
+        );
+        for (key, chain, height) in live {
+            deployed.insert(key, checkpoint(chain, height));
+        }
+        drop(deployed);
+
+        env::storage_write(
+            b"STATE",
+            &borsh::to_vec(&migration::PreviousDevnet {
+                protocol_state: ProtocolContractState::NotInitialized,
+                pending_requests: IterableMap::new(StorageKey::PendingRequests),
+                proposed_updates: ProposedUpdates::default(),
+                config: ProtocolConfig::default().into(),
+                latest_checkpoints: IterableMap::new(StorageKey::LatestCheckpointDigests),
+                checkpoint_votes: CheckpointVotes::new(),
+            })
+            .unwrap(),
+        );
+
+        let migrated = MpcContract::migrate().expect("migration should succeed");
+        let views = migrated.read(vec![Read::Checkpoints]);
+        let View::Checkpoints(checkpoints) = &views[0] else {
+            panic!("read should return a Checkpoints view");
+        };
+        for (_, chain, height) in live {
+            assert_eq!(
+                checkpoints.get(&chain),
+                Some(&checkpoint(chain, height)),
+                "{chain} must keep its own checkpoint"
+            );
+        }
+        assert_eq!(checkpoints.len(), live.len());
     }
 
     #[test]

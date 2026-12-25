@@ -166,6 +166,27 @@ impl PreviousProtocolContractState {
     }
 }
 
+/// `Chain` as deployed through 1.26.0 (`4f6aecfe2`). Borsh indexes variants by
+/// position, so the retired `Hydration` variant is still persisted as tag 4.
+#[cfg(test)]
+#[expect(
+    clippy::upper_case_acronyms,
+    reason = "mirrors the deployed `Chain::NEAR` variant name"
+)]
+#[derive(
+    BorshDeserialize, BorshSerialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+pub enum PreviousChain {
+    NEAR,
+    Ethereum,
+    Solana,
+    Bitcoin,
+    Hydration,
+    Canton,
+    Midnight,
+    Tron,
+}
+
 /// The state currently deployed on devnet (`dev.sig-net.testnet`): the current
 /// protocol state with the previous config layout.
 #[derive(BorshDeserialize, BorshSerialize)]
