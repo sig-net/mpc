@@ -12,38 +12,25 @@ pub enum AttestationOutcomeKind {
     Unviable = 2,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AttestationError {
+    #[error("invalid attestation outcome kind {0}")]
     InvalidOutcome(u8),
+    #[error("Failed and Unviable attestations require empty output")]
     NonemptyFailureOutput,
+    #[error("V1 attestation requires a RespondBidirectional request")]
     NotAResponseRequest,
+    #[error("attestation metadata is missing")]
     MissingMetadata,
+    #[error("attestation key version does not match the signing request")]
     KeyVersionMismatch,
+    #[error("attestation digest does not match the signed payload")]
     PayloadMismatch,
+    #[error("event digest differs from the response it names")]
+    DigestMismatch,
+    #[error("attestation digest is not a scalar")]
+    DigestNotScalar,
 }
-
-impl std::fmt::Display for AttestationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidOutcome(kind) => write!(f, "invalid attestation outcome kind {kind}"),
-            Self::NonemptyFailureOutput => {
-                f.write_str("Failed and Unviable attestations require empty output")
-            }
-            Self::NotAResponseRequest => {
-                f.write_str("V1 attestation requires a RespondBidirectional request")
-            }
-            Self::MissingMetadata => f.write_str("attestation metadata is missing"),
-            Self::KeyVersionMismatch => {
-                f.write_str("attestation key version does not match the signing request")
-            }
-            Self::PayloadMismatch => {
-                f.write_str("attestation digest does not match the signed payload")
-            }
-        }
-    }
-}
-
-impl std::error::Error for AttestationError {}
 
 impl TryFrom<u8> for AttestationOutcomeKind {
     type Error = AttestationError;

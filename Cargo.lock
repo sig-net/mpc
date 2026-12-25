@@ -7231,6 +7231,7 @@ dependencies = [
  "serde_json",
  "sha3 0.10.9",
  "signet-primitives",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

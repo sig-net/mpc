@@ -115,12 +115,12 @@ fn published_attested_payload(
     request_id: &[u8; 32],
     key_version: KeyVersion,
     published: &PublishedAttestation,
-) -> anyhow::Result<Scalar> {
-    anyhow::ensure!(
-        published.outcome_kind == AttestationOutcomeKind::Executed
-            || published.serialized_output_length == 0,
-        AttestationError::NonemptyFailureOutput
-    );
+) -> Result<Scalar, AttestationError> {
+    if published.outcome_kind != AttestationOutcomeKind::Executed
+        && published.serialized_output_length != 0
+    {
+        return Err(AttestationError::NonemptyFailureOutput);
+    }
     let metadata = AttestationMetadata {
         key_version,
         block_height: published.block_height,
@@ -132,11 +132,10 @@ fn published_attested_payload(
         published.serialized_output_length,
         &published.output_hash,
     );
-    anyhow::ensure!(
-        digest == published.digest,
-        "event digest differs from the response it names"
-    );
-    Scalar::from_bytes(digest).ok_or_else(|| anyhow::anyhow!("attestation digest is not a scalar"))
+    if digest != published.digest {
+        return Err(AttestationError::DigestMismatch);
+    }
+    Scalar::from_bytes(digest).ok_or(AttestationError::DigestNotScalar)
 }
 
 /// Recomputed signing payload of a `RespondBidirectionalEvent` under its source chain's
@@ -1001,7 +1000,15 @@ mod tests {
             .unwrap();
         let published = mpc_chain_midnight::validate_attestation_response(&request).unwrap();
         let other_request = sample_bidirectional_tx(Chain::Midnight, [0x30; 32]);
-        assert!(published_attested_signing_args(hasher, &other_request, &published).is_err());
+        assert_eq!(
+            published_attested_payload(
+                hasher,
+                &other_request.request_id,
+                other_request.key_version,
+                &published,
+            ),
+            Err(AttestationError::DigestMismatch)
+        );
         for tampered in [
             PublishedAttestation {
                 block_height: 457,
@@ -1020,11 +1027,32 @@ mod tests {
                 ..published
             },
         ] {
+            assert_eq!(
+                published_attested_payload(hasher, &tx.request_id, tx.key_version, &tampered),
+                Err(AttestationError::DigestMismatch),
+                "{tampered:?}"
+            );
             assert!(
                 published_attested_signing_args(hasher, &tx, &tampered).is_err(),
                 "{tampered:?}"
             );
         }
+
+        const NON_SCALAR: [u8; 32] = [0xff; 32];
+        let overflow_hasher = AttestationHasher::new(|_| [0; 32], |_, _, _, _| NON_SCALAR);
+        let non_scalar_published = PublishedAttestation {
+            digest: NON_SCALAR,
+            ..published
+        };
+        assert_eq!(
+            published_attested_payload(
+                overflow_hasher,
+                &tx.request_id,
+                tx.key_version,
+                &non_scalar_published,
+            ),
+            Err(AttestationError::DigestNotScalar)
+        );
     }
 
     /// The digest is consistent with the claimed fields, so only the output rule rejects it.
@@ -1049,6 +1077,11 @@ mod tests {
                 output_hash,
                 digest: hasher.compute_digest(&tx.request_id, &metadata, 1, &output_hash),
             };
+            assert_eq!(
+                published_attested_payload(hasher, &tx.request_id, tx.key_version, &published),
+                Err(AttestationError::NonemptyFailureOutput),
+                "{outcome_kind:?}"
+            );
             assert!(
                 published_attested_signing_args(hasher, &tx, &published).is_err(),
                 "{outcome_kind:?}"
