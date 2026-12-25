@@ -9,6 +9,9 @@ or when re-connecting after the connection was lost for another reason. It also
 runs when a peer rejects a proposal for an artifact we list it as holding: that
 reject is proof our record for that peer is stale, and re-syncing it repairs
 every artifact it is missing, not only the one that happened to be proposed.
+Finally, it runs periodically against active peers to prune orphaned shares
+retained by nodes that did not participate in a threshold protocol (for example,
+a signature or presignature round that only needed `threshold` holders).
 
 ```mermaid
 flowchart TB
