@@ -109,13 +109,14 @@ hash itself is taken on the operator's word.
   explorer with its own node. Polkadot.js Apps is no such source: it shows what
   the RPC it is pointed at says.
 - **The endpoint** must serve `grandpa_proveFinality` for the blocks after that
-  one, and `state_getReadProof` at the block and at every block the node catches up
-  through. A Midnight node keeps the state of the last 256 blocks by default, about
-  26 minutes. `--state-pruning` with a larger number keeps more from then on; with
-  `archive` it keeps all, which needs a new database. Take a node that synced every
-  block: after a warp sync it lacks old states. Where a finality proof is over the
-  endpoint's response cap (15 MiB on a Midnight node by default), or is missing for
-  blocks before the trusted one, the node reads each header instead of one proof per
+  one, and `state_getReadProof` at the block, at every block the node catches up
+  through and at the one before them, whose state holds the runtime. A Midnight node
+  keeps the state of the last 256 blocks by default, about 26 minutes.
+  `--state-pruning` with a larger number keeps more from then on; with `archive` it
+  keeps all, which needs a new database. Take a node that synced every block: after
+  a warp sync it lacks old states. Where a finality proof is over the endpoint's
+  response cap (15 MiB on a Midnight node by default), or is missing for blocks
+  before the trusted one, the indexer reads each header instead of one proof per
   authority set.
 - **Change** it when the network replaced its authorities other than through a
   normal change of set, which holds the indexer, or started again as a new chain:

@@ -4,6 +4,7 @@
 use super::*;
 use crate::proofs::chain::FinalizedPoint;
 use crate::proofs::finality::ConsensusLog;
+use crate::proofs::header_hash;
 use crate::proofs::state::storage_key;
 use crate::proofs::testing::{
     CAPTURED_METADATA, CAPTURED_SPEC, Contents, TestChain, TestNode, Voter, change_to,
@@ -611,6 +612,29 @@ async fn a_failing_proof_beside_an_unknown_head_ends_the_run() {
     let (seen, error) = harness.run_until("never").await;
     assert_eq!(seen, [""; 0]);
     assert!(error.unwrap().downcast_ref::<BlockHold>().is_none());
+}
+
+/// Only a head below the newest verified block is an old one. One as high is of another
+/// chain when it is not that block.
+#[tokio::test]
+async fn another_head_as_high_as_the_verified_one_ends_the_run() {
+    let node = TestNode::start(traffic_chain()).await;
+    let harness = Harness::new(&node, 0, 1).await;
+    harness
+        .emits(&["response", "block 2", "block 3", "block 4", "caught up"])
+        .await;
+    let other = forked(&traffic_chain()).blocks[4].header.clone();
+    let head = header_hash(&other);
+    node.lie(HEAD, move |_, _, _| json!(head));
+    node.lie(HEADER, move |_, params, answer| {
+        if params[0] == json!(head) {
+            return json!(other);
+        }
+        answer
+    });
+    let (seen, error) = harness.run_until("never").await;
+    assert_eq!(seen, [""; 0]);
+    assert!(error.is_some());
 }
 
 /// Naming an old head is no excuse for a proof that does not verify.
