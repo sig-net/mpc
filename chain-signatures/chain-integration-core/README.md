@@ -17,14 +17,14 @@ provide node services: `StateManager` (state the chains read and write)
 and the telemetry traits (metrics), and passes them to the chain
 implementations. Most interactions between the node and a chain go
 through these traits; a chain crate can add its own (Midnight's
-`DustCheckpointStore` is implemented by the node).
+`CheckpointStore` is implemented by the node).
 
 | trait | role |
 |---|---|
 | [`ChainIndexer`] | runs one source chain's catchup and live loop. Emits events in order (catchup events, then `CatchupCompleted`, then live events) on `events_tx`, resuming from the chain's saved progress and its current tip. `cancel` lets the supervisor stop and restart it on regression or watchdog |
 | [`ChainPublisher`] / [`ResponseAwaiter`] | publishes one [`PublishAction`] (an indexed sign request, its signature, and the signing participants) to a destination chain in a **single attempt**. Retries and duplicate suppression belong to the caller, while [`ResponseAwaiter`] lets publishers that queue or batch actions internally drop ones already answered on chain. `RecoveringPublisher` connects in the background on transient errors and stops on terminal ones; `GatedPublisher` is a temporary adapter for publishers that do not gate themselves: every attempt waits out the shared cooldown gate (`SharedBackoff`), a throttled error makes everyone sharing the gate wait longer, and a successful publish clears the penalty |
 | [`StateManager`] | the node state an indexer or watcher reads and writes: the processed height per chain, the pending bidirectional executions (the authoritative `Executing` set), and the watches derived from them. `MockStateManager` is for tests |
-| [`ChainTelemetry`] / [`PublisherTelemetry`] | metric hooks the node records: blocks indexed and finalized, checkpoints, request indexing latency, extraction failures, publish metrics, wallet funding events. No-op impls for tests |
+| [`ChainTelemetry`] / [`PublisherTelemetry`] | metric hooks the node records: blocks indexed, finalized and held, checkpoints, request indexing latency, extraction failures, publish metrics, wallet funding events. No-op impls for tests |
 
 ## Shared error classification
 

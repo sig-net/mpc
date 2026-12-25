@@ -25,8 +25,9 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
 
-use super::checkpoint::{CHECKPOINT_INTERVAL, CHECKPOINT_TIMEOUT, Checkpoint, DustCheckpointStore};
+use super::checkpoint::Checkpoint;
 use super::wallet::Reservation;
+use crate::checkpoint::{CHECKPOINT_INTERVAL, CHECKPOINT_TIMEOUT, CheckpointStore};
 use crate::dust_feed::{DustEventSource, DustEventUpdate};
 
 /// Events applied per replay; a batch only bounds how long the state lock is held.
@@ -145,7 +146,7 @@ pub(crate) struct Shared {
     pub(super) snapshots: Mutex<Snapshots>,
     /// Wakes the subscription to act on `Synced::reload` or `Synced::resubscribe`.
     pub(super) wake: tokio::sync::Notify,
-    pub(super) store: Option<Arc<dyn DustCheckpointStore>>,
+    pub(super) store: Option<Arc<dyn CheckpointStore>>,
     /// Where each replay restart from the first event is reported, by cause.
     pub(super) telemetry: Arc<dyn PublisherTelemetry>,
     /// Held while a checkpoint is kept and while a forgotten one is cleared, so a clear
@@ -272,7 +273,7 @@ pub(super) async fn follow(shared: Arc<Shared>, source: Arc<dyn DustEventSource>
 
 /// Resumes from the stored checkpoint when it belongs to this key. The first
 /// subscription then checks it against the indexer.
-async fn restore(shared: &Shared, store: &dyn DustCheckpointStore) {
+async fn restore(shared: &Shared, store: &dyn CheckpointStore) {
     let bytes = match tokio::time::timeout(CHECKPOINT_TIMEOUT, store.load()).await {
         Ok(Ok(Some(bytes))) => bytes,
         Ok(Ok(None)) => return,
@@ -424,7 +425,7 @@ pub(crate) fn start_over(shared: &Shared, cause: &str) {
 }
 
 /// Clears the stored checkpoint a forget dropped from memory.
-pub(super) async fn clear(store: &dyn DustCheckpointStore) {
+pub(super) async fn clear(store: &dyn CheckpointStore) {
     match tokio::time::timeout(CHECKPOINT_TIMEOUT, store.clear()).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => tracing::warn!(

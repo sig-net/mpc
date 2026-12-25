@@ -40,7 +40,7 @@ use mpc_chain_canton::{CantonClient, CantonConfig, CantonIndexer};
 use mpc_chain_ethereum::{EthConfig, EthereumIndexer, publisher};
 use mpc_chain_integration_core::{ChainPublisher, GatedPublisher, utils::retry::SharedBackoff};
 use mpc_chain_midnight::{
-    DustCheckpointStore, MidnightConfig, MidnightIndexer, RecoveringMidnightPublisher,
+    CheckpointStore, MidnightConfig, MidnightIndexer, RecoveringMidnightPublisher,
 };
 use mpc_chain_near::{NearClient, NearRpcGates};
 use mpc_chain_solana::{SolConfig, SolanaClient, SolanaIndexer};
@@ -526,7 +526,7 @@ struct ChainStack {
     /// publisher (they hit the same RPC endpoint).
     gates: EnumMap<Chain, SharedBackoff>,
     /// Where the Midnight funding wallet keeps its DUST replay across restarts.
-    midnight_dust: Option<Arc<dyn DustCheckpointStore>>,
+    midnight_dust: Option<Arc<dyn CheckpointStore>>,
 }
 
 impl ChainStack {
@@ -538,7 +538,7 @@ impl ChainStack {
         }
     }
 
-    fn with_midnight_dust(mut self, store: Arc<dyn DustCheckpointStore>) -> Self {
+    fn with_midnight_dust(mut self, store: Arc<dyn CheckpointStore>) -> Self {
         self.midnight_dust = Some(store);
         self
     }
@@ -757,7 +757,7 @@ struct StorageHandles {
     triple_storage: TripleStorage<Initializing>,
     presignature_storage: PresignatureStorage<Initializing>,
     backlog: Backlog,
-    midnight_dust: Arc<dyn DustCheckpointStore>,
+    midnight_dust: Arc<dyn CheckpointStore>,
 }
 
 /// How long a Redis pool wait, connect, recycle or command may take before it

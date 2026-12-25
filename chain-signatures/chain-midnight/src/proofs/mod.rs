@@ -7,6 +7,7 @@
 //! proof, any entry of its state ([`state`]), which includes the runtime code that
 //! explains the bytes of the blocks after it ([`runtime`]).
 
+pub(crate) mod chain;
 pub(crate) mod finality;
 pub(crate) mod runtime;
 pub(crate) mod state;

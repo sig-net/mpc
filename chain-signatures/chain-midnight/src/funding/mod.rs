@@ -21,15 +21,14 @@ mod live;
 #[cfg(test)]
 pub(crate) mod tests;
 
-// `pub(crate)` re-exports: `funding` is a private module, and only
-// `DustCheckpointStore` reaches the crate's public API (`lib.rs` re-export).
-pub use checkpoint::DustCheckpointStore;
 pub(crate) use keys::{dust_secret_key, parse_seed};
 pub(crate) use wallet::{FeePayer, FundingWallet, SealedTx, UnprovenTx, dust_deficit};
 
 // Re-exported for the unit tests, which glob `super::*`.
 #[cfg(test)]
-pub(crate) use checkpoint::{CHECKPOINT_INTERVAL, Checkpoint};
+pub(crate) use crate::checkpoint::{CHECKPOINT_INTERVAL, CheckpointStore};
+#[cfg(test)]
+pub(crate) use checkpoint::Checkpoint;
 #[cfg(test)]
 pub(crate) use keys::owner_of;
 #[cfg(test)]
