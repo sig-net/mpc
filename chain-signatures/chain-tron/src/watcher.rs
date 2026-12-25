@@ -674,8 +674,8 @@ mod tests {
     }
 
     /// A successful receipt yields the request's output:
-    /// `contractResult[0]` decoded and re-serialized (Fab `bool` →
-    /// one byte).
+    /// `contractResult[0]` decoded and re-serialized (`OutputSchemaBorsh`
+    /// `bool` → one byte).
     #[tokio::test]
     async fn schema_carrying_success_extracts() {
         let server = mockito::Server::new_async().await;

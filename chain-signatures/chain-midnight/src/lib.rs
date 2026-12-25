@@ -40,7 +40,7 @@ mod test_utils;
 mod tx;
 pub(crate) mod types;
 
-pub use attestation::validate_attestation_response;
+pub use attestation::{ATTESTATION_HASHER, validate_attestation_response};
 pub use config::{IndexerConfig, MidnightConfig, OutputStorageConfig, PublisherConfig, RpcConfig};
 pub use funding::DustCheckpointStore;
 pub use indexer::MidnightIndexer;

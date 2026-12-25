@@ -7250,7 +7250,6 @@ dependencies = [
  "mpc-chain-near",
  "mpc-chain-solana",
  "mpc-chain-tron",
- "mpc-compact-hashing",
  "mpc-contract",
  "mpc-crypto",
  "mpc-evm-common",
@@ -7306,6 +7305,7 @@ dependencies = [
  "serde_json",
  "sha3 0.10.9",
  "signet-primitives",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
