@@ -9,6 +9,7 @@ members = [
     "signet-primitives",
     "integration-tests",
     "mpc-stack",
+    "xtask",
     "chain-signatures/chain-integration-core", 
     "chain-signatures/chain-canton", 
     "chain-signatures/chain-solana",

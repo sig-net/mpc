@@ -47,6 +47,7 @@ COPY integration-tests/ ./integration-tests
 COPY mpc-stack/ ./mpc-stack
 COPY signet-primitives/ ./signet-primitives
 COPY signet-crypto/ ./signet-crypto
+COPY xtask/ ./xtask
 COPY Cargo.toml .
 COPY Cargo.lock .
 # `--profile prod` is the deployment profile (fat LTO, codegen-units=1,
