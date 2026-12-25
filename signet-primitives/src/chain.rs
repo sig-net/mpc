@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
 /// Supported blockchain networks.
+/// Removing a variant never renumbers the rest, and a
+/// retired tag is never reused: new chains take the next free number.
 #[repr(u8)]
 #[derive(
     BorshDeserialize,
@@ -19,14 +21,16 @@ use std::{fmt, str::FromStr};
     Hash,
     enum_map::Enum,
 )]
+#[borsh(use_discriminant = true)]
 pub enum Chain {
-    NEAR,
-    Ethereum,
-    Solana,
-    Bitcoin,
-    Canton,
-    Midnight,
-    Tron,
+    NEAR = 0,
+    Ethereum = 1,
+    Solana = 2,
+    Bitcoin = 3,
+    // 4: Hydration, removed in #1796
+    Canton = 5,
+    Midnight = 6,
+    Tron = 7,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, thiserror::Error)]
@@ -138,6 +142,34 @@ mod tests {
                 Ok(chain)
             );
         }
+    }
+
+    #[test]
+    fn borsh_tags_are_pinned_to_the_released_positions() {
+        let pinned = [
+            (Chain::NEAR, 0),
+            (Chain::Ethereum, 1),
+            (Chain::Solana, 2),
+            (Chain::Bitcoin, 3),
+            (Chain::Canton, 5),
+            (Chain::Midnight, 6),
+            (Chain::Tron, 7),
+        ];
+        assert_eq!(
+            pinned.len(),
+            Chain::iter().len(),
+            "every variant needs a pinned tag"
+        );
+        for (chain, tag) in pinned {
+            assert_eq!(borsh::to_vec(&chain).unwrap(), [tag], "{chain}");
+            assert_eq!(Chain::try_from_slice(&[tag]).unwrap(), chain);
+        }
+    }
+
+    #[test]
+    fn retired_hydration_tag_resolves_to_no_chain() {
+        let err = Chain::try_from_slice(&[4]).unwrap_err();
+        assert_eq!(format!("{err:#}"), "Unexpected variant tag: 4");
     }
 
     #[test]
