@@ -394,10 +394,10 @@ async fn settle_observed_response(
             verify_payload(payload)?;
             mark_nonce_siblings(event, &published, ctx, root_pk).await;
         }
-        PublishedEventPayload::InlineOutput(Some(payload)) => {
+        PublishedEventPayload::Inline(payload) => {
             verify_payload(payload)?;
         }
-        PublishedEventPayload::InlineOutput(None) => {
+        PublishedEventPayload::Omitted => {
             entry.verify_signature(root_pk, &event.signature)?;
         }
     }
@@ -443,12 +443,12 @@ async fn settle_unobserved_response(
     let Some(tx) = unobserved_tx(&entry, ctx, root_pk).await else {
         return Ok(false);
     };
-    let published = match verify_unobserved_published_response(&tx, event, root_pk)? {
-        UnobservedResponse::Verified(published) => published,
+    match verify_unobserved_published_response(&tx, event, root_pk)? {
+        UnobservedResponse::Attested(published) => {
+            mark_nonce_siblings(event, &published, ctx, root_pk).await;
+        }
+        UnobservedResponse::InlineVerified => {}
         UnobservedResponse::KeepPending => return Ok(false),
-    };
-    if let Some(published) = &published {
-        mark_nonce_siblings(event, published, ctx, root_pk).await;
     }
 
     settle_unobserved(entry, &tx, ctx).await;

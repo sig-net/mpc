@@ -148,8 +148,10 @@ pub(crate) enum PublishedEventPayload {
         payload: Scalar,
         published: PublishedAttestation,
     },
-    /// Legacy inline-output event carrying `output`, or `None` when the event omits output.
-    InlineOutput(Option<Scalar>),
+    /// Legacy inline-output event carrying `output`.
+    Inline(Scalar),
+    /// Legacy inline-output event omitting `output`.
+    Omitted,
 }
 
 /// Recompute the signed payload a `RespondBidirectionalEvent` publishes under its source
@@ -167,23 +169,26 @@ pub(crate) fn published_event_payload(
                 published_attested_payload(hasher, &event.request_id, key_version, &published)?;
             Ok(PublishedEventPayload::Attested { payload, published })
         }
-        ResponsePolicy::InlineOutput => Ok(PublishedEventPayload::InlineOutput(
-            event
-                .output
-                .as_deref()
-                .map(|output| published_output_payload(event.chain, &event.request_id, output))
-                .transpose()?,
-        )),
+        ResponsePolicy::InlineOutput => match event.output.as_deref() {
+            Some(output) => Ok(PublishedEventPayload::Inline(published_output_payload(
+                event.chain,
+                &event.request_id,
+                output,
+            )?)),
+            None => Ok(PublishedEventPayload::Omitted),
+        },
     }
 }
 
 /// Outcome of verifying a `RespondBidirectionalEvent` for a request whose execution
 /// this node has not observed yet.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum UnobservedResponse {
-    /// Signature verified against the recomputed payload under `tx`'s attestation key.
-    Verified(Option<PublishedAttestation>),
-    /// Event carries no inline output or does not verify under a legacy inline-output chain,
-    /// so the request is kept pending.
+    /// V1 attestation signature verified against the recomputed digest.
+    Attested(PublishedAttestation),
+    /// Legacy inline-output signature verified against the carried output.
+    InlineVerified,
+    /// Event omits inline output or fails legacy verification; keep the request pending.
     KeepPending,
 }
 
@@ -209,7 +214,7 @@ pub(crate) fn verify_unobserved_published_response(
                 .with_context(|| {
                     format!("respond event carried invalid signature for sign id {sign_id:?}")
                 })?;
-            Ok(UnobservedResponse::Verified(Some(published)))
+            Ok(UnobservedResponse::Attested(published))
         }
         ResponsePolicy::InlineOutput => {
             let Some(output) = &event.output else {
@@ -224,7 +229,7 @@ pub(crate) fn verify_unobserved_published_response(
                 tracing::warn!(?sign_id, "response does not verify; keeping the request");
                 return Ok(UnobservedResponse::KeepPending);
             }
-            Ok(UnobservedResponse::Verified(None))
+            Ok(UnobservedResponse::InlineVerified)
         }
     }
 }
@@ -1097,8 +1102,16 @@ mod tests {
         };
         assert!(matches!(
             published_event_payload(&solana_event, tx_solana.key_version).unwrap(),
-            PublishedEventPayload::InlineOutput(Some(_))
+            PublishedEventPayload::Inline(_)
         ));
+        let omitted_event = RespondBidirectionalEvent {
+            output: None,
+            ..solana_event.clone()
+        };
+        assert_eq!(
+            published_event_payload(&omitted_event, tx_solana.key_version).unwrap(),
+            PublishedEventPayload::Omitted
+        );
 
         // Mismatched `event.chain` and `tx.source_chain` are rejected before signature checks.
         let tx_midnight = sample_bidirectional_tx(Chain::Midnight, tx_solana.request_id);
