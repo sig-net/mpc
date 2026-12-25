@@ -895,9 +895,9 @@ async fn a_node_started_at_genesis_waits_for_the_first_proof() {
         .await;
 }
 
-/// The start only stands in for a processed height until there was one.
+/// A reset to block 1 leaves height 0 processed, which is not a fresh start.
 #[tokio::test]
-async fn a_height_reset_after_processing_is_a_fresh_start() {
+async fn a_reset_to_block_1_catches_up_from_there() {
     let node = TestNode::start(traffic_chain()).await;
     let harness = Harness::new(&node, 0, 0).await;
     let more = async {
@@ -906,7 +906,18 @@ async fn a_height_reset_after_processing_is_a_fresh_start() {
     };
     tokio::join!(harness.emits(&["caught up", "response", "block 5"]), more);
     harness.height.set_processed_block(Chain::Midnight, 0).await;
-    harness.emits(&["caught up"]).await;
+    harness
+        .emits(&[
+            "block 1",
+            "response",
+            "block 2",
+            "block 3",
+            "block 4",
+            "response",
+            "block 5",
+            "caught up",
+        ])
+        .await;
 }
 
 /// With nothing processed yet the indexer starts at the head it verified.
