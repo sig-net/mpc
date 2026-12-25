@@ -7,7 +7,10 @@ mod telemetry;
 pub mod utils;
 
 pub use indexer::{ChainIndexer, ExtractionFailure, unexecutable_outcome};
-pub use publish::{ChainPublisher, GatedPublisher, PublishAction};
+pub use publish::{
+    AlwaysAwaited, ChainPublisher, GatedPublisher, PublishAction, RecoveringPublisher,
+    ResponseAwaiter,
+};
 pub use state::{ExecutionWatchIndex, MockStateManager, StateManager, WatchKey, WatchedExecution};
 pub use telemetry::{
     ChainTelemetry, ExpiryDeferralKind, ExtractionFailureKind, NoopChainTelemetry,
