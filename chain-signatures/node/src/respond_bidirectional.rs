@@ -1,12 +1,11 @@
 use crate::sign_bidirectional::BidirectionalTxExt;
-use alloy::primitives::Bytes;
 use k256::Scalar;
 use mpc_crypto::ScalarExt;
 use mpc_primitives::{
     AttestationError, AttestationMetadata, AttestationOutcomeKind, BidirectionalTx, Chain,
     ChainConfig as _, IndexedSignRequest, KeyVersion, PublishedAttestation,
     RespondBidirectionalEvent, RespondBidirectionalSerializedOutput, RespondBidirectionalTx,
-    SerDeserFormat, SignArgs, SignId,
+    RespondEncoding, SerDeserFormat, SignArgs, SignId,
 };
 use mpc_utils::time::current_unix_timestamp;
 use sha3::{Digest as _, Sha3_256};
@@ -148,39 +147,25 @@ impl CompletedTx {
     }
 
     async fn process_failed_tx(&self) -> anyhow::Result<IndexedSignRequest> {
-        let source_chain = self.tx.source_chain;
-        if source_chain == Chain::Midnight {
-            return self.create_respond_bidirectional_sign_request(
-                Vec::new(),
-                AttestationOutcomeKind::Failed,
-            );
-        }
-        let respond_serialization_format = source_chain.respond_serialization_format();
-        let mut output = Vec::new();
-        output.extend_from_slice(&MAGIC_ERROR_PREFIX);
-        let serialized_output: Vec<u8> = match respond_serialization_format {
-            SerDeserFormat::Borsh => {
-                let borsh_data = [1u8]; // Simple serialization: 1 = true
-                output.extend_from_slice(&borsh_data);
-                Bytes::from(output).into()
-            }
-            SerDeserFormat::Fab => {
-                anyhow::bail!("Midnight failures attest an empty output without the error prefix")
-            }
-            SerDeserFormat::Abi => {
-                // Encode boolean as ABI: true = 0x0000000000000000000000000000000000000000000000000000000000000001
-                let abi_encoded = [0u8; 32];
-                let mut encoded = abi_encoded;
-                encoded[31] = 1; // Set last byte to 1 for true
-                output.extend_from_slice(&encoded);
-                Bytes::from(output).into()
+        let serialized_output: Vec<u8> = match self.tx.source_chain.respond_encoding() {
+            RespondEncoding::OutputSchemaBorsh => Vec::new(),
+            RespondEncoding::RespondSchema(format) => {
+                let mut output = Vec::from(MAGIC_ERROR_PREFIX);
+                match format {
+                    SerDeserFormat::Borsh => output.push(1u8),
+                    SerDeserFormat::Abi => {
+                        let mut encoded = [0u8; 32];
+                        encoded[31] = 1;
+                        output.extend_from_slice(&encoded);
+                    }
+                }
+                output
             }
         };
-        let sign_request = self.create_respond_bidirectional_sign_request(
+        self.create_respond_bidirectional_sign_request(
             serialized_output,
             AttestationOutcomeKind::Failed,
-        )?;
-        Ok(sign_request)
+        )
     }
 
     fn create_respond_bidirectional_sign_request(
@@ -414,8 +399,8 @@ mod tests {
         *expected.last_mut().unwrap() = 1;
         assert_eq!(respond.output, expected);
 
-        // Midnight (FAB).
-        let fab = CompletedTx::new(
+        // Midnight (output-schema Borsh: empty failure output).
+        let midnight = CompletedTx::new(
             sample_bidirectional_tx(Chain::Midnight, [0x22; 32]),
             None,
             Some(100),
@@ -425,7 +410,7 @@ mod tests {
         .create_failed_sign_request()
         .await
         .unwrap();
-        let SignKind::RespondBidirectional(respond) = fab.kind else {
+        let SignKind::RespondBidirectional(respond) = midnight.kind else {
             panic!("expected RespondBidirectional kind");
         };
         assert!(respond.output.is_empty());
