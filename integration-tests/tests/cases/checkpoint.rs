@@ -1,19 +1,32 @@
 //! Tests checkpoint consensus alignment via peer-to-peer HTTP fetch.
 
 use integration_tests::mpc_fixture::{MpcFixtureBuilder, mock_stream::MockStream};
+use mpc_chain_integration_core::StateManager;
 use mpc_node::backlog::Backlog;
-use mpc_node::backlog::consensus::align_backlog_with_consensus;
+use mpc_node::backlog::consensus::fetch_settled;
 use mpc_node::backlog::mock::{BacklogTestExt, mock_root_pk};
 use mpc_node::mesh::MeshState;
 use mpc_node::mesh::connection::NodeStatus;
 use mpc_node::node_client::NodeClient;
 use mpc_node::protocol::ParticipantInfo;
 use mpc_node::storage::CheckpointStorage;
-use mpc_primitives::{Chain, CheckpointDigest, SignId};
+use mpc_primitives::{Chain, CheckpointDigest, SettledCheckpoint, SignId};
 use near_sdk::AccountId;
 use std::collections::HashSet;
 use std::time::Duration;
 use test_log::test;
+
+/// Rebases `backlog` onto `settled`, as the indexer's supervisor does.
+async fn follow(backlog: &Backlog, settled: CheckpointDigest, mesh_state: MeshState) {
+    let (_mesh_tx, mesh_rx) = tokio::sync::watch::channel(mesh_state);
+    let client = NodeClient::new();
+    let me = "following.near".parse().unwrap();
+    let settled = SettledCheckpoint::new(0, settled);
+    let wanted = backlog.checkpoints().settle(Some(settled)).await;
+    let wanted = wanted.expect("the node should rebase");
+    let checkpoint = fetch_settled(wanted.checkpoint, backlog, &mesh_rx, &client, &me).await;
+    backlog.rebase(0, &checkpoint, mock_root_pk()).await;
+}
 
 #[test(tokio::test(flavor = "multi_thread"))]
 async fn test_web_server_serves_checkpoint() {
@@ -151,144 +164,18 @@ async fn test_consensus_alignment_peer_fetch() {
         info,
     );
 
-    let (_cp_tx, mut checkpoints_rx) = tokio::sync::watch::channel(Some(CheckpointDigest {
-        chain,
-        height: expected_height,
-        digest,
-    }));
-    let (_mesh_tx, mut mesh_rx) = tokio::sync::watch::channel(mesh_state);
-
     // Fresh persisted backlog (simulates a node that just started)
     let fresh_storage = CheckpointStorage::in_memory();
     let fresh_backlog = Backlog::persisted(fresh_storage.clone());
+    let settled = CheckpointDigest::new(chain, expected_height, digest);
+    follow(&fresh_backlog, settled, mesh_state).await;
 
-    let node_client = NodeClient::new();
-    let my_account_id: AccountId = "fresh-node.near".parse().unwrap();
-
-    // Call align_backlog_with_consensus
-    let result = tokio::time::timeout(
-        Duration::from_secs(10),
-        align_backlog_with_consensus(
-            chain,
-            &fresh_backlog,
-            &mut checkpoints_rx,
-            &mut mesh_rx,
-            &node_client,
-            &my_account_id,
-            mock_root_pk(),
-        ),
-    )
-    .await;
-
-    let result = result.expect("align_backlog_with_consensus should not hang");
-
-    assert!(
-        result.is_some(),
-        "should have recovered to height {} from peer",
-        expected_height
+    assert_eq!(
+        fresh_backlog.get_processed_block(chain).await,
+        Some(expected_height)
     );
-    assert_eq!(result.unwrap(), expected_height);
-
-    // Verify fresh backlog has the checkpoint
-    let latest = fresh_backlog.checkpoints().latest(chain).await.unwrap();
-    assert!(latest.is_some());
-    assert_eq!(latest.unwrap().block_height, expected_height);
-
-    // Verify persisted
-    let persisted = fresh_storage.load_latest(chain).await.unwrap();
-    assert!(persisted.is_some());
-    assert_eq!(persisted.unwrap().block_height, expected_height);
-}
-
-#[test(tokio::test(flavor = "multi_thread"))]
-async fn test_consensus_alignment_consensus_changes_while_fetching() {
-    let mut network = MpcFixtureBuilder::default()
-        .only_generate_signatures()
-        .with_mock_stream(Chain::Ethereum, MockStream::default())
-        .await
-        .build()
-        .await;
-
-    network.wait_for_running().await;
-    network.assert_triples(4, Duration::from_secs(30)).await;
-    network
-        .assert_presignatures(4, Duration::from_secs(30))
-        .await;
-
-    let chain = Chain::Ethereum;
-
-    let account_id2: AccountId = "peer2.near".parse().unwrap();
-    let port = network.nodes[2]
-        .start_web_interface(account_id2.clone())
-        .await
-        .expect("web interface");
-    let url = format!("http://127.0.0.1:{port}");
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    let mut mesh_state = MeshState::default();
-    let mut info = ParticipantInfo::new(2);
-    info.url = url;
-    info.account_id = account_id2;
-    mesh_state.update(
-        cait_sith::protocol::Participant::from(2u32),
-        NodeStatus::Active,
-        info,
-    );
-
-    // Start with a non-matching digest; we'll change it to zero to abort the fetch loop.
-    let (cp_tx, mut checkpoints_rx) = tokio::sync::watch::channel(Some(CheckpointDigest {
-        chain,
-        height: 9999,
-        digest: [0xabu8; 32],
-    }));
-    let (_mesh_tx, mut mesh_rx) = tokio::sync::watch::channel(mesh_state);
-
-    let fresh_storage = CheckpointStorage::in_memory();
-    let fresh_backlog = Backlog::persisted(fresh_storage.clone());
-    let fresh_backlog2 = fresh_backlog.clone();
-
-    let node_client = NodeClient::new();
-    let my_account_id: AccountId = "fresh-node.near".parse().unwrap();
-
-    // Spawn alignment in background; keep cp_tx here to send the abort signal.
-    let handle = tokio::spawn(async move {
-        align_backlog_with_consensus(
-            chain,
-            &fresh_backlog2,
-            &mut checkpoints_rx,
-            &mut mesh_rx,
-            &node_client,
-            &my_account_id,
-            mock_root_pk(),
-        )
-        .await
-    });
-
-    // Let the fetch loop start, then change the consensus digest to zero (abort signal).
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    cp_tx.send(None).unwrap();
-
-    // The function should see the changed digest and return None.
-    let result = tokio::time::timeout(Duration::from_secs(10), handle)
-        .await
-        .expect("align should complete within timeout")
-        .expect("spawned task should not panic");
-
-    assert!(
-        result.is_none(),
-        "should return None when consensus digest changes to None"
-    );
-
-    assert!(
-        fresh_backlog
-            .checkpoints()
-            .latest(chain)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let persisted = fresh_storage.load_latest(chain).await.unwrap();
-    assert!(persisted.is_none());
+    let base = fresh_storage.load_start(chain).await.unwrap();
+    assert_eq!(base.map(|(_, base)| base.digest()), Some(digest));
 }
 
 /// A reset must converge divergent nodes on byte-identical local state.
@@ -305,7 +192,7 @@ async fn test_consensus_alignment_consensus_changes_while_fetching() {
 async fn test_reset_converges_divergent_nodes() {
     let chain = Chain::Ethereum;
     let interval = mpc_node::backlog::checkpoint_interval(chain).unwrap();
-    let resume_after = interval * 2;
+    let resume_after = interval * 20;
 
     let network = MpcFixtureBuilder::default()
         .only_generate_signatures()
@@ -339,36 +226,19 @@ async fn test_reset_converges_divergent_nodes() {
         "every node must produce a distinct checkpoint digest before reset"
     );
 
-    // Governance settles the canonical reset checkpoint. Each node aligns
-    // against it with no peer reachable.
+    // Governance settles the canonical reset checkpoint. Each node rebases
+    // onto it with no peer reachable.
     let settled = CheckpointDigest {
         chain,
         height: resume_after,
         digest: mpc_primitives::reset_checkpoint_digest(chain, resume_after),
     };
-    let my_account_id: AccountId = "aligning.near".parse().unwrap();
-    let node_client = NodeClient::new();
-
     for node in &network.nodes {
-        let (_cp_tx, mut checkpoints_rx) = tokio::sync::watch::channel(Some(settled));
-        let (_mesh_tx, mut mesh_rx) = tokio::sync::watch::channel(MeshState::default());
-
-        let applied = tokio::time::timeout(
-            Duration::from_secs(5),
-            align_backlog_with_consensus(
-                chain,
-                &node.backlog,
-                &mut checkpoints_rx,
-                &mut mesh_rx,
-                &node_client,
-                &my_account_id,
-                mock_root_pk(),
-            ),
-        )
-        .await
-        .expect("a reset must not wait on peers");
-
-        assert_eq!(applied, Some(resume_after));
+        follow(&node.backlog, settled, MeshState::default()).await;
+        assert_eq!(
+            node.backlog.get_processed_block(chain).await,
+            Some(resume_after)
+        );
     }
 
     // Every node now holds the same checkpoint, byte for byte, with an empty

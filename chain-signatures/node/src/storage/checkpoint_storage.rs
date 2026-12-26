@@ -19,12 +19,11 @@ pub(crate) type DecisionRecords = HashMap<Vec<u8>, Vec<u8>>;
 pub enum CheckpointStorage {
     Redis(Pool, AccountId),
     InMemory {
-        latest: Arc<RwLock<HashMap<Chain, Checkpoint>>>,
-        pending: Arc<RwLock<HashMap<Chain, BTreeMap<u64, Checkpoint>>>>,
+        checkpoints: Arc<RwLock<HashMap<Chain, InMemoryCheckpoints>>>,
         local: Arc<InMemoryLocalStorage>,
         /// Upcoming calls to fail, for tests of transient errors.
         #[cfg(test)]
-        injected_failures: Arc<InjectedFailures>,
+        failures: Arc<std::sync::atomic::AtomicUsize>,
     },
     /// A storage configured to fail operations, used to exercise error paths in tests.
     #[cfg(test)]
@@ -40,11 +39,10 @@ impl Default for CheckpointStorage {
 impl CheckpointStorage {
     pub fn in_memory() -> Self {
         Self::InMemory {
-            latest: Arc::new(RwLock::new(HashMap::new())),
-            pending: Arc::new(RwLock::new(HashMap::new())),
+            checkpoints: Arc::default(),
             local: Arc::default(),
             #[cfg(test)]
-            injected_failures: Arc::default(),
+            failures: Arc::default(),
         }
     }
 
@@ -71,43 +69,23 @@ impl CheckpointStorage {
         local.delay_decisions.write().await
     }
 
-    /// Makes the next `times` calls to `load_pending` fail; in-memory storage only.
+    /// Makes the next `times` calls that load or write checkpoints fail; in-memory storage only.
+    /// `put_checkpoint` fails after the write, as when the reply is lost.
     #[cfg(test)]
-    pub fn fail_next_load_pending(&self, times: usize) {
-        if let Self::InMemory {
-            injected_failures, ..
-        } = self
-        {
-            injected_failures
-                .load_pending
-                .store(times, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    /// Makes the next `times` calls to `persist_pending` fail after the write,
-    /// as when the reply is lost; in-memory storage only.
-    #[cfg(test)]
-    pub fn fail_next_persist_pending(&self, times: usize) {
-        if let Self::InMemory {
-            injected_failures, ..
-        } = self
-        {
-            injected_failures
-                .persist_pending
-                .store(times, std::sync::atomic::Ordering::SeqCst);
+    pub fn fail_next(&self, times: usize) {
+        if let Self::InMemory { failures, .. } = self {
+            failures.store(times, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
     #[cfg(test)]
-    fn take_injected_load_pending_failure(&self) -> bool {
-        matches!(self, Self::InMemory { injected_failures, .. }
-            if take_injected_failure(&injected_failures.load_pending))
-    }
-
-    #[cfg(test)]
-    fn take_injected_persist_pending_failure(&self) -> bool {
-        matches!(self, Self::InMemory { injected_failures, .. }
-            if take_injected_failure(&injected_failures.persist_pending))
+    fn take_injected_failure(&self) -> anyhow::Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if let Self::InMemory { failures, .. } = self {
+            let taken = failures.try_update(SeqCst, SeqCst, |left| left.checked_sub(1));
+            anyhow::ensure!(taken.is_err(), "injected failure");
+        }
+        Ok(())
     }
 
     fn key(&self, kind: &str, chain: Chain) -> String {
@@ -178,12 +156,19 @@ impl CheckpointStorage {
         self.key("latest", chain)
     }
 
-    fn pending_checkpoint_key(&self, chain: Chain) -> String {
+    fn voted_key(&self, chain: Chain) -> String {
+        self.key("voted", chain)
+    }
+
+    /// Where earlier versions store the checkpoints they voted for, by height.
+    // TODO: delete it and `pending_digest` once every network runs a version that writes `voted`.
+    fn pending_key(&self, chain: Chain) -> String {
         self.key("pending", chain)
     }
 
-    fn pending_digest_key(&self, chain: Chain) -> String {
-        self.key("pending_digest", chain)
+    /// The reset count of the base; missing counts as 0.
+    fn resets_key(&self, chain: Chain) -> String {
+        self.key("resets", chain)
     }
 
     fn local_key(&self, chain: Chain) -> String {
@@ -284,464 +269,183 @@ impl CheckpointStorage {
         Ok(())
     }
 
-    /// Persist a checkpoint as the latest consensus checkpoint.
-    ///
-    /// Only consensus-confirmed checkpoints should be persisted.
-    /// Overwrites the previous latest entry.
-    pub async fn persist(&self, checkpoint: &Checkpoint) -> anyhow::Result<()> {
+    /// Where to index from: the base with its reset count or, before anything settled, the lowest
+    /// stored checkpoint without one.
+    pub async fn load_start(
+        &self,
+        chain: Chain,
+    ) -> anyhow::Result<Option<(Option<u64>, Checkpoint)>> {
         match self {
             CheckpointStorage::Redis(pool, _) => {
                 let mut conn = pool.get().await.context("failed to get redis connection")?;
-                let value = encode_checkpoint(checkpoint)
-                    .context("failed to serialize checkpoint persistence")?;
-                conn.set::<_, _, ()>(self.checkpoint_key(checkpoint.chain), value)
-                    .await
-                    .context("failed to persist checkpoint to redis")?;
-            }
-            CheckpointStorage::InMemory { latest, .. } => {
-                latest
-                    .write()
-                    .await
-                    .insert(checkpoint.chain, checkpoint.clone());
-            }
-            #[cfg(test)]
-            CheckpointStorage::Failing => {
-                anyhow::bail!("failing storage")
-            }
-        }
-        Ok(())
-    }
-
-    /// Persist an unconfirmed checkpoint before its digest is submitted for consensus.
-    /// Returns the number of pending checkpoints afterwards, or `None` if a
-    /// different checkpoint is already stored at that height.
-    pub async fn persist_pending(&self, checkpoint: &Checkpoint) -> anyhow::Result<Option<usize>> {
-        match self {
-            CheckpointStorage::Redis(pool, _) => {
-                let mut conn = pool.get().await.context("failed to get redis connection")?;
-                let value = encode_checkpoint(checkpoint)
-                    .context("failed to serialize pending checkpoint")?;
-                let digest = hex::encode(checkpoint.digest());
-                // Atomically inserts a pending checkpoint and its reverse digest index
-                // while checking for height collisions:
-                // - If an entry already exists at `block_height`:
-                //   - If its digest is different, return -1 (a body can differ in this node's
-                //     progress alone; conflicting checkpoint).
-                //   - If identical, it is an idempotent no-op.
-                // - If new, write `height -> body` to pending and `digest -> height` to index.
-                // Returns the pending count unless conflicting.
-                const PERSIST: &str = r#"
-                    local existing = redis.call('HGET', KEYS[1], ARGV[1])
-                    if existing then
-                        if redis.call('HGET', KEYS[2], ARGV[3]) ~= ARGV[1] then
-                            return -1
-                        end
-                    else
-                        redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-                        redis.call('HSET', KEYS[2], ARGV[3], ARGV[1])
-                    end
-                    return redis.call('HLEN', KEYS[1])
-                "#;
-                let count: i64 = redis::Script::new(PERSIST)
-                    .key(self.pending_checkpoint_key(checkpoint.chain))
-                    .key(self.pending_digest_key(checkpoint.chain))
-                    .arg(checkpoint.block_height)
-                    .arg(value)
-                    .arg(digest)
-                    .invoke_async(&mut conn)
-                    .await
-                    .context("failed to persist pending checkpoint to redis")?;
-                Ok(usize::try_from(count).ok())
-            }
-            CheckpointStorage::InMemory { pending, .. } => {
-                let mut pending = pending.write().await;
-                let checkpoints = pending.entry(checkpoint.chain).or_default();
-                match checkpoints.get(&checkpoint.block_height) {
-                    Some(existing) if existing.digest() != checkpoint.digest() => return Ok(None),
-                    Some(_) => {}
-                    None => {
-                        checkpoints.insert(checkpoint.block_height, checkpoint.clone());
-                    }
+                type Body = Vec<u8>;
+                let (latest, resets, pending): (Option<Body>, Option<u64>, Vec<Body>) =
+                    redis::pipe()
+                        .atomic()
+                        .get(self.checkpoint_key(chain))
+                        .get(self.resets_key(chain))
+                        .hvals(self.pending_key(chain))
+                        .query_async(&mut conn)
+                        .await
+                        .context("failed to load checkpoints")?;
+                // What an earlier version stored only there is copied, so that every checkpoint is
+                // found by its digest.
+                let voted = self.voted_key(chain);
+                for body in latest.iter().chain(&pending) {
+                    let field = voted_field(&decode_checkpoint(body)?);
+                    conn.hset::<_, _, _, ()>(&voted, field, body).await?;
                 }
+                if let Some(base) = latest {
+                    return Ok(Some((resets.or(Some(0)), decode_checkpoint(&base)?)));
+                }
+                let fields: Vec<String> = conn.hkeys(&voted).await?;
+                let Some(lowest) = fields.iter().min_by_key(|field| field_height(field)) else {
+                    return Ok(None);
+                };
+                let body: Body = conn.hget(&voted, lowest).await?;
+                Ok(Some((None, decode_checkpoint(&body)?)))
+            }
+            CheckpointStorage::InMemory { checkpoints, .. } => {
                 #[cfg(test)]
-                if self.take_injected_persist_pending_failure() {
-                    anyhow::bail!("injected persist_pending failure");
+                self.take_injected_failure()?;
+                let checkpoints = checkpoints.read().await;
+                let Some((latest, voted)) = checkpoints.get(&chain) else {
+                    return Ok(None);
+                };
+                if let Some((resets, base)) = latest {
+                    return Ok(Some((Some(*resets), base.clone())));
                 }
-                Ok(Some(checkpoints.len()))
+                Ok(voted.values().next().map(|lowest| (None, lowest.clone())))
             }
             #[cfg(test)]
-            CheckpointStorage::Failing => {
-                anyhow::bail!("failing storage")
-            }
+            CheckpointStorage::Failing => anyhow::bail!("failing storage"),
         }
     }
 
-    /// Load unconfirmed checkpoints ordered by block height.
-    pub async fn load_pending(&self, chain: Chain) -> anyhow::Result<Vec<Checkpoint>> {
-        #[cfg(test)]
-        if self.take_injected_load_pending_failure() {
-            anyhow::bail!("injected load_pending failure");
-        }
-        match self {
-            CheckpointStorage::Redis(pool, _) => {
-                let mut conn = pool.get().await.context("failed to get redis connection")?;
-                let values: HashMap<String, Vec<u8>> = conn
-                    .hgetall(self.pending_checkpoint_key(chain))
-                    .await
-                    .context("failed to load pending checkpoints from redis")?;
-                let mut checkpoints = values
-                    .into_values()
-                    .map(|value| {
-                        decode_checkpoint(&value)
-                            .context("failed to deserialize pending checkpoint")
-                    })
-                    .collect::<anyhow::Result<Vec<Checkpoint>>>()?;
-                checkpoints.sort_by_key(|checkpoint| checkpoint.block_height);
-                Ok(checkpoints)
-            }
-            CheckpointStorage::InMemory { pending, .. } => Ok(pending
-                .read()
-                .await
-                .get(&chain)
-                .map(|checkpoints| checkpoints.values().cloned().collect())
-                .unwrap_or_default()),
-            #[cfg(test)]
-            CheckpointStorage::Failing => {
-                anyhow::bail!("failing storage")
-            }
-        }
-    }
-
-    /// Promote the durable pending checkpoint identified by its digest, or confirm
-    /// it if already the latest checkpoint.
-    /// Returns `Some(remaining_pending_count)` if confirmed, or `None` if not found.
-    pub async fn promote_pending(
+    /// The stored checkpoint with this digest.
+    pub async fn find_checkpoint(
         &self,
         chain: Chain,
         digest: [u8; 32],
-    ) -> anyhow::Result<Option<usize>> {
+    ) -> anyhow::Result<Option<Checkpoint>> {
         match self {
             CheckpointStorage::Redis(pool, _) => {
                 let mut conn = pool.get().await.context("failed to get redis connection")?;
-                // Atomically promotes a pending checkpoint to canonical latest and trims
-                // obsolete pending entries, or falls back to checking the existing latest:
-                // 1. Looks up `height` from the digest index (`KEYS[2]`) and fetches the `pending` body.
-                // 2. If present in pending:
-                //    - Overwrites canonical latest (`KEYS[3]`).
-                //    - Scans `KEYS[2]` and trims all entries with `height <= num` from both
-                //      the pending hash (`KEYS[1]`) and the index hash (`KEYS[2]`).
-                //    - Returns `{ true, remaining_count, false }`.
-                // 3. If absent from pending:
-                //    - Returns `{ false, remaining_count, latest_body }` so caller can verify
-                //      if the checkpoint was already promoted.
-                const PROMOTE: &str = r#"
-                    local height = redis.call('HGET', KEYS[2], ARGV[1])
-                    local pending = height and redis.call('HGET', KEYS[1], height)
-                    if pending then
-                        redis.call('SET', KEYS[3], pending)
-                        local num = tonumber(height)
-                        local index = redis.call('HGETALL', KEYS[2])
-                        for i = 1, #index, 2 do
-                            if tonumber(index[i+1]) <= num then
-                                redis.call('HDEL', KEYS[1], index[i+1])
-                                redis.call('HDEL', KEYS[2], index[i])
-                            end
-                        end
-                        return { true, redis.call('HLEN', KEYS[1]), false }
-                    end
-                    return { false, redis.call('HLEN', KEYS[1]), redis.call('GET', KEYS[3]) }
-                "#;
-                let (promoted, remaining, maybe_latest): (bool, usize, Option<Vec<u8>>) =
-                    redis::Script::new(PROMOTE)
-                        .key(self.pending_checkpoint_key(chain))
-                        .key(self.pending_digest_key(chain))
-                        .key(self.checkpoint_key(chain))
-                        .arg(hex::encode(digest))
-                        .invoke_async(&mut conn)
-                        .await
-                        .context("failed to promote pending checkpoint")?;
-
-                if promoted {
-                    return Ok(Some(remaining));
-                }
-
-                let is_confirmed = maybe_latest
-                    .map(|bytes| decode_checkpoint(&bytes))
-                    .transpose()
-                    .context("failed to deserialize latest checkpoint")?
-                    .is_some_and(|cp| cp.digest() == digest);
-
-                Ok(is_confirmed.then_some(remaining))
+                let key = self.voted_key(chain);
+                let fields: Vec<String> = conn.hkeys(&key).await?;
+                let suffix = format!(":{}", hex::encode(digest));
+                let Some(field) = fields.iter().find(|field| field.ends_with(&suffix)) else {
+                    return Ok(None);
+                };
+                let body: Option<Vec<u8>> = conn.hget(&key, field).await?;
+                body.as_deref().map(decode_checkpoint).transpose()
             }
-            CheckpointStorage::InMemory {
-                latest, pending, ..
-            } => {
-                let mut pending = pending.write().await;
-                let checkpoints = pending.entry(chain).or_default();
-
-                if let Some((&height, _)) = checkpoints.iter().find(|(_, cp)| cp.digest() == digest)
-                {
-                    // Lock before any change: a caller's `select!` can drop this at an await.
-                    let mut latest = latest.write().await;
-                    let promoted = checkpoints.remove(&height).unwrap();
-                    checkpoints.retain(|h, _| *h > height);
-                    let remaining = checkpoints.len();
-                    drop(pending);
-
-                    latest.insert(chain, promoted);
-                    return Ok(Some(remaining));
-                }
-
-                let remaining = checkpoints.len();
-                drop(pending);
-
-                let is_confirmed = latest
-                    .read()
-                    .await
+            CheckpointStorage::InMemory { checkpoints, .. } => {
+                #[cfg(test)]
+                self.take_injected_failure()?;
+                let checkpoints = checkpoints.read().await;
+                let mut voted = checkpoints
                     .get(&chain)
-                    .is_some_and(|cp| cp.digest() == digest);
-
-                Ok(is_confirmed.then_some(remaining))
+                    .into_iter()
+                    .flat_map(|(_, voted)| voted);
+                let found = voted.find(|((_, voted), _)| *voted == digest);
+                Ok(found.map(|(_, checkpoint)| checkpoint.clone()))
             }
             #[cfg(test)]
             CheckpointStorage::Failing => anyhow::bail!("failing storage"),
         }
     }
 
-    /// Replace the confirmed checkpoint and discard obsolete pending checkpoints.
-    pub async fn reset_to_latest(&self, checkpoint: &Checkpoint) -> anyhow::Result<()> {
-        let value =
-            encode_checkpoint(checkpoint).context("failed to serialize checkpoint persistence")?;
+    /// Stores a checkpoint before the node votes for it.
+    pub async fn put_checkpoint(&self, checkpoint: &Checkpoint) -> anyhow::Result<()> {
+        let chain = checkpoint.chain;
         match self {
             CheckpointStorage::Redis(pool, _) => {
+                let body = encode_checkpoint(checkpoint)?;
                 let mut conn = pool.get().await.context("failed to get redis connection")?;
-                // Atomically replaces the canonical latest checkpoint with the consensus
-                // checkpoint and wipes both pending storage hashes, clearing diverged history.
-                const RESET: &str = r#"
-                    redis.call('SET', KEYS[1], ARGV[1])
-                    redis.call('UNLINK', KEYS[2])
-                    redis.call('UNLINK', KEYS[3])
-                "#;
-                let _: () = redis::Script::new(RESET)
-                    .key(self.checkpoint_key(checkpoint.chain))
-                    .key(self.pending_checkpoint_key(checkpoint.chain))
-                    .key(self.pending_digest_key(checkpoint.chain))
-                    .arg(value)
-                    .invoke_async(&mut conn)
+                conn.hset(self.voted_key(chain), voted_field(checkpoint), body)
                     .await
-                    .context("failed to reset checkpoint state")?;
+                    .context("failed to store checkpoint")
             }
-            CheckpointStorage::InMemory {
-                latest, pending, ..
-            } => {
-                pending.write().await.remove(&checkpoint.chain);
-                latest
-                    .write()
+            CheckpointStorage::InMemory { checkpoints, .. } => {
+                let mut checkpoints = checkpoints.write().await;
+                let (_, voted) = checkpoints.entry(chain).or_default();
+                let key = (checkpoint.block_height, checkpoint.digest());
+                voted.insert(key, checkpoint.clone());
+                #[cfg(test)]
+                self.take_injected_failure()?;
+                Ok(())
+            }
+            #[cfg(test)]
+            CheckpointStorage::Failing => anyhow::bail!("failing storage"),
+        }
+    }
+
+    /// Stores a settled checkpoint as the base, with the reset count it settled under, and
+    /// deletes the other ones at or below it.
+    pub async fn rebase_checkpoints(&self, resets: u64, base: &Checkpoint) -> anyhow::Result<()> {
+        let chain = base.chain;
+        match self {
+            CheckpointStorage::Redis(pool, _) => {
+                let body = encode_checkpoint(base)?;
+                let base_field = voted_field(base);
+                let mut conn = pool.get().await.context("failed to get redis connection")?;
+                let mut pipe = redis::pipe();
+                pipe.atomic();
+                pipe.set(self.checkpoint_key(chain), &body).ignore();
+                pipe.set(self.resets_key(chain), resets).ignore();
+                pipe.hset(self.voted_key(chain), &base_field, body).ignore();
+                // After a rollback, an earlier version would resume from these and undo a reset.
+                for kind in ["pending", "pending_digest"] {
+                    pipe.del(self.key(kind, chain)).ignore();
+                }
+                let voted = self.voted_key(chain);
+                let fields: Vec<String> = conn.hkeys(&voted).await?;
+                for field in fields {
+                    let above = field_height(&field).is_some_and(|h| h > base.block_height);
+                    if !above && field != base_field {
+                        pipe.hdel(&voted, field).ignore();
+                    }
+                }
+                pipe.query_async::<()>(&mut conn)
                     .await
-                    .insert(checkpoint.chain, checkpoint.clone());
+                    .context("failed to store the base checkpoint")?;
+            }
+            CheckpointStorage::InMemory { checkpoints, .. } => {
+                #[cfg(test)]
+                self.take_injected_failure()?;
+                let mut checkpoints = checkpoints.write().await;
+                let (latest, voted) = checkpoints.entry(chain).or_default();
+                *latest = Some((resets, base.clone()));
+                voted.retain(|(height, _), _| *height > base.block_height);
+                voted.insert((base.block_height, base.digest()), base.clone());
             }
             #[cfg(test)]
             CheckpointStorage::Failing => anyhow::bail!("failing storage"),
         }
         Ok(())
     }
-
-    /// Returns the number of pending checkpoints for `chain`.
-    pub async fn pending_count(&self, chain: Chain) -> anyhow::Result<usize> {
-        match self {
-            CheckpointStorage::Redis(pool, _) => {
-                let mut conn = pool.get().await.context("failed to get redis connection")?;
-                let count: usize = conn
-                    .hlen(self.pending_checkpoint_key(chain))
-                    .await
-                    .context("failed to get pending checkpoint count from redis")?;
-                Ok(count)
-            }
-            CheckpointStorage::InMemory { pending, .. } => Ok(pending
-                .read()
-                .await
-                .get(&chain)
-                .map(|p| p.len())
-                .unwrap_or(0)),
-            #[cfg(test)]
-            CheckpointStorage::Failing => anyhow::bail!("failing storage"),
-        }
-    }
-
-    /// Returns the newest pending checkpoint or the latest confirmed checkpoint.
-    pub async fn latest(&self, chain: Chain) -> anyhow::Result<Option<Checkpoint>> {
-        match self {
-            CheckpointStorage::Redis(pool, _) => {
-                let mut conn = pool.get().await.context("failed to get redis connection")?;
-                // Redis Hashes (`HSET`) store unordered key-value pairs (block_height -> checkpoint body).
-                // Redis does not support ordering or range queries on hash keys.
-                // Because the pending checkpoint set is strictly bounded by MAX_PENDING_CHECKPOINTS,
-                // walking the entire list of pending entries in Lua via `HGETALL` is effectively O(1).
-                // This linear scan is instantaneous (< 1 microsecond) and avoids the operational complexity
-                // and dual-write maintenance of an auxiliary Redis Sorted Set (ZSET).
-                const LATEST: &str = r#"
-                    local entries = redis.call('HGETALL', KEYS[1])
-                    local max_height = -1
-                    local newest_body = nil
-                    for i = 1, #entries, 2 do
-                        local height = tonumber(entries[i])
-                        if height and height > max_height then
-                            max_height = height
-                            newest_body = entries[i+1]
-                        end
-                    end
-                    if newest_body then
-                        return newest_body
-                    end
-                    return redis.call('GET', KEYS[2])
-                "#;
-                let body: Option<Vec<u8>> = redis::Script::new(LATEST)
-                    .key(self.pending_checkpoint_key(chain))
-                    .key(self.checkpoint_key(chain))
-                    .invoke_async(&mut conn)
-                    .await
-                    .context("failed to load latest or newest pending checkpoint from redis")?;
-                let Some(body) = body else {
-                    return Ok(None);
-                };
-                let checkpoint =
-                    decode_checkpoint(&body).context("failed to deserialize checkpoint")?;
-                Ok(Some(checkpoint))
-            }
-            CheckpointStorage::InMemory {
-                latest, pending, ..
-            } => {
-                let newest_pending = pending
-                    .read()
-                    .await
-                    .get(&chain)
-                    .and_then(|checkpoints| checkpoints.values().next_back().cloned());
-                let confirmed = latest.read().await.get(&chain).cloned();
-                Ok(match (newest_pending, confirmed) {
-                    (Some(p), Some(c)) => Some(if p.block_height >= c.block_height {
-                        p
-                    } else {
-                        c
-                    }),
-                    (p, c) => p.or(c),
-                })
-            }
-            #[cfg(test)]
-            CheckpointStorage::Failing => anyhow::bail!("failing storage"),
-        }
-    }
-
-    /// Returns whether a pending or confirmed checkpoint exists for `chain`,
-    /// without reading its body. Mirrors [`Self::latest`]'s key selection, so it
-    /// answers `true` whenever `latest` would return a body, and may also answer
-    /// `true` for stored state `latest` cannot read back.
-    pub async fn has_checkpoint(&self, chain: Chain) -> anyhow::Result<bool> {
-        match self {
-            CheckpointStorage::Redis(pool, _) => {
-                let mut conn = pool.get().await.context("failed to get redis connection")?;
-                // An empty hash does not exist in Redis, so these two keys cover
-                // exactly the pending-or-confirmed states `latest` looks at.
-                let found: usize = conn
-                    .exists((
-                        self.pending_checkpoint_key(chain),
-                        self.checkpoint_key(chain),
-                    ))
-                    .await
-                    .context("failed to check for a stored checkpoint in redis")?;
-                Ok(found > 0)
-            }
-            CheckpointStorage::InMemory {
-                latest, pending, ..
-            } => {
-                let has_pending = pending
-                    .read()
-                    .await
-                    .get(&chain)
-                    .is_some_and(|checkpoints| !checkpoints.is_empty());
-                Ok(has_pending || latest.read().await.contains_key(&chain))
-            }
-            #[cfg(test)]
-            CheckpointStorage::Failing => anyhow::bail!("failing storage"),
-        }
-    }
-
-    /// Finds a checkpoint by digest, searching durable latest and pending storage.
-    pub async fn find(&self, chain: Chain, digest: [u8; 32]) -> anyhow::Result<Option<Checkpoint>> {
-        match self {
-            CheckpointStorage::Redis(pool, _) => {
-                let mut conn = pool.get().await.context("failed to get redis connection")?;
-                // Resolves a checkpoint by digest across pending and latest storage:
-                // - Checks the digest index (`KEYS[2]`); if present in pending, returns `{ true, pending_body }`.
-                // - Otherwise returns `{ false, latest_body }` for latest checkpoint comparison.
-                const FIND: &str = r#"
-                    local height = redis.call('HGET', KEYS[2], ARGV[1])
-                    local pending = height and redis.call('HGET', KEYS[1], height)
-                    if pending then
-                        return { true, pending }
-                    end
-                    return { false, redis.call('GET', KEYS[3]) }
-                "#;
-                let (is_pending, maybe_body): (bool, Option<Vec<u8>>) = redis::Script::new(FIND)
-                    .key(self.pending_checkpoint_key(chain))
-                    .key(self.pending_digest_key(chain))
-                    .key(self.checkpoint_key(chain))
-                    .arg(hex::encode(digest))
-                    .invoke_async(&mut conn)
-                    .await
-                    .context("failed to find checkpoint by digest")?;
-                let Some(body) = maybe_body else {
-                    return Ok(None);
-                };
-                let checkpoint =
-                    decode_checkpoint(&body).context("failed to deserialize checkpoint")?;
-                if is_pending || checkpoint.digest() == digest {
-                    Ok(Some(checkpoint))
-                } else {
-                    Ok(None)
-                }
-            }
-            CheckpointStorage::InMemory {
-                latest, pending, ..
-            } => {
-                if let Some(cp) = pending.read().await.get(&chain).and_then(|checkpoints| {
-                    checkpoints
-                        .values()
-                        .find(|cp| cp.digest() == digest)
-                        .cloned()
-                }) {
-                    return Ok(Some(cp));
-                }
-                let confirmed = latest.read().await.get(&chain).cloned();
-                Ok(confirmed.filter(|cp| cp.digest() == digest))
-            }
-            #[cfg(test)]
-            CheckpointStorage::Failing => anyhow::bail!("failing storage"),
-        }
-    }
-
-    pub async fn load_latest(&self, chain: Chain) -> anyhow::Result<Option<Checkpoint>> {
-        match self {
-            CheckpointStorage::Redis(pool, _) => {
-                let mut conn = pool.get().await.context("failed to get redis connection")?;
-                let value: Option<Vec<u8>> = conn
-                    .get(self.checkpoint_key(chain))
-                    .await
-                    .context("failed to get checkpoint from redis")?;
-                let Some(v) = value else {
-                    return Ok(None);
-                };
-                let checkpoint: Checkpoint =
-                    decode_checkpoint(&v).context("failed to deserialize checkpoint")?;
-                Ok(Some(checkpoint))
-            }
-            CheckpointStorage::InMemory { latest, .. } => {
-                Ok(latest.read().await.get(&chain).cloned())
-            }
-            #[cfg(test)]
-            CheckpointStorage::Failing => anyhow::bail!("failing storage"),
-        }
-    }
 }
+
+/// The height comes first, so a rebase can drop bodies without reading them.
+fn voted_field(checkpoint: &Checkpoint) -> String {
+    format!(
+        "{}:{}",
+        checkpoint.block_height,
+        hex::encode(checkpoint.digest())
+    )
+}
+
+/// The height of a field in `voted`.
+fn field_height(field: &str) -> Option<u64> {
+    field.split(':').next()?.parse().ok()
+}
+
+/// The base with its reset count, and every stored checkpoint by height and digest.
+type InMemoryCheckpoints = (
+    Option<(u64, Checkpoint)>,
+    BTreeMap<(u64, [u8; 32]), Checkpoint>,
+);
 
 /// In-memory records, by request and leg.
 #[derive(Debug, Default)]
@@ -799,165 +503,10 @@ fn decode_checkpoint(bytes: &[u8]) -> anyhow::Result<Checkpoint> {
     ciborium::from_reader(bytes).context("failed to decode checkpoint CBOR")
 }
 
-/// Per-operation counts of upcoming calls to fail.
-#[cfg(test)]
-#[derive(Debug, Default)]
-pub struct InjectedFailures {
-    load_pending: std::sync::atomic::AtomicUsize,
-    persist_pending: std::sync::atomic::AtomicUsize,
-}
-
-/// Consumes one injected failure from `remaining`, if any is left.
-#[cfg(test)]
-fn take_injected_failure(remaining: &std::sync::atomic::AtomicUsize) -> bool {
-    remaining
-        .try_update(
-            std::sync::atomic::Ordering::SeqCst,
-            std::sync::atomic::Ordering::SeqCst,
-            |remaining| remaining.checked_sub(1),
-        )
-        .is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::FutureExt as _;
     use mpc_primitives::Chain;
-
-    #[tokio::test]
-    async fn test_in_memory_checkpoint_storage() -> anyhow::Result<()> {
-        let storage = CheckpointStorage::in_memory();
-
-        // 1. Clean storage returns None
-        assert!(storage.load_latest(Chain::Solana).await?.is_none());
-
-        // 2. Persist first checkpoint
-        let cp1 = Checkpoint {
-            chain: Chain::Solana,
-            block_height: 10,
-            pending_requests: vec![],
-            legacy_digest: None,
-        };
-        storage.persist(&cp1).await?;
-
-        // 3. Verify latest
-        let latest = storage.load_latest(Chain::Solana).await?.unwrap();
-        assert_eq!(latest.block_height, 10);
-
-        // 4. Persist second checkpoint at higher height
-        let cp2 = Checkpoint {
-            chain: Chain::Solana,
-            block_height: 20,
-            pending_requests: vec![],
-            legacy_digest: None,
-        };
-        storage.persist(&cp2).await?;
-
-        // 5. Verify latest is updated
-        let latest = storage.load_latest(Chain::Solana).await?.unwrap();
-        assert_eq!(latest.block_height, 20);
-
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn pending_checkpoints_promote_and_reset() -> anyhow::Result<()> {
-        let storage = CheckpointStorage::in_memory();
-        let chain = Chain::Solana;
-        let checkpoint = |block_height| Checkpoint {
-            chain,
-            block_height,
-            pending_requests: vec![],
-            legacy_digest: None,
-        };
-
-        let first = checkpoint(10);
-        let second = checkpoint(20);
-        storage.persist_pending(&first).await?;
-        storage.persist_pending(&second).await?;
-        assert_eq!(
-            storage.load_pending(chain).await?,
-            vec![first.clone(), second.clone()]
-        );
-
-        assert_eq!(
-            storage.promote_pending(chain, first.digest()).await?,
-            Some(1)
-        );
-        assert_eq!(storage.load_latest(chain).await?, Some(first.clone()));
-        assert_eq!(storage.load_pending(chain).await?, vec![second.clone()]);
-        assert_eq!(storage.latest(chain).await?, Some(second));
-        assert_eq!(storage.find(chain, first.digest()).await?, Some(first));
-
-        let replacement = checkpoint(5);
-        storage.reset_to_latest(&replacement).await?;
-        assert_eq!(storage.load_latest(chain).await?, Some(replacement.clone()));
-        assert_eq!(storage.latest(chain).await?, Some(replacement.clone()));
-        assert_eq!(
-            storage.find(chain, replacement.digest()).await?,
-            Some(replacement)
-        );
-        assert!(storage.load_pending(chain).await?.is_empty());
-        assert_eq!(storage.pending_count(chain).await?, 0);
-        Ok(())
-    }
-
-    /// The supervisor confirms inside a `select!`, which can drop the promotion at any await.
-    #[tokio::test]
-    async fn dropped_promotion_keeps_the_checkpoint() -> anyhow::Result<()> {
-        let storage = CheckpointStorage::in_memory();
-        let checkpoint = Checkpoint::reset(Chain::Solana, 10);
-        storage.persist_pending(&checkpoint).await?;
-
-        let CheckpointStorage::InMemory { latest, .. } = &storage else {
-            unreachable!("in_memory() builds the in-memory storage");
-        };
-        let reader = latest.read().await;
-        let promotion = storage.promote_pending(checkpoint.chain, checkpoint.digest());
-        assert!(promotion.now_or_never().is_none(), "the reader blocks it");
-        drop(reader);
-
-        assert_eq!(
-            storage
-                .promote_pending(checkpoint.chain, checkpoint.digest())
-                .await?,
-            Some(0)
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn pending_checkpoint_rejects_conflicting_height() -> anyhow::Result<()> {
-        let storage = CheckpointStorage::in_memory();
-        let checkpoint = Checkpoint {
-            chain: Chain::Solana,
-            block_height: 10,
-            pending_requests: vec![],
-            legacy_digest: None,
-        };
-        let mut conflicting = checkpoint.clone();
-        conflicting
-            .pending_requests
-            .push(crate::backlog::BacklogEntry::new(
-                crate::backlog::mock::mock_sign_request(
-                    mpc_primitives::SignId::new([1; 32]),
-                    conflicting.chain,
-                ),
-            ));
-
-        assert_eq!(storage.persist_pending(&checkpoint).await?, Some(1));
-        assert_eq!(storage.persist_pending(&checkpoint).await?, Some(1));
-        assert_eq!(storage.persist_pending(&conflicting).await?, None);
-        assert!(
-            storage
-                .promote_pending(Chain::Solana, [99; 32])
-                .await?
-                .is_none()
-        );
-        assert_eq!(storage.load_pending(Chain::Solana).await?, vec![checkpoint]);
-        Ok(())
-    }
 
     #[test]
     fn test_checkpoint_cbor_encoding_roundtrip() {
@@ -970,19 +519,5 @@ mod tests {
         let encoded = encode_checkpoint(&checkpoint).unwrap();
         let decoded = decode_checkpoint(&encoded).unwrap();
         assert_eq!(checkpoint, decoded);
-    }
-
-    /// `promote_pending` leaves an empty map behind for a chain that has no
-    /// checkpoints, so "pending is present" must not be read as "non-empty".
-    /// The Redis arm is covered in integration-tests/tests/cases/store.rs.
-    #[tokio::test]
-    async fn has_checkpoint_ignores_an_empty_pending_map() -> anyhow::Result<()> {
-        let chain = Chain::Solana;
-        let storage = CheckpointStorage::in_memory();
-        storage.promote_pending(chain, [0u8; 32]).await?;
-
-        assert!(!storage.has_checkpoint(chain).await?);
-        assert!(storage.latest(chain).await?.is_none());
-        Ok(())
     }
 }

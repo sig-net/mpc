@@ -2,7 +2,7 @@ use cait_sith::protocol::{Action, InitializationError, MessageData, Participant,
 use cait_sith::{FullSignature, PresignOutput};
 use cait_sith::{KeygenOutput, protocol::Protocol};
 use k256::{Secp256k1, elliptic_curve::CurveArithmetic};
-use mpc_primitives::{Chain, CheckpointDigest, RequestKind, SignId};
+use mpc_primitives::{Chain, RequestKind, SettledCheckpoint, SignId};
 use tokio::sync::watch;
 
 use crate::backlog::{Generating, SignEntry};
@@ -23,7 +23,7 @@ pub type SignatureProtocol = Box<dyn Protocol<Output = FullSignature<Secp256k1>>
 
 pub type Epoch = u64;
 
-pub type CheckpointWatcher = watch::Receiver<Option<CheckpointDigest>>;
+pub type CheckpointWatcher = watch::Receiver<Option<SettledCheckpoint>>;
 
 /// Messages sent into the node's sign-request processing queue.
 #[derive(Debug, Clone, PartialEq)]

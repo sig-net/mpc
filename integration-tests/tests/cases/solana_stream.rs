@@ -553,13 +553,9 @@ async fn test_solana_stream_republishes_pending_publish_after_checkpoint_recover
         .checkpoint(Chain::Solana)
         .await
         .expect("checkpoint creation should succeed");
-    assert!(matches!(
-        seeded_backlog
-            .checkpoints()
-            .confirm(Chain::Solana, checkpoint.digest())
-            .await,
-        Ok(true)
-    ));
+    seeded_backlog
+        .rebase(0, &checkpoint, AffinePoint::GENERATOR)
+        .await;
 
     let recovered_backlog = Backlog::persisted(storage);
     let indexer = SolanaIndexer::new(
@@ -644,9 +640,6 @@ async fn test_solana_stream_republishes_pending_publish_after_checkpoint_recover
         }
         RpcAction::VoteCheckpoint { checkpoint, .. } => {
             panic!("unexpected checkpoint vote: {checkpoint:?}");
-        }
-        RpcAction::AbortCheckpoints(chain) => {
-            panic!("unexpected chain abort: {chain:?}");
         }
     }
 

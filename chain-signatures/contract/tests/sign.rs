@@ -5,7 +5,7 @@ use common::{
 
 use mpc_contract::errors;
 use mpc_contract::primitives::{CandidateInfo, Read, SignRequest, View};
-use mpc_primitives::CheckpointDigest;
+use mpc_primitives::{CheckpointDigest, SettledCheckpoint};
 use near_workspaces::types::{AccountId, NearToken};
 use signet_primitives::{Chain, LATEST_MPC_KEY_VERSION, Signature};
 
@@ -395,14 +395,17 @@ async fn test_checkpoint_voting() -> anyhow::Result<()> {
         .args_json(serde_json::json!({ "reads": [Read::Checkpoints] }))
         .await?
         .json()?;
-    let checkpoints: HashMap<Chain, CheckpointDigest> = views
+    let checkpoints: HashMap<Chain, SettledCheckpoint> = views
         .into_iter()
         .find_map(|view| match view {
             View::Checkpoints(checkpoints) => Some(checkpoints),
             _ => None,
         })
         .expect("read should return a Checkpoints view");
-    assert_eq!(checkpoints.get(&Chain::Solana), Some(&checkpoint));
+    assert_eq!(
+        checkpoints.get(&Chain::Solana),
+        Some(&SettledCheckpoint::new(0, checkpoint))
+    );
 
     let latest: Option<CheckpointDigest> = contract
         .view("latest_checkpoint")
@@ -415,7 +418,7 @@ async fn test_checkpoint_voting() -> anyhow::Result<()> {
     // the correct chain based on the checkpoint digest.
     for (chain, cp) in &checkpoints {
         assert_eq!(
-            *chain, cp.chain,
+            *chain, cp.checkpoint.chain,
             "contract returned chain must match checkpoint digest's chain"
         );
     }
@@ -437,18 +440,24 @@ async fn test_checkpoint_voting() -> anyhow::Result<()> {
         .args_json(serde_json::json!({ "reads": [Read::Checkpoints] }))
         .await?
         .json()?;
-    let checkpoints: HashMap<Chain, CheckpointDigest> = views
+    let checkpoints: HashMap<Chain, SettledCheckpoint> = views
         .into_iter()
         .find_map(|view| match view {
             View::Checkpoints(checkpoints) => Some(checkpoints),
             _ => None,
         })
         .expect("read should return a Checkpoints view");
-    assert_eq!(checkpoints.get(&Chain::Solana), Some(&checkpoint));
-    assert_eq!(checkpoints.get(&Chain::Ethereum), Some(&eth_checkpoint));
+    assert_eq!(
+        checkpoints.get(&Chain::Solana),
+        Some(&SettledCheckpoint::new(0, checkpoint))
+    );
+    assert_eq!(
+        checkpoints.get(&Chain::Ethereum),
+        Some(&SettledCheckpoint::new(0, eth_checkpoint))
+    );
     for (chain, cp) in &checkpoints {
         assert_eq!(
-            *chain, cp.chain,
+            *chain, cp.checkpoint.chain,
             "contract returned chain must match checkpoint digest's chain"
         );
     }

@@ -12,7 +12,7 @@ use mpc_node::mesh::MeshState;
 use mpc_node::protocol::message::{MessageOutbox, SendMessage, SignedMessage};
 use mpc_node::rpc::RpcAction;
 use mpc_node::stream::{StreamContext, supervisor::run_supervised};
-use mpc_primitives::CheckpointDigest;
+use mpc_primitives::SettledCheckpoint;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -27,7 +27,7 @@ pub type MessageFilter = Box<dyn FnMut(&SendMessage) -> bool + Send>;
     reason = "fixture wiring takes each channel explicitly."
 )]
 pub(super) fn test_mock_network(
-    checkpoint_tx: watch::Sender<Option<CheckpointDigest>>,
+    checkpoint_tx: watch::Sender<Option<SettledCheckpoint>>,
     routing_table: HashMap<Participant, Sender<Ciphered>>,
     shared_output: &SharedOutput,
     mut outbox: MessageOutbox,
@@ -98,9 +98,6 @@ pub(super) fn test_mock_network(
                         RpcAction::VoteCheckpoint { checkpoint, .. } => {
                             Some(format!("RpcAction::VoteCheckpoint({checkpoint:?})"))
                         },
-                        RpcAction::AbortCheckpoints(chain) => {
-                            Some(format!("RpcAction::AbortCheckpoints({chain:?})"))
-                        }
                     };
                     if let Some(action_str) = action_str {
                         tracing::info!(target: "mock_network", ?action_str, "Received RPC action");
@@ -113,7 +110,7 @@ pub(super) fn test_mock_network(
                     // Stand in for the contract: settle each node's own vote so the
                     // backlog base advances instead of filling the pending cap.
                     if let RpcAction::VoteCheckpoint { checkpoint, .. } = &rpc
-                        && checkpoint.chain == MockIndexer::CHAIN
+                        && checkpoint.checkpoint.chain == MockIndexer::CHAIN
                     {
                         checkpoint_tx.send_if_modified(|old| {
                             if *old == Some(*checkpoint) {

@@ -2,11 +2,14 @@ use super::{BacklogEntry, MAX_PENDING_CHECKPOINTS, PendingRequests};
 use crate::storage::checkpoint_storage::CheckpointStorage;
 
 use enum_map::EnumMap;
-use mpc_primitives::{BidirectionalTxId, Chain, SignArgs, SignId, SignKind};
+use mpc_primitives::{
+    BidirectionalTxId, Chain, CheckpointDigest, SettledCheckpoint, SignArgs, SignId, SignKind,
+};
 use sha3::Digest;
+use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 /// One request as nodes send it to each other. The digest hashes every field.
 /// A new field breaks the build until `digest_bytes` hashes it too.
@@ -190,7 +193,7 @@ impl Checkpoint {
     }
 }
 
-impl From<&Checkpoint> for mpc_primitives::CheckpointDigest {
+impl From<&Checkpoint> for CheckpointDigest {
     fn from(checkpoint: &Checkpoint) -> Self {
         Self {
             chain: checkpoint.chain,
@@ -200,69 +203,112 @@ impl From<&Checkpoint> for mpc_primitives::CheckpointDigest {
     }
 }
 
+/// Delay before a failed read or write is retried; doubles up to `MAX_STORE_RETRY_DELAY`.
+const STORE_RETRY_DELAY: Duration = Duration::from_secs(1);
+const MAX_STORE_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+/// What a node knows of one chain's checkpoints (doc/checkpoints.md, Section 4); storage has the
+/// checkpoints themselves.
+#[derive(Debug, Default)]
+struct Store {
+    /// Height and digest of the settled checkpoint the node indexes from.
+    base: Option<(u64, [u8; 32])>,
+    /// The chain's reset count when the base settled.
+    resets: u64,
+    /// The digest of what the node built at each height above the base since it last re-indexed.
+    built: BTreeMap<u64, [u8; 32]>,
+}
+
+/// Every chain's checkpoints.
 #[derive(Debug, Clone)]
 pub struct Checkpoints {
     storage: CheckpointStorage,
-    pending_counts: Arc<EnumMap<Chain, AtomicUsize>>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum CheckpointError {
-    #[error("pending checkpoint cap reached for {chain}")]
-    PendingCap { chain: Chain, tx_count: usize },
-    #[error("a different pending checkpoint is stored for {chain} at height {height}")]
-    Conflict { chain: Chain, height: u64 },
-    #[error("failed to persist checkpoint for {chain}: {source:#}")]
-    Storage {
-        chain: Chain,
-        #[source]
-        source: anyhow::Error,
-    },
+    stores: Arc<EnumMap<Chain, Mutex<Store>>>,
 }
 
 impl Checkpoints {
-    /// Creates a checkpoint tracker backed by `storage`.
     pub(crate) fn new(storage: CheckpointStorage) -> Self {
         Self {
             storage,
-            pending_counts: Arc::default(),
+            stores: Arc::default(),
         }
     }
 
-    /// Updates the pending-checkpoint metric for `chain`.
-    fn observe(&self, chain: Chain, len: usize) {
-        crate::metrics::requests::PENDING_CHECKPOINTS
-            .with_label_values(&[chain.as_str()])
-            .set(len as i64);
+    fn store(&self, chain: Chain) -> MutexGuard<'_, Store> {
+        self.stores[chain].lock().expect("store lock poisoned")
     }
 
-    /// Durably records an unconfirmed checkpoint.
-    pub(crate) async fn persist_pending(
-        &self,
-        checkpoint: &Checkpoint,
-    ) -> Result<(), CheckpointError> {
-        let chain = checkpoint.chain;
-        if !self.has_slot(chain) {
-            return Err(CheckpointError::PendingCap {
-                chain,
-                tx_count: checkpoint.len(),
-            });
+    /// Reads the base from storage, on process start. Returns the checkpoint to index from: the
+    /// base or, before anything settled, the lowest one the node voted for.
+    pub(crate) async fn load(&self, chain: Chain) -> Option<Checkpoint> {
+        let (resets, start) = retry_storage(chain, || self.storage.load_start(chain)).await?;
+        if let Some(resets) = resets {
+            let mut store = self.store(chain);
+            store.resets = resets;
+            store.base = Some((start.block_height, start.digest()));
         }
+        Some(start)
+    }
 
-        let count = self
-            .storage
-            .persist_pending(checkpoint)
-            .await
-            .map_err(|source| CheckpointError::Storage { chain, source })?
-            .ok_or(CheckpointError::Conflict {
-                chain,
-                height: checkpoint.block_height,
-            })?;
+    /// Stores a checkpoint the node built, before its vote.
+    pub(crate) async fn record(&self, checkpoint: &Checkpoint) {
+        let (chain, height) = (checkpoint.chain, checkpoint.block_height);
+        retry_storage(chain, || self.storage.put_checkpoint(checkpoint)).await;
+        let mut store = self.store(chain);
+        store.built.insert(height, checkpoint.digest());
+        observe(chain, &store);
+    }
 
-        // The count comes from storage: a write whose reply was lost is still counted.
-        self.pending_counts[chain].store(count, Ordering::Release);
-        self.observe(chain, count);
-        Ok(())
+    /// Compares the newest settled checkpoint with the node's own, and takes it as the base where
+    /// the backlog descends from it. Returns it if the node has to rebase onto it.
+    pub async fn settle(&self, settled: Option<SettledCheckpoint>) -> Option<SettledCheckpoint> {
+        let settled = settled?;
+        let CheckpointDigest {
+            chain,
+            height,
+            digest,
+        } = settled.checkpoint;
+        let descends = {
+            let store = self.store(chain);
+            let base = store.base.map(|(height, _)| (store.resets, height));
+            if base.is_some_and(|base| settled.order() <= base) {
+                return None;
+            }
+            // A reset dropped the votes, so after one the node votes again, whatever it built.
+            let built = store.built.get(&height);
+            let built = built.filter(|_| settled.resets == store.resets);
+            if built.is_some_and(|built| *built != digest) {
+                tracing::error!(%chain, height, "built another checkpoint than the settled one");
+            }
+            built == Some(&digest)
+        };
+        // Storage can lack it: another process of this node may have rebased further.
+        let find = || self.storage.find_checkpoint(chain, digest);
+        if descends && let Some(own) = retry_storage(chain, find).await {
+            self.set_base(settled.resets, &own).await;
+            return None;
+        }
+        Some(settled)
+    }
+
+    /// Makes a settled checkpoint the base and drops everything at or below it.
+    pub(crate) async fn set_base(&self, resets: u64, checkpoint: &Checkpoint) {
+        let (chain, height) = (checkpoint.chain, checkpoint.block_height);
+        let store_base = || self.storage.rebase_checkpoints(resets, checkpoint);
+        retry_storage(chain, store_base).await;
+        let mut store = self.store(chain);
+        store.resets = resets;
+        store.base = Some((height, checkpoint.digest()));
+        store.built.retain(|built, _| *built > height);
+        observe(chain, &store);
+        tracing::info!(%chain, height, resets, "took the settled checkpoint as the base");
+    }
+
+    /// Forgets what was built, as the node re-indexes.
+    pub(crate) fn start_over(&self, chain: Chain) {
+        let mut store = self.store(chain);
+        store.built.clear();
+        observe(chain, &store);
     }
 
     /// Captures the current request state as a deterministic checkpoint.
@@ -278,100 +324,32 @@ impl Checkpoints {
         }
     }
 
-    /// Promotes a pending checkpoint when its digest reaches consensus, or
-    /// confirms it if already promoted.
-    pub async fn confirm(&self, chain: Chain, digest: [u8; 32]) -> Result<bool, CheckpointError> {
-        let outcome = self
-            .storage
-            .promote_pending(chain, digest)
-            .await
-            .map_err(|source| CheckpointError::Storage { chain, source })?;
-
-        // Not a fault by itself: a node behind consensus has no such checkpoint yet.
-        let Some(remaining_count) = outcome else {
-            tracing::debug!(
-                ?chain,
-                ?digest,
-                "pending checkpoint not found for promotion"
-            );
-            return Ok(false);
-        };
-
-        self.pending_counts[chain].store(remaining_count, Ordering::Release);
-        self.observe(chain, remaining_count);
-        tracing::info!(
-            ?chain,
-            ?digest,
-            remaining_count,
-            "consensus checkpoint confirmed"
-        );
-        Ok(true)
-    }
-
-    /// Hydrates the pending checkpoint count from storage into the local counter.
-    pub(crate) async fn hydrate(&self, chain: Chain) -> Result<usize, CheckpointError> {
-        let count = self
-            .storage
-            .pending_count(chain)
-            .await
-            .map_err(|source| CheckpointError::Storage { chain, source })?;
-        self.pending_counts[chain].store(count, Ordering::Release);
-        self.observe(chain, count);
-        Ok(count)
-    }
-
-    /// Replaces durable checkpoint state with a consensus checkpoint after regression.
-    pub(crate) async fn regress(&self, checkpoint: &Checkpoint) -> Result<(), CheckpointError> {
-        let chain = checkpoint.chain;
-        self.storage
-            .reset_to_latest(checkpoint)
-            .await
-            .map_err(|source| CheckpointError::Storage { chain, source })?;
-        self.pending_counts[chain].store(0, Ordering::Release);
-        self.observe(chain, 0);
-        Ok(())
-    }
-
-    /// Returns the newest pending checkpoint or the latest confirmed checkpoint.
-    pub async fn latest(&self, chain: Chain) -> Result<Option<Checkpoint>, CheckpointError> {
-        self.storage
-            .latest(chain)
-            .await
-            .map_err(|source| CheckpointError::Storage { chain, source })
-    }
-
-    /// Returns whether a pending or confirmed checkpoint is stored for `chain`.
-    pub(crate) async fn has_checkpoint(&self, chain: Chain) -> Result<bool, CheckpointError> {
-        self.storage
-            .has_checkpoint(chain)
-            .await
-            .map_err(|source| CheckpointError::Storage { chain, source })
-    }
-
-    /// Loads the durable unconfirmed checkpoints for `chain`, ordered by height.
-    pub(crate) async fn load_pending(
-        &self,
-        chain: Chain,
-    ) -> Result<Vec<Checkpoint>, CheckpointError> {
-        self.storage
-            .load_pending(chain)
-            .await
-            .map_err(|source| CheckpointError::Storage { chain, source })
-    }
-
-    /// Reports whether `chain` can create another pending checkpoint.
+    /// Whether the node is below the cap on checkpoints built above the base.
     pub(crate) fn has_slot(&self, chain: Chain) -> bool {
         self.count(chain) < MAX_PENDING_CHECKPOINTS
     }
 
-    /// Returns the number of locally pending checkpoints for `chain`.
+    /// How many checkpoints the node built above the base since it last re-indexed.
     pub(crate) fn count(&self, chain: Chain) -> usize {
-        self.pending_counts[chain].load(Ordering::Acquire)
+        self.store(chain).built.len()
     }
 
-    /// Finds a checkpoint by digest, searching durable latest and pending storage.
-    pub(crate) async fn find(&self, chain: Chain, digest: [u8; 32]) -> Option<Checkpoint> {
-        self.storage.find(chain, digest).await.ok().flatten()
+    /// The newest checkpoint the node built or, without one, its base.
+    pub async fn latest(&self, chain: Chain) -> anyhow::Result<Option<Checkpoint>> {
+        let newest = {
+            let store = self.store(chain);
+            let built = store.built.values().next_back().copied();
+            built.or(store.base.map(|(_, digest)| digest))
+        };
+        match newest {
+            Some(digest) => self.storage.find_checkpoint(chain, digest).await,
+            None => Ok(None),
+        }
+    }
+
+    /// The chain's reset count when the base settled.
+    pub(crate) fn resets(&self, chain: Chain) -> u64 {
+        self.store(chain).resets
     }
 
     /// Returns the backing storage.
@@ -380,10 +358,36 @@ impl Checkpoints {
     }
 }
 
+/// Retries a storage read or write until it succeeds, so the node never goes on without it.
+pub(crate) async fn retry_storage<T, F: Future<Output = anyhow::Result<T>>>(
+    chain: Chain,
+    operation: impl Fn() -> F,
+) -> T {
+    let mut retry_delay = STORE_RETRY_DELAY;
+    loop {
+        match operation().await {
+            Ok(value) => return value,
+            Err(err) => tracing::error!(
+                %chain,
+                error = %format_args!("{err:#}"),
+                ?retry_delay,
+                "checkpoint storage failed; retrying"
+            ),
+        }
+        tokio::time::sleep(retry_delay).await;
+        retry_delay = (retry_delay * 2).min(MAX_STORE_RETRY_DELAY);
+    }
+}
+
+fn observe(chain: Chain, store: &Store) {
+    crate::metrics::requests::PENDING_CHECKPOINTS
+        .with_label_values(&[chain.as_str()])
+        .set(store.built.len() as i64);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::sync::Barrier;
 
     fn checkpoint(height: u64) -> Checkpoint {
         Checkpoint::reset(Chain::Ethereum, height)
@@ -424,197 +428,186 @@ mod tests {
         );
     }
 
+    const CHAIN: Chain = Chain::Ethereum;
+
+    fn checkpoints() -> Checkpoints {
+        Checkpoints::new(CheckpointStorage::in_memory())
+    }
+
+    /// A checkpoint with one request, so that it is not the one a reset settles.
+    fn busy(height: u64, request: u8) -> Checkpoint {
+        let mut checkpoint = checkpoint(height);
+        checkpoint.pending_requests.push(BacklogEntry::new(
+            crate::backlog::mock::mock_sign_request(
+                mpc_primitives::SignId::new([request; 32]),
+                CHAIN,
+            ),
+        ));
+        checkpoint
+    }
+
+    fn settled(checkpoint: &Checkpoint) -> Option<SettledCheckpoint> {
+        settled_after(0, checkpoint)
+    }
+
+    fn settled_after(resets: u64, checkpoint: &Checkpoint) -> Option<SettledCheckpoint> {
+        Some(SettledCheckpoint::new(resets, checkpoint.into()))
+    }
+
+    async fn find(checkpoints: &Checkpoints, checkpoint: &Checkpoint) -> Option<Checkpoint> {
+        checkpoints
+            .storage()
+            .find_checkpoint(CHAIN, checkpoint.digest())
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
-    async fn concurrent_persistence_respects_pending_checkpoint_cap() {
-        let checkpoints = Checkpoints::new(CheckpointStorage::in_memory());
-        for height in 0..MAX_PENDING_CHECKPOINTS as u64 - 1 {
-            assert!(
-                checkpoints
-                    .persist_pending(&checkpoint(height))
-                    .await
-                    .is_ok()
-            );
+    async fn a_settlement_frees_the_cap() {
+        let checkpoints = checkpoints();
+        for height in 1..=MAX_PENDING_CHECKPOINTS as u64 {
+            assert!(checkpoints.has_slot(CHAIN));
+            checkpoints.record(&checkpoint(height)).await;
+        }
+        assert!(!checkpoints.has_slot(CHAIN));
+
+        let outcome = checkpoints.settle(settled(&checkpoint(1)));
+        assert_eq!(outcome.await, None);
+        assert!(checkpoints.has_slot(CHAIN));
+    }
+
+    #[tokio::test]
+    async fn an_own_checkpoint_becomes_the_base() {
+        let checkpoints = checkpoints();
+        let [first, second, third] = [1, 2, 3].map(|height| busy(height, 1));
+        for checkpoint in [&first, &second, &third] {
+            checkpoints.record(checkpoint).await;
         }
 
-        let barrier = Arc::new(Barrier::new(2));
-        let first = {
-            let checkpoints = checkpoints.clone();
-            let barrier = barrier.clone();
-            tokio::spawn(async move {
-                barrier.wait().await;
-                checkpoints
-                    .persist_pending(&checkpoint(MAX_PENDING_CHECKPOINTS as u64))
-                    .await
-            })
-        };
-        let second = {
-            let checkpoints = checkpoints.clone();
-            tokio::spawn(async move {
-                barrier.wait().await;
-                checkpoints
-                    .persist_pending(&checkpoint(MAX_PENDING_CHECKPOINTS as u64 + 1))
-                    .await
-            })
-        };
-
-        let first = first.await.unwrap();
-        let second = second.await.unwrap();
-        assert!(
-            matches!(first, Ok(())) && matches!(second, Err(CheckpointError::PendingCap { .. }))
-                || matches!(second, Ok(()))
-                    && matches!(first, Err(CheckpointError::PendingCap { .. }))
-        );
-        assert_eq!(checkpoints.count(Chain::Ethereum), MAX_PENDING_CHECKPOINTS);
-        assert!(!checkpoints.has_slot(Chain::Ethereum));
+        let outcome = checkpoints.settle(settled(&second)).await;
+        assert_eq!(outcome, None);
+        assert_eq!(find(&checkpoints, &first).await, None);
+        assert_eq!(find(&checkpoints, &second).await, Some(second.clone()));
+        let latest = checkpoints.latest(CHAIN).await.unwrap();
+        assert_eq!(latest, Some(third.clone()));
+        assert_eq!(checkpoints.count(CHAIN), 1);
+        let stored = checkpoints.storage().load_start(CHAIN).await.unwrap();
+        assert_eq!(stored, Some((Some(0), second)));
+        assert_eq!(find(&checkpoints, &third).await, Some(third));
     }
 
     #[tokio::test]
-    async fn persist_stalls_at_cap() {
-        let checkpoints = Checkpoints::new(CheckpointStorage::in_memory());
-        for height in 0..MAX_PENDING_CHECKPOINTS as u64 {
-            checkpoints
-                .persist_pending(&checkpoint(height))
-                .await
-                .unwrap();
+    async fn a_voted_checkpoint_the_backlog_does_not_descend_from_is_a_rebase() {
+        let checkpoints = checkpoints();
+        let (old, new) = (busy(2, 1), busy(2, 2));
+        checkpoints.record(&old).await;
+        // As after a re-index with another release.
+        checkpoints.record(&new).await;
+
+        let wanted = settled(&old).unwrap();
+        assert_eq!(checkpoints.settle(Some(wanted)).await, Some(wanted));
+        assert_eq!(find(&checkpoints, &old).await, Some(old.clone()));
+        checkpoints.set_base(0, &old).await;
+        assert_eq!(checkpoints.settle(Some(wanted)).await, None);
+    }
+
+    /// An old process that still runs can rebase further and delete it.
+    #[tokio::test]
+    async fn an_own_checkpoint_missing_from_storage_is_a_rebase() {
+        let backlog = crate::backlog::Backlog::new();
+        let checkpoints = backlog.checkpoints();
+        let [own, above, later] = [1, 2, 3].map(|height| busy(height, 1));
+        checkpoints.record(&own).await;
+        checkpoints.record(&above).await;
+        let other = Checkpoints::new(checkpoints.storage().clone());
+        other.set_base(0, &later).await;
+
+        assert_eq!(checkpoints.settle(settled(&own)).await, settled(&own));
+        let root_pk = k256::AffinePoint::GENERATOR;
+        backlog.rebase(0, &own, root_pk).await;
+        assert_eq!(checkpoints.count(CHAIN), 0, "it builds what is above again");
+    }
+
+    #[tokio::test]
+    async fn a_lower_settled_checkpoint_is_ignored() {
+        let checkpoints = checkpoints();
+        checkpoints.set_base(0, &busy(4, 1)).await;
+        for height in [3, 4] {
+            let other = busy(height, 2);
+            let outcome = checkpoints.settle(settled(&other)).await;
+            assert_eq!(outcome, None);
         }
-
-        assert!(!checkpoints.has_slot(Chain::Ethereum));
-        assert!(matches!(
-            checkpoints
-                .persist_pending(&checkpoint(MAX_PENDING_CHECKPOINTS as u64))
-                .await,
-            Err(CheckpointError::PendingCap { .. })
-        ));
     }
 
+    /// A reset to a height the node built, or to its base, still dropped the votes above.
     #[tokio::test]
-    async fn persist_is_idempotent_for_identical_checkpoint() {
-        let checkpoints = Checkpoints::new(CheckpointStorage::in_memory());
-        let checkpoint = checkpoint(1);
-
-        checkpoints.persist_pending(&checkpoint).await.unwrap();
-        checkpoints.persist_pending(&checkpoint).await.unwrap();
-
-        assert_eq!(checkpoints.count(checkpoint.chain), 1);
-    }
-
-    #[tokio::test]
-    async fn confirmation_frees_pending_slot() {
-        let checkpoints = Checkpoints::new(CheckpointStorage::in_memory());
-        for height in 0..MAX_PENDING_CHECKPOINTS as u64 {
-            checkpoints
-                .persist_pending(&checkpoint(height))
-                .await
-                .unwrap();
+    async fn a_reset_is_a_rebase_even_onto_what_the_node_holds() {
+        let checkpoints = checkpoints();
+        checkpoints.set_base(1, &checkpoint(5)).await;
+        for (resets, height) in [(2, 6), (3, 6), (4, 5)] {
+            for built in [6, 7] {
+                checkpoints.record(&checkpoint(built)).await;
+            }
+            let reset = settled_after(resets, &checkpoint(height));
+            assert_eq!(checkpoints.settle(reset).await, reset);
+            checkpoints.start_over(CHAIN);
+            checkpoints.set_base(resets, &checkpoint(height)).await;
         }
-
-        let latest = checkpoint(MAX_PENDING_CHECKPOINTS as u64 - 1);
-        assert!(!checkpoints.has_slot(latest.chain));
-        assert!(matches!(
-            checkpoints.confirm(latest.chain, latest.digest()).await,
-            Ok(true)
-        ));
-        assert!(checkpoints.has_slot(latest.chain));
-        assert!(
-            checkpoints
-                .persist_pending(&checkpoint(MAX_PENDING_CHECKPOINTS as u64))
-                .await
-                .is_ok()
-        );
     }
 
     #[tokio::test]
-    async fn confirmation_removes_pending_checkpoints_through_confirmed_height() {
-        let checkpoints = Checkpoints::new(CheckpointStorage::in_memory());
-        let first = checkpoint(1);
-        let second = checkpoint(2);
-        let third = checkpoint(3);
-        checkpoints.persist_pending(&first).await.unwrap();
-        checkpoints.persist_pending(&second).await.unwrap();
-        checkpoints.persist_pending(&third).await.unwrap();
-
-        assert!(matches!(
-            checkpoints.confirm(second.chain, second.digest()).await,
-            Ok(true)
-        ));
-        assert_eq!(checkpoints.count(first.chain), 1);
-        assert_eq!(checkpoints.latest(first.chain).await.unwrap(), Some(third));
-    }
-
-    #[tokio::test]
-    async fn unknown_consensus_digest_preserves_checkpoint_state() {
-        let checkpoints = Checkpoints::new(CheckpointStorage::in_memory());
-        let checkpoint = checkpoint(1);
-        checkpoints.persist_pending(&checkpoint).await.unwrap();
-
-        assert!(matches!(
-            checkpoints.confirm(checkpoint.chain, [1; 32]).await,
-            Ok(false)
-        ));
-        assert_eq!(checkpoints.count(checkpoint.chain), 1);
-        assert_eq!(
-            checkpoints.latest(checkpoint.chain).await.unwrap(),
-            Some(checkpoint)
-        );
-    }
-
-    #[tokio::test]
-    async fn hydrate_initializes_pending_counter_after_restart() {
+    async fn a_reset_below_the_base_keeps_what_is_above_it() {
         let storage = CheckpointStorage::in_memory();
-        let first = checkpoint(1);
-        let second = checkpoint(2);
         let checkpoints = Checkpoints::new(storage.clone());
-        checkpoints.persist_pending(&first).await.unwrap();
-        checkpoints.persist_pending(&second).await.unwrap();
+        let (base, above, reset) = (busy(10, 1), busy(11, 1), checkpoint(4));
+        checkpoints.set_base(0, &base).await;
+        checkpoints.record(&above).await;
 
+        let newest = settled_after(1, &reset);
+        assert_eq!(checkpoints.settle(newest).await, newest);
+        checkpoints.set_base(1, &reset).await;
+        for kept in [&base, &above, &reset] {
+            assert_eq!(find(&checkpoints, kept).await.as_ref(), Some(kept));
+        }
+
+        // A lagging replica still returns what settled before the reset.
         let restarted = Checkpoints::new(storage);
-        assert_eq!(restarted.hydrate(first.chain).await.unwrap(), 2);
-        assert_eq!(restarted.count(first.chain), 2);
-        assert_eq!(
-            restarted.find(first.chain, first.digest()).await,
-            Some(first)
-        );
+        assert_eq!(restarted.load(CHAIN).await, Some(reset));
+        assert_eq!(restarted.settle(settled(&above)).await, None);
+        // Late votes can settle the old base again.
+        let again = settled_after(1, &base);
+        assert_eq!(restarted.settle(again).await, again);
     }
 
     #[tokio::test]
-    async fn hydrate_loads_durable_pending_count() {
+    async fn a_restart_starts_from_the_base_and_counts_nothing_as_built() {
         let storage = CheckpointStorage::in_memory();
-        let confirmed = checkpoint(2);
-        let stale_pending = checkpoint(1);
-        let fresh_pending = checkpoint(3);
-        storage.persist(&confirmed).await.unwrap();
-        storage.persist_pending(&stale_pending).await.unwrap();
-        storage.persist_pending(&fresh_pending).await.unwrap();
+        let checkpoints = Checkpoints::new(storage.clone());
+        let [first, second, third] = [1, 2, 3].map(|height| busy(height, 1));
+        for checkpoint in [&first, &second, &third] {
+            checkpoints.record(checkpoint).await;
+        }
 
-        let checkpoints = Checkpoints::new(storage);
-        assert_eq!(checkpoints.hydrate(confirmed.chain).await.unwrap(), 2);
-        assert_eq!(checkpoints.count(confirmed.chain), 2);
-        assert_eq!(
-            checkpoints
-                .find(stale_pending.chain, stale_pending.digest())
-                .await,
-            Some(stale_pending)
-        );
+        let restarted = Checkpoints::new(storage.clone());
+        // Nothing is settled yet, so the lowest voted one is the best start.
+        assert_eq!(restarted.load(CHAIN).await, Some(first));
+
+        checkpoints.set_base(0, &second).await;
+        let restarted = Checkpoints::new(storage);
+        assert_eq!(restarted.load(CHAIN).await, Some(second));
+        assert_eq!(restarted.count(CHAIN), 0);
+        let found = find(&restarted, &third).await;
+        assert_eq!(found, Some(third));
     }
 
-    #[tokio::test]
-    async fn regression_resets_checkpoint_state() {
-        let checkpoints = Checkpoints::new(CheckpointStorage::in_memory());
-        checkpoints.persist_pending(&checkpoint(1)).await.unwrap();
-        checkpoints.persist_pending(&checkpoint(2)).await.unwrap();
-        let consensus = checkpoint(0);
-
-        checkpoints.regress(&consensus).await.unwrap();
-
-        assert_eq!(checkpoints.count(consensus.chain), 0);
-        assert_eq!(
-            checkpoints
-                .storage()
-                .load_latest(consensus.chain)
-                .await
-                .unwrap(),
-            Some(consensus)
-        );
+    #[tokio::test(start_paused = true)]
+    async fn a_base_that_cannot_be_stored_is_retried() {
+        let storage = CheckpointStorage::in_memory();
+        storage.fail_next(3);
+        let base = busy(2, 1);
+        Checkpoints::new(storage.clone()).set_base(0, &base).await;
+        let stored = storage.load_start(CHAIN).await.unwrap();
+        assert_eq!(stored, Some((Some(0), base)));
     }
 
     #[test]
@@ -629,134 +622,6 @@ mod tests {
         );
         assert!(reset.pending_requests.is_empty());
         assert_eq!(reset.block_height, 42);
-    }
-
-    #[tokio::test]
-    async fn find_falls_back_to_confirmed_checkpoint() {
-        let checkpoints = Checkpoints::new(CheckpointStorage::in_memory());
-        let checkpoint = checkpoint(1);
-        checkpoints.persist_pending(&checkpoint).await.unwrap();
-        assert!(matches!(
-            checkpoints
-                .confirm(checkpoint.chain, checkpoint.digest())
-                .await,
-            Ok(true)
-        ));
-
-        assert_eq!(
-            checkpoints
-                .find(checkpoint.chain, checkpoint.digest())
-                .await,
-            Some(checkpoint)
-        );
-    }
-
-    #[tokio::test]
-    async fn confirm_reports_storage_error_when_promotion_fails() {
-        let checkpoints = Checkpoints::new(CheckpointStorage::failing());
-        let checkpoint = checkpoint(1);
-
-        assert!(matches!(
-            checkpoints
-                .confirm(checkpoint.chain, checkpoint.digest())
-                .await,
-            Err(CheckpointError::Storage { .. })
-        ));
-    }
-
-    #[tokio::test]
-    async fn confirm_treats_already_promoted_checkpoint_as_confirmed() {
-        let storage = CheckpointStorage::in_memory();
-        let checkpoints = Checkpoints::new(storage.clone());
-        let checkpoint = checkpoint(1);
-
-        checkpoints.persist_pending(&checkpoint).await.unwrap();
-        storage
-            .promote_pending(checkpoint.chain, checkpoint.digest())
-            .await
-            .unwrap();
-
-        assert!(matches!(
-            checkpoints
-                .confirm(checkpoint.chain, checkpoint.digest())
-                .await,
-            Ok(true)
-        ));
-        assert_eq!(checkpoints.count(checkpoint.chain), 0);
-    }
-
-    #[tokio::test]
-    async fn find_finds_confirmed_and_pending_checkpoints() {
-        let storage = CheckpointStorage::in_memory();
-        let checkpoints = Checkpoints::new(storage.clone());
-        let confirmed = checkpoint(1);
-        let pending = checkpoint(2);
-
-        storage.persist(&confirmed).await.unwrap();
-        checkpoints.persist_pending(&pending).await.unwrap();
-
-        assert_eq!(
-            checkpoints.find(confirmed.chain, confirmed.digest()).await,
-            Some(confirmed)
-        );
-        assert_eq!(
-            checkpoints.find(pending.chain, pending.digest()).await,
-            Some(pending)
-        );
-    }
-
-    #[tokio::test]
-    async fn confirm_reports_storage_error_when_lookup_fails() {
-        let checkpoints = Checkpoints::new(CheckpointStorage::failing());
-
-        // No local checkpoint and a failing storage: the lookup error must be
-        // surfaced instead of being reported as "not found".
-        assert!(matches!(
-            checkpoints.confirm(Chain::Ethereum, [1; 32]).await,
-            Err(CheckpointError::Storage { .. })
-        ));
-    }
-
-    #[tokio::test]
-    async fn find_serves_pending_digest_before_hydration() {
-        let storage = CheckpointStorage::in_memory();
-        let checkpoint = checkpoint(1);
-        storage.persist_pending(&checkpoint).await.unwrap();
-
-        // A fresh `Checkpoints` has an empty counter until `hydrate`
-        // initializes it, as happens right after a restart before the mesh is active.
-        // The durable pending body must still be findable.
-        let checkpoints = Checkpoints::new(storage);
-
-        assert_eq!(
-            checkpoints
-                .find(checkpoint.chain, checkpoint.digest())
-                .await,
-            Some(checkpoint)
-        );
-    }
-
-    #[tokio::test]
-    async fn confirm_promotes_pending_digest_before_hydration() {
-        let storage = CheckpointStorage::in_memory();
-        let checkpoint = checkpoint(1);
-        storage.persist_pending(&checkpoint).await.unwrap();
-
-        let checkpoints = Checkpoints::new(storage);
-        assert!(matches!(
-            checkpoints
-                .confirm(checkpoint.chain, checkpoint.digest())
-                .await,
-            Ok(true)
-        ));
-        assert_eq!(
-            checkpoints
-                .storage()
-                .load_latest(checkpoint.chain)
-                .await
-                .unwrap(),
-            Some(checkpoint)
-        );
     }
 
     #[test]

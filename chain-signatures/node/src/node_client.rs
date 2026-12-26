@@ -2,8 +2,8 @@ use crate::backlog::Checkpoint;
 use crate::protocol::Chain;
 use crate::protocol::message::cbor_to_bytes;
 use crate::web::{
-    CHECKPOINT_TIMEOUT, CheckpointResponse, MSG_TIMEOUT, STATUS_TIMEOUT, SYNC_TIMEOUT,
-    StatusResponse,
+    CHECKPOINT_FETCH_TIMEOUT, CHECKPOINT_TIMEOUT, CheckpointResponse, MSG_TIMEOUT, STATUS_TIMEOUT,
+    SYNC_TIMEOUT, StatusResponse,
 };
 
 use mpc_keys::hpke::Ciphered;
@@ -13,7 +13,6 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 
-use std::collections::HashMap;
 use std::str::Utf8Error;
 use std::time::Duration;
 
@@ -31,6 +30,8 @@ pub enum RequestError {
     Conversion(String),
     #[error("peer returned checkpoint version {0}")]
     MismatchCheckpointVersion(u64),
+    #[error("peer did not start to answer in time")]
+    NoAnswer(#[from] tokio::time::error::Elapsed),
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +64,7 @@ impl NodeClient {
         Self {
             http: reqwest::Client::builder()
                 .timeout(MSG_TIMEOUT)
+                .connect_timeout(MSG_TIMEOUT)
                 .build()
                 .unwrap(),
         }
@@ -161,44 +163,6 @@ impl NodeClient {
         self.post_cbor_response(&url, update, SYNC_TIMEOUT).await
     }
 
-    pub async fn checkpoint(
-        &self,
-        base: impl IntoUrl,
-        chains: &[Chain],
-    ) -> Result<HashMap<Chain, Checkpoint>, RequestError> {
-        let mut url = base.into_url()?;
-        url.set_path("checkpoint");
-        if !chains.is_empty() {
-            url.set_query(Some(&format!(
-                "query={}",
-                chains
-                    .iter()
-                    .map(|c| c.as_str())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )));
-        };
-
-        let resp = self
-            .http
-            .get(url)
-            .timeout(CHECKPOINT_TIMEOUT)
-            .send()
-            .await?;
-
-        let status = resp.status();
-        let request_id = Self::extract_request_id(&resp);
-        let body = resp.bytes().await.map_err(RequestError::MalformedBody)?;
-
-        if status.is_success() {
-            let response = decode_checkpoint_response(body.as_ref())?;
-            Ok(response.checkpoints)
-        } else {
-            let resp = std::str::from_utf8(&body).map_err(RequestError::MalformedResponse)?;
-            Err(RequestError::Unsuccessful(status, resp.into(), request_id))
-        }
-    }
-
     pub async fn fetch_checkpoint_by_digest(
         &self,
         base: impl IntoUrl,
@@ -213,12 +177,10 @@ impl NodeClient {
             hex::encode(digest)
         )));
 
-        let resp = self
-            .http
-            .get(url)
-            .timeout(CHECKPOINT_TIMEOUT)
-            .send()
-            .await?;
+        let request = self.http.get(url).timeout(CHECKPOINT_FETCH_TIMEOUT);
+        // Ends once the answer starts, so a large checkpoint still has the full time.
+        let answer_timeout = MSG_TIMEOUT + CHECKPOINT_TIMEOUT;
+        let resp = tokio::time::timeout(answer_timeout, request.send()).await??;
 
         let status = resp.status();
         let request_id = Self::extract_request_id(&resp);
@@ -237,6 +199,7 @@ impl NodeClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
     fn test_versioned_checkpoint_responses_decode() {
@@ -273,6 +236,26 @@ mod tests {
         let mut legacy_body = Vec::new();
         ciborium::into_writer(&HashMap::<Chain, Checkpoint>::new(), &mut legacy_body).unwrap();
         assert!(decode_checkpoint_response(&legacy_body).is_err());
+    }
+
+    /// A peer that accepts the request but never answers does not take the time for a transfer.
+    #[tokio::test]
+    async fn a_silent_peer_ends_a_fetch_early() {
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+        let fetch = tokio::spawn(async move {
+            NodeClient::new()
+                .fetch_checkpoint_by_digest(url, Chain::Ethereum, [0u8; 32])
+                .await
+        });
+        // The peer has the request, so only the wait for the answer is left.
+        let (peer, _) = silent.accept().await.unwrap();
+        peer.readable().await.unwrap();
+
+        tokio::time::pause();
+        let asked = tokio::time::Instant::now();
+        assert!(fetch.await.unwrap().is_err());
+        assert!(asked.elapsed() < CHECKPOINT_FETCH_TIMEOUT / 2);
     }
 
     #[tokio::test]
