@@ -121,6 +121,27 @@ impl SubmitError {
         }
     }
 
+    /// Whether the provider rate-limited this read or submit, from the typed
+    /// verdict only: the same verdict `into_publish_error` attaches for the
+    /// shared gate.
+    pub(crate) fn is_throttled(&self) -> bool {
+        match self {
+            Self::Node { source } => read_verdict(source).is_throttled(),
+            Self::BadRequest(_)
+            | Self::ContractMismatch(_)
+            | Self::DeployMismatch(_)
+            | Self::GateRefusal { .. }
+            | Self::WalletUnsynced(_)
+            | Self::WalletBusy(_)
+            | Self::WalletUnfunded(_)
+            | Self::ProvingTimeout(_)
+            | Self::StateConflict(_)
+            | Self::Ambiguous(_)
+            | Self::Internal(_)
+            | Self::ReadRefused { .. } => false,
+        }
+    }
+
     /// As the publisher's error, the class's verdict riding as a carrier so the
     /// core's retry and throttle checks never read the message, whose event ids
     /// and amounts can include a standalone 429 or 402.
@@ -242,6 +263,7 @@ mod tests {
                 stuck,
                 "{code}'s stuck verdict"
             );
+            assert!(!error.is_throttled(), "{code} is not a throttle");
             let error = error.into_publish_error().context("publishing");
             assert_eq!(refusal_code(&error), Some(code));
             assert_eq!(is_retryable(&error), retryable, "{error:#}");
@@ -251,11 +273,13 @@ mod tests {
 
     #[test]
     fn a_classified_failure_is_retried_and_never_read_as_throttling() {
-        let error = SubmitError::WalletUnsynced(
+        let submit_error = SubmitError::WalletUnsynced(
             "DUST replay is at event Some(429) of 403 (subscription live)".to_string(),
-        )
-        .into_publish_error()
-        .context("submitting failed after 1200ms");
+        );
+        assert!(!submit_error.is_throttled(), "{submit_error:#}");
+        let error = submit_error
+            .into_publish_error()
+            .context("submitting failed after 1200ms");
         assert!(!is_provider_throttled(&error), "{error:#}");
         assert!(is_retryable(&error), "{error:#}");
         assert_eq!(refusal_code(&error), Some("wallet_unsynced"));
@@ -268,11 +292,13 @@ mod tests {
     #[test]
     fn a_statusless_node_failure_is_never_read_as_throttling() {
         // However status-like the render, no typed status means no gate.
-        let error = SubmitError::Node {
+        let submit_error = SubmitError::Node {
             source: anyhow::anyhow!("the node answered 429 Too Many Requests"),
-        }
-        .into_publish_error()
-        .context("submitting failed after 1200ms");
+        };
+        assert!(!submit_error.is_throttled(), "{submit_error:#}");
+        let error = submit_error
+            .into_publish_error()
+            .context("submitting failed after 1200ms");
         assert!(!is_provider_throttled(&error), "{error:#}");
         assert!(is_retryable(&error), "{error:#}");
         assert_eq!(refusal_code(&error), Some("internal"));
@@ -348,14 +374,21 @@ mod tests {
         // (`SubmitRefusal::Unsent`) and carrier-carrying (`scan_read_rejected`,
         // the shape `landing_watch`'s scan reads return).
         for code in 100..=599u16 {
-            let bare = SubmitError::Node {
+            let bare_error = SubmitError::Node {
                 source: rejected_http(code),
-            }
-            .into_publish_error();
-            let carried = SubmitError::Node {
+            };
+            let carried_error = SubmitError::Node {
                 source: crate::chain_mock::scan_read_rejected(code),
-            }
-            .into_publish_error();
+            };
+            let bare_throttled = bare_error.is_throttled();
+            let carried_throttled = carried_error.is_throttled();
+            assert_eq!(
+                bare_throttled, carried_throttled,
+                "status {code}: {bare_error:#} vs {carried_error:#}"
+            );
+
+            let bare = bare_error.into_publish_error();
+            let carried = carried_error.into_publish_error();
             assert_eq!(
                 is_retryable(&bare),
                 is_retryable(&carried),
@@ -365,6 +398,11 @@ mod tests {
                 is_provider_throttled(&bare),
                 is_provider_throttled(&carried),
                 "status {code}: {bare:#} vs {carried:#}"
+            );
+            assert_eq!(
+                bare_throttled,
+                is_provider_throttled(&bare),
+                "status {code}: wallet throttle predicate diverges from gate: {bare:#}"
             );
         }
     }

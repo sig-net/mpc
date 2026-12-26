@@ -469,10 +469,10 @@ where
     }
 
     /// Tells the wallet how the submit ended, as the intent builder's parent did: a
-    /// landing clears the strikes, and any failure but an unsynced wallet starts the
-    /// replay over from the latest checkpoint; `post` strikes the restored state
-    /// itself on a state conflict, and unfunded/internal failures sustained with
-    /// none landing drop its checkpoint once.
+    /// landing clears the strikes, and any failure other than an unsynced wallet or
+    /// a throttled node call starts the replay over from the latest checkpoint; `post`
+    /// strikes the restored state itself on a state conflict, and unfunded/internal
+    /// failures sustained with none landing drop its checkpoint once.
     async fn submit(&self, intent: &[u8]) -> anyhow::Result<Submitted> {
         let submitted = self.submit_intent(intent).await;
         report_submit(&self.wallet, &submitted);
@@ -486,11 +486,9 @@ fn report_submit<W: FeePayer>(wallet: &W, submitted: &Result<Submitted, SubmitEr
         Ok(_) => wallet.landed(),
         // `post` reported the strike itself; a conflict before paying strikes nothing.
         Err(SubmitError::WalletUnsynced(_) | SubmitError::StateConflict(_)) => {}
+        // A throttled node call does not implicate the wallet's replay.
+        Err(error) if error.is_throttled() => {}
         Err(error) if error.stuck_restored_state() => wallet.stuck(),
-        // TODO: a throttled exit implicates neither wallet nor chain; give it
-        // a no-report arm instead of `failed`, which restarts the replay for
-        // nothing.
-        // Tracked in https://github.com/sig-net/mpc/issues/1968.
         Err(_) => wallet.failed(),
     }
 }
@@ -768,6 +766,10 @@ mod tests {
         failing_read: Mutex<Option<(u64, anyhow::Error)>>,
         /// When set, every landing read fails with this HTTP status.
         throttling: Mutex<Option<u16>>,
+        /// When set, `finalized_head` fails once with this error.
+        failing_head: Mutex<Option<anyhow::Error>>,
+        /// When set, `ledger_parameters` fails once with this error.
+        failing_parameters: Mutex<Option<anyhow::Error>>,
         /// A block whose first time read fails.
         failing_time: Mutex<Option<u64>>,
     }
@@ -787,6 +789,8 @@ mod tests {
                 landing_reads: Mutex::new(VecDeque::new()),
                 failing_read: Mutex::new(None),
                 throttling: Mutex::new(None),
+                failing_head: Mutex::new(None),
+                failing_parameters: Mutex::new(None),
                 failing_time: Mutex::new(None),
             }
         }
@@ -810,6 +814,16 @@ mod tests {
 
         fn throttling_every_read(self, status: u16) -> Self {
             *self.throttling.lock().unwrap() = Some(status);
+            self
+        }
+
+        fn failing_head_with(self, error: anyhow::Error) -> Self {
+            *self.failing_head.lock().unwrap() = Some(error);
+            self
+        }
+
+        fn failing_parameters_with(self, error: anyhow::Error) -> Self {
+            *self.failing_parameters.lock().unwrap() = Some(error);
             self
         }
 
@@ -841,6 +855,9 @@ mod tests {
     #[async_trait]
     impl PinnedReads for ScriptedChain {
         async fn finalized_head(&self) -> anyhow::Result<BlockHash> {
+            if let Some(error) = self.failing_head.lock().unwrap().take() {
+                return Err(error);
+            }
             let mut head = self.head.lock().unwrap();
             *head = (*head + self.step).min(self.last);
             Ok(block_hash(*head))
@@ -855,6 +872,9 @@ mod tests {
         }
 
         async fn ledger_parameters(&self, _: &BlockHash) -> anyhow::Result<Vec<u8>> {
+            if let Some(error) = self.failing_parameters.lock().unwrap().take() {
+                return Err(error);
+            }
             Ok(ledger_parameters())
         }
     }
@@ -1198,11 +1218,26 @@ mod tests {
         report_submit(&wallet, &Err(SubmitError::WalletBusy("held".into())));
         report_submit(&wallet, &Err(SubmitError::WalletUnfunded("empty".into())));
         report_submit(&wallet, &Err(SubmitError::Internal("spending DUST".into())));
-        // A throttled read fails like any other, but implicates nothing.
+        // Throttled node exits leave the wallet's replay untouched; non-throttled
+        // node failures still restart it from the checkpoint.
+        for status in [402u16, 403, 429] {
+            report_submit(
+                &wallet,
+                &Err(SubmitError::Node {
+                    source: rejected_http(status),
+                }),
+            );
+            report_submit(
+                &wallet,
+                &Err(SubmitError::Node {
+                    source: scan_read_rejected(status),
+                }),
+            );
+        }
         report_submit(
             &wallet,
             &Err(SubmitError::Node {
-                source: rejected_http(429),
+                source: rejected_http(500),
             }),
         );
         // A submit that outlived its proving or landing budget implicates nothing.
@@ -1219,7 +1254,7 @@ mod tests {
                 Report::Failed,
                 Report::Failed,
             ],
-            "every failure but an unsynced wallet, with how it implicates the restored state"
+            "every failure other than an unsynced wallet or a throttle, with how it implicates the restored state"
         );
     }
 
@@ -1516,19 +1551,31 @@ mod tests {
         gate.engage_if_throttled(published).is_some() && gate.remaining() > Duration::ZERO
     }
 
-    /// The throttled exit end to end: `Node` holding its reservation and striking nothing,
-    /// retryable as `internal`, its carrier keeping `status` and engaging the gate.
+    /// Reports a failed `post` to `wallet` and converts it to the publish error,
+    /// avoiding repeated `Result<Submitted, SubmitError>` wrapping at call sites.
+    fn report_post_error<W: FeePayer>(wallet: &W, error: SubmitError) -> anyhow::Error {
+        let submitted = Err(error);
+        report_submit(wallet, &submitted);
+        let Err(error) = submitted else {
+            unreachable!("the post failed");
+        };
+        error.into_publish_error()
+    }
+
+    /// The throttled exit end to end: `Node` holding its reservation and reporting nothing
+    /// to the wallet, retryable as `internal`, its carrier keeping `status` and engaging
+    /// the gate.
     fn assert_throttled_exit(wallet: &RecordingWallet, error: SubmitError, status: u16) {
         assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
         assert!(
             wallet.released.lock().unwrap().is_empty(),
             "the reservation is held: {error:#}"
         );
+        let published = report_post_error(wallet, error);
         assert!(
             wallet.reports.lock().unwrap().is_empty(),
-            "a throttle strikes nothing: {error:#}"
+            "a throttle neither strikes nor reloads the wallet"
         );
-        let published = SubmitError::into_publish_error(error);
         assert!(is_retryable(&published), "{published:#}");
         assert!(
             engages_the_gate(&published),
@@ -2136,18 +2183,11 @@ mod tests {
             client.wallet.released.lock().unwrap().is_empty(),
             "the reservation is held"
         );
-        let submitted = Err(error);
-        report_submit(&client.wallet, &submitted);
-        assert_eq!(
-            *client.wallet.reports.lock().unwrap(),
-            [Report::Failed],
-            "post strikes nothing; submit reports failed"
+        let published = report_post_error(&client.wallet, error);
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "neither post nor submit reports a throttle to the wallet"
         );
-        let error = match submitted {
-            Err(error) => error,
-            Ok(_) => unreachable!("the post failed"),
-        };
-        let published = SubmitError::into_publish_error(error);
         assert!(is_retryable(&published), "{published:#}");
         assert!(
             SharedBackoff::new()
@@ -2174,7 +2214,11 @@ mod tests {
             )
             .await
             .unwrap_err();
-        let published = SubmitError::into_publish_error(error);
+        let published = report_post_error(&client.wallet, error);
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "a second throttled attempt also leaves the wallet untouched"
+        );
         assert!(
             SharedBackoff::new()
                 .engage_if_throttled(&published)
@@ -2195,24 +2239,26 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_limiter_403_scan_is_a_throttle_not_a_read_refusal() {
-        // A limiter 403 escapes the scan as a throttle,
-        // never as `ReadRefused`.
-        let client = client_over(
-            managed_dir(|_, bytes| bytes),
-            ScriptedChain::new(10, 30, None).throttling_every_read(403),
-        );
-        let error = client
-            .post(
-                b"tx",
-                LedgerTxHash::from_bytes(TX_HASH),
-                &spent(),
-                10,
-                Timestamp::from_secs(5000),
-                deadline(),
-            )
-            .await
-            .unwrap_err();
-        assert_throttled_exit(&client.wallet, error, 403);
+        // Every throttle status (402, 429, and Midnight's limiter 403) escapes the scan
+        // as a throttle, never as `ReadRefused`.
+        for status in [402u16, 403, 429] {
+            let client = client_over(
+                managed_dir(|_, bytes| bytes),
+                ScriptedChain::new(10, 30, None).throttling_every_read(status),
+            );
+            let error = client
+                .post(
+                    b"tx",
+                    LedgerTxHash::from_bytes(TX_HASH),
+                    &spent(),
+                    10,
+                    Timestamp::from_secs(5000),
+                    deadline(),
+                )
+                .await
+                .unwrap_err();
+            assert_throttled_exit(&client.wallet, error, status);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -2244,6 +2290,167 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(20)).await;
             assert_eq!(client.chain.submits().len(), 1, "no resend ran");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_throttled_presend_read_submits_nothing_reserves_nothing_and_reports_nothing() {
+        let mut rng = StdRng::seed_from_u64(11);
+        let base = base(&mut rng, Timestamp::from_secs(5000));
+        for (chain, status) in [
+            (
+                ScriptedChain::new(10, 20, None).failing_head_with(scan_read_rejected(403)),
+                403u16,
+            ),
+            (
+                ScriptedChain::new(10, 20, None).failing_parameters_with(scan_read_rejected(429)),
+                429u16,
+            ),
+        ] {
+            let client = client_over(managed_dir(|_, bytes| bytes), chain);
+            let timings = SubmitTimings {
+                started: Instant::now(),
+                wallet_wait: Duration::ZERO,
+                prove_respond: Duration::ZERO,
+            };
+            let submitted = client.pay_for(&base, deadline(), timings).await;
+            report_submit(&client.wallet, &submitted);
+            assert!(client.chain.submits().is_empty(), "nothing was submitted");
+            assert!(
+                client.wallet.reserved.lock().unwrap().is_empty(),
+                "nothing was reserved"
+            );
+            assert!(
+                client.wallet.reports.lock().unwrap().is_empty(),
+                "no wallet report was emitted"
+            );
+            let published = submitted.unwrap_err().into_publish_error();
+            assert!(is_retryable(&published), "{published:#}");
+            assert!(engages_the_gate(&published), "{published:#}");
+            let carrier = published
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<RpcFailure>())
+                .expect("the carrier survives");
+            assert_eq!(carrier.status(), StatusCode::from_u16(status).ok());
+        }
+
+        // A throttled runtime read inside `submit()` (`Unsent`) releases the
+        // reservation before returning and likewise leaves the wallet replay alone.
+        let client = client_over(
+            managed_dir(|_, bytes| bytes),
+            ScriptedChain::new(10, 20, None)
+                .refusing(SubmitRefusal::Unsent(rejected_http(403).context("runtime"))),
+        );
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &spent(),
+                10,
+                Timestamp::from_secs(5000),
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(*client.wallet.released.lock().unwrap(), vec![spent()]);
+        let published = report_post_error(&client.wallet, error);
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "a throttled unsent submit does not reload the wallet"
+        );
+        assert!(is_retryable(&published), "{published:#}");
+        assert!(engages_the_gate(&published), "{published:#}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_throttled_exit_preserves_a_real_wallets_replay_progress_and_readiness() {
+        let (wallet, _store, source, resumed_at) = crate::funding::tests::restored_wallet().await;
+        let sync_before = wallet.sync_time();
+        let dir = managed_dir(|_, bytes| bytes);
+        let client = NativeIntentClient::new(
+            Arc::new(ScriptedChain::new(10, 30, None).throttling_every_read(403)),
+            wallet,
+            Arc::new(Provers::new(dir.path(), dir.path()).unwrap()),
+            NetworkId::Undeployed,
+            Duration::from_secs(420),
+        );
+
+        let future_ttl = Timestamp::from_secs(mpc_utils::time::current_unix_timestamp() + 180);
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &spent(),
+                10,
+                future_ttl,
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        let _ = report_post_error(&client.wallet, error);
+
+        // Unlike `wallet.failed()`, the wallet stays ready at once with its replay
+        // past the restored checkpoint and can plan the next fee without recovery.
+        client
+            .wallet
+            .ready_by(Instant::now() + Duration::from_millis(1))
+            .await
+            .expect("a throttled exit leaves the wallet ready");
+        assert_eq!(client.wallet.sync_time(), sync_before);
+        let mut rng = StdRng::seed_from_u64(19);
+        let base = base(&mut rng, future_ttl);
+        let planned = client
+            .wallet
+            .plan(
+                &base,
+                &INITIAL_PARAMETERS,
+                sync_before,
+                future_ttl,
+                "undeployed",
+                &mut rng,
+            )
+            .expect("a subsequent fee plan succeeds without waiting for replay recovery");
+
+        // Reserving that planned spend across another throttled exit keeps it held
+        // (anchored past wall-clock `now()`), while the replay still never reloads.
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &planned.spent,
+                13,
+                future_ttl,
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        let _ = report_post_error(&client.wallet, error);
+        client
+            .wallet
+            .ready_by(Instant::now() + Duration::from_millis(1))
+            .await
+            .expect("still ready after a second throttled exit");
+        match client.wallet.plan(
+            &base,
+            &INITIAL_PARAMETERS,
+            sync_before,
+            future_ttl,
+            "undeployed",
+            &mut rng,
+        ) {
+            Ok(next) => {
+                assert!(next.available < planned.available);
+                assert!(next.spent.iter().all(|n| !planned.spent.contains(n)));
+            }
+            Err(error) => {
+                assert!(matches!(error, SubmitError::WalletBusy(_)), "{error}");
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(
+            source.froms(),
+            vec![Some(resumed_at)],
+            "the DUST subscription never reloaded from the checkpoint"
+        );
     }
 
     #[tokio::test(start_paused = true)]
