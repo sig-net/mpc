@@ -1294,7 +1294,7 @@ async fn adopting_a_body_ignores_its_progress() {
 
     let adopter = Backlog::new();
     let fetched = crate::backlog::Checkpoint::from(answered.facts());
-    adopter.regress(&fetched, test_root_pk()).await.unwrap();
+    adopter.rebase(0, &fetched, test_root_pk()).await;
 
     let entry = adopter.get(Chain::Solana, &request.id).await.unwrap();
     assert_matches!(
@@ -1383,15 +1383,6 @@ async fn process_execution_confirmed_recovery_requeues_final_respond_after_send_
     ctx.backlog.set_processed_block(tx.source_chain, 10).await;
     let checkpoint = ctx.backlog.checkpoint(tx.source_chain).await.unwrap();
 
-    // Simulate consensus confirmation so storage has the checkpoint
-    assert_matches!(
-        ctx.backlog
-            .checkpoints()
-            .confirm(tx.source_chain, checkpoint.digest())
-            .await,
-        Ok(true)
-    );
-
     let threshold = 1;
     let mut mesh_state = MeshState::default();
     let participant = Participant::from(0u32);
@@ -1401,15 +1392,7 @@ async fn process_execution_confirmed_recovery_requeues_final_respond_after_send_
         .await
         .unwrap();
     let (sign_tx, mut sign_rx) = mpsc::channel(4);
-    let recovered = Backlog::persisted(storage.clone());
-
-    let checkpoint = recovered
-        .checkpoints()
-        .storage()
-        .load_latest(tx.source_chain)
-        .await
-        .unwrap()
-        .unwrap();
+    let recovered = Backlog::new();
     recovered.recover_by_checkpoint(&checkpoint).await;
 
     let recovered_ctx = make_test_stream_context_with_generator_pk(recovered, sign_tx, false);
@@ -2676,7 +2659,7 @@ async fn catchup_blocks_vote_for_checkpoints() {
         .expect("rpc channel should remain open");
     match action {
         crate::rpc::RpcAction::VoteCheckpoint { checkpoint, .. } => {
-            assert_eq!(checkpoint.height, interval);
+            assert_eq!(checkpoint.checkpoint.height, interval);
         }
         _ => panic!("unexpected rpc action"),
     }
@@ -2720,8 +2703,8 @@ async fn live_block_votes_for_checkpoint() {
         .expect("rpc channel should remain open");
     match action {
         crate::rpc::RpcAction::VoteCheckpoint { checkpoint, .. } => {
-            assert_eq!(checkpoint.chain, chain);
-            assert_eq!(checkpoint.height, interval);
+            assert_eq!(checkpoint.checkpoint.chain, chain);
+            assert_eq!(checkpoint.checkpoint.height, interval);
         }
         _ => panic!("unexpected rpc action"),
     }
@@ -3782,7 +3765,7 @@ async fn catchup_watches_an_adopted_request_from_then() {
     let body = crate::backlog::Checkpoint::from(peer.checkpoint(chain).await.unwrap().facts());
     let (sign_tx, _sign_rx) = mpsc::channel(8);
     let mut ctx = make_test_stream_context_with_generator_pk(Backlog::new(), sign_tx, false);
-    ctx.backlog.regress(&body, test_root_pk()).await.unwrap();
+    ctx.backlog.rebase(0, &body, test_root_pk()).await;
     let adopted = ctx.backlog.get(chain, &request.id).await.unwrap();
     assert_eq!(adopted.request().unix_timestamp_indexed, None);
 
@@ -4081,7 +4064,7 @@ async fn a_restart_watches_only_the_response_of_an_unsigned_sibling() {
     ctx.backlog.checkpoint(chain).await.unwrap();
 
     let restarted = Backlog::persisted(ctx.backlog.checkpoints().storage().clone());
-    restarted.hydrate(chain, test_root_pk()).await.unwrap();
+    restarted.hydrate(chain, test_root_pk()).await;
     let (sign_tx, mut sign_rx) = mpsc::channel(8);
     let mut ctx = make_test_stream_context_with_generator_pk(restarted, sign_tx, false);
     crate::stream::handle_chain_event(
@@ -4205,15 +4188,14 @@ async fn second_leg_is_watched_once_its_source_is_caught_up() {
     assert!(ctx.delay_monitor.is_watched(chain, taker, leg));
 }
 
-/// Rebase `chain` onto a peer's copy of this node's checkpoint, as recovery does on a
-/// regression, then catch up.
+/// Rebase `chain` onto a peer's copy of this node's checkpoint, then catch up.
 async fn rebase_and_catch_up(ctx: &mut StreamContext, chain: Chain) {
     let checkpoint = ctx.backlog.checkpoint(chain).await.unwrap();
     let body = crate::backlog::Checkpoint::from(checkpoint.facts());
     ctx.caught_up = false;
     ctx.backlog.set_caught_up(chain, false);
     ctx.delay_monitor.suspend_chain(chain);
-    ctx.backlog.regress(&body, test_root_pk()).await.unwrap();
+    ctx.backlog.rebase(0, &body, test_root_pk()).await;
     crate::stream::handle_chain_event(
         mpc_primitives::ChainEvent::CatchupCompleted,
         ctx,

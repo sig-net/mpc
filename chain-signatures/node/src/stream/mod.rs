@@ -1,7 +1,6 @@
 mod delay_monitor;
 pub use delay_monitor::DelayMonitor;
 pub mod ops;
-pub(crate) mod recovery;
 pub mod supervisor;
 
 use crate::backlog::{Backlog, Generating, SignEntry};

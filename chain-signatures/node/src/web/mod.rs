@@ -37,13 +37,14 @@ use std::time::{Duration, Instant};
 use tower_http::timeout::TimeoutLayer;
 use tracing::Instrument;
 
-/// Per-endpoint timeouts. A node waits this long on a peer, and the server cuts
-/// requests at the same values, so a node never serves a request its caller
-/// already gave up on.
+/// Per-endpoint timeouts. Server and caller use the same ones, except for checkpoints, so a
+/// node never serves a request its caller already gave up on.
 pub const MSG_TIMEOUT: Duration = Duration::from_secs(1);
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(1);
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
 pub const CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longer than the server's limit, which does not cover the transfer of a large checkpoint.
+pub const CHECKPOINT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Cap for the endpoints no node calls: the health check, metrics and the debug page.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -382,17 +383,15 @@ async fn checkpoint(
     let selections = query.parse()?;
 
     for (chain, digest) in selections {
-        let checkpoint = if let Some(digest) = digest {
-            state.backlog.checkpoints().find(chain, digest).await
-        } else {
-            state
-                .backlog
-                .checkpoints()
-                .latest(chain)
-                .await
-                .ok()
-                .flatten()
+        let checkpoints = state.backlog.checkpoints();
+        let found = match digest {
+            Some(digest) => checkpoints.storage().find_checkpoint(chain, digest).await,
+            None => checkpoints.latest(chain).await,
         };
+        let checkpoint = found.unwrap_or_else(|err| {
+            tracing::warn!(%chain, error = %format_args!("{err:#}"), "failed to read a checkpoint for a peer");
+            None
+        });
 
         let Some(checkpoint) = checkpoint else {
             tracing::debug!(?chain, ?digest, "unable to find checkpoint");

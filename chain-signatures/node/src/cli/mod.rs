@@ -46,7 +46,7 @@ use mpc_chain_near::{NearClient, NearRpcGates};
 use mpc_chain_solana::{SolConfig, SolanaClient, SolanaIndexer};
 use mpc_chain_tron::{TronConfig, TronWatcher};
 use mpc_keys::hpke;
-use mpc_primitives::{Chain, CheckpointDigest};
+use mpc_primitives::{Chain, SettledCheckpoint};
 use near_account_id::AccountId;
 use near_crypto::{InMemorySigner, SecretKey};
 use redacted::Redacted;
@@ -473,8 +473,8 @@ fn shutdown_signal() -> CancellationToken {
     reason = "the watchers tuple is built and destructured by its single caller."
 )]
 fn checkpoint_watchers() -> (
-    EnumMap<Chain, watch::Sender<Option<CheckpointDigest>>>,
-    EnumMap<Chain, watch::Receiver<Option<CheckpointDigest>>>,
+    EnumMap<Chain, watch::Sender<Option<SettledCheckpoint>>>,
+    EnumMap<Chain, watch::Receiver<Option<SettledCheckpoint>>>,
 ) {
     let channels = EnumMap::from_fn(|_| watch::channel(None));
     let checkpoints_tx = EnumMap::from_fn(|chain| channels[chain].0.clone());
@@ -810,8 +810,8 @@ struct ProtocolHandles {
     node: Node,
     node_watcher: NodeStateWatcher,
     config_tx: watch::Sender<Config>,
-    checkpoints_tx: EnumMap<Chain, watch::Sender<Option<CheckpointDigest>>>,
-    checkpoints_rx: EnumMap<Chain, watch::Receiver<Option<CheckpointDigest>>>,
+    checkpoints_tx: EnumMap<Chain, watch::Sender<Option<SettledCheckpoint>>>,
+    checkpoints_rx: EnumMap<Chain, watch::Receiver<Option<SettledCheckpoint>>>,
 }
 
 #[bon::bon]
@@ -889,7 +889,7 @@ async fn spawn_indexers(
     contract_watcher: ContractStateWatcher,
     mesh_state: watch::Receiver<MeshState>,
     node_client: NodeClient,
-    checkpoints_rx: EnumMap<Chain, watch::Receiver<Option<CheckpointDigest>>>,
+    checkpoints_rx: EnumMap<Chain, watch::Receiver<Option<SettledCheckpoint>>>,
 ) -> anyhow::Result<()> {
     let ChainStack { configs, gates, .. } = stack;
     let ChainConfigs {

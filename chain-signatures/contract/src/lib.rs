@@ -16,10 +16,10 @@ use mpc_crypto::{
     KeyPurpose, ScalarExt as _, derive_epsilon, derive_key, kdf::check_ec_signature,
     near_public_key_to_affine_point,
 };
-use mpc_primitives::CheckpointDigest;
+use mpc_primitives::{CheckpointDigest, SettledCheckpoint};
 use near_sdk::env::panic_str;
 use near_sdk::json_types::U128;
-use near_sdk::store::IterableMap;
+use near_sdk::store::{IterableMap, LookupMap};
 use near_sdk::{
     AccountId, CryptoHash, Gas, GasWeight, NearToken, Promise, PromiseError, PublicKey, env, log,
     near,
@@ -864,8 +864,11 @@ impl MpcContract {
         &self.config
     }
 
-    pub fn latest_checkpoint(&self, chain: Chain) -> Option<&CheckpointDigest> {
-        self.latest_checkpoints().get(&chain)
+    /// The settled checkpoint and the chain's reset count, `None` until something has settled.
+    pub fn latest_checkpoint(&self, chain: Chain) -> Option<SettledCheckpoint> {
+        let checkpoint = self.latest_checkpoints().get(&chain)?;
+        let resets = checkpoint_resets().get(&chain).copied().unwrap_or(0);
+        Some(SettledCheckpoint::new(resets, *checkpoint))
     }
 
     /// Returns information and admission votes for a running candidate.
@@ -897,7 +900,7 @@ impl MpcContract {
                 Read::Checkpoints => View::Checkpoints(
                     Chain::iter()
                         .into_iter()
-                        .filter_map(|chain| self.latest_checkpoint(chain).map(|cp| (chain, *cp)))
+                        .filter_map(|chain| self.latest_checkpoint(chain).map(|cp| (chain, cp)))
                         .collect(),
                 ),
             };
@@ -950,7 +953,7 @@ impl MpcContract {
             _ => return Err(InvalidState::ProtocolStateNotRunning.into()),
         };
 
-        if let Some(existing) = self.latest_checkpoint(checkpoint.chain) {
+        if let Some(existing) = self.latest_checkpoints().get(&checkpoint.chain) {
             if existing.height > checkpoint.height {
                 // checkpoint is behind, reject.
                 return Err(CheckpointError::CheckpointBehind.into());
@@ -1209,47 +1212,40 @@ impl MpcContract {
         &mut self.checkpoint_votes
     }
 
-    /// Settle each chain's *canonical reset checkpoint*: the one asserting an
-    /// empty backlog just before `height`.
-    ///
-    /// Its digest is derived from `(chain, height - 1)` alone, so every node
-    /// can rebuild it locally and regress onto it through the ordinary
-    /// divergence path. Votes for the chain are dropped, since they describe
-    /// the abandoned history.
-    ///
-    /// `height` is inclusive: indexing resumes at `height` itself.
-    ///
-    /// The resulting checkpoint is deliberately indistinguishable from one the
-    /// network settled with an empty backlog at the same height, because it
-    /// describes the same state. What makes a reset recognisable is the event
-    /// logged here, not the state it leaves behind.
+    /// Settles the checkpoint with an empty backlog at each `height`, which may be at or below
+    /// the settled one, drops the chain's votes and counts the reset (doc/checkpoints.md).
     ///
     /// Callable only by the contract account itself.
     #[private]
     pub fn reset_checkpoints(&mut self, resets: Vec<CheckpointReset>) {
-        let mut chains = HashSet::new();
         for CheckpointReset { chain, height } in resets {
-            let resume_after = height.saturating_sub(1);
-            chains.insert(chain);
             self.insert_checkpoint(CheckpointDigest::new(
                 chain,
-                resume_after,
-                mpc_primitives::reset_checkpoint_digest(chain, resume_after),
+                height,
+                mpc_primitives::reset_checkpoint_digest(chain, height),
             ));
+            self.checkpoint_votes_mut()
+                .votes
+                .retain(|checkpoint, _| checkpoint.chain != chain);
+            let mut counts = checkpoint_resets();
+            let resets = counts.get(&chain).copied().unwrap_or(0) + 1;
+            counts.insert(chain, resets);
             env::log_str(
                 &serde_json::json!({
                     "event": "checkpoint_reset",
                     "chain": chain,
                     "height": height,
-                    "resume_after": resume_after,
+                    "resets": resets,
                 })
                 .to_string(),
             );
         }
-        self.checkpoint_votes_mut()
-            .votes
-            .retain(|checkpoint, _| !chains.contains(&checkpoint.chain));
     }
+}
+
+/// How often each chain was reset. Kept outside the contract state, which needs no migration then.
+fn checkpoint_resets() -> LookupMap<Chain, u64> {
+    LookupMap::new(StorageKey::CheckpointResets)
 }
 
 #[cfg(test)]
@@ -1387,8 +1383,8 @@ mod tests {
         let stored = checkpoints
             .get(&Chain::Solana)
             .expect("read(Checkpoints) should not rely on IterableMap::iter()");
-        assert_eq!(stored.height, checkpoint.height);
-        assert_eq!(stored.digest, checkpoint.digest);
+        assert_eq!(stored.checkpoint.height, checkpoint.height);
+        assert_eq!(stored.checkpoint.digest, checkpoint.digest);
     }
 
     // A Running-state contract with `alice.near` as sole participant, so that
@@ -1459,52 +1455,57 @@ mod tests {
             .entry(ethereum_checkpoint)
             .insert("voter.near".parse().unwrap());
 
+        // Below the settled height.
         contract.reset_checkpoints(vec![CheckpointReset {
             chain: Chain::Solana,
-            height: 6,
+            height: 5,
         }]);
 
-        // `height` is inclusive: indexing resumes at 6 itself, whose empty
-        // checkpoint lives at 5.
         // The reset is an ordinary settled checkpoint whose digest is derived
         // from the pair, which is what every node re-derives locally.
         assert_eq!(
             contract.latest_checkpoint(Chain::Solana),
-            Some(&CheckpointDigest::new(
-                Chain::Solana,
-                5,
-                mpc_primitives::reset_checkpoint_digest(Chain::Solana, 5),
-            ))
+            Some(empty_after_resets(1, 5))
         );
         assert!(contract.checkpoint_votes(Chain::Solana).is_empty());
         assert_eq!(contract.checkpoint_votes(Chain::Ethereum).len(), 1);
 
-        // Reissuable, including backwards — it's just another settled checkpoint.
-        contract.reset_checkpoints(vec![CheckpointReset {
-            chain: Chain::Solana,
-            height: 31,
-        }]);
+        // Reissuable, also at the same height: only the count tells the two apart.
+        for (resets, height) in [(2, 5), (3, 30)] {
+            contract.reset_checkpoints(vec![CheckpointReset {
+                chain: Chain::Solana,
+                height,
+            }]);
+            assert_eq!(
+                contract.latest_checkpoint(Chain::Solana),
+                Some(empty_after_resets(resets, height))
+            );
+        }
+        let ethereum = CheckpointDigest::new(Chain::Ethereum, 20, [2u8; 32]);
+        contract.insert_checkpoint(ethereum);
         assert_eq!(
-            contract.latest_checkpoint(Chain::Solana),
-            Some(&CheckpointDigest::new(
-                Chain::Solana,
-                30,
-                mpc_primitives::reset_checkpoint_digest(Chain::Solana, 30),
-            ))
+            contract.latest_checkpoint(Chain::Ethereum),
+            Some(SettledCheckpoint::new(0, ethereum)),
+            "each chain has its own count"
         );
+    }
+
+    fn empty_after_resets(resets: u64, height: u64) -> SettledCheckpoint {
+        let digest = mpc_primitives::reset_checkpoint_digest(Chain::Solana, height);
+        SettledCheckpoint::new(resets, CheckpointDigest::new(Chain::Solana, height, digest))
     }
 
     #[test]
     fn reset_height_is_a_vote_floor_without_extra_logic() {
-        let resume_at_height = 101;
+        let reset_height = 100;
         let mut contract = running_contract(1);
         contract.reset_checkpoints(vec![CheckpointReset {
             chain: Chain::Solana,
-            height: resume_at_height,
+            height: reset_height,
         }]);
 
         // Below the reset height the ordinary "behind" rule already rejects.
-        let behind = CheckpointDigest::new(Chain::Solana, resume_at_height - 2, [1u8; 32]);
+        let behind = CheckpointDigest::new(Chain::Solana, reset_height - 1, [1u8; 32]);
         assert!(
             contract
                 .vote_checkpoint(behind)
@@ -1518,14 +1519,14 @@ mod tests {
         // which is what lets nodes confirm it rather than fight over it.
         let reset = CheckpointDigest::new(
             Chain::Solana,
-            resume_at_height - 1,
-            mpc_primitives::reset_checkpoint_digest(Chain::Solana, resume_at_height - 1),
+            reset_height,
+            mpc_primitives::reset_checkpoint_digest(Chain::Solana, reset_height),
         );
         assert!(contract.vote_checkpoint(reset).unwrap());
 
         // A competing digest at the reset height is a conflict, not a silent
         // overwrite of the state the network was told to restart from.
-        let conflicting = CheckpointDigest::new(Chain::Solana, resume_at_height - 1, [2u8; 32]);
+        let conflicting = CheckpointDigest::new(Chain::Solana, reset_height, [2u8; 32]);
         assert!(
             contract
                 .vote_checkpoint(conflicting)
@@ -1535,22 +1536,22 @@ mod tests {
         );
 
         // Above it, voting resumes normally and settles past the reset.
-        let above = CheckpointDigest::new(Chain::Solana, resume_at_height, [3u8; 32]);
+        let above = CheckpointDigest::new(Chain::Solana, reset_height + 1, [3u8; 32]);
         assert!(contract.vote_checkpoint(above).unwrap());
         assert_eq!(
             contract.latest_checkpoint(Chain::Solana),
-            Some(&above),
+            Some(SettledCheckpoint::new(1, above)),
             "a settled checkpoint replaces the reset checkpoint"
         );
     }
 
     #[test]
     fn reset_logs_the_event_that_identifies_it() {
-        let resume_at_height = 101;
+        let reset_height = 100;
         let mut contract = running_contract(1);
         contract.reset_checkpoints(vec![CheckpointReset {
             chain: Chain::Solana,
-            height: resume_at_height,
+            height: reset_height,
         }]);
 
         // The settled checkpoint is deliberately indistinguishable from an
@@ -1564,8 +1565,8 @@ mod tests {
         let event: serde_json::Value = serde_json::from_str(event).expect("event must be JSON");
         assert_eq!(event["event"], "checkpoint_reset");
         assert_eq!(event["chain"], serde_json::json!(Chain::Solana));
-        assert_eq!(event["height"], resume_at_height);
-        assert_eq!(event["resume_after"], resume_at_height - 1);
+        assert_eq!(event["height"], reset_height);
+        assert_eq!(event["resets"], 1);
     }
 
     fn act_as(account: &AccountId) {

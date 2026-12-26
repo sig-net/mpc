@@ -1,4 +1,4 @@
-pub use mpc_primitives::CheckpointDigest;
+pub use mpc_primitives::{CheckpointDigest, SettledCheckpoint};
 pub use signet_primitives::{Chain, SignRequest};
 
 use crate::config::ProtocolConfig;
@@ -23,11 +23,10 @@ pub enum StorageKey {
     LatestCheckpoints,
     LatestCheckpointDigests,
     Candidates,
+    CheckpointResets,
 }
 
-/// One chain's entry in a checkpoint reset.
-///
-/// `height` is inclusive: indexing resumes at `height` itself.
+/// One chain's entry in a checkpoint reset: indexing resumes after `height`.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(crate = "near_sdk::serde")]
 pub struct CheckpointReset {
@@ -61,7 +60,7 @@ pub enum Read {
 pub enum View {
     State(Box<ProtocolContractStateView>),
     Config(ProtocolConfig),
-    Checkpoints(HashMap<Chain, CheckpointDigest>),
+    Checkpoints(HashMap<Chain, SettledCheckpoint>),
 }
 
 /// The index into calling the YieldResume feature of NEAR. This will allow to resume

@@ -1,7 +1,6 @@
 use crate::protocol::Governance;
 use mpc_chain_integration_core::utils::retry::{RetryConfig, RpcFailure, SharedBackoff, retry_rpc};
 use mpc_chain_near::NearRpcGates;
-use mpc_contract::errors::CheckpointError;
 pub use mpc_contract::primitives::{Read, View};
 use mpc_keys::hpke;
 use mpc_primitives::CheckpointDigest;
@@ -31,13 +30,6 @@ const NEAR_JOIN_RETRY: RetryConfig = RetryConfig {
     max_times: 0,
     ..NEAR_GOVERNANCE_RETRY
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckpointVoteOutcome {
-    Submitted { threshold_reached: bool },
-    Behind,
-    Conflicting,
-}
 
 /// NEAR [`Governance`] client.
 ///
@@ -103,66 +95,15 @@ impl NearGovernanceClient {
         )
     }
 
-    /// Submit a checkpoint vote.
-    ///
-    /// Returns a terminal outcome for successful, behind, or conflicting
-    /// checkpoints. Contract-level checkpoint rejections are not retried.
-    ///
-    /// A single send; the retry loop in `execute_vote_checkpoint` retries it
-    /// and bounds each attempt.
-    pub async fn vote_checkpoint(
-        &self,
-        checkpoint: &CheckpointDigest,
-    ) -> anyhow::Result<CheckpointVoteOutcome> {
+    /// Submits a checkpoint vote once; `execute_vote_checkpoint` retries it. Returns whether
+    /// it settled the checkpoint.
+    pub async fn vote_checkpoint(&self, checkpoint: &CheckpointDigest) -> anyhow::Result<bool> {
         let call = self
             .client
             .call(&self.signer, &self.contract_id, "vote_checkpoint")
             .args_json(json!({ "checkpoint": checkpoint }))
             .max_gas();
-        let transaction = self.gates.transact(call).await;
-
-        let transaction = match transaction {
-            Ok(transaction) => transaction,
-            Err(err)
-                if err
-                    .to_string()
-                    .contains(&CheckpointError::CheckpointBehind.to_string()) =>
-            {
-                return Ok(CheckpointVoteOutcome::Behind);
-            }
-            Err(err)
-                if err
-                    .to_string()
-                    .contains(&CheckpointError::ConflictingCheckpoint.to_string()) =>
-            {
-                return Ok(CheckpointVoteOutcome::Conflicting);
-            }
-            Err(err) => {
-                tracing::warn!(error = %format_args!("{err:#}"), ?checkpoint, "failed to vote for checkpoint");
-                return Err(err);
-            }
-        };
-
-        match transaction.into_result() {
-            Ok(transaction) => Ok(CheckpointVoteOutcome::Submitted {
-                threshold_reached: transaction.json()?,
-            }),
-            Err(err)
-                if err
-                    .to_string()
-                    .contains(&CheckpointError::CheckpointBehind.to_string()) =>
-            {
-                Ok(CheckpointVoteOutcome::Behind)
-            }
-            Err(err)
-                if err
-                    .to_string()
-                    .contains(&CheckpointError::ConflictingCheckpoint.to_string()) =>
-            {
-                Ok(CheckpointVoteOutcome::Conflicting)
-            }
-            Err(err) => Err(err.into()),
-        }
+        Ok(self.gates.transact(call).await?.into_result()?.json()?)
     }
 }
 
