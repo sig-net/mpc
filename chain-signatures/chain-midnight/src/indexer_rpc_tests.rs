@@ -4,12 +4,12 @@
 use super::*;
 use crate::proofs::chain::FinalizedPoint;
 use crate::proofs::finality::ConsensusLog;
-use crate::proofs::header_hash;
 use crate::proofs::state::storage_key;
 use crate::proofs::testing::{
     CAPTURED_METADATA, CAPTURED_SPEC, Contents, TestChain, TestNode, Voter, change_to,
     encode_proof, grandpa_log, hex_list, hex_of, metadata_of, runtime_code, state_nodes,
 };
+use crate::proofs::{DecodeError, header_hash};
 use crate::rpc::support::{
     FixtureTimestamp, attempts, captured_applied_status_record, encode_status_records,
     fallible_block_body, http_config, remark_extrinsic,
@@ -166,7 +166,7 @@ impl Harness {
     }
 
     /// Runs into a hold for `reason` before anything is emitted.
-    async fn holds_for(&self, reason: &str) {
+    async fn holds_for(&self, reason: &str) -> anyhow::Error {
         let (seen, error) = self.run_until("never").await;
         let error = error.expect("the run fails");
         assert_eq!(seen, [""; 0], "{error:#}");
@@ -176,6 +176,7 @@ impl Harness {
         assert_eq!(hold.reason, reason, "{error:#}");
         assert_eq!(*self.holds.0.lock().unwrap(), [reason]);
         self.holds.0.lock().unwrap().clear();
+        error
     }
 }
 
@@ -750,17 +751,38 @@ async fn a_catchup_follows_every_change_of_authorities() {
     assert_eq!(count(&calls, HEADER), 2);
 }
 
-/// A state that proves to lack what every Midnight block has gives no reader to go on with.
+/// A state that proves to lack what every Midnight block has, or to hold it in another
+/// form, gives no reader to go on with.
 #[tokio::test]
 async fn a_state_without_a_needed_entry_is_held() {
-    for (block, key) in [
-        (0, storage_key("Grandpa", "Authorities")),
-        (2, storage_key("System", "LastRuntimeUpgrade")),
+    for (block, key, held, detail) in [
+        (
+            0,
+            storage_key("Grandpa", "Authorities"),
+            None,
+            "has no authorities",
+        ),
+        (
+            0,
+            storage_key("Grandpa", "Authorities"),
+            Some(vec![4, 1]),
+            "the GRANDPA authorities",
+        ),
+        (
+            2,
+            storage_key("System", "LastRuntimeUpgrade"),
+            None,
+            "names no runtime",
+        ),
     ] {
         let mut chain = TestChain::new(VOTERS);
         chain.push_empty(1);
         chain.push(response(CAPTURED_METADATA));
         chain.blocks[block].state.remove(&key);
+        let undecodable = held.is_some();
+        chain.blocks[block]
+            .state
+            .extend(held.map(|value| (key, value)));
         for number in block..chain.blocks.len() {
             if number == block {
                 let root = state_nodes(&chain.blocks[number].state).0;
@@ -771,7 +793,10 @@ async fn a_state_without_a_needed_entry_is_held() {
         }
         let node = TestNode::start(chain).await;
         let harness = Harness::new(&node, 0, 1).await;
-        harness.holds_for("state-proof-invalid").await;
+        let error = harness.holds_for("state-proof-invalid").await;
+        assert!(format!("{error:#}").contains(detail), "{error:#}");
+        let sourced = error.chain().any(|cause| cause.is::<DecodeError>());
+        assert_eq!(sourced, undecodable, "{error:#}");
     }
 }
 
@@ -1054,7 +1079,9 @@ async fn the_longest_set_of_too_large_proofs_is_followed() {
         let harness = Harness::new(&node, 0, length as u64 - 1).await;
         match last {
             Some(last) => harness.emits(&[last, "caught up"]).await,
-            None => harness.holds_for("finality-proof-too-large").await,
+            None => {
+                harness.holds_for("finality-proof-too-large").await;
+            }
         }
     }
 }
