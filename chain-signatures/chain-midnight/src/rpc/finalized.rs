@@ -1,10 +1,10 @@
 //! The finalized chain, verified: from the trusted block along the authority sets to the
 //! head, and back down by parent hash to a block that was not processed yet.
 
-use anyhow::Context as _;
+use anyhow::{Context as _, anyhow};
 use subxt::SubstrateConfig;
 use subxt::backend::legacy::rpc_methods::BlockDetails;
-use subxt::ext::codec::DecodeAll as _;
+use subxt::ext::codec::{self, DecodeAll as _};
 use subxt::utils::H256;
 
 use super::reader::{BlockRef, MidnightRpc};
@@ -158,10 +158,13 @@ impl MidnightRpc {
             .prove_state(&header, hash, [&authorities_key, &set_id_key])
             .await?;
         let authorities = || -> Result<AuthoritySet, ProofError> {
-            let undecodable =
-                |err| ProofError::StateProofInvalid(format!("the GRANDPA authorities: {err}"));
+            let undecodable = |err: codec::Error| {
+                ProofError::StateProofInvalid(
+                    anyhow::Error::new(err).context("the GRANDPA authorities"),
+                )
+            };
             let listed = listed.ok_or_else(|| {
-                ProofError::StateProofInvalid("the trusted block has no authorities".to_owned())
+                ProofError::StateProofInvalid(anyhow!("the trusted block has no authorities"))
             })?;
             // Unset is set 0, the entry's default.
             let id = match id {

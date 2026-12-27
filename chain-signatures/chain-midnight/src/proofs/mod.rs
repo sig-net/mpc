@@ -31,8 +31,8 @@ pub(crate) enum ProofError {
     FinalityProofMissing(u32),
     #[error("the finality proof for block {0} is too large, and no smaller one was found")]
     FinalityProofTooLarge(u32),
-    #[error("the finality proof is malformed: {0}")]
-    FinalityProofMalformed(String),
+    #[error("the finality proof is malformed")]
+    FinalityProofMalformed(#[source] anyhow::Error),
     #[error("the finality proof for block {wanted} only reaches block {target}")]
     FinalityProofStale { wanted: u32, target: u32 },
     #[error("the finality proof does not verify: {0}")]
@@ -47,10 +47,10 @@ pub(crate) enum ProofError {
     HeaderMismatch(String),
     #[error("the body of block {number} does not match its header: {detail}")]
     BodyMismatch { number: u32, detail: String },
-    #[error("the state proof does not verify: {0}")]
-    StateProofInvalid(String),
-    #[error("the runtime code gave no metadata: {0}")]
-    RuntimeUnusable(String),
+    #[error("the state proof does not verify")]
+    StateProofInvalid(#[source] anyhow::Error),
+    #[error("the runtime code gave no metadata")]
+    RuntimeUnusable(#[source] anyhow::Error),
     #[error("block {number} ran runtime {ran}, and the proven code is {proven}")]
     RuntimeMismatch {
         number: u32,
