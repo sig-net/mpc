@@ -1,7 +1,7 @@
 //! The indexer-facing node client: what each verified finalized block did, decoded from
 //! its proven bytes.
 
-use anyhow::Context as _;
+use anyhow::{Context as _, anyhow};
 use sp_core::storage::well_known_keys::{CODE, PENDING_CODE};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -134,7 +134,7 @@ impl MidnightRpc {
             .prove_state(&parent, parent_hash, [PENDING_CODE, CODE, &upgrade_key])
             .await?;
         let code = pending.or(code).ok_or_else(|| {
-            let error = ProofError::RuntimeUnusable("the state has no code".to_owned());
+            let error = ProofError::RuntimeUnusable(anyhow!("the state has no code"));
             rejected(number, error)
         })?;
         let mut runtime = tokio::task::spawn_blocking(move || Runtime::from_code(&code))
@@ -142,7 +142,7 @@ impl MidnightRpc {
             .context("reading the midnight runtime's metadata was cut short")?
             .map_err(|err| rejected(number, err))?;
         names_transactions(&runtime.metadata)
-            .map_err(|err| rejected(number, ProofError::RuntimeUnusable(format!("{err:#}"))))?;
+            .map_err(|err| rejected(number, ProofError::RuntimeUnusable(err)))?;
         if runtime.spec != ran {
             // Only a higher version or another name is recorded. After a step back to a lower
             // version the entry stays as the parent has it.
@@ -217,7 +217,7 @@ impl MidnightRpc {
             .prove_state(header, block_ref.hash.into(), [&events_key, &upgrade_key])
             .await?;
         let ran = upgrade
-            .ok_or_else(|| ProofError::StateProofInvalid("the block names no runtime".to_owned()))
+            .ok_or_else(|| ProofError::StateProofInvalid(anyhow!("the block names no runtime")))
             .and_then(|upgrade| RuntimeSpec::from_last_upgrade(&upgrade))
             .map_err(|err| rejected(height, err))?;
         // Unset is no events, and so are no bytes to `Events::decode_from`.
