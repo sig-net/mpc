@@ -13,7 +13,7 @@ use crate::indexer::BlockHold;
 use crate::proofs::chain::FinalizedPoint;
 use crate::proofs::finality::{AuthoritySet, FinalityProof, ProofHeader, verify_child};
 use crate::proofs::state::{StateProof, storage_key};
-use crate::proofs::{Header, ProofError, verify_header};
+use crate::proofs::{DecodeError, Header, ProofError, verify_header};
 use crate::types::BlockHash;
 
 /// Blocks linked below the verified ones in one go, under two hours of them. What is linked
@@ -160,7 +160,7 @@ impl MidnightRpc {
         let authorities = || -> Result<AuthoritySet, ProofError> {
             let undecodable = |err: codec::Error| {
                 ProofError::StateProofInvalid(
-                    anyhow::Error::new(err).context("the GRANDPA authorities"),
+                    anyhow::Error::new(DecodeError(err)).context("the GRANDPA authorities"),
                 )
             };
             let listed = listed.ok_or_else(|| {
