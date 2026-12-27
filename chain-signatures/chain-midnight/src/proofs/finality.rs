@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use anyhow::anyhow;
 use finality_grandpa::voter_set::VoterSet;
 use finality_grandpa::{Commit, Message, Precommit};
 use sp_core::{Pair as _, ed25519};
@@ -105,7 +106,7 @@ pub(crate) struct FinalityProof {
 impl FinalityProof {
     /// Decodes the proof served for block `first`, `sc-consensus-grandpa`'s `FinalityProof`.
     pub(crate) fn decode(bytes: &[u8], first: u32) -> Result<Self, ProofError> {
-        let malformed = |detail: String| ProofError::FinalityProofMalformed(detail);
+        let malformed = ProofError::FinalityProofMalformed;
         let fields = |mut input: &[u8]| {
             let (block, justification) = <(H256, Vec<u8>)>::decode(&mut input)?;
             let headers = ProofHeader::decode_list(&mut input)?;
@@ -121,13 +122,12 @@ impl FinalityProof {
             };
             Ok::<_, codec::Error>((block, justification, headers))
         };
-        let (block, justification, headers) =
-            fields(bytes).map_err(|err| malformed(err.to_string()))?;
+        let (block, justification, headers) = fields(bytes).map_err(|err| malformed(err.into()))?;
         let commit = &justification.commit;
         if block != commit.target_hash {
-            return Err(malformed(
-                "it names another block than its justification".to_owned(),
-            ));
+            return Err(malformed(anyhow!(
+                "it names another block than its justification"
+            )));
         }
         if commit.target_number < first {
             return Err(ProofError::FinalityProofStale {
@@ -136,7 +136,7 @@ impl FinalityProof {
             });
         }
         if headers.len() as u64 != u64::from(commit.target_number - first) {
-            return Err(malformed(format!(
+            return Err(malformed(anyhow!(
                 "{} headers between block {first} and block {}",
                 headers.len(),
                 commit.target_number
@@ -151,16 +151,16 @@ impl FinalityProof {
         );
         for (header, number) in headers.iter().zip(first + 1..) {
             if header.number != number || Some(&header.parent_hash) != hashes.last() {
-                return Err(malformed(format!(
+                return Err(malformed(anyhow!(
                     "the header of block {number} does not follow the one before it"
                 )));
             }
             hashes.push(header.hash);
         }
         if hashes.last() != Some(&commit.target_hash) {
-            return Err(malformed(
-                "its headers do not lead to the justified block".to_owned(),
-            ));
+            return Err(malformed(anyhow!(
+                "its headers do not lead to the justified block"
+            )));
         }
         Ok(Self {
             hashes,
@@ -430,10 +430,12 @@ mod tests {
     }
 
     #[track_caller]
-    fn refused(result: Result<(), ProofError>, reason: &str, detail: &str) {
+    fn refused(result: Result<(), ProofError>, reason: &str, detail: &str) -> anyhow::Error {
         let error = result.expect_err("the proof must be refused");
         assert_eq!(error.reason(), reason, "{error}");
-        assert!(error.to_string().contains(detail), "{error}");
+        let error = anyhow::Error::from(error);
+        assert!(format!("{error:#}").contains(detail), "{error:#}");
+        error
     }
 
     fn fixture(json: &str) -> Value {
@@ -871,7 +873,9 @@ mod tests {
             (inner_trailing.encode(), "left over"),
             (renamed, "names another block"),
         ] {
-            refused(decode(&bytes, 1), "finality-proof-malformed", detail);
+            let error = refused(decode(&bytes, 1), "finality-proof-malformed", detail);
+            let undecodable = error.chain().any(|cause| cause.is::<codec::Error>());
+            assert_eq!(undecodable, detail != "names another block", "{error:#}");
         }
     }
 
