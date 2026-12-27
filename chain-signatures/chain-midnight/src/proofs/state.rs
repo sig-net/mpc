@@ -27,10 +27,20 @@ pub(crate) fn storage_key(pallet: &str, entry: &str) -> Vec<u8> {
 
 /// Checks that `extrinsics`, each with its length prefix, are the whole body of `header`.
 pub(crate) fn verify_body(header: &Header, extrinsics: &[Vec<u8>]) -> Result<(), ProofError> {
-    if extrinsics.len() > MAX_EXTRINSICS
-        || Layout::ordered_trie_root(extrinsics).0 != header.extrinsics_root.0
-    {
-        return Err(ProofError::BodyMismatch(header.number));
+    let mismatch = |detail| ProofError::BodyMismatch {
+        number: header.number,
+        detail,
+    };
+    if extrinsics.len() > MAX_EXTRINSICS {
+        return Err(mismatch(format!("it has {} extrinsics", extrinsics.len())));
+    }
+    let served = H256(Layout::ordered_trie_root(extrinsics).0);
+    if served != header.extrinsics_root {
+        return Err(mismatch(format!(
+            "the header has the extrinsics root {:?}, the {} served extrinsics have {served:?}",
+            header.extrinsics_root,
+            extrinsics.len()
+        )));
     }
     Ok(())
 }
@@ -100,6 +110,16 @@ mod tests {
             let error = verify_body(&header, &wrong).unwrap_err();
             assert_eq!(error.reason(), "body-mismatch");
         }
+        // Both roots, so one log line tells an old trie layout from a wrong body.
+        let empty = H256(Layout::ordered_trie_root([[0u8; 0]; 0]).0);
+        assert_eq!(
+            verify_body(&header, &[]).unwrap_err().to_string(),
+            format!(
+                "the body of block 648658 does not match its header: the header has the \
+                 extrinsics root {:?}, the 0 served extrinsics have {empty:?}",
+                header.extrinsics_root
+            )
+        );
 
         let state = StateProof::new(header.state_root, list(&block["stateProof"])).unwrap();
         let events = state.read(&storage_key("System", "Events")).unwrap();

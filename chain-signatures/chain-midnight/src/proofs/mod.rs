@@ -45,8 +45,8 @@ pub(crate) enum ProofError {
     AuthoritySetPaused(u32),
     #[error("the header does not match: {0}")]
     HeaderMismatch(String),
-    #[error("the body does not match the extrinsics root of block {0}")]
-    BodyMismatch(u32),
+    #[error("the body of block {number} does not match its header: {detail}")]
+    BodyMismatch { number: u32, detail: String },
     #[error("the state proof does not verify: {0}")]
     StateProofInvalid(String),
     #[error("the runtime code gave no metadata: {0}")]
@@ -72,7 +72,7 @@ impl ProofError {
             Self::AuthorityChangeDelayed(_) => "authority-change-delayed",
             Self::AuthoritySetPaused(_) => "authority-set-paused",
             Self::HeaderMismatch(_) => "header-mismatch",
-            Self::BodyMismatch(_) => "body-mismatch",
+            Self::BodyMismatch { .. } => "body-mismatch",
             Self::StateProofInvalid(_) => "state-proof-invalid",
             Self::RuntimeUnusable(_) => "runtime-unusable",
             Self::RuntimeMismatch { .. } => "runtime-mismatch",
