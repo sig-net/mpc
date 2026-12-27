@@ -13,7 +13,7 @@ pub(crate) mod testing;
 
 use sp_crypto_hashing::blake2_256;
 use subxt::SubstrateConfig;
-use subxt::ext::codec::Encode as _;
+use subxt::ext::codec::{self, Encode as _};
 use subxt::utils::H256;
 
 pub(crate) type Header = <SubstrateConfig as subxt::Config>::Header;
@@ -76,6 +76,12 @@ impl ProofError {
         }
     }
 }
+
+/// A codec error, whose own text already holds its causes. It names no source, or `{:#}`
+/// would print each cause again.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct DecodeError(pub codec::Error);
 
 pub(crate) fn header_hash(header: &Header) -> H256 {
     blake2_256(&header.encode()).into()
