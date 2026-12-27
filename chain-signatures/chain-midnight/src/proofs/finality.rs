@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::anyhow;
+use anyhow::{Context as _, anyhow};
 use finality_grandpa::voter_set::VoterSet;
 use finality_grandpa::{Commit, Message, Precommit};
 use sp_core::{Pair as _, ed25519};
@@ -363,12 +363,9 @@ impl AuthoritySet {
 fn scheduled_change(header: &ProofHeader) -> Result<Option<Vec<(AuthorityId, u64)>>, ProofError> {
     let mut next = None;
     for payload in &header.grandpa_logs {
-        let log = ConsensusLog::decode_all(&mut payload.as_slice()).map_err(|err| {
-            ProofError::FinalityProofMalformed(format!(
-                "the GRANDPA digest of block {}: {err}",
-                header.number
-            ))
-        })?;
+        let log = ConsensusLog::decode_all(&mut payload.as_slice())
+            .with_context(|| format!("the GRANDPA digest of block {}", header.number))
+            .map_err(ProofError::FinalityProofMalformed)?;
         match log {
             ConsensusLog::ScheduledChange(change) if change.delay != 0 => {
                 return Err(ProofError::AuthorityChangeDelayed(header.number));
@@ -958,11 +955,12 @@ mod tests {
             );
         }
         let garbage = DigestItem::Consensus(GRANDPA_ENGINE_ID, vec![1, 0xff]);
-        refused(
+        let error = refused(
             set.after(&proof_headers(&[header_with(9, vec![garbage])]))
                 .map(|_| ()),
             "finality-proof-malformed",
             "digest of block 9",
         );
+        assert!(error.chain().any(|cause| cause.is::<codec::Error>()));
     }
 }
