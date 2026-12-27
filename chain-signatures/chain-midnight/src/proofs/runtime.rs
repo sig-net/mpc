@@ -5,6 +5,7 @@
 
 use std::io::Read as _;
 
+use anyhow::Context as _;
 use subxt::Metadata;
 use subxt::ext::codec::{Compact, Decode, DecodeAll as _};
 use wasmi::{
@@ -46,7 +47,8 @@ impl RuntimeSpec {
     /// starts. One of a lower version leaves it as it was.
     pub(crate) fn from_last_upgrade(mut value: &[u8]) -> Result<Self, ProofError> {
         let (Compact(version), name) = <(Compact<u32>, String)>::decode_all(&mut value)
-            .map_err(|err| ProofError::StateProofInvalid(format!("last runtime upgrade: {err}")))?;
+            .context("last runtime upgrade")
+            .map_err(ProofError::StateProofInvalid)?;
         Ok(Self { name, version })
     }
 }
@@ -62,39 +64,37 @@ impl Runtime {
     /// Runs `code`, the bytes stored in the chain's state, for its metadata. It takes a
     /// fraction of a second of CPU in a release build.
     pub(crate) fn from_code(code: &[u8]) -> Result<Self, ProofError> {
-        Self::from_metadata(&encoded_metadata(code)?)
+        encoded_metadata(code)
+            .and_then(|encoded| Self::from_metadata(&encoded))
+            .map_err(ProofError::RuntimeUnusable)
     }
 
-    fn from_metadata(mut encoded: &[u8]) -> Result<Self, ProofError> {
-        let unusable = |detail: String| ProofError::RuntimeUnusable(detail);
-        let metadata = Metadata::decode_all(&mut encoded)
-            .map_err(|err| unusable(format!("its metadata: {err}")))?;
-        let spec = spec_of(&metadata)
-            .ok_or_else(|| unusable("its metadata names no version".to_owned()))?;
+    fn from_metadata(mut encoded: &[u8]) -> anyhow::Result<Self> {
+        let metadata = Metadata::decode_all(&mut encoded).context("its metadata")?;
+        let spec = spec_of(&metadata)?;
         Ok(Self { spec, metadata })
     }
 }
 
-fn encoded_metadata(code: &[u8]) -> Result<Vec<u8>, ProofError> {
-    let unusable = |detail: String| ProofError::RuntimeUnusable(detail);
-    let answer = call_metadata(&decompress(code)?, MAX_MEMORY_BYTES, MAX_FUEL)
-        .map_err(|err| unusable(err.to_string()))?;
+fn encoded_metadata(code: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let answer = call_metadata(&decompress(code)?, MAX_MEMORY_BYTES, MAX_FUEL)?;
     // `OpaqueMetadata`: the metadata with a length in front.
-    Vec::decode_all(&mut answer.as_slice()).map_err(|err| unusable(format!("its answer: {err}")))
+    Vec::decode_all(&mut answer.as_slice()).context("its answer")
 }
 
 /// The spec in the `System.Version` constant, the start of a `RuntimeVersion`.
-fn spec_of(metadata: &Metadata) -> Option<RuntimeSpec> {
+fn spec_of(metadata: &Metadata) -> anyhow::Result<RuntimeSpec> {
     let version = metadata
-        .pallet_by_name("System")?
-        .constant_by_name("Version")?;
+        .pallet_by_name("System")
+        .and_then(|system| system.constant_by_name("Version"))
+        .context("its metadata names no version")?;
     let (name, _impl_name, _authoring_version, version) =
-        <(String, String, u32, u32)>::decode(&mut &version.value()[..]).ok()?;
-    Some(RuntimeSpec { name, version })
+        <(String, String, u32, u32)>::decode(&mut &version.value()[..])
+            .context("the version in its metadata")?;
+    Ok(RuntimeSpec { name, version })
 }
 
-fn decompress(code: &[u8]) -> Result<Vec<u8>, ProofError> {
-    let unusable = |detail: String| ProofError::RuntimeUnusable(detail);
+fn decompress(code: &[u8]) -> anyhow::Result<Vec<u8>> {
     let Some(compressed) = code.strip_prefix(&COMPRESSED_PREFIX) else {
         return Ok(code.to_vec());
     };
@@ -105,10 +105,8 @@ fn decompress(code: &[u8]) -> Result<Vec<u8>, ProofError> {
                 .take(MAX_CODE_BYTES as u64 + 1)
                 .read_to_end(&mut wasm)
         })
-        .map_err(|err| unusable(format!("decompression: {err}")))?;
-    if wasm.len() > MAX_CODE_BYTES {
-        return Err(unusable(format!("over {MAX_CODE_BYTES} bytes")));
-    }
+        .context("decompression")?;
+    anyhow::ensure!(wasm.len() <= MAX_CODE_BYTES, "over {MAX_CODE_BYTES} bytes");
     Ok(wasm)
 }
 
@@ -228,7 +226,7 @@ fn allocate(caller: &mut Caller<'_, Host>, size: u32) -> Result<u32, WasmError> 
         .saturating_sub(memory.size(&*caller) * WASM_PAGE_BYTES)
         .div_ceil(WASM_PAGE_BYTES);
     if missing > 0 {
-        memory.grow(&mut *caller, missing).map_err(|_| full())?;
+        memory.grow(&mut *caller, missing)?;
     }
     caller.data_mut().next_free = end;
     Ok(start)
@@ -243,14 +241,21 @@ mod tests {
     };
     use super::*;
     use sha2::Digest as _;
-    use subxt::ext::codec::Encode as _;
+    use subxt::ext::codec::{self, Encode as _};
     use subxt::utils::H256;
 
     #[track_caller]
-    fn unusable(code: &[u8], detail: &str) {
+    fn unusable(code: &[u8], detail: &str) -> anyhow::Error {
         let error = Runtime::from_code(code).unwrap_err();
         assert_eq!(error.reason(), "runtime-unusable");
-        assert!(error.to_string().contains(detail), "{error}");
+        let error = anyhow::Error::from(error);
+        assert!(format!("{error:#}").contains(detail), "{error:#}");
+        error
+    }
+
+    /// Whether the library's own error is still behind `error`.
+    fn comes_from<E: std::error::Error + 'static>(error: &anyhow::Error) -> bool {
+        error.chain().any(|cause| cause.is::<E>())
     }
 
     /// The code Preview held at block 669140, proven under that block's state root, gives
@@ -297,14 +302,16 @@ mod tests {
 
     #[test]
     fn code_that_gives_no_metadata_is_unusable() {
-        unusable(b"not wasm", "");
-        unusable(
+        assert!(comes_from::<WasmError>(&unusable(b"not wasm", "")));
+        let error = unusable(
             &[&COMPRESSED_PREFIX[..], b"not zstd"].concat(),
             "decompression",
         );
+        assert!(comes_from::<std::io::Error>(&error));
         let bomb = zstd::encode_all(std::io::repeat(0).take(MAX_CODE_BYTES as u64 + 1), 0).unwrap();
         unusable(&[&COMPRESSED_PREFIX[..], &bomb].concat(), "over");
-        unusable(&runtime_code(b"not metadata"), "its metadata");
+        let error = unusable(&runtime_code(b"not metadata"), "its metadata");
+        assert!(comes_from::<codec::Error>(&error));
         unusable(b"\0asm\x01\0\0\0", "imports no memory");
     }
 
@@ -350,5 +357,8 @@ mod tests {
         let trailing = [value, vec![0]].concat();
         let error = RuntimeSpec::from_last_upgrade(&trailing).unwrap_err();
         assert_eq!(error.reason(), "state-proof-invalid");
+        let error = anyhow::Error::from(error);
+        assert!(comes_from::<codec::Error>(&error), "{error:#}");
+        assert!(format!("{error:#}").contains("last runtime upgrade"));
     }
 }
