@@ -13,7 +13,7 @@ use subxt::config::substrate::DigestItem;
 use subxt::ext::codec::{self, Compact, Decode, DecodeAll as _, Encode};
 use subxt::utils::H256;
 
-use super::{Header, ProofError, header_hash, verify_header};
+use super::{DecodeError, Header, ProofError, header_hash, verify_header};
 
 pub(super) const GRANDPA_ENGINE_ID: [u8; 4] = *b"FRNK";
 /// The most one finality proof takes, enough for a set of some 30,000 blocks, where Midnight's
@@ -122,7 +122,8 @@ impl FinalityProof {
             };
             Ok::<_, codec::Error>((block, justification, headers))
         };
-        let (block, justification, headers) = fields(bytes).map_err(|err| malformed(err.into()))?;
+        let (block, justification, headers) =
+            fields(bytes).map_err(|err| malformed(DecodeError(err).into()))?;
         let commit = &justification.commit;
         if block != commit.target_hash {
             return Err(malformed(anyhow!(
@@ -364,6 +365,7 @@ fn scheduled_change(header: &ProofHeader) -> Result<Option<Vec<(AuthorityId, u64
     let mut next = None;
     for payload in &header.grandpa_logs {
         let log = ConsensusLog::decode_all(&mut payload.as_slice())
+            .map_err(DecodeError)
             .with_context(|| format!("the GRANDPA digest of block {}", header.number))
             .map_err(ProofError::FinalityProofMalformed)?;
         match log {
@@ -871,7 +873,7 @@ mod tests {
             (renamed, "names another block"),
         ] {
             let error = refused(decode(&bytes, 1), "finality-proof-malformed", detail);
-            let undecodable = error.chain().any(|cause| cause.is::<codec::Error>());
+            let undecodable = error.chain().any(|cause| cause.is::<DecodeError>());
             assert_eq!(undecodable, detail != "names another block", "{error:#}");
         }
     }
@@ -961,6 +963,6 @@ mod tests {
             "finality-proof-malformed",
             "digest of block 9",
         );
-        assert!(error.chain().any(|cause| cause.is::<codec::Error>()));
+        assert!(error.chain().any(|cause| cause.is::<DecodeError>()));
     }
 }

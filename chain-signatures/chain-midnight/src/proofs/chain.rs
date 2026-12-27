@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use subxt::ext::codec::{self, Decode, DecodeAll as _, Encode};
 use subxt::utils::H256;
 
+use super::DecodeError;
 use super::finality::AuthoritySet;
 use crate::rpc::reader::BlockRef;
 use crate::types::BlockHash;
@@ -39,6 +40,7 @@ impl FinalizedPoint {
             .strip_prefix(POINT_MAGIC.as_slice())
             .context("not a finality checkpoint of this format")?;
         let (reached_from, point) = <([u8; 32], Self)>::decode_all(&mut encoded)
+            .map_err(DecodeError)
             .context("the finality checkpoint did not decode")?;
         Ok((&reached_from == trusted.as_bytes()).then_some(point))
     }
