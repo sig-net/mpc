@@ -1,6 +1,7 @@
 //! What a verified header commits to: its extrinsics, and entries of its state through a
 //! read proof.
 
+use anyhow::{Context as _, anyhow};
 use sp_core::Blake2Hasher;
 use sp_trie::{LayoutV1, MemoryDB, StorageProof, TrieConfiguration as _};
 use subxt::utils::H256;
@@ -35,6 +36,12 @@ pub(crate) fn verify_body(header: &Header, extrinsics: &[Vec<u8>]) -> Result<(),
     Ok(())
 }
 
+/// `sp-trie`'s error, which implements [`std::error::Error`] only with the crate's `std`
+/// feature.
+#[derive(Debug, thiserror::Error)]
+#[error("{0:?}")]
+struct TrieReadError(Box<sp_trie::TrieError<Layout>>);
+
 /// Reads entries of the state under a verified state root from the trie nodes of a
 /// `state_getReadProof` answer.
 pub(crate) struct StateProof {
@@ -45,7 +52,7 @@ pub(crate) struct StateProof {
 impl StateProof {
     pub(crate) fn new(state_root: H256, nodes: Vec<Vec<u8>>) -> Result<Self, ProofError> {
         if nodes.len() > MAX_PROOF_NODES {
-            return Err(ProofError::StateProofInvalid(format!(
+            return Err(ProofError::StateProofInvalid(anyhow!(
                 "{} nodes",
                 nodes.len()
             )));
@@ -58,9 +65,10 @@ impl StateProof {
 
     /// The value at `key`, or `None` when the proof shows there is none.
     pub(crate) fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, ProofError> {
-        sp_trie::read_trie_value::<Layout, _>(&self.nodes, &self.root, key, None, None).map_err(
-            |err| ProofError::StateProofInvalid(format!("key {}: {err:?}", hex::encode(key))),
-        )
+        sp_trie::read_trie_value::<Layout, _>(&self.nodes, &self.root, key, None, None)
+            .map_err(TrieReadError)
+            .with_context(|| format!("key {}", hex::encode(key)))
+            .map_err(ProofError::StateProofInvalid)
     }
 }
 
@@ -151,23 +159,29 @@ mod tests {
                 .and_then(|state| state.read(key))
                 .unwrap_err();
             assert_eq!(error.reason(), "state-proof-invalid");
+            anyhow::Error::from(error)
+        };
+        let unread = |error: anyhow::Error| {
+            assert!(error.chain().any(|cause| cause.is::<TrieReadError>()));
+            assert!(format!("{error:#}").contains(": key "), "{error:#}");
         };
         let long = nodes.iter().position(|node| node.len() == 400).unwrap();
         let mut trimmed = nodes.clone();
         trimmed.remove(long);
-        fails(root, trimmed, b"alphabet");
+        unread(fails(root, trimmed, b"alphabet"));
         let mut altered = nodes.clone();
         altered[long][0] ^= 1;
-        fails(root, altered, b"alphabet");
-        fails(root, vec![], b"alpha");
-        fails(H256::repeat_byte(1), nodes.clone(), b"alpha");
+        unread(fails(root, altered, b"alphabet"));
+        unread(fails(root, vec![], b"alpha"));
+        unread(fails(H256::repeat_byte(1), nodes.clone(), b"alpha"));
 
         let mut crowded = nodes;
         crowded.resize(MAX_PROOF_NODES, vec![0]);
         let state = StateProof::new(root, crowded.clone()).unwrap();
         assert_eq!(state.read(b"alpha").unwrap(), Some(vec![1; 4]));
         crowded.push(vec![0]);
-        fails(root, crowded, b"alpha");
+        let error = fails(root, crowded, b"alpha");
+        assert!(format!("{error:#}").ends_with(": 1025 nodes"), "{error:#}");
     }
 
     #[test]
