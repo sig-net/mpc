@@ -199,9 +199,9 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
     // failing at one height resumes below it on every restart and dispatches
     // the same blocks again; only a new high-water mark is real progress.
     let mut highest_block: u64 = 0;
-    // Since when no new highest block came, and the restarts since then, once a run has
-    // failed or stalled.
-    let mut stuck: Option<(Instant, u32)> = None;
+    // When the highest block came, and the failed and stalled runs since.
+    let mut progressed_at = Instant::now();
+    let mut stuck_restarts: u32 = 0;
     loop {
         // Cleared before recovery, not after: publish failover and sign-request
         // enqueue must not act on a backlog being recovered or replayed into.
@@ -304,7 +304,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                                 tracing::warn!(
                                     error = %format_args!("{e:#}"),
                                     %chain,
-                                    highest_block,
+                                    highest_block = (highest_block > 0).then_some(highest_block),
                                     "chain run() failed; restarting"
                                 );
                                 Exit::Restart(RestartCause::Failed)
@@ -316,15 +316,17 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                         if number > highest_block {
                             highest_block = number;
                             restart_delay = ERROR_RESTART_DELAY;
-                            if let Some((since, restarts)) = stuck.take() {
+                            if stuck_restarts > 0 {
                                 tracing::info!(
                                     %chain,
                                     height = number,
-                                    restarts,
-                                    stuck_for = ?since.elapsed(),
+                                    restarts = stuck_restarts,
+                                    stuck_for = ?progressed_at.elapsed(),
                                     "chain indexer recovered"
                                 );
+                                stuck_restarts = 0;
                             }
+                            progressed_at = Instant::now();
                         }
                         last_block_event = Instant::now();
                         gate_deferral_used = false;
@@ -375,7 +377,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                     }
                     tracing::warn!(
                         %chain, ?watchdog_timeout,
-                        highest_block,
+                        highest_block = (highest_block > 0).then_some(highest_block),
                         "no block event within watchdog timeout; restarting chain indexer"
                     );
                     break Exit::Restart(RestartCause::Stalled);
@@ -388,7 +390,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         if let Exit::Restart(cause) = exit {
             telemetry.indexer_restarted(cause);
             if matches!(cause, RestartCause::Failed | RestartCause::Stalled) {
-                stuck.get_or_insert((last_block_event, 0)).1 += 1;
+                stuck_restarts += 1;
             }
         }
 
@@ -407,8 +409,8 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
             tracing::info!(
                 %chain,
                 cause = cause.as_str(),
-                restarts = stuck.map(|(_, restarts)| restarts),
-                stuck_for = stuck.map(|(since, _)| tracing::field::debug(since.elapsed())),
+                restarts = stuck_restarts,
+                since_progress = ?progressed_at.elapsed(),
                 ?restart_delay,
                 "backing off before restarting chain indexer"
             );
@@ -442,6 +444,45 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::{Notify, mpsc, watch};
+
+    /// The log lines of this thread.
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lines").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Lines {
+        /// Captures until the guards are dropped, which an array does in order.
+        fn capture() -> (Self, [tracing::subscriber::DefaultGuard; 2]) {
+            let lines = Self::default();
+            // Keep a second scoped dispatch registered so callsites first reached by a
+            // parallel test register against the live dispatches, not that thread's default.
+            let registration = tracing::subscriber::set_default(tracing_subscriber::registry());
+            let writer = lines.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish();
+            let capture = tracing::subscriber::set_default(subscriber);
+            (lines, [capture, registration])
+        }
+
+        fn with(&self, message: &str) -> Vec<String> {
+            String::from_utf8_lossy(&self.0.lock().expect("lines"))
+                .lines()
+                .filter(|line| line.contains(message))
+                .map(str::to_owned)
+                .collect()
+        }
+    }
 
     /// Keeps the causes of the restarts it is told of.
     #[derive(Clone, Default)]
@@ -1582,6 +1623,7 @@ mod tests {
             while rpc_rx.recv().await.is_some() {}
         });
         let restarts = RecordedRestarts::default();
+        let (lines, _capture) = Lines::capture();
         let task = tokio::spawn(run_supervised_with_watchdog(
             indexer,
             ctx,
@@ -1626,6 +1668,11 @@ mod tests {
             "one restart ends the wait"
         );
         assert_eq!(restarts.causes(), [RestartCause::CheckpointCap]);
+        assert_eq!(lines.with("backing off before restarting").len(), 1);
+        assert!(
+            lines.with("chain indexer recovered").is_empty(),
+            "a wait at the cap is not a stuck indexer"
+        );
         assert_eq!(
             backlog.get_processed_block(chain).await,
             Some((MAX_PENDING_CHECKPOINTS as u64 + 1) * interval)
@@ -1843,29 +1890,7 @@ mod tests {
             }
         }
 
-        #[derive(Clone, Default)]
-        struct Lines(Arc<Mutex<Vec<u8>>>);
-
-        impl std::io::Write for Lines {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().expect("lines").extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let lines = Lines::default();
-        // Keep a second scoped dispatch registered so callsites first reached by a
-        // parallel test register against the live dispatches, not that thread's default.
-        let _registration_guard = tracing::subscriber::set_default(tracing_subscriber::registry());
-        let writer = lines.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
-        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+        let (lines, _capture) = Lines::capture();
 
         let indexer = ScriptedIndexer(Mutex::new(
             [
@@ -1881,15 +1906,12 @@ mod tests {
         let (sign_tx, _sign_rx) = mpsc::channel(8);
         let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
         let restarts = RecordedRestarts::default();
-        run_supervised_with_watchdog(
-            indexer,
-            ctx,
-            restarts.clone(),
-            TEST_WATCHDOG,
-            SharedBackoff::new(),
-        )
-        .await
-        .expect("supervisor should exit cleanly");
+        // Engaged throughout, so the stalled run gets a second minute.
+        let gate = SharedBackoff::with_cooldowns(TEST_WATCHDOG * 60, TEST_WATCHDOG * 60);
+        gate.extend_cooldown();
+        run_supervised_with_watchdog(indexer, ctx, restarts.clone(), TEST_WATCHDOG, gate)
+            .await
+            .expect("supervisor should exit cleanly");
 
         assert_eq!(
             restarts.causes(),
@@ -1900,27 +1922,23 @@ mod tests {
                 RestartCause::Failed
             ]
         );
-        let written = String::from_utf8(lines.0.lock().expect("lines").clone()).unwrap();
-        let recovered: Vec<_> = written
-            .lines()
-            .filter(|line| line.contains("chain indexer recovered"))
-            .collect();
-        let [first, second] = recovered[..] else {
+        let recovered = lines.with("chain indexer recovered");
+        let [first, second] = &recovered[..] else {
             panic!("expected two recoveries: {recovered:#?}");
         };
-        // Backoffs of 1, 2 and 4 seconds, and the stalled run's minute.
-        for field in ["height=3", "restarts=3", "stuck_for=67"] {
+        // Backoffs of 1, 2 and 4 seconds, and the stalled run's two minutes.
+        for field in ["height=3", "restarts=3", "stuck_for=127"] {
             assert!(first.contains(field), "{field}: {first}");
         }
         for field in ["height=4", "restarts=1", "stuck_for=1"] {
             assert!(second.contains(field), "{field}: {second}");
         }
-        assert!(
-            written.lines().any(
-                |line| line.contains("no block event within watchdog timeout")
-                    && line.contains("highest_block=2")
-            ),
-            "{written}"
-        );
+        let stalled = lines.with("no block event within watchdog timeout");
+        assert!(stalled[0].contains("highest_block=2"), "{stalled:?}");
+        let backoffs = lines.with("backing off before restarting");
+        assert_eq!(backoffs.len(), 4);
+        for (line, tries) in backoffs.iter().zip([1, 2, 3, 1]) {
+            assert!(line.contains(&format!("restarts={tries} ")), "{line}");
+        }
     }
 }

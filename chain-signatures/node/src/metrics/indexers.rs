@@ -57,7 +57,8 @@ pub static BLOCKS_HELD: LazyLock<CounterVec> = LazyLock::new(|| {
 ///     - "regressed" - the backlog went back to the consensus checkpoint
 ///     - "checkpoint_cap" - a settlement ended the wait at the checkpoint cap
 ///
-/// A stuck indexer keeps adding "failed" or "stalled".
+/// An indexer that is stuck keeps adding "failed" or "stalled", except while its
+/// backlog cannot be read from storage: no run starts then.
 pub static INDEXER_RESTARTS: LazyLock<CounterVec> = LazyLock::new(|| {
     try_create_counter_vec_with_node_account_id(
         "multichain_indexer_restarts",

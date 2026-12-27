@@ -20,6 +20,7 @@ use crate::source::{BlockEmissions, ChainSource, ContractState, LiveSource};
 use crate::types::BlockHash;
 use crate::types::MidnightAddress;
 
+use std::mem::DropGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -131,6 +132,26 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
 
     fn step(&self) -> MutexGuard<'_, Option<Step>> {
         self.step.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Says where the run ended if it was in the middle of a step.
+    fn log_step(&self) {
+        let Some(step) = self.step().take() else {
+            return;
+        };
+        tracing::info!(
+            step = step.name,
+            height = step.height,
+            block_hash = step.block_hash.map(|hash| hash.to_string()),
+            elapsed = ?step.since.elapsed(),
+            verified_height = self.verified_height(),
+            node_host = self.config.node_url.host_str(),
+            "midnight indexer stopped in the middle of a step"
+        );
+    }
+
+    fn verified_height(&self) -> Option<u32> {
+        self.progress.chain(|chain| chain.point().number)
     }
 
     fn begin(&self, name: &'static str, height: Option<u64>, block_hash: Option<BlockHash>) {
@@ -766,36 +787,30 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
         cancel: CancellationToken,
     ) -> anyhow::Result<()> {
         *self.step() = None;
+        // On drop, so that a run the supervisor aborts says it too.
+        let _log_step = DropGuard::new(self, |indexer| indexer.log_step());
         let result = self.follow(source, events_tx, cancel).await;
-        let step = self.step().take();
-        // The host only: the URL may carry a key.
-        let node_host = self.config.node_url.host_str();
-        let verified_height = self.progress.chain(|chain| chain.point().number);
         if let Some(hold) = result
             .as_ref()
             .err()
             .and_then(|err| err.downcast_ref::<BlockHold>())
         {
+            // A block can also be held for its parent, whose hash the step does not have.
+            let step = self
+                .step()
+                .take()
+                .filter(|step| step.height == Some(hold.height));
             tracing::error!(
                 reason = hold.reason,
                 height = hold.height,
                 block_hash = step.and_then(|step| step.block_hash).map(|hash| hash.to_string()),
-                verified_height,
-                node_host,
+                verified_height = self.verified_height(),
+                // The host only: the URL may carry a key.
+                node_host = self.config.node_url.host_str(),
                 error = %format_args!("{:#}", hold.cause),
                 "midnight block processing held"
             );
             self.telemetry.block_held(hold.reason);
-        } else if let Some(step) = step {
-            tracing::info!(
-                step = step.name,
-                height = step.height,
-                block_hash = step.block_hash.map(|hash| hash.to_string()),
-                elapsed = ?step.since.elapsed(),
-                verified_height,
-                node_host,
-                "midnight indexer stopped in the middle of a step"
-            );
         }
         result
     }
@@ -1101,6 +1116,8 @@ mod tests {
         emissions: HashMap<u64, Option<BlockEmissions>>,
         emission_errors: Mutex<HashMap<u64, (String, usize)>>,
         emission_holds: HashMap<u64, &'static str>,
+        /// The holds are for the block below the one that is read.
+        holds_the_parent: bool,
         states: HashMap<(MidnightAddress, BlockHash), crate::reader::Node>,
         state_errors: HashMap<(MidnightAddress, BlockHash), String>,
         state_throttle_at_read: Mutex<Option<(AtomicUsize, usize)>>,
@@ -1218,7 +1235,7 @@ mod tests {
             if let Some(reason) = self.emission_holds.get(&block.number) {
                 return Err(BlockHold::new(
                     reason,
-                    block.number,
+                    block.number - u64::from(self.holds_the_parent),
                     anyhow::anyhow!("fixture scanner rejected the block"),
                 )
                 .into());
@@ -2548,9 +2565,23 @@ mod tests {
     async fn a_run_that_ends_mid_step_logs_the_step() {
         const HELD: &str = "midnight block processing held";
         const STOPPED: &str = "midnight indexer stopped in the middle of a step";
+        #[derive(Clone, Copy, PartialEq)]
+        enum End {
+            Alone,
+            /// Alone too: nobody takes its events.
+            Unheard,
+            Cancelled,
+            Aborted,
+        }
 
         let (reached_tx, mut reached_rx) = mpsc::channel(1);
         let parked_block = FixtureSource {
+            head: 103,
+            park_at: Some(102),
+            reached: Some(reached_tx.clone()),
+            ..Default::default()
+        };
+        let aborted_block = FixtureSource {
             head: 103,
             park_at: Some(102),
             reached: Some(reached_tx.clone()),
@@ -2571,6 +2602,16 @@ mod tests {
             ..Default::default()
         };
         held_block.emission_holds.insert(102, "body-mismatch");
+        let mut held_parent = FixtureSource {
+            head: 103,
+            holds_the_parent: true,
+            ..Default::default()
+        };
+        held_parent.emission_holds.insert(102, "header-mismatch");
+        let unheard_block = FixtureSource {
+            head: 101,
+            ..Default::default()
+        };
         let idle = FixtureSource {
             head: 100,
             ..Default::default()
@@ -2578,30 +2619,44 @@ mod tests {
 
         let quoted = |text: &str| format!("{text:?}");
         let block = quoted(&hash_of(102).to_string());
+        let first = quoted(&hash_of(101).to_string());
         let cases = [
             (
                 parked_block,
-                true,
+                End::Cancelled,
                 Some((STOPPED, "resolve-block", Some("102"), None)),
             ),
             (
                 parked_head,
-                true,
+                End::Cancelled,
                 Some((STOPPED, "finalized-head", None, None)),
             ),
             (
                 failed_block,
-                false,
+                End::Alone,
+                Some((STOPPED, "resolve-block", Some("102"), None)),
+            ),
+            (
+                aborted_block,
+                End::Aborted,
                 Some((STOPPED, "resolve-block", Some("102"), None)),
             ),
             (
                 held_block,
-                false,
+                End::Alone,
                 Some((HELD, "", Some("102"), Some(&block))),
             ),
-            (idle, false, None),
+            // Not the hash of 102: the held block is another one.
+            (held_parent, End::Alone, Some((HELD, "", Some("101"), None))),
+            (
+                unheard_block,
+                End::Unheard,
+                Some((STOPPED, "emit-block", Some("101"), Some(&first))),
+            ),
+            (idle, End::Cancelled, None),
         ];
-        for (source, parks, expected) in cases {
+        for (source, end, expected) in cases {
+            let parks = source.reached.is_some();
             let recorder = EventRecorder::default();
             // Keep a second scoped dispatch registered so callsites first reached by a
             // parallel test register against the live dispatches, not that thread's default.
@@ -2616,15 +2671,26 @@ mod tests {
             config.node_url = "https://user:hunter2@node.example/v0/hunter2?key=hunter2"
                 .parse()
                 .unwrap();
-            let harness = RunFixture::spawn_with_config(source, state, config).await;
+            let mut harness = RunFixture::spawn_with_config(source, state, config).await;
+            if end == End::Unheard {
+                harness.events_rx = mpsc::channel(1).1;
+            }
             if parks {
                 reached_rx.recv().await.expect("park reached");
                 tokio::time::advance(Duration::from_secs(90)).await;
             } else {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
-            harness.cancel.cancel();
-            let _ = harness.handle.await.expect("the run ends");
+            match end {
+                End::Alone | End::Unheard => {
+                    assert!(harness.handle.await.expect("the run ends").is_err())
+                }
+                End::Cancelled => harness.cancel_and_join().await,
+                End::Aborted => {
+                    harness.handle.abort();
+                    assert!(harness.handle.await.unwrap_err().is_cancelled());
+                }
+            }
 
             let recorded = recorder.snapshot();
             let ends: Vec<_> = recorded
@@ -2639,19 +2705,19 @@ mod tests {
                 assert!(ends.is_empty(), "an idle run has no step: {ends:?}");
                 continue;
             };
-            let [end] = ends[..] else {
+            let [line] = ends[..] else {
                 panic!("expected one line, got {ends:?}");
             };
-            let field = |name: &str| end.get(name).map(String::as_str);
+            let field = |name: &str| line.get(name).map(String::as_str);
             assert_eq!(field("message"), Some(message));
-            assert_eq!(field("height"), height, "{end:?}");
+            assert_eq!(field("height"), height, "{line:?}");
             assert_eq!(field("block_hash"), block_hash.map(String::as_str));
             assert_eq!(field("node_host"), Some("\"node.example\""));
-            assert!(!format!("{end:?}").contains("hunter2"), "{end:?}");
+            assert!(!format!("{line:?}").contains("hunter2"), "{line:?}");
             if message == STOPPED {
                 assert_eq!(field("step"), Some(quoted(step).as_str()));
                 let elapsed = if parks { "90" } else { "0" };
-                assert!(field("elapsed").unwrap().starts_with(elapsed), "{end:?}");
+                assert!(field("elapsed").unwrap().starts_with(elapsed), "{line:?}");
             }
         }
     }

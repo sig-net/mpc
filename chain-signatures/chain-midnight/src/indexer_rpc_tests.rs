@@ -14,13 +14,14 @@ use crate::rpc::support::{
     FixtureTimestamp, attempts, captured_applied_status_record, encode_status_records,
     fallible_block_body, http_config, remark_extrinsic,
 };
-use crate::test_utils::{hex_32, test_root_pk};
+use crate::test_utils::{EventRecorder, hex_32, test_root_pk};
 use mpc_chain_integration_core::MockStateManager;
 use mpc_chain_integration_core::utils::stream::chain_event_channel;
 use mpc_primitives::RequestKind;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use subxt::ext::codec::DecodeAll as _;
+use tracing_subscriber::layer::SubscriberExt as _;
 
 const HEAD: &str = "chain_getFinalizedHead";
 const HEADER: &str = "chain_getHeader";
@@ -857,8 +858,31 @@ async fn a_fresh_node_does_not_skip_the_block_it_was_held_at() {
         });
         node.update(|chain| chain.push(response(CAPTURED_METADATA)));
     };
+    let recorder = EventRecorder::default();
+    // Keep a second scoped dispatch registered so callsites first reached by a
+    // parallel test register against the live dispatches, not that thread's default.
+    let registration = tracing::subscriber::set_default(tracing_subscriber::registry());
+    let capture =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(recorder.clone()));
     let ((seen, error), ()) = tokio::join!(harness.run_until("never"), traffic);
+    drop(capture);
+    drop(registration);
     assert_eq!(seen, ["caught up"]);
+    // Finality was checked up to the block whose body is wrong.
+    let recorded = recorder.snapshot();
+    let held = recorded
+        .iter()
+        .find(|line| {
+            line.get("reason")
+                .is_some_and(|reason| reason == "\"body-mismatch\"")
+        })
+        .unwrap();
+    assert_eq!(held["height"], "5");
+    assert_eq!(held["verified_height"], "5");
+    assert_eq!(
+        held["block_hash"],
+        format!("{:?}", node.block(5).hash.to_string())
+    );
     let error = error.expect("the run is held");
     assert_eq!(
         error.downcast_ref::<BlockHold>().unwrap().reason,
