@@ -13,7 +13,7 @@ use wasmi::{
     StoreLimits, StoreLimitsBuilder, Val,
 };
 
-use super::ProofError;
+use super::{DecodeError, ProofError};
 
 /// Starts compressed code (`sp-maybe-compressed-blob`).
 pub(super) const COMPRESSED_PREFIX: [u8; 8] = [82, 188, 83, 118, 70, 219, 142, 5];
@@ -47,6 +47,7 @@ impl RuntimeSpec {
     /// starts. One of a lower version leaves it as it was.
     pub(crate) fn from_last_upgrade(mut value: &[u8]) -> Result<Self, ProofError> {
         let (Compact(version), name) = <(Compact<u32>, String)>::decode_all(&mut value)
+            .map_err(DecodeError)
             .context("last runtime upgrade")
             .map_err(ProofError::StateProofInvalid)?;
         Ok(Self { name, version })
@@ -70,7 +71,9 @@ impl Runtime {
     }
 
     fn from_metadata(mut encoded: &[u8]) -> anyhow::Result<Self> {
-        let metadata = Metadata::decode_all(&mut encoded).context("its metadata")?;
+        let metadata = Metadata::decode_all(&mut encoded)
+            .map_err(DecodeError)
+            .context("its metadata")?;
         let spec = spec_of(&metadata)?;
         Ok(Self { spec, metadata })
     }
@@ -79,7 +82,9 @@ impl Runtime {
 fn encoded_metadata(code: &[u8]) -> anyhow::Result<Vec<u8>> {
     let answer = call_metadata(&decompress(code)?, MAX_MEMORY_BYTES, MAX_FUEL)?;
     // `OpaqueMetadata`: the metadata with a length in front.
-    Vec::decode_all(&mut answer.as_slice()).context("its answer")
+    Vec::decode_all(&mut answer.as_slice())
+        .map_err(DecodeError)
+        .context("its answer")
 }
 
 /// The spec in the `System.Version` constant, the start of a `RuntimeVersion`.
@@ -90,6 +95,7 @@ fn spec_of(metadata: &Metadata) -> anyhow::Result<RuntimeSpec> {
         .context("its metadata names no version")?;
     let (name, _impl_name, _authoring_version, version) =
         <(String, String, u32, u32)>::decode(&mut &version.value()[..])
+            .map_err(DecodeError)
             .context("the version in its metadata")?;
     Ok(RuntimeSpec { name, version })
 }
@@ -241,7 +247,7 @@ mod tests {
     };
     use super::*;
     use sha2::Digest as _;
-    use subxt::ext::codec::{self, Encode as _};
+    use subxt::ext::codec::Encode as _;
     use subxt::utils::H256;
 
     #[track_caller]
@@ -310,9 +316,21 @@ mod tests {
         assert!(comes_from::<std::io::Error>(&error));
         let bomb = zstd::encode_all(std::io::repeat(0).take(MAX_CODE_BYTES as u64 + 1), 0).unwrap();
         unusable(&[&COMPRESSED_PREFIX[..], &bomb].concat(), "over");
-        let error = unusable(&runtime_code(b"not metadata"), "its metadata");
-        assert!(comes_from::<codec::Error>(&error));
         unusable(b"\0asm\x01\0\0\0", "imports no memory");
+
+        let error = unusable(&runtime_code(b"not metadata"), "its metadata");
+        assert!(comes_from::<DecodeError>(&error));
+        // The error is a nested one, and each level is printed once.
+        let printed = format!("{error:#}");
+        assert_eq!(printed.matches("Could not decode").count(), 2, "{printed}");
+        // `i64.const 0, return`: no bytes at all.
+        let silent = runtime_wasm(CAPTURED_METADATA, &[0x42, 0, 0x0f]);
+        assert!(comes_from::<DecodeError>(&unusable(&silent, "its answer")));
+        let mut unversioned = CAPTURED_METADATA.to_vec();
+        let version = memchr::memmem::find(&unversioned, b"\x20midnight\x20midnight").unwrap();
+        unversioned[version] = 0xfc;
+        let error = unusable(&runtime_code(&unversioned), "the version in its metadata");
+        assert!(comes_from::<DecodeError>(&error));
     }
 
     /// A 3.0 runtime reads its epoch length while it builds the metadata.
@@ -358,7 +376,7 @@ mod tests {
         let error = RuntimeSpec::from_last_upgrade(&trailing).unwrap_err();
         assert_eq!(error.reason(), "state-proof-invalid");
         let error = anyhow::Error::from(error);
-        assert!(comes_from::<codec::Error>(&error), "{error:#}");
+        assert!(comes_from::<DecodeError>(&error), "{error:#}");
         assert!(format!("{error:#}").contains("last runtime upgrade"));
     }
 }
