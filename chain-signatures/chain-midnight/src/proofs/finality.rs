@@ -365,6 +365,7 @@ fn scheduled_change(header: &ProofHeader) -> Result<Option<Vec<(AuthorityId, u64
     let mut next = None;
     for payload in &header.grandpa_logs {
         let log = ConsensusLog::decode_all(&mut payload.as_slice())
+            .map_err(DecodeError)
             .with_context(|| format!("the GRANDPA digest of block {}", header.number))
             .map_err(ProofError::FinalityProofMalformed)?;
         match log {
@@ -962,6 +963,6 @@ mod tests {
             "finality-proof-malformed",
             "digest of block 9",
         );
-        assert!(error.chain().any(|cause| cause.is::<codec::Error>()));
+        assert!(error.chain().any(|cause| cause.is::<DecodeError>()));
     }
 }
