@@ -50,6 +50,23 @@ pub static BLOCKS_HELD: LazyLock<CounterVec> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// Restarts of a chain's indexer inside the running process, by `cause`:
+///     - "failed" - the run ended with an error; a held block is one, and
+///       [`BLOCKS_HELD`] has its reason
+///     - "stalled" - no block was finished within the chain's stall timeout
+///     - "regressed" - the backlog went back to the consensus checkpoint
+///     - "checkpoint_cap" - a settlement ended the wait at the checkpoint cap
+///
+/// A stuck indexer keeps adding "failed" or "stalled".
+pub static INDEXER_RESTARTS: LazyLock<CounterVec> = LazyLock::new(|| {
+    try_create_counter_vec_with_node_account_id(
+        "multichain_indexer_restarts",
+        "Restarts of a chain's indexer, by cause",
+        &["chain", "cause"],
+    )
+    .unwrap()
+});
+
 /// Records which [`ExpiryDeferralKind`] deferred the Tron expiry scan:
 /// "nothing expires" versus a down oracle while `/wallet` still succeeds.
 pub static TRON_EXPIRY_SCAN_DEFERRED: LazyLock<CounterVec> = LazyLock::new(|| {

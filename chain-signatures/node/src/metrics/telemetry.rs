@@ -1,11 +1,12 @@
 use mpc_chain_integration_core::{
     ChainTelemetry, ExpiryDeferralKind, ExtractionFailureKind, PublishAction, PublisherTelemetry,
+    RestartCause,
 };
 use mpc_primitives::{Chain, RequestKind};
 
 use super::{
     indexers::{
-        BIDIRECTIONAL_EXTRACTION_FAILURES, BLOCKS_HELD, LATEST_BLOCK_NUMBER,
+        BIDIRECTIONAL_EXTRACTION_FAILURES, BLOCKS_HELD, INDEXER_RESTARTS, LATEST_BLOCK_NUMBER,
         TRON_EXPIRY_SCAN_DEFERRED,
     },
     publishers::{FUNDING_WALLET_BALANCE, FUNDING_WALLET_REPLAY_RESTARTS, PUBLISH_REFUSALS},
@@ -102,6 +103,12 @@ impl ChainTelemetry for NodeTelemetry {
             .inc();
     }
 
+    fn indexer_restarted(&self, cause: RestartCause) {
+        INDEXER_RESTARTS
+            .with_label_values(&[self.chain.as_str(), cause.as_str()])
+            .inc();
+    }
+
     fn expiry_scan_deferred(&self, kind: ExpiryDeferralKind) {
         TRON_EXPIRY_SCAN_DEFERRED
             .with_label_values(&[kind.as_str()])
@@ -132,6 +139,26 @@ mod tests {
                 .get(),
             2.0
         );
+    }
+
+    #[test]
+    fn indexer_restarts_are_labelled_by_chain_and_cause() {
+        let telemetry = NodeTelemetry::new(Chain::Midnight);
+        for (cause, label) in [
+            (RestartCause::Failed, "failed"),
+            (RestartCause::Stalled, "stalled"),
+            (RestartCause::Regressed, "regressed"),
+            (RestartCause::CheckpointCap, "checkpoint_cap"),
+        ] {
+            telemetry.indexer_restarted(cause);
+            assert_eq!(
+                INDEXER_RESTARTS
+                    .with_label_values(&[Chain::Midnight.as_str(), label])
+                    .get(),
+                1.0,
+                "{label}"
+            );
+        }
     }
 
     #[test]
