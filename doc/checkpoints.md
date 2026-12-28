@@ -173,8 +173,6 @@ in memory:
     caught_up         bool               // the indexer has delivered every
                                          // block up to the head it read when
                                          // it last started
-    want              (Height, Digest)?  // a settled checkpoint the node read
-                                         // and does not hold; unset on start
     built             Height -> Digest   // what the node built at each height
                                          // since it last re-indexed
 ```
@@ -195,7 +193,7 @@ it read when it started:
   act_if_caught_up()
 
 on the next finalized block b above processed_height:
-  if want is set or at_cap():             // leave b unprocessed; indexing
+  if at_cap():                            // leave b unprocessed; indexing
     stop the indexer ; return             // resumes at b after a rebase
   passed = a boundary is in (processed_height, height(b)]
   next = backlog with b applied           // add/change/remove entries
@@ -217,14 +215,10 @@ on settlement poll period expiry:
                             // newest is (resets, base.height)
   if resets is higher than in that read: built = {}   // votes were dropped
   c = (h, d, {}) if d == digest(h, {}), else stored[h][d]
-  if c exists: rebase(c)
-  else: want = (h, d)       // asks peers, see below
-```
-A peer's reply
-```
-on receiving a peer's reply c:
-  if want == (c.height, digest(c.height, c.backlog)):
-    rebase(c)
+  if c does not exist:
+    stop the indexer        // neither indexes nor acts meanwhile
+    c = fetch(h, d)         // from a peer, see below
+  rebase(c)
 ```
 
 Handlers run one at a time on the state above.
@@ -243,7 +237,6 @@ rebase(c):                                        // c settled
   resets = that of the newest read
   drop stored and built below c.height
   persist
-  want = none
   if not aligned: re_index()
   start the indexer if it is stopped
   act_if_caught_up()
@@ -252,7 +245,7 @@ at_cap():
   built holds at least MAX_PENDING heights above base.height
 
 act_if_caught_up():                               // between blocks too
-  if caught_up and want is unset and not at_cap():
+  if caught_up and not at_cap():
     delete local[rid] where rid not in backlog
     act on backlog
 
@@ -265,10 +258,9 @@ re_index():                                       // start over from base
 
 ### Asking peers
 
-While `want` is set the node keeps asking peers for `get_checkpoint(chain, d)`, with d the digest in `want` when it asks.
-A reply that no longer matches `want` is dropped.
+`fetch(h, d)` asks peers for `get_checkpoint(chain, d)` until one returns the checkpoint with that digest.
+Only polls are handled meanwhile, and a poll that reads a newer settlement ends the fetch and handles that settlement instead, so the poll period bounds how long the node asks for the wrong checkpoint.
 Asking for a height below the settled one can come back without a checkpoint, since holders drop it on rebasing onto a later one.
-The next poll that reads the newest settlement overwrites `want`, so the poll period bounds how long the node asks for the wrong checkpoint.
 
 ## 5. Why the properties hold
 
@@ -295,9 +287,9 @@ The base of that node is a settled checkpoint or genesis, so by induction over s
 A vote a correct node cast before it rebased or re-indexed stays valid: it is for a checkpoint built the same way from an earlier base.
 
 ### *S3, nodes act and vote inside a window around settled height.*
-For (i): when a poll reads a newer settled checkpoint the node does not hold, it sets `want`, which stays set until the node has rebased onto that checkpoint.
-The indexing handler does nothing while `want` is set, and the rule on acting covers the time between blocks, so the node neither indexes, starts to act nor casts a new vote until it holds that checkpoint or a newer settled one.
-A process start clears `want`, and a first poll that reads a lagging RPC replica can miss a settlement the node saw before.
+For (i): when a poll reads a newer settled checkpoint the node does not hold, it stops the indexer and fetches that checkpoint, and it handles no block until it has rebased onto that checkpoint or a newer settled one.
+While the indexer is stopped `caught_up` is false, so until then the node neither indexes, starts to act nor casts a new vote.
+A process start ends a fetch, and a first poll that reads a lagging RPC replica can miss a settlement the node saw before.
 The node then builds on an older settlement until a poll reads the newest one, and (ii) still bounds it.
 For (ii): at the cap a node processes no block past the highest height in `built`, so it creates no checkpoint at a new height.
 The base is a settled height, so the distance is measured from agreement rather than from wherever the node started.
@@ -372,7 +364,7 @@ Where no node can produce a checkpoint at all there is no recovery here (Section
 
 Each closes one of the limits above, at a price.
 
-* Index to a settled checkpoint instead of only fetching it: a node below `want` keeps indexing from its base, without acting or voting and exempt from the cap, and holds the checkpoint once it builds the same digest (S1).
+* Index to a settled checkpoint instead of only fetching it: a node fetching a settled checkpoint keeps indexing from its base, without acting or voting and exempt from the cap, and holds the checkpoint once it builds the same digest (S1).
   A node that is only behind then needs no peer, and a lost checkpoint can be rebuilt, given providers that serve the blocks.
   A node whose backlog differs still needs a peer.
 * One vote per node and height in the contract, the newest replacing an older one, so a faulty node has one vote per height.
