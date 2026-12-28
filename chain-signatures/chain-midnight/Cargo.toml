@@ -53,6 +53,11 @@ serde.workspace = true
 serde_json.workspace = true
 # hmac 0.12 takes a digest 0.10 hash, so this stays on sha2 0.10, not the workspace's 0.11.
 sha2 = "0.10.9"
+# Substrate's trie and ed25519 rules, at the version of the Midnight node that builds the
+# proofs. Its nodes accept ZIP-215 signatures, which stricter ed25519 crates partly refuse.
+sp-core = { version = "43.0.0", default-features = false }
+sp-crypto-hashing = { version = "0.1.0", default-features = false }
+sp-trie = { version = "46.0.0", default-features = false }
 subxt = { workspace = true, features = ["native"] }
 thiserror.workspace = true
 tokio.workspace = true
@@ -60,9 +65,13 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 # `AbortOnDropHandle` lives behind tokio-util's `rt` feature.
 tokio-util = { workspace = true, features = ["rt"] }
+# Runs the chain's own runtime code for its metadata.
+wasmi = { version = "2.0.6", default-features = false, features = ["auto-dispatch", "stable", "std", "validate"] }
 webpki-roots = "0.26"
 tracing.workspace = true
 url.workspace = true
+# Runtime code is stored compressed.
+zstd = { version = "0.14", default-features = false }
 
 [features]
 # Gate for the node-readiness probe integration-tests use to bring up a sandbox.
