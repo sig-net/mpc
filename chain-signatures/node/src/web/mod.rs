@@ -386,7 +386,7 @@ async fn checkpoint(
         let checkpoints = state.backlog.checkpoints();
         let found = match digest {
             Some(digest) => checkpoints.storage().find_checkpoint(chain, digest).await,
-            None => checkpoints.latest(chain).await,
+            None => checkpoints.highest(chain).await,
         };
         let checkpoint = found.unwrap_or_else(|err| {
             tracing::warn!(%chain, error = %format_args!("{err:#}"), "failed to read a checkpoint for a peer");

@@ -78,7 +78,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         ctx.local_records = retry_storage(chain, || storage.load_local(chain)).await;
 
         let settled = *ctx.checkpoints_rx.borrow_and_update();
-        if let Some(wanted) = ctx.backlog.checkpoints().settle(settled).await {
+        if let Some(wanted) = ctx.backlog.checkpoints().on_settled(settled).await {
             stop_acting(&ctx, chain).await;
             let fetch = consensus::fetch_settled(
                 wanted.checkpoint,
@@ -139,7 +139,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                         break Exit::Shutdown;
                     }
                     let settled = *ctx.checkpoints_rx.borrow_and_update();
-                    if ctx.backlog.checkpoints().settle(settled).await.is_some() {
+                    if ctx.backlog.checkpoints().on_settled(settled).await.is_some() {
                         // Before the run drains, which can take a while.
                         stop_acting(&ctx, chain).await;
                         break Exit::Settle;
@@ -1203,7 +1203,7 @@ mod tests {
         let indexed_at_cap = backlog.get(chain, &SignId::new([9; 32])).await;
         assert!(indexed_at_cap.is_none(), "discards events at the cap");
 
-        let newest = backlog.checkpoints().latest(chain).await;
+        let newest = backlog.checkpoints().highest(chain).await;
         let newest = newest.unwrap().unwrap();
         cp_tx.send_replace(settled(0, newest.block_height, newest.digest()));
         tokio::time::sleep(TEST_BLOCK_TIME).await;
@@ -1262,7 +1262,7 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!backlog.checkpoints().has_slot(chain));
 
-        let newest = backlog.checkpoints().latest(chain).await;
+        let newest = backlog.checkpoints().highest(chain).await;
         let newest = newest.unwrap().unwrap();
         cp_tx.send_replace(settled(0, newest.block_height, newest.digest()));
         tokio::time::sleep(Duration::from_secs(1)).await;

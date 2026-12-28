@@ -473,7 +473,7 @@ async fn an_old_format_body_is_stored_as_sent_and_indexed_rebuilt() {
     restarted.hydrate(Chain::Solana, mock_root_pk()).await;
 
     for backlog in [rebased, restarted] {
-        let stored = backlog.checkpoints().latest(Chain::Solana).await;
+        let stored = backlog.checkpoints().highest(Chain::Solana).await;
         let stored = stored.unwrap().unwrap();
         assert_eq!(stored, body);
         assert_eq!(stored.digest(), digest_hex(OLD_FORMAT_DIGEST));
@@ -998,7 +998,7 @@ async fn test_recovery_restores_state_and_watchers() {
     assert!(watchers.contains_key(&tx.id));
 
     // Visible as latest checkpoint
-    let latest = recovered.checkpoints().latest(Chain::Solana).await;
+    let latest = recovered.checkpoints().highest(Chain::Solana).await;
     assert_eq!(latest.unwrap(), Some(checkpoint));
 
     // Preserves SignKind

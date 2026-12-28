@@ -747,13 +747,9 @@ where
         }
     );
 
-    match &result {
-        Ok(threshold_reached) => {
-            tracing::info!(?checkpoint, threshold_reached, "checkpoint vote submitted");
-        }
-        Err(err) => {
-            tracing::error!(?checkpoint, ?err, "checkpoint vote failed permanently");
-        }
+    // Without a limit on retries this is always the case.
+    if let Ok(threshold_reached) = &result {
+        tracing::info!(?checkpoint, threshold_reached, "checkpoint vote submitted");
     }
     result
 }

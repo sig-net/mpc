@@ -22,7 +22,7 @@ async fn follow(backlog: &Backlog, settled: CheckpointDigest, mesh_state: MeshSt
     let client = NodeClient::new();
     let me = "following.near".parse().unwrap();
     let settled = SettledCheckpoint::new(0, settled);
-    let wanted = backlog.checkpoints().settle(Some(settled)).await;
+    let wanted = backlog.checkpoints().on_settled(Some(settled)).await;
     let wanted = wanted.expect("the node should rebase");
     let checkpoint = fetch_settled(wanted.checkpoint, backlog, &mesh_rx, &client, &me).await;
     backlog.rebase(0, &checkpoint, mock_root_pk()).await;
@@ -248,7 +248,7 @@ async fn test_reset_converges_divergent_nodes() {
         checkpoints_after.push(
             node.backlog
                 .checkpoints()
-                .latest(chain)
+                .highest(chain)
                 .await
                 .unwrap()
                 .expect("every node should hold the reset checkpoint"),

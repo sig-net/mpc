@@ -207,10 +207,10 @@ impl From<&Checkpoint> for CheckpointDigest {
 const STORE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const MAX_STORE_RETRY_DELAY: Duration = Duration::from_secs(30);
 
-/// What a node knows of one chain's checkpoints (doc/checkpoints.md, Section 4); storage has the
-/// checkpoints themselves.
+/// The settled checkpoint a chain's backlog descends from and what the node built on it
+/// (doc/checkpoints.md, Section 4); storage has the checkpoints themselves.
 #[derive(Debug, Default)]
-struct Store {
+struct Lineage {
     /// Height and digest of the settled checkpoint the node indexes from.
     base: Option<(u64, [u8; 32])>,
     /// The chain's reset count when the base settled.
@@ -223,19 +223,19 @@ struct Store {
 #[derive(Debug, Clone)]
 pub struct Checkpoints {
     storage: CheckpointStorage,
-    stores: Arc<EnumMap<Chain, Mutex<Store>>>,
+    lineages: Arc<EnumMap<Chain, Mutex<Lineage>>>,
 }
 
 impl Checkpoints {
     pub(crate) fn new(storage: CheckpointStorage) -> Self {
         Self {
             storage,
-            stores: Arc::default(),
+            lineages: Arc::default(),
         }
     }
 
-    fn store(&self, chain: Chain) -> MutexGuard<'_, Store> {
-        self.stores[chain].lock().expect("store lock poisoned")
+    fn lineage(&self, chain: Chain) -> MutexGuard<'_, Lineage> {
+        self.lineages[chain].lock().expect("lineage lock poisoned")
     }
 
     /// Reads the base from storage, on process start. Returns the checkpoint to index from: the
@@ -243,9 +243,9 @@ impl Checkpoints {
     pub(crate) async fn load(&self, chain: Chain) -> Option<Checkpoint> {
         let (resets, start) = retry_storage(chain, || self.storage.load_start(chain)).await?;
         if let Some(resets) = resets {
-            let mut store = self.store(chain);
-            store.resets = resets;
-            store.base = Some((start.block_height, start.digest()));
+            let mut lineage = self.lineage(chain);
+            lineage.resets = resets;
+            lineage.base = Some((start.block_height, start.digest()));
         }
         Some(start)
     }
@@ -254,14 +254,17 @@ impl Checkpoints {
     pub(crate) async fn record(&self, checkpoint: &Checkpoint) {
         let (chain, height) = (checkpoint.chain, checkpoint.block_height);
         retry_storage(chain, || self.storage.put_checkpoint(checkpoint)).await;
-        let mut store = self.store(chain);
-        store.built.insert(height, checkpoint.digest());
-        observe(chain, &store);
+        let mut lineage = self.lineage(chain);
+        lineage.built.insert(height, checkpoint.digest());
+        observe(chain, &lineage);
     }
 
     /// Compares the newest settled checkpoint with the node's own, and takes it as the base where
     /// the backlog descends from it. Returns it if the node has to rebase onto it.
-    pub async fn settle(&self, settled: Option<SettledCheckpoint>) -> Option<SettledCheckpoint> {
+    pub async fn on_settled(
+        &self,
+        settled: Option<SettledCheckpoint>,
+    ) -> Option<SettledCheckpoint> {
         let settled = settled?;
         let CheckpointDigest {
             chain,
@@ -269,14 +272,14 @@ impl Checkpoints {
             digest,
         } = settled.checkpoint;
         let descends = {
-            let store = self.store(chain);
-            let base = store.base.map(|(height, _)| (store.resets, height));
+            let lineage = self.lineage(chain);
+            let base = lineage.base.map(|(height, _)| (lineage.resets, height));
             if base.is_some_and(|base| settled.order() <= base) {
                 return None;
             }
             // A reset dropped the votes, so after one the node votes again, whatever it built.
-            let built = store.built.get(&height);
-            let built = built.filter(|_| settled.resets == store.resets);
+            let built = lineage.built.get(&height);
+            let built = built.filter(|_| settled.resets == lineage.resets);
             if built.is_some_and(|built| *built != digest) {
                 tracing::error!(%chain, height, "built another checkpoint than the settled one");
             }
@@ -296,19 +299,19 @@ impl Checkpoints {
         let (chain, height) = (checkpoint.chain, checkpoint.block_height);
         let store_base = || self.storage.rebase_checkpoints(resets, checkpoint);
         retry_storage(chain, store_base).await;
-        let mut store = self.store(chain);
-        store.resets = resets;
-        store.base = Some((height, checkpoint.digest()));
-        store.built.retain(|built, _| *built > height);
-        observe(chain, &store);
+        let mut lineage = self.lineage(chain);
+        lineage.resets = resets;
+        lineage.base = Some((height, checkpoint.digest()));
+        lineage.built.retain(|built, _| *built > height);
+        observe(chain, &lineage);
         tracing::info!(%chain, height, resets, "took the settled checkpoint as the base");
     }
 
     /// Forgets what was built, as the node re-indexes.
     pub(crate) fn start_over(&self, chain: Chain) {
-        let mut store = self.store(chain);
-        store.built.clear();
-        observe(chain, &store);
+        let mut lineage = self.lineage(chain);
+        lineage.built.clear();
+        observe(chain, &lineage);
     }
 
     /// Captures the current request state as a deterministic checkpoint.
@@ -331,15 +334,15 @@ impl Checkpoints {
 
     /// How many checkpoints the node built above the base since it last re-indexed.
     pub(crate) fn count(&self, chain: Chain) -> usize {
-        self.store(chain).built.len()
+        self.lineage(chain).built.len()
     }
 
-    /// The newest checkpoint the node built or, without one, its base.
-    pub async fn latest(&self, chain: Chain) -> anyhow::Result<Option<Checkpoint>> {
+    /// The checkpoint at the greatest height the node built or, without one, its base.
+    pub async fn highest(&self, chain: Chain) -> anyhow::Result<Option<Checkpoint>> {
         let newest = {
-            let store = self.store(chain);
-            let built = store.built.values().next_back().copied();
-            built.or(store.base.map(|(_, digest)| digest))
+            let lineage = self.lineage(chain);
+            let built = lineage.built.values().next_back().copied();
+            built.or(lineage.base.map(|(_, digest)| digest))
         };
         match newest {
             Some(digest) => self.storage.find_checkpoint(chain, digest).await,
@@ -349,7 +352,7 @@ impl Checkpoints {
 
     /// The chain's reset count when the base settled.
     pub(crate) fn resets(&self, chain: Chain) -> u64 {
-        self.store(chain).resets
+        self.lineage(chain).resets
     }
 
     /// Returns the backing storage.
@@ -379,10 +382,10 @@ pub(crate) async fn retry_storage<T, F: Future<Output = anyhow::Result<T>>>(
     }
 }
 
-fn observe(chain: Chain, store: &Store) {
+fn observe(chain: Chain, lineage: &Lineage) {
     crate::metrics::requests::PENDING_CHECKPOINTS
         .with_label_values(&[chain.as_str()])
-        .set(store.built.len() as i64);
+        .set(lineage.built.len() as i64);
 }
 
 #[cfg(test)]
@@ -471,7 +474,7 @@ mod tests {
         }
         assert!(!checkpoints.has_slot(CHAIN));
 
-        let outcome = checkpoints.settle(settled(&checkpoint(1)));
+        let outcome = checkpoints.on_settled(settled(&checkpoint(1)));
         assert_eq!(outcome.await, None);
         assert!(checkpoints.has_slot(CHAIN));
     }
@@ -484,11 +487,11 @@ mod tests {
             checkpoints.record(checkpoint).await;
         }
 
-        let outcome = checkpoints.settle(settled(&second)).await;
+        let outcome = checkpoints.on_settled(settled(&second)).await;
         assert_eq!(outcome, None);
         assert_eq!(find(&checkpoints, &first).await, None);
         assert_eq!(find(&checkpoints, &second).await, Some(second.clone()));
-        let latest = checkpoints.latest(CHAIN).await.unwrap();
+        let latest = checkpoints.highest(CHAIN).await.unwrap();
         assert_eq!(latest, Some(third.clone()));
         assert_eq!(checkpoints.count(CHAIN), 1);
         let stored = checkpoints.storage().load_start(CHAIN).await.unwrap();
@@ -505,10 +508,10 @@ mod tests {
         checkpoints.record(&new).await;
 
         let wanted = settled(&old).unwrap();
-        assert_eq!(checkpoints.settle(Some(wanted)).await, Some(wanted));
+        assert_eq!(checkpoints.on_settled(Some(wanted)).await, Some(wanted));
         assert_eq!(find(&checkpoints, &old).await, Some(old.clone()));
         checkpoints.set_base(0, &old).await;
-        assert_eq!(checkpoints.settle(Some(wanted)).await, None);
+        assert_eq!(checkpoints.on_settled(Some(wanted)).await, None);
     }
 
     /// An old process that still runs can rebase further and delete it.
@@ -522,7 +525,7 @@ mod tests {
         let other = Checkpoints::new(checkpoints.storage().clone());
         other.set_base(0, &later).await;
 
-        assert_eq!(checkpoints.settle(settled(&own)).await, settled(&own));
+        assert_eq!(checkpoints.on_settled(settled(&own)).await, settled(&own));
         let root_pk = k256::AffinePoint::GENERATOR;
         backlog.rebase(0, &own, root_pk).await;
         assert_eq!(checkpoints.count(CHAIN), 0, "it builds what is above again");
@@ -534,7 +537,7 @@ mod tests {
         checkpoints.set_base(0, &busy(4, 1)).await;
         for height in [3, 4] {
             let other = busy(height, 2);
-            let outcome = checkpoints.settle(settled(&other)).await;
+            let outcome = checkpoints.on_settled(settled(&other)).await;
             assert_eq!(outcome, None);
         }
     }
@@ -549,7 +552,7 @@ mod tests {
                 checkpoints.record(&checkpoint(built)).await;
             }
             let reset = settled_after(resets, &checkpoint(height));
-            assert_eq!(checkpoints.settle(reset).await, reset);
+            assert_eq!(checkpoints.on_settled(reset).await, reset);
             checkpoints.start_over(CHAIN);
             checkpoints.set_base(resets, &checkpoint(height)).await;
         }
@@ -564,7 +567,7 @@ mod tests {
         checkpoints.record(&above).await;
 
         let newest = settled_after(1, &reset);
-        assert_eq!(checkpoints.settle(newest).await, newest);
+        assert_eq!(checkpoints.on_settled(newest).await, newest);
         checkpoints.set_base(1, &reset).await;
         for kept in [&base, &above, &reset] {
             assert_eq!(find(&checkpoints, kept).await.as_ref(), Some(kept));
@@ -573,10 +576,10 @@ mod tests {
         // A lagging replica still returns what settled before the reset.
         let restarted = Checkpoints::new(storage);
         assert_eq!(restarted.load(CHAIN).await, Some(reset));
-        assert_eq!(restarted.settle(settled(&above)).await, None);
+        assert_eq!(restarted.on_settled(settled(&above)).await, None);
         // Late votes can settle the old base again.
         let again = settled_after(1, &base);
-        assert_eq!(restarted.settle(again).await, again);
+        assert_eq!(restarted.on_settled(again).await, again);
     }
 
     #[tokio::test]

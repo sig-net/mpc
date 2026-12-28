@@ -152,7 +152,8 @@ impl CheckpointStorage {
         Ok(())
     }
 
-    fn checkpoint_key(&self, chain: Chain) -> String {
+    /// Where the base is stored. Earlier versions read it under this name.
+    fn base_key(&self, chain: Chain) -> String {
         self.key("latest", chain)
     }
 
@@ -282,7 +283,7 @@ impl CheckpointStorage {
                 let (latest, resets, pending): (Option<Body>, Option<u64>, Vec<Body>) =
                     redis::pipe()
                         .atomic()
-                        .get(self.checkpoint_key(chain))
+                        .get(self.base_key(chain))
                         .get(self.resets_key(chain))
                         .hvals(self.pending_key(chain))
                         .query_async(&mut conn)
@@ -392,7 +393,7 @@ impl CheckpointStorage {
                 let mut conn = pool.get().await.context("failed to get redis connection")?;
                 let mut pipe = redis::pipe();
                 pipe.atomic();
-                pipe.set(self.checkpoint_key(chain), &body).ignore();
+                pipe.set(self.base_key(chain), &body).ignore();
                 pipe.set(self.resets_key(chain), resets).ignore();
                 pipe.hset(self.voted_key(chain), &base_field, body).ignore();
                 // After a rollback, an earlier version would resume from these and undo a reset.
