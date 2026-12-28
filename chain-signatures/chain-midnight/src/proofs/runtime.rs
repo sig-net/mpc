@@ -125,8 +125,9 @@ struct Host {
 
 /// The answer of the runtime's `Metadata_metadata`. Of the host functions a runtime can
 /// import it gets the allocator, a silent log and an empty state; calling any other one is
-/// an error, and so is needing more than `memory` bytes or `fuel`. A runtime only reads its
-/// state for the value of a constant it computes, and none of those is used here.
+/// an error, and so is needing more than `memory` bytes or `fuel`, or more than one memory
+/// or table. A runtime only reads its state for the value of a constant it computes, and
+/// none of those is used here.
 fn call_metadata(wasm: &[u8], memory: usize, fuel: u64) -> Result<Vec<u8>, WasmError> {
     let mut config = Config::default();
     config.consume_fuel(true);
@@ -137,7 +138,11 @@ fn call_metadata(wasm: &[u8], memory: usize, fuel: u64) -> Result<Vec<u8>, WasmE
         Host {
             memory: None,
             next_free: 0,
-            limits: StoreLimitsBuilder::new().memory_size(memory).build(),
+            limits: StoreLimitsBuilder::new()
+                .memory_size(memory)
+                .memories(1)
+                .tables(1)
+                .build(),
         },
     );
     store.limiter(|host| &mut host.limits);
@@ -167,7 +172,10 @@ fn call_metadata(wasm: &[u8], memory: usize, fuel: u64) -> Result<Vec<u8>, WasmE
     let memory = store
         .data()
         .memory
-        .ok_or_else(|| WasmError::new("it imports no memory"))?;
+        // A runtime linked without `--import-memory` exports its own.
+        .or_else(|| instance.get_memory(&store, "memory"))
+        .ok_or_else(|| WasmError::new("it has no memory"))?;
+    store.data_mut().memory = Some(memory);
     let heap_base = instance
         .get_global(&store, "__heap_base")
         .and_then(|global| global.get(&store).i32())
@@ -242,7 +250,7 @@ fn allocate(caller: &mut Caller<'_, Host>, size: u32) -> Result<u32, WasmError> 
 mod tests {
     use super::super::state::StateProof;
     use super::super::testing::{
-        CAPTURED_METADATA, CAPTURED_SPEC, metadata_of, runtime_code, runtime_wasm,
+        CAPTURED_METADATA, CAPTURED_SPEC, WasmParts, metadata_of, runtime_code, runtime_wasm,
         runtime_wasm_with,
     };
     use super::*;
@@ -316,7 +324,7 @@ mod tests {
         assert!(comes_from::<std::io::Error>(&error));
         let bomb = zstd::encode_all(std::io::repeat(0).take(MAX_CODE_BYTES as u64 + 1), 0).unwrap();
         unusable(&[&COMPRESSED_PREFIX[..], &bomb].concat(), "over");
-        unusable(b"\0asm\x01\0\0\0", "imports no memory");
+        unusable(b"\0asm\x01\0\0\0", "has no memory");
 
         let error = unusable(&runtime_code(b"not metadata"), "its metadata");
         assert!(comes_from::<DecodeError>(&error));
@@ -345,13 +353,43 @@ mod tests {
             &[0x04, 0x40, 0x00, 0x0b],
         ]
         .concat();
-        let code = |import| runtime_wasm_with(CAPTURED_METADATA, &reads_nothing, Some(import));
-        let runtime = Runtime::from_code(&code("ext_storage_get_version_1")).unwrap();
-        assert_eq!(runtime.spec.version, CAPTURED_SPEC);
+        let code = |import, exports_memory| {
+            let parts = WasmParts {
+                host_function: Some(import),
+                exports_memory,
+                ..Default::default()
+            };
+            runtime_wasm_with(CAPTURED_METADATA, &reads_nothing, parts)
+        };
+        // The host writes its answer to the runtime's memory, whichever side made it.
+        for exports_memory in [false, true] {
+            let code = code("ext_storage_get_version_1", exports_memory);
+            let runtime = Runtime::from_code(&code).unwrap();
+            assert_eq!(runtime.spec.version, CAPTURED_SPEC);
+        }
         unusable(
-            &code("ext_storage_root_version_2"),
+            &code("ext_storage_root_version_2", false),
             "it called ext_storage_root_version_2",
         );
+    }
+
+    /// The memory limit is for each one, and a table has none in bytes.
+    #[test]
+    fn a_runtime_has_one_memory_and_one_table() {
+        let code = |exports_memory, extra_memories, tables| {
+            let parts = WasmParts {
+                exports_memory,
+                extra_memories,
+                tables,
+                ..Default::default()
+            };
+            runtime_wasm_with(CAPTURED_METADATA, &[], parts)
+        };
+        for exports_memory in [false, true] {
+            Runtime::from_code(&code(exports_memory, 0, 1)).unwrap();
+            unusable(&code(exports_memory, 1, 0), "too many linear memories");
+            unusable(&code(exports_memory, 0, 2), "too many tables");
+        }
     }
 
     #[test]
