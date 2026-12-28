@@ -45,16 +45,22 @@ pub(crate) fn runtime_code(metadata: &[u8]) -> Vec<u8> {
 
 /// A wasm module whose `Metadata_metadata` runs `prologue`, then answers `metadata`.
 pub(crate) fn runtime_wasm(metadata: &[u8], prologue: &[u8]) -> Vec<u8> {
-    runtime_wasm_with(metadata, prologue, None)
+    runtime_wasm_with(metadata, prologue, WasmParts::default())
 }
 
-/// [`runtime_wasm`] that also imports `host_function`, from one `i64` to another, as its
-/// function 0. The prologue may use local 2, an `i64`.
-pub(crate) fn runtime_wasm_with(
-    metadata: &[u8],
-    prologue: &[u8],
-    host_function: Option<&str>,
-) -> Vec<u8> {
+/// What a module of [`runtime_wasm_with`] has besides one imported memory.
+#[derive(Default)]
+pub(crate) struct WasmParts<'a> {
+    /// Imported from one `i64` to another, as function 0.
+    pub host_function: Option<&'a str>,
+    /// The memory is the module's own, exported instead of imported.
+    pub exports_memory: bool,
+    pub extra_memories: u8,
+    pub tables: u8,
+}
+
+/// [`runtime_wasm`] with other `parts`. The prologue may use local 2, an `i64`.
+pub(crate) fn runtime_wasm_with(metadata: &[u8], prologue: &[u8], parts: WasmParts<'_>) -> Vec<u8> {
     const ANSWER_AT: u32 = 1024;
     let answer = metadata.to_vec().encode();
     let heap_base = ANSWER_AT + answer.len() as u32;
@@ -94,11 +100,20 @@ pub(crate) fn runtime_wasm_with(
         &[0x0b],
     ]
     .concat();
-    let imported = u8::from(host_function.is_some());
-    let host_function = host_function.map_or(Vec::new(), |name| {
+    let imported = u8::from(parts.host_function.is_some());
+    let host_function = parts.host_function.map_or(Vec::new(), |name| {
         [sized(b"env"), sized(name.as_bytes()), vec![0, 1]].concat()
     });
+    let exported = u8::from(parts.exports_memory);
     let pages = unsigned(u64::from(heap_base).div_ceil(65536));
+    let memory = [vec![0], pages].concat();
+    let (memory_import, own_memory, memory_export) = if parts.exports_memory {
+        (Vec::new(), memory, [sized(b"memory"), vec![2, 0]].concat())
+    } else {
+        let import = [sized(b"env"), sized(b"memory"), vec![2], memory].concat();
+        (import, Vec::new(), Vec::new())
+    };
+    let extra_memories = [0, 1].repeat(parts.extra_memories.into());
     [
         b"\0asm\x01\0\0\0".to_vec(),
         section(
@@ -108,26 +123,26 @@ pub(crate) fn runtime_wasm_with(
         ),
         section(
             2,
-            1 + imported,
-            &[
-                host_function,
-                sized(b"env"),
-                sized(b"memory"),
-                vec![2, 0],
-                pages,
-            ]
-            .concat(),
+            1 - exported + imported,
+            &[host_function, memory_import].concat(),
         ),
         section(3, 1, &[0]),
+        section(4, parts.tables, &[0x70, 0, 1].repeat(parts.tables.into())),
+        section(
+            5,
+            exported + parts.extra_memories,
+            &[own_memory, extra_memories].concat(),
+        ),
         section(6, 1, &[vec![0x7f, 0], i32_const(heap_base)].concat()),
         section(
             7,
-            2,
+            2 + exported,
             &[
                 sized(b"Metadata_metadata"),
                 vec![0, imported],
                 sized(b"__heap_base"),
                 vec![3, 0],
+                memory_export,
             ]
             .concat(),
         ),
