@@ -21,6 +21,8 @@ pub(super) const COMPRESSED_PREFIX: [u8; 8] = [82, 188, 83, 118, 70, 219, 142, 5
 const MAX_CODE_BYTES: usize = 50 * 1024 * 1024;
 /// Building the metadata takes about 1 MiB of heap.
 const MAX_MEMORY_BYTES: usize = 128 * 1024 * 1024;
+/// The table holds the functions a runtime calls through a pointer, about a thousand.
+const MAX_TABLE_ELEMENTS: usize = 65_536;
 /// Building the metadata takes about 20 million.
 const MAX_FUEL: u64 = 1_000_000_000;
 const WASM_PAGE_BYTES: u64 = 65536;
@@ -142,6 +144,7 @@ fn call_metadata(wasm: &[u8], memory: usize, fuel: u64) -> Result<Vec<u8>, WasmE
                 .memory_size(memory)
                 .memories(1)
                 .tables(1)
+                .table_elements(MAX_TABLE_ELEMENTS)
                 .build(),
         },
     );
@@ -373,7 +376,7 @@ mod tests {
         );
     }
 
-    /// The memory limit is for each one, and a table has none in bytes.
+    /// The limits on size are for each memory and each table.
     #[test]
     fn a_runtime_has_one_memory_and_one_table() {
         let code = |exports_memory, extra_memories, tables| {
@@ -390,6 +393,28 @@ mod tests {
             unusable(&code(exports_memory, 1, 0), "too many linear memories");
             unusable(&code(exports_memory, 0, 2), "too many tables");
         }
+    }
+
+    #[test]
+    fn a_table_grows_up_to_the_limit() {
+        // Grows the table of one element, and traps when it could not.
+        let growing = |by: [u8; 3]| {
+            let prologue = [
+                &[0xd0, 0x70, 0x41][..],
+                &by,
+                &[0xfc, 0x0f, 0, 0x41, 0x7f, 0x46, 0x04, 0x40, 0x00, 0x0b],
+            ]
+            .concat();
+            let parts = WasmParts {
+                tables: 1,
+                ..Default::default()
+            };
+            runtime_wasm_with(CAPTURED_METADATA, &prologue, parts)
+        };
+        // 65535 and 65536, as LEB128.
+        assert_eq!(MAX_TABLE_ELEMENTS, 65_536);
+        Runtime::from_code(&growing([0xff, 0xff, 0x03])).unwrap();
+        unusable(&growing([0x80, 0x80, 0x04]), "unreachable");
     }
 
     #[test]
