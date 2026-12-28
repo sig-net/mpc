@@ -148,7 +148,7 @@ The exception is answering a request whose replay protection another request use
 Described for one node, one source chain; `backlog` is the node's backlog.
 
 `persist` writes `stored` and `resets` durably in one step and is retried until it succeeds.
-`vote(c)` calls `vote_checkpoint` with c's chain, height and digest, and is retried until the contract has recorded the vote or has settled that height or a later one, or the node re-indexes or reads a higher reset count.
+`vote(c)` calls `vote_checkpoint` with c's chain, height and digest, and is retried until the contract has recorded the vote or has settled that height or a later one, or the node reads a higher reset count.
 
 ### Per-chain node state
 
@@ -202,8 +202,7 @@ on the next finalized block b above processed_height:
   if passed:
     d = digest(height(b), next)
     c = (height(b), d, next)
-    stored[c.height][d] = c ; persist     // warn if the height holds
-                                          // another digest
+    stored[c.height][d] = c ; persist
     built[c.height] = d                   // counts toward the cap
     vote(c)                               // again if already stored
   backlog, processed_height = next, height(b)
@@ -266,7 +265,7 @@ re_index():                                       // start over from base
 
 ### Asking peers
 
-While `want` is set the node keeps asking peers for `get_checkpoint(chain, d)`, with d the digest in `want` when it asks, and allows more time on each retry.
+While `want` is set the node keeps asking peers for `get_checkpoint(chain, d)`, with d the digest in `want` when it asks.
 A reply that no longer matches `want` is dropped.
 Asking for a height below the settled one can come back without a checkpoint, since holders drop it on rebasing onto a later one.
 The next poll that reads the newest settlement overwrites `want`, so the poll period bounds how long the node asks for the wrong checkpoint.
@@ -407,10 +406,4 @@ Code under `chain-signatures/`: the contract in `contract/src/lib.rs`; the node 
 
 10. Vote retry (§4).
     Now: a vote is retried without limit, but an RPC error classed as terminal ends it, and only a process start or a rebase below its height votes for that checkpoint again.
-    Design: a vote is retried until the contract has recorded it or has settled that height or a later one, or the node re-indexes or reads a higher reset count.
-
-### Node: asking peers
-
-11. Asking peers (§4).
-    Now: the wait between rounds of requests is fixed.
-    Design: more time on each retry.
+    Design: a vote is retried until the contract has recorded it or has settled that height or a later one, or the node reads a higher reset count.
