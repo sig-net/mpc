@@ -148,7 +148,7 @@ impl SignBidirectionalEventExt for SignBidirectionalEvent {
         mpc_evm_common::validate_schemas(
             &calldata,
             &self.output_deserialization_schema,
-            self.chain.respond_serialization_format(),
+            self.chain.respond_encoding(),
             &self.respond_serialization_schema,
         )
         .context("unprocessable output schemas")

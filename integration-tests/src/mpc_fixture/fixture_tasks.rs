@@ -5,6 +5,7 @@ use crate::mpc_fixture::fixture_interface::SharedOutput;
 use crate::mpc_fixture::mock_chain::MockChain;
 use crate::mpc_fixture::mock_stream::{MockIndexer, MockStream};
 use cait_sith::protocol::Participant;
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 use mpc_chain_integration_core::{ChainIndexer, NoopChainTelemetry};
 use mpc_keys::hpke::Ciphered;
 use mpc_node::mesh::MeshState;
@@ -149,6 +150,7 @@ pub(super) fn start_mock_stream_tasks(
             MockIndexer::from_stream(stream),
             make_ctx(),
             NoopChainTelemetry,
+            SharedBackoff::new(),
         ));
     }
 }

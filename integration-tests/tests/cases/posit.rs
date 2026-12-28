@@ -1,5 +1,4 @@
 use cait_sith::protocol::Participant;
-use integration_tests::cluster::spawner::ClusterSpawner;
 use integration_tests::containers;
 use mpc_crypto::PublicKey;
 use mpc_node::protocol::message::MessageOutbox;
@@ -31,16 +30,11 @@ fn drain_posit_replies(outbox: &mut MessageOutbox) -> Vec<PositAction> {
 /// with one, and a START cannot restart generation of a stored artifact.
 #[test(tokio::test)]
 async fn test_generation_posits_check_storage_only_on_propose() -> anyhow::Result<()> {
-    let spawner = ClusterSpawner::default()
-        .network("test-generation-posits-check-storage-only-on-propose")
-        .init_network()
-        .await?;
-
     let node0 = Participant::from(0);
     let node1 = Participant::from(1);
     let (_, mut outbox, msg) = MessageChannel::new();
     let node0_id = "party0.near".parse().unwrap();
-    let redis = containers::Redis::run(&spawner).await;
+    let redis = containers::Redis::start().await?;
     let triple_storage = redis.triple_storage(&node0_id, node0);
     let presignature_storage = redis.presignature_storage(&node0_id, node0);
     let mut triple_spawner = TripleSpawner::new(
@@ -167,16 +161,11 @@ async fn test_generation_posits_check_storage_only_on_propose() -> anyhow::Resul
 /// generations running, or too many artifacts in the pool.
 #[test(tokio::test)]
 async fn test_generation_posits_reject_on_load() -> anyhow::Result<()> {
-    let spawner = ClusterSpawner::default()
-        .network("test-generation-posits-reject-on-load")
-        .init_network()
-        .await?;
-
     let node0 = Participant::from(0);
     let node1 = Participant::from(1);
     let (_, mut outbox, msg) = MessageChannel::new();
     let node0_id = "party0.near".parse().unwrap();
-    let redis = containers::Redis::run(&spawner).await;
+    let redis = containers::Redis::start().await?;
     let triple_storage = redis.triple_storage(&node0_id, node0);
     let presignature_storage = redis.presignature_storage(&node0_id, node0);
     let mut triple_spawner = TripleSpawner::new(

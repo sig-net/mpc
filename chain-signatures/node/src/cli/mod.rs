@@ -562,10 +562,9 @@ impl ChainStack {
         Arc::new(GatedPublisher::new(publisher, self.gate(chain), operation))
     }
 
-    /// Build the registry of chain publishers, keyed by chain. NEAR is always present;
-    /// each other chain is added only when configured. A configured chain whose client
-    /// cannot be built fails startup: a node must not sign for a chain it cannot reach.
-    /// `backlog` lets publishers that queue (Midnight) re-check a response before spending on it.
+    /// Build the registry of chain publishers, keyed by chain. Local setup
+    /// failures abort startup (Midnight connects its remote RPC in the
+    /// background); `backlog` lets queuing publishers drop settled responses.
     async fn publishers(
         &self,
         near: NearClient,
@@ -573,13 +572,16 @@ impl ChainStack {
     ) -> anyhow::Result<HashMap<Chain, Arc<dyn ChainPublisher>>> {
         let mut publishers: HashMap<Chain, Arc<dyn ChainPublisher>> = HashMap::new();
         publishers.insert(Chain::NEAR, Arc::new(near));
+        let awaiter: Arc<dyn mpc_chain_integration_core::ResponseAwaiter> =
+            Arc::new(rpc::BacklogAwaiter::new(backlog));
 
         if let Some(eth) = &self.configs.eth {
             let telemetry = Arc::new(NodeTelemetry::new(Chain::Ethereum));
-            let client = Arc::new(publisher::EthClient::new(
+            let client = Arc::new(publisher::EthClient::new_with_awaiter(
                 eth,
                 telemetry,
                 self.gate(Chain::Ethereum),
+                awaiter.clone(),
             ));
             publishers.insert(Chain::Ethereum, client);
         }
@@ -600,7 +602,6 @@ impl ChainStack {
         }
         if let Some(midnight) = &self.configs.midnight {
             let telemetry = Arc::new(NodeTelemetry::new(Chain::Midnight));
-            let awaiter = Arc::new(rpc::BacklogAwaiter::new(backlog));
             let client = RecoveringMidnightPublisher::start(
                 midnight,
                 telemetry,
@@ -658,6 +659,7 @@ fn log_startup(
         sol_signer_address = %sol_signer_address.as_deref().unwrap_or("None"),
         canton_json_api_host = %chains.canton.as_ref().map_or("None", |c| host_of(&c.json_api_url)),
         midnight_node_host = %chains.midnight.as_ref().map_or("None", |c| host_of(&c.node_url)),
+        midnight_rate_limit_bypass = chains.midnight.as_ref().is_some_and(|c| c.rpc.rate_limit_bypass.is_some()),
         tron_host = %chains.tron.as_ref().map_or("None", |c| host_of(&c.endpoint)),
         "starting node",
     );
@@ -950,6 +952,7 @@ async fn spawn_indexers(
                 .maybe_ethereum_chain_id(ethereum_chain_id)
                 .build(),
             eth_telemetry,
+            gates[Chain::Ethereum].clone(),
         ));
     }
 
@@ -977,6 +980,7 @@ async fn spawn_indexers(
                 .maybe_ethereum_chain_id(ethereum_chain_id)
                 .build(),
             sol_telemetry,
+            gates[Chain::Solana].clone(),
         ));
     }
 
@@ -1005,13 +1009,12 @@ async fn spawn_indexers(
                 .maybe_ethereum_chain_id(ethereum_chain_id)
                 .build(),
             canton_telemetry,
+            gates[Chain::Canton].clone(),
         ));
     }
 
     if let Some(midnight_config) = midnight {
         let midnight_telemetry = NodeTelemetry::new(Chain::Midnight);
-        // TODO: read-side gating - this indexer's reads don't share the
-        // chain's cooldown gate yet
         // Waits for the network public key inside the task, so a stop signal or
         // a failed core task during the wait still ends the node.
         let mut contract_watcher = contract_watcher.clone();
@@ -1027,6 +1030,7 @@ async fn spawn_indexers(
             .maybe_ethereum_chain_id(ethereum_chain_id)
             .build();
         let backlog = backlog.clone();
+        let midnight_gate = gates[Chain::Midnight].clone();
         tasks.spawn(async move {
             tracing::info!("Midnight indexer waiting for the network public key");
             // Fails only when the contract watcher is gone, and then the process
@@ -1040,11 +1044,12 @@ async fn spawn_indexers(
                 backlog,
                 midnight_telemetry.clone(),
                 root_pk,
+                midnight_gate.clone(),
             )
             .await
             .context("failed to create midnight indexer")?;
             tracing::info!("midnight indexer created successfully");
-            run_supervised(midnight_indexer, ctx, midnight_telemetry).await
+            run_supervised(midnight_indexer, ctx, midnight_telemetry, midnight_gate).await
         });
     }
 
@@ -1052,8 +1057,14 @@ async fn spawn_indexers(
     // chain's Tron-targeted requests.
     if let Some(tron_config) = tron {
         let tron_telemetry = NodeTelemetry::new(Chain::Tron);
-        let watcher = TronWatcher::new(tron_config, backlog.clone(), tron_telemetry.clone())
-            .context("failed to create tron watcher")?;
+        let tron_gate = gates[Chain::Tron].clone();
+        let watcher = TronWatcher::new(
+            tron_config,
+            backlog.clone(),
+            tron_telemetry.clone(),
+            tron_gate.clone(),
+        )
+        .context("failed to create tron watcher")?;
         tracing::info!("tron execution watcher created successfully");
         tasks.spawn(run_supervised(
             watcher,
@@ -1069,6 +1080,7 @@ async fn spawn_indexers(
                 .maybe_ethereum_chain_id(ethereum_chain_id)
                 .build(),
             tron_telemetry,
+            tron_gate,
         ));
     }
     Ok(())
@@ -1212,6 +1224,7 @@ mod tests {
             "MPC_MIDNIGHT_FUNDING_SEED",
             "MPC_MIDNIGHT_INDEXER_WS_URL",
             "MPC_MIDNIGHT_OUTPUT_STORAGE_BUCKET",
+            "MPC_MIDNIGHT_RATE_LIMIT_BYPASS",
         ] {
             assert!(
                 std::env::var_os(var).is_none(),
@@ -1288,10 +1301,40 @@ mod tests {
         assert_eq!(tron.network, mpc_chain_tron::TronNetwork::Mainnet);
     }
 
-    /// A Midnight node that is unreachable at startup must not leave the node without a
-    /// Midnight publisher for its lifetime: the publisher registers and connects later.
+    /// Once local setup succeeds, Midnight registers and connects in the background
+    /// even if its node is unreachable at startup.
     #[tokio::test]
     async fn midnight_publisher_registers_while_its_node_is_unreachable() {
+        let artifacts = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(artifacts.path().join("keys")).unwrap();
+        std::fs::create_dir_all(artifacts.path().join("zkir")).unwrap();
+        for circuit in ["respond", "respondBidirectional"] {
+            std::fs::write(
+                artifacts
+                    .path()
+                    .join("keys")
+                    .join(format!("{circuit}.prover")),
+                b"",
+            )
+            .unwrap();
+            std::fs::write(
+                artifacts
+                    .path()
+                    .join("keys")
+                    .join(format!("{circuit}.verifier")),
+                b"",
+            )
+            .unwrap();
+            std::fs::write(
+                artifacts
+                    .path()
+                    .join("zkir")
+                    .join(format!("{circuit}.bzkir")),
+                b"",
+            )
+            .unwrap();
+        }
+
         let chains = ChainConfigs {
             eth: None,
             sol: None,
@@ -1304,6 +1347,8 @@ mod tests {
                 publisher: mpc_chain_midnight::PublisherConfig {
                     funding_seed: "ab".repeat(32).into(),
                     indexer_ws_url: "ws://127.0.0.1:1/api/v3/graphql/ws".parse().unwrap(),
+                    contract_artifacts_dir: artifacts.path().to_path_buf(),
+                    zk_params_dir: artifacts.path().to_path_buf(),
                     ..Default::default()
                 },
                 rpc: Default::default(),
@@ -1435,6 +1480,7 @@ mod tests {
             "canton_oidc_token_url",
             "midnight_node_url",
             "midnight_indexer_ws_url",
+            "midnight_rate_limit_bypass",
             "tron_endpoint",
             "tron_api_key",
         ];

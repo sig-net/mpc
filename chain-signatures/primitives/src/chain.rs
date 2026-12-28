@@ -4,7 +4,19 @@ use crate::Chain;
 pub enum SerDeserFormat {
     Borsh,
     Abi,
-    Fab,
+}
+
+/// How a source chain encodes a bidirectional execution output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RespondEncoding {
+    /// Legacy mode: encode against the request's `respond_serialization_schema`
+    /// (synthesizing defaults for plain transfers and void calls).
+    RespondSchema(SerDeserFormat),
+    /// V1 mode (`doc/bidirectional-wire.md` §1, §3.2.2): Borsh derived from
+    /// `output_deserialization_schema` alone (empty output for plain transfers,
+    /// void calls, and failures), enforcing Compact's canonical single-word ABI
+    /// type subset (`bool`, `uint256`, `address`, `bytes1` to `bytes32`).
+    OutputSchemaBorsh,
 }
 
 /// Node-side per-chain configuration (intervals, finality expectations,
@@ -29,7 +41,8 @@ pub trait ChainConfig {
     /// Per-leg SLI deadline from local indexing to observation of a verified response.
     /// Bidirectional legs use the source chain, where their responses are published.
     fn sli_response_budget_secs(&self) -> u64;
-    fn respond_serialization_format(&self) -> SerDeserFormat;
+    /// How this source chain encodes bidirectional execution outputs.
+    fn respond_encoding(&self) -> RespondEncoding;
     /// Whether bidirectional requests can target this chain.
     fn supports_bidirectional_signing(&self) -> bool;
     /// Whether this source's respond encoding can carry `Unviable`
@@ -107,12 +120,18 @@ impl ChainConfig for Chain {
         signing_secs + observe_secs + margin_secs
     }
 
-    fn respond_serialization_format(&self) -> SerDeserFormat {
+    fn respond_encoding(&self) -> RespondEncoding {
         match self {
-            Chain::Midnight => SerDeserFormat::Fab,
-            Chain::Canton => SerDeserFormat::Abi,
-            // Solana and Hydration use Borsh for bidirectional responses.
-            _ => SerDeserFormat::Borsh,
+            Chain::Midnight => RespondEncoding::OutputSchemaBorsh,
+            Chain::Canton => RespondEncoding::RespondSchema(SerDeserFormat::Abi),
+            // Solana uses Borsh for bidirectional responses; non-bidirectional
+            // and retired variants keep the legacy Borsh default.
+            Chain::Solana
+            | Chain::Hydration
+            | Chain::NEAR
+            | Chain::Ethereum
+            | Chain::Bitcoin
+            | Chain::Tron => RespondEncoding::RespondSchema(SerDeserFormat::Borsh),
         }
     }
 
