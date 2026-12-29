@@ -39,8 +39,9 @@ const LEDGER_8_EVENT_HEADER: &[u8] = b"midnight:event[v9]:";
 const MAX_REFUSED_DELAY: Duration = Duration::from_secs(60);
 /// The longest backoff between replays that keep restarting from the first event.
 const MAX_RESTART_DELAY: Duration = Duration::from_secs(600);
-/// How long a resumed subscription may stay silent before the checkpoint is dropped:
-/// the indexer serves the checkpoint's own event first, from what it has stored.
+/// How long a subscription opened from an applied event may stay silent before the
+/// replay restarts from the first event: the indexer serves that event first, from
+/// what it has stored.
 pub(crate) const RESUME_TIMEOUT: Duration = Duration::from_secs(60);
 /// Strikes — submits a restored wallet's state was implicated in, with none landing
 /// in between — before its checkpoint is dropped: the intent builder's snapshot
@@ -86,7 +87,7 @@ pub(crate) struct Synced {
     pub(super) named: u64,
     /// Whether a subscription is currently delivering.
     pub(super) connected: bool,
-    /// The event a restored checkpoint expects the next subscription to start with.
+    /// The event a subscription opened from `applied` expects the indexer to serve first.
     pub(super) resume: Option<(u64, [u8; 32])>,
     /// Whether this state descends from a checkpoint rather than the first event.
     pub(super) restored: bool,
@@ -341,10 +342,11 @@ async fn subscribe_once(shared: Arc<Shared>, source: Arc<dyn DustEventSource>) -
         Ok(stream) => {
             {
                 // What either asked of the subscription before is not for this one,
-                // which reports the newest event itself.
+                // which reports the newest event itself and serves `applied` first.
                 let mut state = shared.state();
                 state.resubscribe = false;
                 state.named = 0;
+                state.resume = state.applied.zip(state.applied_hash);
             }
             let mut batches = stream.ready_chunks(REPLAY_BATCH);
             let resume_deadline = Instant::now() + RESUME_TIMEOUT;

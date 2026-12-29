@@ -3356,3 +3356,140 @@ fn a_seed_parses_with_or_without_its_prefix() {
     assert_eq!(parse_seed(" 0a0b ").unwrap(), vec![0x0a, 0x0b]);
     assert!(parse_seed("0g").is_err());
 }
+
+/// Subscription 1 serves the full fixture and drops; later subscriptions serve only
+/// `after_reset` (an indexer reset or failover behind the wallet's `applied` cursor,
+/// which stays silent when asked for an event past its tip).
+struct ResetBehindSource {
+    initial: Vec<DustEventUpdate>,
+    after_reset: Vec<DustEventUpdate>,
+    froms: Mutex<Vec<Option<u64>>>,
+}
+
+#[async_trait]
+impl DustEventSource for ResetBehindSource {
+    async fn subscribe(
+        &self,
+        from: Option<u64>,
+    ) -> anyhow::Result<BoxStream<'static, anyhow::Result<DustEventUpdate>>> {
+        let first = {
+            let mut froms = self.froms.lock().unwrap();
+            froms.push(from);
+            froms.len() == 1
+        };
+        if first {
+            return Ok(
+                futures_util::stream::iter(self.initial.clone().into_iter().map(Ok)).boxed(),
+            );
+        }
+        OnceSource(self.after_reset.clone()).subscribe(from).await
+    }
+
+    async fn indexed_time(&self) -> anyhow::Result<Timestamp> {
+        Ok(replayed().sync_time)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resubscription_past_a_reset_indexer_replays_from_the_first_event() {
+    let updates = fixture_updates();
+    let initial_newest = updates.last().unwrap().id;
+    let mut shorter: Vec<_> = updates.iter().take(5).cloned().collect();
+    let reset_newest = shorter.last().unwrap().id;
+    for update in &mut shorter {
+        update.max_id = reset_newest;
+    }
+    let source = Arc::new(ResetBehindSource {
+        initial: updates,
+        after_reset: shorter,
+        froms: Mutex::default(),
+    });
+    let store = Arc::new(CountingCheckpoints::default());
+    let restarts = Arc::new(RestartCauses::default());
+    let wallet = FundingWallet::start(
+        funded_key(),
+        source.clone(),
+        Some(store.clone()),
+        restarts.clone(),
+    );
+
+    // Subscription 1 catches up to `initial_newest`, saves a checkpoint, and ends;
+    // Subscription 2 opens at `Some(initial_newest)`, stays silent past `RESUME_TIMEOUT`,
+    // and restarts from `None` onto the reset indexer's timeline.
+    tokio::time::sleep(RESUBSCRIBE_DELAY + RESUME_TIMEOUT + Duration::from_secs(10)).await;
+    ready(&wallet).await;
+
+    assert_eq!(
+        *source.froms.lock().unwrap(),
+        vec![None, Some(initial_newest), None]
+    );
+    assert_eq!(wallet.shared.state().applied, Some(reset_newest));
+    assert_eq!(*restarts.0.lock().unwrap(), vec!["resume_timeout"]);
+    assert_eq!(
+        *store.0.lock().unwrap(),
+        vec![initial_newest, reset_newest],
+        "the fresh replay replaces the pre-reset checkpoint"
+    );
+}
+
+/// Subscription 1 serves the first `upto` events and drops; Subscription 2 serves from
+/// `from` with a different payload at `from` (an indexer rebuilt past `applied` with
+/// divergent history); Subscription 3+ serve the canonical fixture.
+struct DivergedOnReconnectSource {
+    upto: usize,
+    froms: Mutex<Vec<Option<u64>>>,
+}
+
+#[async_trait]
+impl DustEventSource for DivergedOnReconnectSource {
+    async fn subscribe(
+        &self,
+        from: Option<u64>,
+    ) -> anyhow::Result<BoxStream<'static, anyhow::Result<DustEventUpdate>>> {
+        let attempt = {
+            let mut froms = self.froms.lock().unwrap();
+            froms.push(from);
+            froms.len()
+        };
+        let mut updates = fixture_updates();
+        if attempt == 1 {
+            let mut served = updates[..self.upto].to_vec();
+            let newest = served.last().unwrap().id;
+            for update in &mut served {
+                update.max_id = newest;
+            }
+            return Ok(futures_util::stream::iter(served.into_iter().map(Ok)).boxed());
+        }
+        if attempt == 2 {
+            updates[self.upto - 1].raw = b"rebuilt indexer served another event".to_vec();
+        }
+        OnceSource(updates).subscribe(from).await
+    }
+
+    async fn indexed_time(&self) -> anyhow::Result<Timestamp> {
+        Ok(replayed().sync_time)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resubscription_whose_applied_event_changed_replays_from_the_first_event() {
+    let updates = fixture_updates();
+    let upto = 10;
+    let reconnected_at = updates[upto - 1].id;
+    let source = Arc::new(DivergedOnReconnectSource {
+        upto,
+        froms: Mutex::default(),
+    });
+    let restarts = Arc::new(RestartCauses::default());
+    let wallet = FundingWallet::start(funded_key(), source.clone(), None, restarts.clone());
+
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    ready(&wallet).await;
+
+    assert_eq!(
+        *source.froms.lock().unwrap(),
+        vec![None, Some(reconnected_at), None]
+    );
+    assert_eq!(*restarts.0.lock().unwrap(), vec!["checkpoint_mismatch"]);
+    assert_fully_replayed(&wallet);
+}
