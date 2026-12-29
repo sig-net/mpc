@@ -357,9 +357,6 @@ mod tests {
                 SubmitChain::block_ref(&rpc, &at_hash)
                     .await
                     .expect_err("an HTTP rejection must fail the read"),
-                SubmitChain::block_hash_at(&rpc, 1)
-                    .await
-                    .expect_err("an HTTP rejection must fail the read"),
                 SubmitChain::block_time(&rpc, &at_hash)
                     .await
                     .expect_err("an HTTP rejection must fail the read"),

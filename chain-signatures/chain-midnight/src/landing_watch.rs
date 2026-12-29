@@ -6,7 +6,6 @@
 
 use std::time::Duration;
 
-use anyhow::Context as _;
 use midnight_base_crypto::time::Timestamp;
 use mpc_chain_integration_core::utils::retry::RpcFailure;
 use tokio::time::Instant;
@@ -87,9 +86,10 @@ impl std::fmt::Display for WatchEnd {
 }
 
 /// The watch's scan cursor. `through` is the highest block a landing read
-/// cleared: a failed read leaves it short, so the retry re-reads that block.
-/// `head` is the head a scan last completed at, time read included: while it
-/// stands, no block is new and no read is spent on it.
+/// cleared (initially the pre-submit pin): a failed landing read leaves it at
+/// the last cleared block, and a failed ancestry walk leaves it untouched.
+/// `head` is the finalized head a scan last completed at, time read included:
+/// while it stands, no block is new and no read is spent on it.
 struct ScanCursor {
     through: BlockRef,
     head: Option<BlockHash>,
@@ -103,8 +103,10 @@ enum ScanOutcome {
 }
 
 impl ScanCursor {
-    /// Scans the blocks after `through` up to the finalized head for `tx_hash`,
-    /// then compares the head's time with `ttl`; `Ok(None)` when the head stands.
+    /// Verifies the `parent_hash` chain from `finalized_head` back to `through`,
+    /// scans any unvisited finalized blocks in ascending order for `tx_hash`,
+    /// then compares the head's time with `ttl`; `Ok(None)` when the head stands
+    /// or lags behind `through`.
     async fn scan<C: SubmitChain>(
         &mut self,
         chain: &C,
@@ -116,25 +118,56 @@ impl ScanCursor {
             return Ok(None);
         }
         let head_ref = chain.block_ref(&head).await?;
-        while self.through.number < head_ref.number {
-            let number = self.through.number + 1;
-            let block = if number == head_ref.number {
-                head_ref.clone()
-            } else {
-                let hash = chain
-                    .block_hash_at(number)
-                    .await?
-                    .with_context(|| format!("the node has no finalized block {number}"))?;
-                BlockRef {
-                    number,
-                    hash,
-                    parent_hash: self.through.hash,
-                }
-            };
-            if let Some(landing) = chain.landing(&block.hash, tx_hash).await? {
-                return Ok(Some(ScanOutcome::Landed(landing)));
+        anyhow::ensure!(
+            head_ref.hash == head,
+            "the node served header {} when asked for {head}",
+            head_ref.hash,
+        );
+        match head_ref.number.cmp(&self.through.number) {
+            std::cmp::Ordering::Less => return Ok(None),
+            std::cmp::Ordering::Equal => {
+                anyhow::ensure!(
+                    head == self.through.hash,
+                    "finalized head {head} at block {} conflicts with finalized block {}",
+                    self.through.number,
+                    self.through.hash,
+                );
             }
-            self.through = block;
+            std::cmp::Ordering::Greater => {
+                let mut unvisited = vec![head_ref];
+                loop {
+                    let child = unvisited.last().expect("seeded with head_ref");
+                    let expected_number = child.number - 1;
+                    let parent_hash = child.parent_hash;
+                    if expected_number == self.through.number {
+                        anyhow::ensure!(
+                            parent_hash == self.through.hash,
+                            "midnight block {} ({}) has parent {parent_hash}, expected finalized \
+                             block {} ({})",
+                            child.number,
+                            child.hash,
+                            self.through.number,
+                            self.through.hash,
+                        );
+                        break;
+                    }
+                    let parent = chain.block_ref(&parent_hash).await?;
+                    anyhow::ensure!(
+                        parent.hash == parent_hash && parent.number == expected_number,
+                        "midnight block {parent_hash} reported header ({}, {}), expected \
+                         ({expected_number}, {parent_hash})",
+                        parent.number,
+                        parent.hash,
+                    );
+                    unvisited.push(parent);
+                }
+                for block in unvisited.into_iter().rev() {
+                    if let Some(landing) = chain.landing(&block.hash, tx_hash).await? {
+                        return Ok(Some(ScanOutcome::Landed(landing)));
+                    }
+                    self.through = block;
+                }
+            }
         }
         if chain.block_time(&head).await? > ttl {
             return Ok(Some(ScanOutcome::Expired));
@@ -422,12 +455,13 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_absent_block_number_never_ends_the_watch() {
-        // The watch's own None-wrap renders "…block 403": carrier-less, must not exit.
+    async fn a_missing_ancestor_header_never_ends_the_watch() {
+        // A carrier-less missing header at block 403 or 429 must keep retrying
+        // rather than exiting as terminal or throttled.
         for number in [403u64, 429] {
-            let chain = ScriptedChain::new(number - 1, number + 2)
+            let chain = ScriptedChain::new(number - 1, number + 1)
                 .stepping(2)
-                .missing_hash_at(number);
+                .missing_header_at(number);
             let end = watch_landing(
                 &chain,
                 tx_hash(),
@@ -437,18 +471,22 @@ mod tests {
             )
             .await;
             assert!(matches!(end, WatchEnd::Budget), "number {number}: {end:?}");
-            let lookups = chain.hash_lookups.lock().unwrap().clone();
+            let reads = chain.header_reads.lock().unwrap().clone();
             assert!(
-                lookups.len() > 1 && lookups.iter().all(|looked| *looked == number),
-                "number {number}: the watch kept polling {lookups:?}"
+                reads.iter().filter(|&&read| read == number).count() > 1,
+                "number {number}: the watch kept polling {reads:?}"
+            );
+            assert!(
+                chain.landing_reads.lock().unwrap().is_empty(),
+                "number {number}: no landing read runs before ancestry verifies"
             );
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_head_that_jumps_is_scanned_through_every_block_before_it() {
-        // A head jump must not skip blocks: every block before the head is
-        // looked up by number, each head once.
+        // A head jump walks backwards by `parent_hash` down to `through` before
+        // scanning every intermediate block in ascending order.
         let chain = ScriptedChain::new(10, 20)
             .landing_at(15, Landing::Applied)
             .stepping(3);
@@ -461,7 +499,10 @@ mod tests {
         )
         .await;
         assert!(matches!(end, WatchEnd::Landed(Landing::Applied)), "{end:?}");
-        assert_eq!(*chain.hash_lookups.lock().unwrap(), [11, 12, 14, 15]);
+        assert_eq!(
+            *chain.header_reads.lock().unwrap(),
+            [13, 12, 11, 16, 15, 14]
+        );
         assert_eq!(
             chain
                 .landing_reads
@@ -472,7 +513,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [11, 12, 13, 14, 15]
         );
-        assert_eq!(*chain.header_reads.lock().unwrap(), [13, 16]);
         assert_eq!(
             *chain.time_reads.lock().unwrap(),
             [13],
@@ -682,11 +722,6 @@ mod tests {
                 self.fail_or("block_ref", || self.inner.block_ref(at)).await
             }
 
-            async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
-                self.fail_or("block_hash_at", || self.inner.block_hash_at(number))
-                    .await
-            }
-
             async fn block_time(
                 &self,
                 at: &BlockHash,
@@ -723,13 +758,7 @@ mod tests {
             }
         }
 
-        for read in [
-            "finalized_head",
-            "block_ref",
-            "block_hash_at",
-            "block_time",
-            "landing",
-        ] {
+        for read in ["finalized_head", "block_ref", "block_time", "landing"] {
             let inner = ScriptedChain::new(10, 13).stepping(2);
             let end = watch_landing(
                 &OneReadFails {
@@ -788,5 +817,382 @@ mod tests {
                 "status {code}: the watch's escape set and the gate's throttle set diverge"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unchanged_initial_head_already_past_ttl_expires_at_once() {
+        // Block 10 is at 1060. When the host clock lags and computes a TTL of 1050
+        // while the finalized head stands at block 10, `head: None` checks block
+        // 10's time on the first poll and expires without waiting for block 11.
+        let chain = ScriptedChain::new(10, 10);
+        let started = Instant::now();
+        let end = watch_landing(
+            &chain,
+            tx_hash(),
+            block_ref(10),
+            Timestamp::from_secs(1050),
+            far_deadline(),
+        )
+        .await;
+        assert!(matches!(end, WatchEnd::Expired), "{end:?}");
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert!(chain.landing_reads.lock().unwrap().is_empty());
+        assert_eq!(*chain.header_reads.lock().unwrap(), [10]);
+        assert_eq!(*chain.time_reads.lock().unwrap(), [10]);
+
+        // Inside the TTL, a standing initial head is checked once and then rests.
+        let chain = ScriptedChain::new(10, 10);
+        let end = watch_landing(
+            &chain,
+            tx_hash(),
+            block_ref(10),
+            Timestamp::from_secs(5000),
+            Instant::now() + Duration::from_secs(30),
+        )
+        .await;
+        assert!(matches!(end, WatchEnd::Budget), "{end:?}");
+        assert_eq!(*chain.header_reads.lock().unwrap(), [10]);
+        assert_eq!(*chain.time_reads.lock().unwrap(), [10]);
+        assert!(chain.landing_reads.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_ancestry_walk_leaves_the_cursor_untouched_and_scans_no_landings() {
+        let chain = ScriptedChain::new(10, 14)
+            .stepping(4)
+            .failing_header_once_at(12)
+            .landing_at(13, Landing::Applied);
+        let end = watch_landing(
+            &chain,
+            tx_hash(),
+            block_ref(10),
+            Timestamp::from_secs(5000),
+            far_deadline(),
+        )
+        .await;
+        assert!(matches!(end, WatchEnd::Landed(Landing::Applied)), "{end:?}");
+        assert_eq!(
+            *chain.header_reads.lock().unwrap(),
+            [14, 13, 12, 14, 13, 12, 11],
+            "the first walk stops at 12; the retry verifies 14..=11 back to 10"
+        );
+        assert_eq!(
+            chain
+                .landing_reads
+                .lock()
+                .unwrap()
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [11, 12, 13],
+            "no landing read ran during the failed ancestry walk"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_landing_mid_range_preserves_verified_progress_and_resumes_there() {
+        let chain = ScriptedChain::new(10, 14)
+            .stepping(4)
+            .failing_read_at(13)
+            .landing_at(14, Landing::Applied);
+        let end = watch_landing(
+            &chain,
+            tx_hash(),
+            block_ref(10),
+            Timestamp::from_secs(5000),
+            far_deadline(),
+        )
+        .await;
+        assert!(matches!(end, WatchEnd::Landed(Landing::Applied)), "{end:?}");
+        assert_eq!(
+            *chain.header_reads.lock().unwrap(),
+            [14, 13, 12, 11, 14, 13],
+            "the retry walks down only to the last cleared block (12)"
+        );
+        assert_eq!(
+            chain
+                .landing_reads
+                .lock()
+                .unwrap()
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [11, 12, 13, 13, 14],
+            "cleared blocks 11 and 12 are not scanned again"
+        );
+    }
+
+    #[derive(Clone)]
+    struct ForkNode {
+        block_ref: BlockRef,
+        time: Timestamp,
+        landing: Option<Landing>,
+    }
+
+    /// Hash-addressed mock of a load-balanced RPC pool holding multiple branches
+    /// at the same height and returning a scripted sequence of `finalized_head`s.
+    struct ForkedBackendChain {
+        heads: std::sync::Mutex<std::collections::VecDeque<BlockHash>>,
+        nodes: std::collections::HashMap<BlockHash, ForkNode>,
+        fail_header_once: std::sync::Mutex<std::collections::HashSet<BlockHash>>,
+        header_reads: std::sync::Mutex<Vec<BlockHash>>,
+        time_reads: std::sync::Mutex<Vec<BlockHash>>,
+        landing_reads: std::sync::Mutex<Vec<BlockHash>>,
+    }
+
+    impl ForkedBackendChain {
+        fn new(heads: impl IntoIterator<Item = BlockHash>) -> Self {
+            Self {
+                heads: std::sync::Mutex::new(heads.into_iter().collect()),
+                nodes: std::collections::HashMap::new(),
+                fail_header_once: std::sync::Mutex::new(std::collections::HashSet::new()),
+                header_reads: std::sync::Mutex::new(Vec::new()),
+                time_reads: std::sync::Mutex::new(Vec::new()),
+                landing_reads: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn with_block(
+            mut self,
+            block_ref: BlockRef,
+            time_secs: u64,
+            landing: Option<Landing>,
+        ) -> Self {
+            self.nodes.insert(
+                block_ref.hash,
+                ForkNode {
+                    block_ref,
+                    time: Timestamp::from_secs(time_secs),
+                    landing,
+                },
+            );
+            self
+        }
+
+        fn failing_header_once(self, hash: BlockHash) -> Self {
+            self.fail_header_once.lock().unwrap().insert(hash);
+            self
+        }
+    }
+
+    fn tagged_hash(number: u64, branch: u8) -> BlockHash {
+        let mut bytes = [0u8; 32];
+        bytes[0] = branch;
+        bytes[24..].copy_from_slice(&number.to_be_bytes());
+        BlockHash::from_bytes(bytes)
+    }
+
+    fn tagged_ref(number: u64, branch: u8, parent_hash: BlockHash) -> BlockRef {
+        BlockRef {
+            number,
+            hash: tagged_hash(number, branch),
+            parent_hash,
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl PinnedReads for ForkedBackendChain {
+        async fn finalized_head(&self) -> anyhow::Result<BlockHash> {
+            let mut heads = self.heads.lock().unwrap();
+            let next = if heads.len() > 1 {
+                heads.pop_front().unwrap()
+            } else {
+                *heads.front().expect("at least one scripted head")
+            };
+            Ok(next)
+        }
+
+        async fn contract_state(
+            &self,
+            _: &MidnightAddress,
+            _: &BlockHash,
+        ) -> anyhow::Result<Option<Vec<u8>>> {
+            unimplemented!("watch_landing reads no contract state")
+        }
+
+        async fn ledger_parameters(&self, _: &BlockHash) -> anyhow::Result<Vec<u8>> {
+            unimplemented!("watch_landing reads no ledger parameters")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl SubmitChain for ForkedBackendChain {
+        async fn block_ref(&self, at: &BlockHash) -> anyhow::Result<BlockRef> {
+            self.header_reads.lock().unwrap().push(*at);
+            if self.fail_header_once.lock().unwrap().remove(at) {
+                anyhow::bail!("midnight node has no header for {at}");
+            }
+            self.nodes
+                .get(at)
+                .map(|node| node.block_ref.clone())
+                .ok_or_else(|| anyhow::anyhow!("midnight node has no header for {at}"))
+        }
+
+        async fn block_time(&self, at: &BlockHash) -> anyhow::Result<Timestamp> {
+            self.time_reads.lock().unwrap().push(*at);
+            self.nodes
+                .get(at)
+                .map(|node| node.time)
+                .ok_or_else(|| anyhow::anyhow!("midnight node has no block time at {at}"))
+        }
+
+        async fn submit(&self, _: &[u8]) -> Result<(), SubmitRefusal> {
+            unimplemented!("watch_landing submits nothing")
+        }
+
+        async fn landing(
+            &self,
+            at: &BlockHash,
+            asked: LedgerTxHash,
+        ) -> anyhow::Result<Option<Landing>> {
+            assert_eq!(asked, tx_hash());
+            self.landing_reads.lock().unwrap().push(*at);
+            self.nodes
+                .get(at)
+                .map(|node| node.landing)
+                .ok_or_else(|| anyhow::anyhow!("midnight node has no events at {at}"))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_orphaned_fork_block_with_the_transaction_never_reports_landed() {
+        let pin = tagged_ref(998, 1, tagged_hash(997, 1));
+        let fork_999 = tagged_ref(999, 2, pin.hash);
+        let canon_999 = tagged_ref(999, 1, pin.hash);
+        let canon_1000 = tagged_ref(1000, 1, canon_999.hash);
+
+        let chain = ForkedBackendChain::new([pin.hash, canon_1000.hash])
+            .with_block(pin.clone(), 1000, None)
+            .with_block(fork_999.clone(), 1006, Some(Landing::Applied))
+            .with_block(canon_999.clone(), 1006, None)
+            .with_block(canon_1000.clone(), 1012, None)
+            .failing_header_once(canon_999.hash);
+
+        let end = watch_landing(
+            &chain,
+            tx_hash(),
+            pin,
+            Timestamp::from_secs(1010),
+            far_deadline(),
+        )
+        .await;
+        assert!(matches!(end, WatchEnd::Expired), "{end:?}");
+        assert_eq!(
+            *chain.landing_reads.lock().unwrap(),
+            [canon_999.hash, canon_1000.hash],
+            "the orphaned fork block is never scanned"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_canonical_landing_is_found_despite_an_orphaned_fork_at_the_same_height() {
+        let pin = tagged_ref(998, 1, tagged_hash(997, 1));
+        let fork_999 = tagged_ref(999, 2, pin.hash);
+        let canon_999 = tagged_ref(999, 1, pin.hash);
+        let canon_1000 = tagged_ref(1000, 1, canon_999.hash);
+
+        let chain = ForkedBackendChain::new([canon_1000.hash])
+            .with_block(pin.clone(), 1000, None)
+            .with_block(fork_999, 1006, None)
+            .with_block(canon_999.clone(), 1006, Some(Landing::Applied))
+            .with_block(canon_1000.clone(), 1012, None)
+            .failing_header_once(canon_999.hash);
+
+        let end = watch_landing(
+            &chain,
+            tx_hash(),
+            pin,
+            Timestamp::from_secs(1010),
+            far_deadline(),
+        )
+        .await;
+        assert!(matches!(end, WatchEnd::Landed(Landing::Applied)), "{end:?}");
+        assert_eq!(*chain.landing_reads.lock().unwrap(), [canon_999.hash]);
+        assert!(
+            chain.time_reads.lock().unwrap().is_empty(),
+            "landing at 999 returns before checking 1000's expiry"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_regressing_finalized_head_neither_clobbers_standing_head_nor_expires_early() {
+        let b9 = tagged_ref(9, 1, tagged_hash(8, 1));
+        let pin = tagged_ref(10, 1, b9.hash);
+        let b11 = tagged_ref(11, 1, pin.hash);
+        let b12 = tagged_ref(12, 1, b11.hash);
+        let b13 = tagged_ref(13, 1, b12.hash);
+
+        // b9 and b11 carry timestamps past the TTL as tripwires: a regressed
+        // finalized_head (< through.number) must never evaluate expiry or
+        // overwrite `self.head` (so the second b12 poll short-circuits).
+        let chain = ForkedBackendChain::new([b9.hash, b12.hash, b11.hash, b12.hash, b13.hash])
+            .with_block(b9.clone(), 9999, None)
+            .with_block(pin.clone(), 1060, None)
+            .with_block(b11.clone(), 9999, None)
+            .with_block(b12.clone(), 1072, None)
+            .with_block(b13.clone(), 1078, Some(Landing::Applied));
+
+        let end = watch_landing(
+            &chain,
+            tx_hash(),
+            pin,
+            Timestamp::from_secs(5000),
+            far_deadline(),
+        )
+        .await;
+        assert!(matches!(end, WatchEnd::Landed(Landing::Applied)), "{end:?}");
+        assert_eq!(
+            *chain.header_reads.lock().unwrap(),
+            [b9.hash, b12.hash, b11.hash, b11.hash, b13.hash],
+            "the second b12 poll short-circuited on the preserved standing head"
+        );
+        assert_eq!(
+            *chain.time_reads.lock().unwrap(),
+            [b12.hash],
+            "neither regressed head had its timestamp evaluated"
+        );
+        assert_eq!(
+            *chain.landing_reads.lock().unwrap(),
+            [b11.hash, b12.hash, b13.hash]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_conflicting_hash_or_broken_parent_link_retries_without_advancing_or_expiring() {
+        let pin = tagged_ref(404, 1, tagged_hash(403, 1));
+        let split_404 = tagged_ref(404, 2, tagged_hash(403, 2));
+        let split_405 = tagged_ref(405, 2, split_404.hash);
+        let canon_405 = tagged_ref(405, 1, pin.hash);
+
+        // Poll 1 serves a conflicting finalized head at the pin's height (past TTL);
+        // Poll 2 serves a child whose parent is `split_404` (carrying a fake landing);
+        // Poll 3 serves the canonical child extending `pin`.
+        let chain = ForkedBackendChain::new([split_404.hash, split_405.hash, canon_405.hash])
+            .with_block(pin.clone(), 1000, None)
+            .with_block(split_404, 9999, None)
+            .with_block(split_405, 9999, Some(Landing::Applied))
+            .with_block(canon_405.clone(), 1006, Some(Landing::PartialSuccess));
+
+        let end = watch_landing(
+            &chain,
+            tx_hash(),
+            pin,
+            Timestamp::from_secs(2000),
+            far_deadline(),
+        )
+        .await;
+        assert!(
+            matches!(end, WatchEnd::Landed(Landing::PartialSuccess)),
+            "{end:?}"
+        );
+        assert_eq!(
+            *chain.landing_reads.lock().unwrap(),
+            [canon_405.hash],
+            "disjoint branches are rejected before scanning their events"
+        );
+        assert!(
+            chain.time_reads.lock().unwrap().is_empty(),
+            "same-height hash conflict must not evaluate expiry"
+        );
     }
 }

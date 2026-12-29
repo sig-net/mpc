@@ -2,7 +2,6 @@
 //! why `author_submitExtrinsic` refused one.
 
 use anyhow::Context as _;
-use subxt::backend::legacy::rpc_methods::NumberOrHex;
 use subxt::ext::codec::DecodeAll as _;
 use subxt::ext::subxt_rpcs::{Error as RawRpcError, rpc_params};
 use subxt::utils::H256;
@@ -50,7 +49,6 @@ struct ThrottledSubmit(#[source] anyhow::Error);
 #[async_trait::async_trait]
 pub trait SubmitChain: PinnedReads {
     async fn block_ref(&self, at: &BlockHash) -> anyhow::Result<BlockRef>;
-    async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>>;
     /// The block's `Timestamp::Now`, in whole seconds.
     async fn block_time(
         &self,
@@ -107,15 +105,6 @@ impl MidnightPublisherRpc {
             hash: *at,
             parent_hash: BlockHash::from(header.parent_hash),
         })
-    }
-
-    async fn hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
-        Ok(self
-            .legacy
-            .chain_get_block_hash(Some(NumberOrHex::Number(number)))
-            .await
-            .context("failed to fetch a midnight block hash by number")?
-            .map(BlockHash::from))
     }
 
     async fn time_at(
@@ -188,10 +177,6 @@ impl MidnightPublisherRpc {
 impl SubmitChain for MidnightPublisherRpc {
     async fn block_ref(&self, at: &BlockHash) -> anyhow::Result<BlockRef> {
         self.block_ref_at(at).await.map_err(attach_read_carrier)
-    }
-
-    async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
-        self.hash_at(number).await.map_err(attach_read_carrier)
     }
 
     /// The block's `Timestamp::Now`, in whole seconds.

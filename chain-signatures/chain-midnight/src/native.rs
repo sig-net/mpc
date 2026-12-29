@@ -758,7 +758,6 @@ mod tests {
         /// The blocks each header read asked about.
         header_reads: Mutex<Vec<u64>>,
         time_reads: Mutex<Vec<u64>>,
-        hash_lookups: Mutex<Vec<u64>>,
         /// What each submit answers, in turn; past the last, the node takes it.
         submit: Mutex<VecDeque<SubmitRefusal>>,
         /// When each submit was sent.
@@ -781,7 +780,6 @@ mod tests {
                 step: 1,
                 header_reads: Mutex::new(Vec::new()),
                 time_reads: Mutex::new(Vec::new()),
-                hash_lookups: Mutex::new(Vec::new()),
                 submit: Mutex::new(VecDeque::new()),
                 submitted: Mutex::new(Vec::new()),
                 landing,
@@ -874,11 +872,6 @@ mod tests {
             let number = block_number_of(at);
             self.header_reads.lock().unwrap().push(number);
             Ok(block_ref(number))
-        }
-
-        async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
-            self.hash_lookups.lock().unwrap().push(number);
-            Ok(Some(block_hash(number)))
         }
 
         async fn block_time(&self, at: &BlockHash) -> anyhow::Result<Timestamp> {
@@ -1821,10 +1814,6 @@ mod tests {
             Ok(block_ref(block_number_of(at)))
         }
 
-        async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
-            Ok(Some(block_hash(number)))
-        }
-
         async fn block_time(&self, at: &BlockHash) -> anyhow::Result<Timestamp> {
             Ok(Timestamp::from_secs(1000 + 6 * block_number_of(at)))
         }
@@ -2635,8 +2624,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_head_that_jumps_is_scanned_through_every_block_before_it() {
-        // Heads 13 and 16: blocks 11, 12, 14 and 15 are looked up by number, each
-        // head is its own hash, and the transaction lands in block 15.
+        // Heads 13 and 16: ancestry walks backwards by `parent_hash` before
+        // scanning each finalized block in ascending order, and the transaction
+        // lands in block 15.
         let client = client_over(
             managed_dir(|_, bytes| bytes),
             ScriptedChain::new(10, 20, Some((15, Landing::Applied))).stepping(3),
@@ -2653,12 +2643,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(landed, LedgerTxHash::from_bytes(TX_HASH));
-        assert_eq!(*client.chain.hash_lookups.lock().unwrap(), [11, 12, 14, 15]);
+        assert_eq!(
+            *client.chain.header_reads.lock().unwrap(),
+            [13, 12, 11, 16, 15, 14]
+        );
         assert_eq!(
             *client.chain.landing_reads.lock().unwrap(),
             [11, 12, 13, 14, 15]
         );
-        assert_eq!(*client.chain.header_reads.lock().unwrap(), [13, 16]);
         assert_eq!(
             *client.chain.time_reads.lock().unwrap(),
             [13],
