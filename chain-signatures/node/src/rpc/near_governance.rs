@@ -9,6 +9,7 @@ use mpc_primitives::CheckpointDigest;
 use near_account_id::AccountId;
 use near_crypto::InMemorySigner;
 use near_fetch::Client as NearFetchClient;
+use near_primitives::types::Finality;
 use serde_json::json;
 use std::time::Duration;
 use url::Url;
@@ -17,11 +18,18 @@ use url::Url;
 const NEAR_GOVERNANCE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Each attempt is a single send, so allow more attempts than when near-fetch
 /// also retried within one.
-const NEAR_GOVERNANCE_RETRY: RetryConfig = RetryConfig {
+pub(super) const NEAR_GOVERNANCE_RETRY: RetryConfig = RetryConfig {
     min_delay: Duration::from_secs(1),
     max_delay: Duration::from_secs(10),
     max_times: 5,
     jitter: true,
+};
+
+/// A resent join is a new transaction with its own deposit. A join that times out
+/// before final and lands later still pays twice if the next final read misses it.
+const NEAR_JOIN_RETRY: RetryConfig = RetryConfig {
+    max_times: 0,
+    ..NEAR_GOVERNANCE_RETRY
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +83,7 @@ impl NearGovernanceClient {
         &self.gates.provider
     }
 
-    /// Read views from the MPC contract.
+    /// Read views from the MPC contract at the latest final block.
     pub async fn read(&self, reads: Vec<Read>) -> anyhow::Result<Vec<View>> {
         retry_rpc!(
             NEAR_GOVERNANCE_TIMEOUT,
@@ -87,6 +95,7 @@ impl NearGovernanceClient {
                     .client
                     .view(&self.contract_id, "read")
                     .args_json(json!({ "reads": reads.clone() }))
+                    .finality(Finality::Final)
                     .await?
                     .json()?;
                 Ok(views)
@@ -163,7 +172,7 @@ impl Governance for NearGovernanceClient {
         async move {
             retry_rpc!(
                 NEAR_GOVERNANCE_TIMEOUT,
-                NEAR_GOVERNANCE_RETRY,
+                NEAR_JOIN_RETRY,
                 self.gates.provider,
                 "propose_join",
                 {
@@ -208,6 +217,9 @@ impl Governance for NearGovernanceClient {
                         .client
                         .view(&self.contract_id, "candidate_info")
                         .args_json(json!({ "account_id": account_id }))
+                        // Accepted risk: in a finality lag this misses a timed-out join that
+                        // lands later, so the Joining loop pays the deposit again.
+                        .finality(Finality::Final)
                         .await?
                         .json()?;
                     Ok(candidacy)

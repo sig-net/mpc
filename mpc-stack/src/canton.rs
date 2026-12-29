@@ -206,6 +206,9 @@ pub struct CantonSandbox {
 }
 
 impl CantonSandbox {
+    // CANTON_DAR_PATH/CANTON_FEE_DAR_PATH override the fixture .dar paths
+    // for the sandbox; harness configuration, not node configuration.
+    #[allow(clippy::disallowed_methods)]
     pub async fn run() -> Result<Self> {
         // Ensure Canton ports are free (previous sandbox may still be shutting down).
         for port in [CANTON_JSON_API_PORT, 6868] {

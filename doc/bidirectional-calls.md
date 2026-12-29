@@ -23,9 +23,10 @@ Documents:
   M1 to M6, why these deliver G1 to G5, and the limits of the design.
 * [bidirectional-wire.md](bidirectional-wire.md): the canonical structures
   on the wire.
-* [bidirectional-evm.md](bidirectional-evm.md) and
-  [bidirectional-tron.md](bidirectional-tron.md) give what each target chain
-  adds.
+* [bidirectional-evm.md](bidirectional-evm.md),
+  [bidirectional-tron.md](bidirectional-tron.md) and
+  [bidirectional-zcash.md](bidirectional-zcash.md) give what each target
+  chain adds.
 
 ## 1. Entities and happy path
 
@@ -257,7 +258,11 @@ before the contract upgraded to this library.
 
 * Finality. A block the MPC treats as final (on Tron, solidified) stays
   in the chain. The MPC reads requests and attests outcomes only from
-  such blocks.
+  such blocks. On targets with probabilistic finality, finality is an
+  application-level assumption of k confirmations, not a chain event. k
+  is configured identically across a deployment, and is changed — or
+  re-derived when a target's block spacing changes — only through a
+  coordinated release.
 * Replay protection. Executing a transaction uses up its replay protection:
   the account nonce on EVM, the durable nonce on Solana. Each can be used up
   only once, and a transaction whose replay protection is used up can never
@@ -267,11 +272,14 @@ before the contract upgraded to this library.
   see [bidirectional-design.md §3](bidirectional-design.md#3-notes). Solana
   is not a target today, it appears as a design case in this doc. Tron's
   replay protection and inclusion rules are in
-  [bidirectional-tron.md](bidirectional-tron.md#1-inclusion-rules). UTXO
-  target chains are out of scope: their replay protection is a set of
-  outputs, and M4
-  ([bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network))
-  would need a rule for requests whose sets only overlap.
+  [bidirectional-tron.md](bidirectional-tron.md#1-inclusion-rules). On
+  UTXO-style targets, a transaction spends outputs of earlier transactions
+  (outpoints), and an outpoint can be spent at most once, which protects
+  against replay. A [transparent Zcash transaction](bidirectional-zcash.md#2-transparent-zcash-transaction)
+  spends exactly one outpoint, and the backlog compares requests by that
+  outpoint within one target chain. Formats spending multiple outpoints
+  additionally need a conflict rule for overlapping outpoint sets; opaque
+  single-key comparison is insufficient.
 * Progress. All source and target chains keep producing final blocks.
   An outage delays delivery and changes nothing else. A correct node
   processes final blocks faster than the chains produce them, so it
@@ -281,9 +289,10 @@ before the contract upgraded to this library.
   ([bidirectional-wire.md
   §3.2.2](bidirectional-wire.md#322-output-recovery)). Some clients keep a
   bounded transaction index by default, so the providers the nodes use must
-  serve the full history. EVM and Tron add requirements of their own
+  serve the full history. EVM, Tron and Zcash add requirements of their own
   ([bidirectional-evm.md](bidirectional-evm.md#1-history),
-  [bidirectional-tron.md](bidirectional-tron.md#2-history)).
+  [bidirectional-tron.md](bidirectional-tron.md#2-history),
+  [bidirectional-zcash.md](bidirectional-zcash.md#1-history)).
 * One network per chain id. A chain id names a chain family, e.g., `eip155:1`
   for every Ethereum network, and an MPC deployment watches one network
   per family. So within a deployment an id names one network, and no two
@@ -303,14 +312,20 @@ Every target chain provides:
   it includes the transaction
   (M6, [bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network));
 * output recovery: how the MPC reads a call's return data
-  ([bidirectional-wire.md §3.2.2](bidirectional-wire.md#322-output-recovery)).
+  ([bidirectional-wire.md §3.2.2](bidirectional-wire.md#322-output-recovery));
+* provider network identity: Ethereum's chain ID, Tron's genesis block ID,
+  or Zcash's configured network and genesis identity
+  ([bidirectional-zcash.md §1](bidirectional-zcash.md#1-history)). A node
+  verifies it before watching to reject startup misconfiguration.
 
-[bidirectional-evm.md](bidirectional-evm.md) and
-[bidirectional-tron.md](bidirectional-tron.md) give them for EVM and Tron.
+[bidirectional-evm.md](bidirectional-evm.md),
+[bidirectional-tron.md](bidirectional-tron.md) and
+[bidirectional-zcash.md](bidirectional-zcash.md) give them for EVM, Tron
+and transparent Zcash.
 
 ## 4. Implementation status
 
-Target chains are Ethereum and Tron (`Chain::supports_bidirectional_signing`).
+Target chains are Ethereum, Tron and Zcash (pending) (`Chain::supports_bidirectional_signing`).
 Source chains are Midnight, Solana and Canton.
 
 Still to change:
@@ -319,9 +334,16 @@ Still to change:
 * Unviable from another request's response, on Solana and Canton.
 * Refusing non-canonical request fields.
 * A root key of its own for each key version after 2.
-* Tron: apply target-state-independent admission ([bidirectional-design.md
-  §1.3](bidirectional-design.md#13-mpc-network)) on every node before
-  enabling requests, with emission gated throughout rollout. No activation
-  height is needed without existing requests.
+* Tron: enable requests only after every node has target-state-independent
+  admission ([bidirectional-design.md §1.3](bidirectional-design.md#13-mpc-network))
+  and startup provider identity verification. Emission stays gated throughout
+  rollout; no activation height is needed without existing requests.
 * Solana and Canton: structures of
   [bidirectional-wire.md](bidirectional-wire.md), and Unviable.
+* Transparent Zcash: implement [bidirectional-zcash.md](bidirectional-zcash.md),
+  activating admission at a coordinated source height after the MPC network
+  upgrade, with enough correct nodes watching it to meet the response
+  threshold.
+* Transparent Zcash: expiry settlement needs a fallback for requests whose
+  input outpoint is spent or unknown, because `gettxout` then cannot prove
+  non-inclusion ([bidirectional-zcash.md §4](bidirectional-zcash.md#4-replay-protection)).

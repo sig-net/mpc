@@ -2,6 +2,7 @@
 
 use super::crypto::{SignedMessage, cbor_name};
 use crate::metrics::messaging::{set_channel_capacity_tx, set_inbox_count};
+use crate::protocol::ProtocolState;
 use crate::protocol::contract::primitives::ParticipantMap;
 use crate::protocol::message::sub::{
     self, SubscribeId, SubscribeRequest, SubscribeRequestAction, SubscribeResponse, Subscriber,
@@ -9,6 +10,7 @@ use crate::protocol::message::sub::{
 use crate::protocol::presignature::PresignatureId;
 use crate::protocol::triple::TripleId;
 use crate::rpc::ContractStateWatcher;
+use crate::types::Epoch;
 
 use crate::protocol::message::types::{
     GeneratingMessage, Message, MessageError, PositProtocolId, PresignatureMessage, ReadyMessage,
@@ -261,15 +263,32 @@ impl MessageInbox {
         messages
     }
 
-    /// Drop messages for protocol instances that already unsubscribed.
-    pub fn filter(&mut self, mut messages: Vec<Message>) -> Vec<Message> {
+    /// Drop generation messages from an epoch other than `epoch`, if given, and
+    /// messages for protocol instances that already unsubscribed.
+    pub fn filter(&mut self, mut messages: Vec<Message>, epoch: Option<Epoch>) -> Vec<Message> {
         messages.retain(|msg| {
-            let id = match msg {
-                Message::Triple(msg) => FinishedId::Triple(msg.id),
-                Message::Presignature(msg) => FinishedId::Presignature(msg.id),
-                Message::Signature(msg) => FinishedId::Signature(msg.id, msg.presignature_id),
+            let (id, msg_epoch) = match msg {
+                Message::Triple(msg) => (FinishedId::Triple(msg.id), msg.epoch),
+                Message::Presignature(msg) => (FinishedId::Presignature(msg.id), msg.epoch),
+                Message::Signature(msg) => (
+                    FinishedId::Signature(msg.id, msg.presignature_id),
+                    msg.epoch,
+                ),
                 _ => return true,
             };
+            if epoch.is_some_and(|epoch| epoch != msg_epoch) {
+                if let Some(count) = mpc_utils::throttle::check("inbox:other-epoch") {
+                    tracing::warn!(
+                        count,
+                        from = ?msg.claimed_sender(),
+                        typename = msg.typename(),
+                        msg_epoch,
+                        ?epoch,
+                        "inbox: dropping generation messages from another epoch"
+                    );
+                }
+                return false;
+            }
             // `get` also promotes the id to most recently used.
             self.finished.get(&id).is_none()
         });
@@ -435,7 +454,8 @@ impl MessageInbox {
                         self.process_subscribe(sub);
                     }
 
-                    let messages = self.filter(messages);
+                    let epoch = generation_epoch(contract.borrow_state().as_ref());
+                    let messages = self.filter(messages, epoch);
                     let messages_len = messages.len();
                     self.publish(messages);
 
@@ -444,6 +464,16 @@ impl MessageInbox {
                 }
             }
         }
+    }
+}
+
+/// The epoch generation runs use; a resharing keeps the old one until it ends.
+/// None (initializing) skips the check, so a stale read stalls no live run.
+fn generation_epoch(state: Option<&ProtocolState>) -> Option<Epoch> {
+    match state? {
+        ProtocolState::Initializing(_) => None,
+        ProtocolState::Running(state) => Some(state.epoch),
+        ProtocolState::Resharing(state) => Some(state.old_epoch),
     }
 }
 
@@ -471,7 +501,8 @@ mod tests {
     }
 
     fn inbox_setup() -> InboxTestSetup {
-        let epoch = 299;
+        // Matches the epoch of the running contract state below.
+        let epoch = 0;
         let from = Participant::from(0);
         let (cipher_sk, cipher_pk) = hpke::generate();
         let root_sk = near_crypto::SecretKey::from_seed(near_crypto::KeyType::SECP256K1, "root");
@@ -615,7 +646,7 @@ mod tests {
         ));
         assert!(!inbox.triple.contains_key(&2));
 
-        let kept = inbox.filter(triple_batch(0, from));
+        let kept = inbox.filter(triple_batch(0, from), None);
         let kept_ids = kept
             .iter()
             .map(|msg| match msg {
@@ -629,6 +660,36 @@ mod tests {
         assert!(inbox.triple.contains_key(&1));
         assert!(!inbox.triple.contains_key(&2));
         assert!(inbox.triple.contains_key(&3));
+    }
+
+    /// Generation messages from another epoch are dropped, and a resharing
+    /// keeps the old epoch.
+    #[tokio::test]
+    async fn test_inbox_drops_other_epoch_messages() {
+        let setup = inbox_setup();
+        for epoch in [setup.epoch + 1, setup.epoch] {
+            let batch = triple_batch(epoch, setup.from);
+            let encrypted =
+                SignedMessage::encrypt(&batch, setup.from, &setup.sign_sk, &setup.cipher_pk)
+                    .unwrap();
+            setup.channel.send_inbox(encrypted).await;
+        }
+        let mut recv = setup.channel.subscribe_triple(1).await;
+        assert_eq!(recv.recv().await.unwrap().epoch, setup.epoch);
+        setup.inbox.abort();
+
+        let resharing =
+            ProtocolState::Resharing(crate::protocol::contract::ResharingContractState {
+                old_epoch: 1,
+                old_participants: Participants::default(),
+                new_participants: Participants::default(),
+                threshold: 1,
+                new_threshold: 1,
+                public_key: k256::AffinePoint::default(),
+                finished_votes: Default::default(),
+                cancel_votes: Default::default(),
+            });
+        assert_eq!(generation_epoch(Some(&resharing)), Some(1));
     }
 
     /// Check idempotency. The same set of messages encrypted and signed again

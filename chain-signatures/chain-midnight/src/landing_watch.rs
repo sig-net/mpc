@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use midnight_base_crypto::time::Timestamp;
-use mpc_chain_integration_core::utils::retry::{RpcFailure, is_throttle_status};
+use mpc_chain_integration_core::utils::retry::RpcFailure;
 use tokio::time::Instant;
 
 use crate::rpc::reads::read_verdict;
@@ -21,10 +21,10 @@ pub(crate) const LANDING_POLL: Duration = Duration::from_secs(2);
 /// publisher's gate instead of polling the rest of the budget out.
 const THROTTLED_SCANS_TO_EXIT: u32 = 3;
 
-/// Whether the provider throttled the scan: the verdict's status, never the
-/// error text, which carries block numbers.
+/// Returns whether the provider rate-limited the scan, from the typed verdict
+/// only: the rendered text carries block numbers.
 fn throttled_scan(verdict: &RpcFailure) -> bool {
-    verdict.status().is_some_and(is_throttle_status)
+    verdict.is_throttled()
 }
 
 /// How a scan ended.
@@ -475,10 +475,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_terminal_scan_read_ends_the_watch_at_once() {
-        // A terminal read verdict must end the watch on the read itself, not
-        // the budget: no retry follows it.
+        // A terminal read verdict ends the watch at once. 404 is the classic
+        // client error here; `read_verdict` makes 403 a throttle instead.
         let chain = ScriptedChain::new(10, 20)
-            .failing_read_with(13, scan_read_rejected(403))
+            .failing_read_with(13, scan_read_rejected(404))
             .landing_at(13, Landing::Applied);
         let started = Instant::now();
         let end = watch_landing(
@@ -596,12 +596,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_third_consecutive_throttled_scan_ends_the_watch_for_the_gate() {
-        // 402 counts like 429: the third throttled scan in a row exits with
-        // the carrier the gate reads.
+        // 402, 403 and 429 all count: the third throttled
+        // scan in a row exits with the carrier the gate reads.
         let chain = ScriptedChain::new(10, 13)
             .failing_read_with(11, scan_read_rejected(429))
-            .failing_read_with(12, scan_read_rejected(402))
-            .failing_read_with(13, scan_read_rejected(429));
+            .failing_read_with(12, scan_read_rejected(403))
+            .failing_read_with(13, scan_read_rejected(402));
         let started = Instant::now();
         let end = watch_landing(
             &chain,

@@ -36,7 +36,7 @@ pub struct EthArgs {
         long,
         env("MPC_ETH_ACCOUNT_SK"),
         hide_env_values = true,
-        requires_all = ["eth_execution_rpc_http_url", "eth_contract_address"]
+        requires_all = ["eth_execution_rpc_http_url", "eth_contract_address", "eth_network"]
     )]
     pub eth_account_sk: Option<SecretString>,
     /// The contract address to watch, with or without the `0x` prefix
@@ -53,16 +53,17 @@ pub struct EthArgs {
     )]
     pub eth_execution_rpc_http_url: Option<Url>,
 
-    /// The network the RPC serves. On anvil (local dev chains) requests are
-    /// emitted without waiting for finality: it never reports finalized blocks.
+    /// The network the RPC serves; required with --eth-account-sk, no default.
+    /// On anvil (local dev chains) requests are emitted without waiting for
+    /// finality: it never reports finalized blocks.
     #[arg(
         long,
         env("MPC_ETH_NETWORK"),
-        default_value_t = EthNetwork::Sepolia,
+        requires = "eth_account_sk",
         value_parser = PossibleValuesParser::new(EthNetwork::ALL.map(EthNetwork::as_str))
             .try_map(|name| name.parse::<EthNetwork>()),
     )]
-    pub eth_network: EthNetwork,
+    pub eth_network: Option<EthNetwork>,
 }
 
 impl EthArgs {
@@ -80,14 +81,17 @@ impl EthArgs {
         let contract_address = self
             .eth_contract_address
             .context("eth contract address is required")?;
+        let network = self
+            .eth_network
+            .context("an account requires --eth-network or MPC_ETH_NETWORK")?;
 
         Ok(Some(EthConfig {
             account_sk, // this is safe because EthConfig has custom Debug implementation that redacts the account_sk field
             execution_rpc_http_url,
             contract_address,
-            network: self.eth_network,
-            // TODO: currently we only have Ethereum and Sepolia, so defaults
-            // are fine. Make these configurable when we add more chains.
+            network,
+            // TODO: make the rpc, gas, publisher, and indexer defaults
+            // configurable.
             rpc: Default::default(),
             gas: Default::default(),
             publisher: Default::default(),
@@ -149,7 +153,48 @@ mod tests {
         );
     }
 
-    /// Only anvil skips finality; it never reports finalized blocks.
+    #[test]
+    fn an_account_without_a_network_is_rejected() {
+        let err = EthArgs::try_parse_from([
+            "test",
+            "--eth-account-sk",
+            ACCOUNT_SK,
+            "--eth-execution-rpc-http-url",
+            RPC_URL,
+            "--eth-contract-address",
+            CONTRACT,
+        ])
+        .expect_err("an account requires a network");
+        assert!(err.to_string().contains("--eth-network"), "{err}");
+
+        let mut args = configured(&["--eth-network", "mainnet"]);
+        args.eth_network = None;
+        let err = args.into_config().unwrap_err();
+        assert!(
+            format!("{err:#}").contains("an account requires --eth-network"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn a_network_without_an_account_is_rejected() {
+        let err = EthArgs::try_parse_from(["test", "--eth-network", "mainnet"])
+            .expect_err("a network requires an account");
+        assert!(err.to_string().contains("--eth-account-sk"), "{err}");
+    }
+
+    #[test]
+    fn the_cli_accepts_every_network_name() {
+        assert_eq!(EthNetwork::ALL.len(), EthNetwork::VARIANT_COUNT);
+        for network in EthNetwork::ALL {
+            let config = configured(&["--eth-network", network.as_str()])
+                .into_config()
+                .unwrap()
+                .expect("configured chain");
+            assert_eq!(config.network, network, "--eth-network {}", network);
+        }
+    }
+
     #[test]
     fn only_anvil_is_optimistic() {
         for (network, optimistic) in [("sepolia", false), ("mainnet", false), ("anvil", true)] {
@@ -168,17 +213,22 @@ mod tests {
 
     #[test]
     fn the_cli_rejects_an_invalid_rpc_url() {
+        let err = EthArgs::try_parse_from([
+            "test",
+            "--eth-account-sk",
+            ACCOUNT_SK,
+            "--eth-execution-rpc-http-url",
+            "not a url",
+            "--eth-contract-address",
+            CONTRACT,
+            "--eth-network",
+            "sepolia",
+        ])
+        .unwrap_err()
+        .to_string();
         assert!(
-            EthArgs::try_parse_from([
-                "test",
-                "--eth-account-sk",
-                ACCOUNT_SK,
-                "--eth-execution-rpc-http-url",
-                "not a url",
-                "--eth-contract-address",
-                CONTRACT,
-            ])
-            .is_err()
+            err.contains("--eth-execution-rpc-http-url"),
+            "unexpected rpc url error: {err}"
         );
     }
 
@@ -194,6 +244,8 @@ mod tests {
                 RPC_URL,
                 "--eth-contract-address",
                 address,
+                "--eth-network",
+                "sepolia",
             ])
             .map(|args| args.eth_contract_address.unwrap())
         };

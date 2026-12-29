@@ -481,12 +481,14 @@ impl CheckpointStorage {
 
                 if let Some((&height, _)) = checkpoints.iter().find(|(_, cp)| cp.digest() == digest)
                 {
+                    // Lock before any change: a caller's `select!` can drop this at an await.
+                    let mut latest = latest.write().await;
                     let promoted = checkpoints.remove(&height).unwrap();
                     checkpoints.retain(|h, _| *h > height);
                     let remaining = checkpoints.len();
                     drop(pending);
 
-                    latest.write().await.insert(chain, promoted);
+                    latest.insert(chain, promoted);
                     return Ok(Some(remaining));
                 }
 
@@ -820,6 +822,7 @@ fn take_injected_failure(remaining: &std::sync::atomic::AtomicUsize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt as _;
     use mpc_primitives::Chain;
 
     #[tokio::test]
@@ -897,6 +900,30 @@ mod tests {
         );
         assert!(storage.load_pending(chain).await?.is_empty());
         assert_eq!(storage.pending_count(chain).await?, 0);
+        Ok(())
+    }
+
+    /// The supervisor confirms inside a `select!`, which can drop the promotion at any await.
+    #[tokio::test]
+    async fn dropped_promotion_keeps_the_checkpoint() -> anyhow::Result<()> {
+        let storage = CheckpointStorage::in_memory();
+        let checkpoint = Checkpoint::reset(Chain::Solana, 10);
+        storage.persist_pending(&checkpoint).await?;
+
+        let CheckpointStorage::InMemory { latest, .. } = &storage else {
+            unreachable!("in_memory() builds the in-memory storage");
+        };
+        let reader = latest.read().await;
+        let promotion = storage.promote_pending(checkpoint.chain, checkpoint.digest());
+        assert!(promotion.now_or_never().is_none(), "the reader blocks it");
+        drop(reader);
+
+        assert_eq!(
+            storage
+                .promote_pending(checkpoint.chain, checkpoint.digest())
+                .await?,
+            Some(0)
+        );
         Ok(())
     }
 

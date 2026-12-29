@@ -15,6 +15,6 @@ mod types;
 mod watcher;
 
 pub use client::{ReceiptError, TronHttp};
-pub use config::TronConfig;
+pub use config::{TronConfig, TronNetwork};
 pub use types::{BroadcastOutcome, SolidifiedBlock, TronExecutionResult, TronLog, TronReceipt};
 pub use watcher::TronWatcher;

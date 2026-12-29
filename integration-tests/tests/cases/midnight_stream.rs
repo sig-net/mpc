@@ -9,9 +9,11 @@ use alloy::rpc::types::{TransactionInput, TransactionReceipt, TransactionRequest
 use anyhow::Context as _;
 use integration_tests::cluster;
 use integration_tests::midnight::{
-    AdversarialScenario, CallPlacement, MidnightContext, PlacementScenario,
+    AdversarialScenario, CallPlacement, MidnightContext, PlacementScenario, TargetChain,
+    VaultOperation,
 };
 use k256::elliptic_curve::sec1::ToEncodedPoint as _;
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 use mpc_chain_integration_core::utils::test::ChainIndexerStream;
 use mpc_chain_integration_core::{MockStateManager, NoopChainTelemetry};
 use mpc_chain_midnight::MidnightIndexer;
@@ -336,6 +338,7 @@ async fn midnight_to_ethereum_to_midnight_consumes_caller_response() -> anyhow::
         MockStateManager::new(),
         NoopChainTelemetry,
         root_pk,
+        SharedBackoff::new(),
     )
     .await?;
     let mut events = ChainIndexerStream::start(indexer, EVENT_TIMEOUT).await?;
@@ -734,6 +737,7 @@ async fn midnight_indexes_notifications_by_transcript_placement() -> anyhow::Res
         MockStateManager::new(),
         NoopChainTelemetry,
         root_public_key,
+        SharedBackoff::new(),
     )
     .await?;
     let mut events = ChainIndexerStream::start(indexer, EVENT_TIMEOUT).await?;
@@ -969,6 +973,7 @@ async fn midnight_vault_operations_complete_with_real_mpc() -> anyhow::Result<()
         MockStateManager::new(),
         NoopChainTelemetry,
         root_public_key,
+        SharedBackoff::new(),
     )
     .await?;
     let mut events = ChainIndexerStream::start(indexer, EVENT_TIMEOUT).await?;
@@ -1016,8 +1021,22 @@ async fn midnight_vault_operations_complete_with_real_mpc() -> anyhow::Result<()
             && result.operations.len() == operations.len(),
         "unexpected vault operations {operations:?}"
     );
+    expect_settled_by_cluster(&cluster, &mut events, &mut observed, &result.operations).await?;
+    midnight.shutdown().await?;
+    Ok(())
+}
+
+/// Checks every vault operation the cluster indexed, signed and attested executed at the
+/// height and over the output the driver saw, then waits for every node to checkpoint the
+/// requests' completion.
+async fn expect_settled_by_cluster(
+    cluster: &cluster::Cluster,
+    events: &mut ChainIndexerStream,
+    observed: &mut Observed,
+    operations: &[VaultOperation],
+) -> anyhow::Result<()> {
     let mut request_ids = BTreeSet::new();
-    for operation in &result.operations {
+    for operation in operations {
         // Whether a send stays within the guaranteed budget depends on its circuit and the
         // ledger state, so a notification may come from either transcript; the placement
         // test pins both. Each must come from the transaction that sent it.
@@ -1025,6 +1044,8 @@ async fn midnight_vault_operations_complete_with_real_mpc() -> anyhow::Result<()
         tracing::info!(
             operation = operation.operation,
             ?phase,
+            send_to_signature_ms = operation.send_to_signature_ms,
+            broadcast_to_attestation_ms = operation.broadcast_to_attestation_ms,
             "vault request notified"
         );
         anyhow::ensure!(
@@ -1039,7 +1060,7 @@ async fn midnight_vault_operations_complete_with_real_mpc() -> anyhow::Result<()
         );
     }
     observed
-        .until(&mut events, "every vault request's events", |observed| {
+        .until(events, "every vault request's events", |observed| {
             request_ids.iter().all(|id| {
                 observed.indexed().contains(id)
                     && observed.responded.contains(id)
@@ -1047,19 +1068,98 @@ async fn midnight_vault_operations_complete_with_real_mpc() -> anyhow::Result<()
             })
         })
         .await?;
-    for operation in &result.operations {
+    for operation in operations {
         let id = request_id(&operation.request_id)?;
         expect_executed_attestation(
             &id,
             &observed.attested[&id],
-            operation.evm_block_height,
+            operation.block_height,
             &hex::decode(&operation.output)?,
         )?;
     }
-    let final_block = observed.next_block(&mut events).await?;
+    let final_block = observed.next_block(events).await?;
     for id in &request_ids {
-        wait_for_completed_checkpoint(&cluster, *id, final_block).await?;
+        wait_for_completed_checkpoint(cluster, *id, final_block).await?;
     }
+    Ok(())
+}
+
+/// The Tron vault's deposit and withdraw with the real MPC and a TRE chain. A deposit signed
+/// with the user's Tron account funds a vault coin; a withdraw signed with the vault's own Tron
+/// account then pays a fresh recipient.
+#[ignore = "starts a real Midnight node, indexer, proof server, TRE, and MPC cluster"]
+#[serial]
+#[test(tokio::test)]
+async fn midnight_vault_tron_withdraw_with_real_mpc() -> anyhow::Result<()> {
+    let cluster = cluster::spawn().midnight().tron().await?;
+    cluster.wait().signable().await?;
+    let midnight = cluster
+        .midnight
+        .as_ref()
+        .context("Midnight context was not started")?;
+    let tron = cluster
+        .nodes
+        .ctx()
+        .tron
+        .as_ref()
+        .context("TRE was not started")?;
+    let root_public_key =
+        mpc_crypto::near_public_key_to_affine_point(cluster.root_public_key().await?);
+    let indexer = MidnightIndexer::new(
+        midnight.config.clone(),
+        MockStateManager::new(),
+        NoopChainTelemetry,
+        root_public_key,
+        SharedBackoff::new(),
+    )
+    .await?;
+    let mut events = ChainIndexerStream::start(indexer, EVENT_TIMEOUT).await?;
+    let mpc_public_key = format!(
+        "0x{}",
+        hex::encode(root_public_key.to_encoded_point(false).as_bytes())
+    );
+
+    let mut observed = Observed::default();
+    let run = midnight.run_vault_tron(
+        &mpc_public_key,
+        &tron.external_http_endpoint,
+        &tron.funder_private_key,
+    );
+    tokio::pin!(run);
+    let result = tokio::time::timeout(Duration::from_secs(45 * 60), async {
+        loop {
+            tokio::select! {
+                result = &mut run => return result,
+                event = events.next_event() => {
+                    observed.record(event.context("Midnight indexer stopped during the vault run")?);
+                }
+            }
+        }
+    })
+    .await
+    .context("the Tron vault run exceeded 45 minutes")??;
+
+    let operations = result
+        .operations
+        .iter()
+        .map(|operation| (operation.operation.as_str(), operation.chain))
+        .collect::<BTreeMap<_, _>>();
+    anyhow::ensure!(
+        operations
+            == BTreeMap::from([
+                ("deposit", TargetChain::Tron),
+                ("withdraw", TargetChain::Tron),
+            ])
+            && result.operations.len() == operations.len(),
+        "unexpected vault operations {operations:?}"
+    );
+    expect_settled_by_cluster(&cluster, &mut events, &mut observed, &result.operations).await?;
+
+    anyhow::ensure!(
+        result.recipient.after.checked_sub(result.recipient.before) == Some(100_000),
+        "the Tron recipient received {:?}",
+        result.recipient
+    );
     midnight.shutdown().await?;
     Ok(())
 }
@@ -1084,6 +1184,7 @@ async fn midnight_partial_success_review_shapes() -> anyhow::Result<()> {
         MockStateManager::new(),
         NoopChainTelemetry,
         root_public_key,
+        SharedBackoff::new(),
     )
     .await?;
     let mut events = ChainIndexerStream::start(indexer, EVENT_TIMEOUT).await?;
