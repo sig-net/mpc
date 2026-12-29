@@ -8,6 +8,7 @@ use subxt::ext::subxt_rpcs::{Error as RawRpcError, rpc_params};
 use subxt::utils::H256;
 
 use super::publisher::{MidnightPublisherRpc, PinnedReads, recall, remember};
+use super::reader::BlockRef;
 use super::reads::{attach_read_carrier, read_verdict};
 use super::statics::{TxApplied, TxPartialSuccess};
 use crate::types::{BlockHash, LedgerTxHash};
@@ -48,7 +49,7 @@ struct ThrottledSubmit(#[source] anyhow::Error);
 /// verdict-less miss.
 #[async_trait::async_trait]
 pub trait SubmitChain: PinnedReads {
-    async fn block_number(&self, at: &BlockHash) -> anyhow::Result<u64>;
+    async fn block_ref(&self, at: &BlockHash) -> anyhow::Result<BlockRef>;
     async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>>;
     /// The block's `Timestamp::Now`, in whole seconds.
     async fn block_time(
@@ -99,8 +100,13 @@ pub(crate) fn classify_submit_reply(
 }
 
 impl MidnightPublisherRpc {
-    async fn number_at(&self, at: &BlockHash) -> anyhow::Result<u64> {
-        Ok(u64::from(self.header(H256::from(*at)).await?.number))
+    async fn block_ref_at(&self, at: &BlockHash) -> anyhow::Result<BlockRef> {
+        let header = self.header(H256::from(*at)).await?;
+        Ok(BlockRef {
+            number: u64::from(header.number),
+            hash: *at,
+            parent_hash: BlockHash::from(header.parent_hash),
+        })
     }
 
     async fn hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
@@ -180,8 +186,8 @@ impl MidnightPublisherRpc {
 
 #[async_trait::async_trait]
 impl SubmitChain for MidnightPublisherRpc {
-    async fn block_number(&self, at: &BlockHash) -> anyhow::Result<u64> {
-        self.number_at(at).await.map_err(attach_read_carrier)
+    async fn block_ref(&self, at: &BlockHash) -> anyhow::Result<BlockRef> {
+        self.block_ref_at(at).await.map_err(attach_read_carrier)
     }
 
     async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {

@@ -306,6 +306,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
+    use crate::rpc::reader::BlockRef;
     use crate::rpc::reads::is_oversized_contract_state;
     use crate::rpc::submit::{Landing, SubmitChain};
     use crate::rpc::support::captured_applied_status_record;
@@ -353,7 +354,7 @@ mod tests {
                 // fails at its first legacy call; subxt's wrappers forward
                 // source() to RawRpcError regardless (subxt 0.44.3
                 // error/mod.rs).
-                SubmitChain::block_number(&rpc, &at_hash)
+                SubmitChain::block_ref(&rpc, &at_hash)
                     .await
                     .expect_err("an HTTP rejection must fail the read"),
                 SubmitChain::block_hash_at(&rpc, 1)
@@ -779,7 +780,12 @@ mod tests {
         )
         .await;
 
-        assert_eq!(rpc.block_number(&block).await.unwrap(), 0x1b0);
+        let expected_ref = BlockRef {
+            number: 0x1b0,
+            hash: block,
+            parent_hash: BlockHash::from_0x_hex(&hash_of_byte(0x42)).unwrap(),
+        };
+        assert_eq!(rpc.block_ref(&block).await.unwrap(), expected_ref);
         assert_eq!(
             rpc.landing(&block, applied).await.unwrap(),
             Some(Landing::Applied)
@@ -788,7 +794,7 @@ mod tests {
             rpc.block_time(&block).await.unwrap(),
             midnight_base_crypto::time::Timestamp::from_secs(1_761_400_000)
         );
-        assert_eq!(rpc.block_number(&block).await.unwrap(), 0x1b0);
+        assert_eq!(rpc.block_ref(&block).await.unwrap(), expected_ref);
         // The fee's head read and the landing scan's TTL check of the same block.
         assert_eq!(
             rpc.block_time(&block).await.unwrap(),
@@ -843,19 +849,23 @@ mod tests {
     async fn the_publisher_keeps_the_last_sixteen_headers() {
         let (rpc, _handle, reads) = numbered_header_node().await;
         for byte in 1u8..=17 {
+            let hash = BlockHash::from_0x_hex(&hash_of_byte(byte)).unwrap();
+            let parent_hash = BlockHash::from_0x_hex(&hash_of_byte(byte.wrapping_sub(1))).unwrap();
             assert_eq!(
-                rpc.block_number(&BlockHash::from_0x_hex(&hash_of_byte(byte)).unwrap())
-                    .await
-                    .unwrap(),
-                u64::from(byte)
+                rpc.block_ref(&hash).await.unwrap(),
+                BlockRef {
+                    number: u64::from(byte),
+                    hash,
+                    parent_hash,
+                }
             );
         }
         assert_eq!(reads.lock().unwrap().len(), 17);
-        rpc.block_number(&BlockHash::from_0x_hex(&hash_of_byte(2)).unwrap())
+        rpc.block_ref(&BlockHash::from_0x_hex(&hash_of_byte(2)).unwrap())
             .await
             .unwrap();
         assert_eq!(reads.lock().unwrap().len(), 17, "block 2 is still kept");
-        rpc.block_number(&BlockHash::from_0x_hex(&hash_of_byte(1)).unwrap())
+        rpc.block_ref(&BlockHash::from_0x_hex(&hash_of_byte(1)).unwrap())
             .await
             .unwrap();
         assert_eq!(

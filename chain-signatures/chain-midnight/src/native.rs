@@ -33,6 +33,7 @@ use crate::funding::{FeePayer, SealedTx, UnprovenTx, dust_deficit};
 use crate::intent::{IntentRequest, RespondCircuit, Submitted};
 use crate::landing_watch::{WatchEnd, watch_landing};
 use crate::publisher::IntentClient;
+use crate::rpc::reader::BlockRef;
 use crate::rpc::submit::{SubmitChain, SubmitRefusal};
 use crate::submit_error::SubmitError;
 use crate::types::{BlockHash, LedgerTxHash, NetworkId};
@@ -232,7 +233,7 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
         .map_err(|error| {
             SubmitError::Internal(format!("ledger parameters did not decode: {error}"))
         })?;
-        let head_number = self.chain.block_number(&head).await.map_err(node)?;
+        let after = self.chain.block_ref(&head).await.map_err(node)?;
         let ctime = self.fee_ctime_at(&head, deadline).await?;
 
         let wall = mpc_utils::time::current_unix_timestamp();
@@ -273,7 +274,7 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
             "midnight: posting respond"
         );
         let tx_id = self
-            .post(&bytes, tx_hash, &plan.spent, head_number, ttl, deadline)
+            .post(&bytes, tx_hash, &plan.spent, after, ttl, deadline)
             .await?;
         Ok(Submitted {
             tx_id,
@@ -353,7 +354,7 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
         bytes: &[u8],
         tx_hash: LedgerTxHash,
         spent: &[DustNullifier],
-        after: u64,
+        after: BlockRef,
         ttl: Timestamp,
         deadline: Instant,
     ) -> Result<LedgerTxHash, SubmitError> {
@@ -754,8 +755,8 @@ mod tests {
         head: Mutex<u64>,
         last: u64,
         step: u64,
-        /// The blocks each head read asked about, by method.
-        number_reads: Mutex<Vec<u64>>,
+        /// The blocks each header read asked about.
+        header_reads: Mutex<Vec<u64>>,
         time_reads: Mutex<Vec<u64>>,
         hash_lookups: Mutex<Vec<u64>>,
         /// What each submit answers, in turn; past the last, the node takes it.
@@ -778,7 +779,7 @@ mod tests {
                 head: Mutex::new(head),
                 last,
                 step: 1,
-                number_reads: Mutex::new(Vec::new()),
+                header_reads: Mutex::new(Vec::new()),
                 time_reads: Mutex::new(Vec::new()),
                 hash_lookups: Mutex::new(Vec::new()),
                 submit: Mutex::new(VecDeque::new()),
@@ -834,6 +835,14 @@ mod tests {
         BlockHash::from_bytes(bytes)
     }
 
+    fn block_ref(number: u64) -> BlockRef {
+        BlockRef {
+            number,
+            hash: block_hash(number),
+            parent_hash: block_hash(number.saturating_sub(1)),
+        }
+    }
+
     fn block_number_of(hash: &BlockHash) -> u64 {
         u64::from_be_bytes(hash.as_bytes()[24..].try_into().unwrap())
     }
@@ -861,10 +870,10 @@ mod tests {
 
     #[async_trait]
     impl SubmitChain for ScriptedChain {
-        async fn block_number(&self, at: &BlockHash) -> anyhow::Result<u64> {
+        async fn block_ref(&self, at: &BlockHash) -> anyhow::Result<BlockRef> {
             let number = block_number_of(at);
-            self.number_reads.lock().unwrap().push(number);
-            Ok(number)
+            self.header_reads.lock().unwrap().push(number);
+            Ok(block_ref(number))
         }
 
         async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
@@ -1235,7 +1244,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1264,7 +1273,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(1080),
                 deadline(),
             )
@@ -1355,7 +1364,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1396,7 +1405,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1419,7 +1428,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1449,7 +1458,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1491,7 +1500,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1565,7 +1574,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1589,7 +1598,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1613,7 +1622,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1635,7 +1644,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 Instant::now() + Duration::from_secs(300),
             )
@@ -1684,7 +1693,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1711,7 +1720,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1733,7 +1742,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1755,7 +1764,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(1150),
                 deadline(),
             )
@@ -1808,8 +1817,8 @@ mod tests {
 
     #[async_trait]
     impl SubmitChain for ClockChain {
-        async fn block_number(&self, at: &BlockHash) -> anyhow::Result<u64> {
-            Ok(block_number_of(at))
+        async fn block_ref(&self, at: &BlockHash) -> anyhow::Result<BlockRef> {
+            Ok(block_ref(block_number_of(at)))
         }
 
         async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
@@ -1857,7 +1866,7 @@ mod tests {
                     b"tx",
                     LedgerTxHash::from_bytes(TX_HASH),
                     &spent(),
-                    10,
+                    block_ref(10),
                     Timestamp::from_secs(5000),
                     start + Duration::from_secs(budget),
                 )
@@ -1890,7 +1899,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -1925,7 +1934,7 @@ mod tests {
                         b"tx",
                         LedgerTxHash::from_bytes(TX_HASH),
                         &spent(),
-                        10,
+                        block_ref(10),
                         Timestamp::from_secs(5000),
                         deadline(),
                     )
@@ -1944,7 +1953,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 Instant::now() + Duration::from_secs(30),
             )
@@ -1961,7 +1970,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(1080),
                 deadline(),
             )
@@ -1979,7 +1988,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -2001,7 +2010,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -2076,7 +2085,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -2125,7 +2134,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -2168,7 +2177,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &fresh,
-                13,
+                block_ref(13),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -2206,7 +2215,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -2230,7 +2239,7 @@ mod tests {
                     b"tx",
                     LedgerTxHash::from_bytes(TX_HASH),
                     &spent(),
-                    10,
+                    block_ref(10),
                     Timestamp::from_secs(5000),
                     deadline(),
                 )
@@ -2265,7 +2274,7 @@ mod tests {
                     b"tx",
                     LedgerTxHash::from_bytes(TX_HASH),
                     &spent(),
-                    10,
+                    block_ref(10),
                     Timestamp::from_secs(5000),
                     deadline(),
                 )
@@ -2310,7 +2319,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -2352,7 +2361,7 @@ mod tests {
                     b"tx",
                     LedgerTxHash::from_bytes(TX_HASH),
                     &spent(),
-                    10,
+                    block_ref(10),
                     Timestamp::from_secs(5000),
                     deadline(),
                 )
@@ -2470,7 +2479,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -2515,7 +2524,7 @@ mod tests {
                     b"tx",
                     LedgerTxHash::from_bytes(TX_HASH),
                     &spent(),
-                    10,
+                    block_ref(10),
                     Timestamp::from_secs(ttl),
                     deadline(),
                 )
@@ -2547,7 +2556,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 Instant::now() + Duration::from_secs(30),
             )
@@ -2562,7 +2571,7 @@ mod tests {
         );
         assert!(client.wallet.released.lock().unwrap().is_empty());
         assert_eq!(
-            *client.chain.number_reads.lock().unwrap(),
+            *client.chain.header_reads.lock().unwrap(),
             [11, 12],
             "a standing head is read once"
         );
@@ -2587,7 +2596,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(1070),
                 deadline(),
             )
@@ -2611,7 +2620,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -2637,7 +2646,7 @@ mod tests {
                 b"tx",
                 LedgerTxHash::from_bytes(TX_HASH),
                 &spent(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 deadline(),
             )
@@ -2649,7 +2658,7 @@ mod tests {
             *client.chain.landing_reads.lock().unwrap(),
             [11, 12, 13, 14, 15]
         );
-        assert_eq!(*client.chain.number_reads.lock().unwrap(), [13, 16]);
+        assert_eq!(*client.chain.header_reads.lock().unwrap(), [13, 16]);
         assert_eq!(
             *client.chain.time_reads.lock().unwrap(),
             [13],

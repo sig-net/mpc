@@ -11,6 +11,7 @@ use midnight_base_crypto::time::Timestamp;
 use mpc_chain_integration_core::utils::retry::RpcFailure;
 use tokio::time::Instant;
 
+use crate::rpc::reader::BlockRef;
 use crate::rpc::reads::read_verdict;
 use crate::rpc::submit::{Landing, SubmitChain};
 use crate::types::{BlockHash, LedgerTxHash};
@@ -90,7 +91,7 @@ impl std::fmt::Display for WatchEnd {
 /// `head` is the head a scan last completed at, time read included: while it
 /// stands, no block is new and no read is spent on it.
 struct ScanCursor {
-    through: u64,
+    through: BlockRef,
     head: Option<BlockHash>,
 }
 
@@ -114,21 +115,26 @@ impl ScanCursor {
         if self.head == Some(head) {
             return Ok(None);
         }
-        let head_number = chain.block_number(&head).await?;
-        while self.through < head_number {
-            let number = self.through + 1;
-            let hash = if number == head_number {
-                head
+        let head_ref = chain.block_ref(&head).await?;
+        while self.through.number < head_ref.number {
+            let number = self.through.number + 1;
+            let block = if number == head_ref.number {
+                head_ref.clone()
             } else {
-                chain
+                let hash = chain
                     .block_hash_at(number)
                     .await?
-                    .with_context(|| format!("the node has no finalized block {number}"))?
+                    .with_context(|| format!("the node has no finalized block {number}"))?;
+                BlockRef {
+                    number,
+                    hash,
+                    parent_hash: self.through.hash,
+                }
             };
-            if let Some(landing) = chain.landing(&hash, tx_hash).await? {
+            if let Some(landing) = chain.landing(&block.hash, tx_hash).await? {
                 return Ok(Some(ScanOutcome::Landed(landing)));
             }
-            self.through = number;
+            self.through = block;
         }
         if chain.block_time(&head).await? > ttl {
             return Ok(Some(ScanOutcome::Expired));
@@ -146,7 +152,7 @@ impl ScanCursor {
 pub(crate) async fn watch_landing<C: SubmitChain>(
     chain: &C,
     tx_hash: LedgerTxHash,
-    after: u64,
+    after: BlockRef,
     ttl: Timestamp,
     deadline: Instant,
 ) -> WatchEnd {
@@ -204,8 +210,9 @@ mod tests {
 
     use mpc_chain_integration_core::utils::retry::is_provider_throttled;
 
-    use crate::chain_mock::{LandingRead, ScriptedChain, TX_HASH, scan_read_rejected};
+    use crate::chain_mock::{LandingRead, ScriptedChain, TX_HASH, block_ref, scan_read_rejected};
     use crate::rpc::publisher::PinnedReads;
+    use crate::rpc::reader::BlockRef;
     use crate::rpc::reads::read_verdict;
     use crate::rpc::submit::{Landing, SubmitChain, SubmitRefusal};
     use crate::types::{BlockHash, LedgerTxHash, MidnightAddress};
@@ -229,7 +236,7 @@ mod tests {
         let end = watch_landing(
             &chain,
             tx_hash(),
-            10,
+            block_ref(10),
             Timestamp::from_secs(5000),
             far_deadline(),
         )
@@ -255,7 +262,7 @@ mod tests {
         let end = watch_landing(
             &chain,
             tx_hash(),
-            10,
+            block_ref(10),
             Timestamp::from_secs(5000),
             far_deadline(),
         )
@@ -281,7 +288,7 @@ mod tests {
         let end = watch_landing(
             &chain,
             tx_hash(),
-            10,
+            block_ref(10),
             Timestamp::from_secs(1070),
             far_deadline(),
         )
@@ -302,7 +309,7 @@ mod tests {
             let end = watch_landing(
                 &chain,
                 tx_hash(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(ttl),
                 far_deadline(),
             )
@@ -329,14 +336,14 @@ mod tests {
         let end = watch_landing(
             &chain,
             tx_hash(),
-            10,
+            block_ref(10),
             Timestamp::from_secs(5000),
             Instant::now() + Duration::from_secs(30),
         )
         .await;
         assert!(matches!(end, WatchEnd::Budget), "{end:?}");
         assert_eq!(
-            *chain.number_reads.lock().unwrap(),
+            *chain.header_reads.lock().unwrap(),
             [11, 12],
             "a standing head is read once"
         );
@@ -368,7 +375,7 @@ mod tests {
             let end = watch_landing(
                 &chain,
                 tx_hash(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 Instant::now() + Duration::from_secs(30),
             )
@@ -391,7 +398,7 @@ mod tests {
             let end = watch_landing(
                 &chain,
                 tx_hash(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 far_deadline(),
             )
@@ -424,7 +431,7 @@ mod tests {
             let end = watch_landing(
                 &chain,
                 tx_hash(),
-                number - 1,
+                block_ref(number - 1),
                 Timestamp::from_secs(5000),
                 Instant::now() + Duration::from_secs(30),
             )
@@ -448,7 +455,7 @@ mod tests {
         let end = watch_landing(
             &chain,
             tx_hash(),
-            10,
+            block_ref(10),
             Timestamp::from_secs(5000),
             far_deadline(),
         )
@@ -465,7 +472,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [11, 12, 13, 14, 15]
         );
-        assert_eq!(*chain.number_reads.lock().unwrap(), [13, 16]);
+        assert_eq!(*chain.header_reads.lock().unwrap(), [13, 16]);
         assert_eq!(
             *chain.time_reads.lock().unwrap(),
             [13],
@@ -484,7 +491,7 @@ mod tests {
         let end = watch_landing(
             &chain,
             tx_hash(),
-            10,
+            block_ref(10),
             Timestamp::from_secs(5000),
             far_deadline(),
         )
@@ -522,7 +529,7 @@ mod tests {
         let end = watch_landing(
             &chain,
             tx_hash(),
-            10,
+            block_ref(10),
             Timestamp::from_secs(5000),
             far_deadline(),
         )
@@ -555,7 +562,7 @@ mod tests {
         let end = watch_landing(
             &chain,
             tx_hash(),
-            10,
+            block_ref(10),
             Timestamp::from_secs(5000),
             far_deadline(),
         )
@@ -575,7 +582,7 @@ mod tests {
         let end = watch_landing(
             &chain,
             tx_hash(),
-            10,
+            block_ref(10),
             Timestamp::from_secs(5000),
             far_deadline(),
         )
@@ -606,7 +613,7 @@ mod tests {
         let end = watch_landing(
             &chain,
             tx_hash(),
-            10,
+            block_ref(10),
             Timestamp::from_secs(5000),
             far_deadline(),
         )
@@ -671,9 +678,8 @@ mod tests {
 
         #[async_trait::async_trait]
         impl SubmitChain for OneReadFails<'_> {
-            async fn block_number(&self, at: &BlockHash) -> anyhow::Result<u64> {
-                self.fail_or("block_number", || self.inner.block_number(at))
-                    .await
+            async fn block_ref(&self, at: &BlockHash) -> anyhow::Result<BlockRef> {
+                self.fail_or("block_ref", || self.inner.block_ref(at)).await
             }
 
             async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
@@ -719,7 +725,7 @@ mod tests {
 
         for read in [
             "finalized_head",
-            "block_number",
+            "block_ref",
             "block_hash_at",
             "block_time",
             "landing",
@@ -731,7 +737,7 @@ mod tests {
                     read,
                 },
                 tx_hash(),
-                10,
+                block_ref(10),
                 Timestamp::from_secs(5000),
                 far_deadline(),
             )
