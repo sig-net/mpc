@@ -4,6 +4,7 @@ pragma language_version >= 0.25;
 import CompactStandardLibrary;
 import "@sig-net/midnight/src/Signet";
 
+// Serialises to three bytes, the two version bytes first.
 struct BoolResponse {
   success: Boolean;
 }
@@ -186,41 +187,32 @@ export pure circuit checkResponse0(response: RespondBidirectionalEventV1, serial
   return verifyRespondBidirectionalEventV1<0>(serializedOutput, response, responseKey);
 }
 
-export circuit verifyResponse(response: RespondBidirectionalEventV1, serializedOutput: Bytes<1>): [] {
-  consumeResponse<1>(response, serializedOutput);
+export circuit verifyResponse(response: RespondBidirectionalEventV1, serializedOutput: Bytes<3>): [] {
+  consumeResponse<3>(response, serializedOutput);
   assert(response.outputKind == OutputKind.executed, "Expected executed outcome");
-  assert(deserialize<BoolResponse, 1>(serializedOutput).success, "Foreign call reported failure");
+  assert(deserialize<BoolResponse, 3>(serializedOutput).success, "Foreign call reported failure");
 }
 
-export pure circuit checkResponse1(response: RespondBidirectionalEventV1, serializedOutput: Bytes<1>, responseKey: Secp256k1Point): Boolean {
-  return verifyRespondBidirectionalEventV1<1>(serializedOutput, response, responseKey);
+export pure circuit checkResponse3(response: RespondBidirectionalEventV1, serializedOutput: Bytes<3>, responseKey: Secp256k1Point): Boolean {
+  return verifyRespondBidirectionalEventV1<3>(serializedOutput, response, responseKey);
 }
 
-export circuit verifyResponse8(response: RespondBidirectionalEventV1, serializedOutput: Bytes<8>): [] {
-  consumeResponse<8>(response, serializedOutput);
-  assert(response.outputKind == OutputKind.executed, "Expected executed outcome");
-}
-
-export pure circuit checkResponse8(response: RespondBidirectionalEventV1, serializedOutput: Bytes<8>, responseKey: Secp256k1Point): Boolean {
-  return verifyRespondBidirectionalEventV1<8>(serializedOutput, response, responseKey);
-}
-
-export circuit verifyResponse20(response: RespondBidirectionalEventV1, serializedOutput: Bytes<20>): [] {
-  consumeResponse<20>(response, serializedOutput);
+export circuit verifyResponse22(response: RespondBidirectionalEventV1, serializedOutput: Bytes<22>): [] {
+  consumeResponse<22>(response, serializedOutput);
   assert(response.outputKind == OutputKind.executed, "Expected executed outcome");
 }
 
-export pure circuit checkResponse20(response: RespondBidirectionalEventV1, serializedOutput: Bytes<20>, responseKey: Secp256k1Point): Boolean {
-  return verifyRespondBidirectionalEventV1<20>(serializedOutput, response, responseKey);
+export pure circuit checkResponse22(response: RespondBidirectionalEventV1, serializedOutput: Bytes<22>, responseKey: Secp256k1Point): Boolean {
+  return verifyRespondBidirectionalEventV1<22>(serializedOutput, response, responseKey);
 }
 
-export circuit verifyResponse32(response: RespondBidirectionalEventV1, serializedOutput: Bytes<32>): [] {
-  consumeResponse<32>(response, serializedOutput);
+export circuit verifyResponse34(response: RespondBidirectionalEventV1, serializedOutput: Bytes<34>): [] {
+  consumeResponse<34>(response, serializedOutput);
   assert(response.outputKind == OutputKind.executed, "Expected executed outcome");
 }
 
-export pure circuit checkResponse32(response: RespondBidirectionalEventV1, serializedOutput: Bytes<32>, responseKey: Secp256k1Point): Boolean {
-  return verifyRespondBidirectionalEventV1<32>(serializedOutput, response, responseKey);
+export pure circuit checkResponse34(response: RespondBidirectionalEventV1, serializedOutput: Bytes<34>, responseKey: Secp256k1Point): Boolean {
+  return verifyRespondBidirectionalEventV1<34>(serializedOutput, response, responseKey);
 }
 
 // Test-only shapes for the partial-success review, kept to one circuit so the caller's

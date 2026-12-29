@@ -191,11 +191,14 @@ _check-midnight-fixtures $test="":
     check_path "$pkg/node_modules/.bin/tsx"
     check_path "$pkg/node_modules/@sig-net/midnight-responder/dist/managed/keys/respond.prover"
     check_path "$pkg/devtools/real-stack/managed/SignetSigner/contract/index.js"
-    contracts="caller erc20-vault"
-    # driver.ts loads tron-vault on demand only for the Tron vault test.
-    if [ -z "$test" ] || [ "$test" = "midnight_vault_tron_withdraw_with_real_mpc" ]; then
-        contracts="$contracts tron-vault"
-    fi
+    contracts="caller"
+    # driver.ts loads each vault on demand, and the Tron vault's module imports the ERC20 vault's.
+    case "$test" in
+        "" | midnight_vault_tron_withdraw_with_real_mpc)
+            contracts="$contracts erc20-vault tron-vault" ;;
+        midnight_vault_operations_complete_with_real_mpc | midnight_partial_success_review_shapes)
+            contracts="$contracts erc20-vault" ;;
+    esac
     for contract in $contracts; do
         check_path "$pkg/devtools/real-stack/managed/$contract/contract/index.js"
         check_path "$pkg/devtools/real-stack/managed/$contract/keys"

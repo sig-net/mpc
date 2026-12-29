@@ -57,12 +57,13 @@ struct OutputTrace {
 
 fn output_cases() -> anyhow::Result<Vec<OutputCase>> {
     let mut cases = Vec::new();
-    // The target returns the ABI word 1. A uint256 is attested little-endian, a bytes32 in
-    // wire order, and a reverted call attests an empty output.
+    // The target returns the ABI word 1. An executed output is the two version bytes, then
+    // the values: a uint256 little-endian, a bytes32 in wire order. A reverted call attests
+    // an empty output.
     for (output_type, expected_output, failed) in [
-        ("bool", "01".to_string(), false),
-        ("uint256", format!("01{}", "00".repeat(31)), false),
-        ("bytes32", format!("{}01", "00".repeat(31)), false),
+        ("bool", "000001".to_string(), false),
+        ("uint256", format!("000001{}", "00".repeat(31)), false),
+        ("bytes32", format!("0000{}01", "00".repeat(31)), false),
         ("uint256", String::new(), true),
     ] {
         cases.push(OutputCase {
@@ -553,7 +554,7 @@ async fn midnight_to_ethereum_to_midnight_consumes_caller_response() -> anyhow::
             replacement_attested = true;
             (
                 &after_impersonation,
-                &[1][..],
+                &[0, 0, 1][..],
                 mpc_primitives::AttestationOutcomeKind::Executed,
             )
         };
@@ -583,7 +584,7 @@ async fn midnight_to_ethereum_to_midnight_consumes_caller_response() -> anyhow::
     // responses using the same signature checks as a finalized EVM revert.
     midnight.settle_response(victim_id, &[], true).await?;
     midnight
-        .settle_response(replacement_id, &[1], false)
+        .settle_response(replacement_id, &[0, 0, 1], false)
         .await?;
     let ChainEvent::Block(final_block) = events
         .wait_for(|event| matches!(event, ChainEvent::Block(_)), EVENT_TIMEOUT)
@@ -933,7 +934,7 @@ async fn midnight_indexes_notifications_by_transcript_placement() -> anyhow::Res
         })
         .await?;
     for id in &expected {
-        expect_executed_attestation(id, &observed.attested[id], heights[id], &[1])?;
+        expect_executed_attestation(id, &observed.attested[id], heights[id], &[0, 0, 1])?;
     }
     let final_block = observed.next_block(&mut events).await?;
     for id in expected.iter().chain(&skipped) {

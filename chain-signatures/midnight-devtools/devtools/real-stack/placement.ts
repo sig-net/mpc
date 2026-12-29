@@ -1,4 +1,4 @@
-import type { ProofProvider } from "@midnight-ntwrk/midnight-js/types";
+import type { ProofProvider } from "@midnightntwrk/midnight-js/types";
 import {
   Transaction,
   type AlignedValue,
