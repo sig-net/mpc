@@ -30,7 +30,7 @@ A one-shot input generated ahead of time and consumed by at most one
 `storage/protocol_storage.rs`). Each artifact has a single [owner](#owner) and
 a set of [holders](#holder).
 
-Its states at a node are stored (in Redis), `Generating`, `Pending`,
+Its states at a node are stored, `Generating`, `Pending`,
 `Using` and absent; the three in code font live only in memory
 (`ReservedKind`, `storage/protocol_storage.rs`). See
 [state-sync.md](state-sync.md#1-artifacts-and-their-states).
@@ -329,7 +329,7 @@ same one (`SignId`, `signet-primitives/src/crypto.rs`). See
 A [proposer](#proposer)'s claim on one of its own stored
 [artifacts](#artifact) for a [posit](#posit), so that its other posits
 running at the same time do not pick the same artifact. The artifact stays
-stored. The START commit removes it from Redis and makes it `Using`; a posit
+stored. The START commit removes it from storage and makes it `Using`; a posit
 that ends before START releases it. A reservation
 is local to the proposer and kept only in memory, so a restart drops it
 (`ArtifactReservation`, `ReservedKind::Pending`,

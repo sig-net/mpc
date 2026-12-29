@@ -10,15 +10,12 @@ describes the implementation: `protocol/sync/mod.rs` and
 ## TL;DR
 
 An owner sends each peer the ids of the triple pairs and presignatures it
-owns. The peer drops its stored shares of that owner's artifacts that are not
-on the list, and answers with the listed ids it holds no share of. The owner
-removes that peer from those artifacts' holder sets and deletes any artifact
-left with fewer than t holders. Sync only ever removes, so it cannot create a
-second use of an artifact.
-
-Sections: 1 artifacts and their states, 2 when sync runs and what uses its
-result, 3 the exchange, 4 assumptions, 5 properties, 6 why they hold,
-7 limits.
+owns and holds, including those still being generated or in use. The peer
+drops its stored shares of that owner's artifacts that are not on the list,
+and answers with the listed ids it holds no share of. The owner removes that
+peer from those artifacts' holder sets and deletes any artifact left with
+fewer than t holders. Sync only ever removes, so it cannot create a second
+use of an artifact.
 
 ## 1. Artifacts and their states
 
@@ -99,7 +96,7 @@ peer enters `Syncing`:
 
 A peer returns to `Active` only after both the triple and the presignature
 part of its reply were applied (`process_sync_responses`). Until then the
-node invites it to no new posit.
+node leaves it out of the active set that proposers pick from.
 
 The owner starts a generation or signature that consumes an artifact only
 with holders it sees as active, and skips an artifact with fewer than t such
@@ -146,7 +143,8 @@ artifact once fewer than t holders remain.
 Those of [system-model.md](system-model.md), and:
 
 - Each Redis script runs atomically.
-- Artifact ids are random, so two owners' ids do not collide.
+- Triple pair ids are random and a presignature's id is a hash of its triple
+  pair's id (`hash_as_id`), so two owners' ids do not collide.
 
 ## 5. Properties
 
@@ -167,8 +165,9 @@ counts honest: breaking one costs artifacts or rounds, never a second use.
   t holders or is deleted in the same step, and an owned artifact named in a
   reply that has no holder set is deleted. So an artifact a reply leaves
   unusable stops counting toward the owner's stock.
-- **SY5.** The owner invites a peer it sees as `Syncing` (section 2) to no
-  posit until it has applied a reply from that peer in full, both the triple
+- **SY5.** Best effort: the owner invites only peers in the active
+  set it last read, and a peer in `Syncing` rejoins that set only
+  once the owner has applied a reply from it in full, both the triple
   and the presignature part. Applying the reply removes the peer from the
   holder set of each listed id the owner still owns and the peer had no
   complete stored share of when it handled the request.
@@ -221,7 +220,10 @@ None of these lets an artifact be consumed twice; each can cost an artifact.
   holder missing a triple pair (rejected in a presignature posit) or a lone
   stale holder in a sign posit whose round still succeeds waits for a
   reconnect.
-- A posit proposed before a peer entered `Syncing` still includes it.
+- A posit still includes a peer that entered `Syncing` after the proposer
+  read its active set. A sign proposer reads it once per round, before it
+  waits for a slot and a presignature (`organize.rs`). A peer without the
+  share rejects, which can cost the round.
 - A reply the peer sent before it restarted can still end its `Syncing`
   state. If the peer lost its Redis in the restart, the owner marks it active
   without a sync after the loss.
