@@ -132,10 +132,9 @@ answered or timed out (`SYNC_TIMEOUT`).
 
 The peer handles the request in one script (`remove_outdated`). It deletes
 its stored shares of the sender's artifacts that are not listed, and its
-incomplete records of listed ids, keeping a share that another owner's set
-holds. It answers with the listed ids it has no complete stored share of,
-leaving out ids it holds as `Generating` or `Using` before or after the
-script.
+incomplete records of listed ids in the sender's owned set. It answers with
+the listed ids it has no complete stored share of, leaving out ids it holds
+as `Generating` or `Using` before or after the script.
 
 The owner handles each id in a reply only if it was not `Generating` when the
 owner built the request and is still in its owned set

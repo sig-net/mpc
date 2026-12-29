@@ -788,7 +788,6 @@ impl<A: ProtocolArtifact, Phase> ProtocolStorage<A, Phase> {
         const SCRIPT: &str = r#"
             local artifact_key = KEYS[1]
             local owner_key = KEYS[2]
-            local owner_keys = KEYS[3]
 
             -- convert the list of ids to a table for easy lookup
             local owner_shares = {}
@@ -841,20 +840,9 @@ impl<A: ProtocolArtifact, Phase> ProtocolStorage<A, Phase> {
                 local artifact_exists = redis.call("HEXISTS", artifact_key, id) == 1
                 local holders_exist = redis.call("EXISTS", holders_key) == 1
                 if not owner_has or not artifact_exists or not holders_exist then
-                    -- another owner's share is not the sender's to delete
-                    local other_owner = false
-                    if not owner_has and artifact_exists then
-                        for _, key in ipairs(redis.call("SMEMBERS", owner_keys)) do
-                            if key ~= owner_key and redis.call("SISMEMBER", key, id) == 1 then
-                                other_owner = true
-                                break
-                            end
-                        end
-                    end
-                    if not other_owner then
-                        if artifact_exists then
-                            redis.call("HDEL", artifact_key, id)
-                        end
+                    -- only clean up the sender's own records
+                    if owner_has then
+                        redis.call("HDEL", artifact_key, id)
                         redis.call("SREM", owner_key, id)
                         redis.call("UNLINK", holders_key)
                     end
@@ -882,7 +870,6 @@ impl<A: ProtocolArtifact, Phase> ProtocolStorage<A, Phase> {
         let result: RemoveOutdatedScriptResult<A::Id> = redis::Script::new(SCRIPT)
             .key(&self.artifact_key)
             .key(owner_key(&self.owner_keys, owner))
-            .key(&self.owner_keys)
             // NOTE: this encodes each entry of owner_shares as a separate ARGV[index] entry.
             .arg(owner_shares)
             .invoke_async(&mut conn)
