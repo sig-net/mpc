@@ -10882,9 +10882,9 @@ dependencies = [
 
 [[package]]
 name = "signet-midnight-serde"
-version = "0.24.0"
+version = "0.28.0-rc.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c7d0bdb4d2a9159f0b3b3394d67ce1ff84eb04f2ee17cd4d25a67d5ceb45f6f"
+checksum = "9f13f47f8e28dc913238d3a7a46e2987bb2cbffa457de5859e112524529ce58f"
 dependencies = [
  "borsh",
 ]

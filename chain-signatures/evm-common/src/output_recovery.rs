@@ -130,9 +130,8 @@ impl From<TraceOutput> for TracedReturn {
 /// plain-transfer behavior and synthesizes response defaults from
 /// `respond_serialization_schema` (for example, `bool true`).
 ///
-/// [`RespondEncoding::OutputSchemaBorsh`] responses derive their Borsh encoding
-/// from the output schema alone and ignore `respond_serialization_schema`;
-/// plain transfers and void calls attest an empty output.
+/// [`RespondEncoding::OutputSchemaMidnight`] responses are [`executed_output`], which
+/// ignores `respond_serialization_schema`.
 pub fn build_serialized_output(
     is_contract_call: bool,
     output_deserialization_schema: &[u8],
@@ -141,7 +140,7 @@ pub fn build_serialized_output(
     respond_serialization_schema: &[u8],
 ) -> anyhow::Result<Vec<u8>> {
     let format = match respond_encoding {
-        RespondEncoding::OutputSchemaBorsh => {
+        RespondEncoding::OutputSchemaMidnight => {
             return executed_output(
                 is_contract_call,
                 output_deserialization_schema,
@@ -194,7 +193,7 @@ pub fn validate_schemas(
 ) -> anyhow::Result<()> {
     let is_contract_call = is_contract_call(calldata);
     match respond_encoding {
-        RespondEncoding::OutputSchemaBorsh => {
+        RespondEncoding::OutputSchemaMidnight => {
             validate_output_schema(is_contract_call, output_deserialization_schema)
         }
         RespondEncoding::RespondSchema(_) => {
@@ -470,7 +469,7 @@ mod tests {
     fn validate_schemas_agrees_with_extraction() {
         let abi = RespondEncoding::RespondSchema(SerDeserFormat::Abi);
         let borsh = RespondEncoding::RespondSchema(SerDeserFormat::Borsh);
-        let output_borsh = RespondEncoding::OutputSchemaBorsh;
+        let output_midnight = RespondEncoding::OutputSchemaMidnight;
         let call = [0xa9, 0x05, 0x9c, 0xbb];
         let bool_schema: &[u8] = br#"[{"name":"ok","type":"bool"}]"#;
         let string_schema: &[u8] = br#"[{"name":"s","type":"string"}]"#;
@@ -511,10 +510,10 @@ mod tests {
             (&call, function_schema, borsh, function_schema, traced(abi_uint256(0)), false),
             (&[], b"", borsh, b"", TraceOutput::NotTraced, false),
             (&call, bool_schema, borsh, b"{", traced(abi_bool(true)), false),
-            (&call, bool_schema, output_borsh, b"", traced(abi_bool(true)), true),
-            (&[], b"", output_borsh, b"", TraceOutput::NotTraced, true),
-            (&call, string_schema, output_borsh, b"", traced(abi_bool(true)), false),
-            (&[], bool_schema, output_borsh, b"", TraceOutput::NotTraced, false),
+            (&call, bool_schema, output_midnight, b"", traced(abi_bool(true)), true),
+            (&[], b"", output_midnight, b"", TraceOutput::NotTraced, true),
+            (&call, string_schema, output_midnight, b"", traced(abi_bool(true)), false),
+            (&[], bool_schema, output_midnight, b"", TraceOutput::NotTraced, false),
         ];
         for (calldata, output, format, respond, trace, accepted) in cases {
             let case = format!("{format:?} {calldata:?} {output:?} {respond:?}");
@@ -628,16 +627,16 @@ mod tests {
             RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             output_schema,
         );
-        let output_borsh_result = build_serialized_output(
+        let output_midnight_result = build_serialized_output(
             true,
             output_schema,
             TraceOutput::Output(trace),
-            RespondEncoding::OutputSchemaBorsh,
+            RespondEncoding::OutputSchemaMidnight,
             b"",
         );
 
         assert!(abi_result.is_ok());
-        let err = output_borsh_result.expect_err("Midnight responses carry no string outputs");
+        let err = output_midnight_result.expect_err("Midnight responses carry no string outputs");
         assert!(format!("{err}").contains("unsupported ABI output types"));
     }
 
@@ -648,12 +647,12 @@ mod tests {
             true,
             bool_schema,
             TraceOutput::Output(abi_bool(true)),
-            RespondEncoding::OutputSchemaBorsh,
+            RespondEncoding::OutputSchemaMidnight,
             b"",
         )
         .unwrap();
 
-        assert_eq!(out, vec![1]);
+        assert_eq!(out, vec![0, 0, 1]);
     }
 
     #[test]
@@ -664,31 +663,31 @@ mod tests {
                 true,
                 output_schema,
                 TraceOutput::Output(abi_bool(true)),
-                RespondEncoding::OutputSchemaBorsh,
+                RespondEncoding::OutputSchemaMidnight,
                 respond_schema,
             )
             .unwrap();
-            assert_eq!(out, vec![1]);
+            assert_eq!(out, vec![0, 0, 1]);
         }
     }
 
     #[test]
-    fn build_serialized_output_midnight_plain_transfer_attests_empty_output() {
+    fn build_serialized_output_midnight_plain_transfer_attests_the_version_bytes_alone() {
         let out = build_serialized_output(
             false,
             b"[]",
             TraceOutput::NotTraced,
-            RespondEncoding::OutputSchemaBorsh,
+            RespondEncoding::OutputSchemaMidnight,
             br#"[{"name":"ok","type":"bool"}]"#,
         )
         .unwrap();
-        assert!(out.is_empty());
+        assert_eq!(out, [0, 0]);
 
         let err = build_serialized_output(
             false,
             br#"[{"name":"ok","type":"bool"}]"#,
             TraceOutput::NotTraced,
-            RespondEncoding::OutputSchemaBorsh,
+            RespondEncoding::OutputSchemaMidnight,
             br#"[{"name":"ok","type":"bool"}]"#,
         )
         .expect_err("a plain transfer cannot fill a non-empty output schema");
@@ -696,17 +695,17 @@ mod tests {
     }
 
     #[test]
-    fn build_serialized_output_midnight_void_call_attests_empty_output() {
+    fn build_serialized_output_midnight_void_call_attests_the_version_bytes_alone() {
         let out = build_serialized_output(
             true,
             b"[]",
             TraceOutput::NoReturnData,
-            RespondEncoding::OutputSchemaBorsh,
+            RespondEncoding::OutputSchemaMidnight,
             br#"[{"name":"ok","type":"bool"}]"#,
         )
         .unwrap();
 
-        assert!(out.is_empty());
+        assert_eq!(out, [0, 0]);
     }
 
     #[test]
@@ -831,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn build_serialized_output_borsh_uses_native_widths() {
+    fn build_serialized_output_midnight_uses_native_widths() {
         let bytes4 = alloy::primitives::B256::right_padding_from(&[0xde, 0xad, 0xbe, 0xef]);
         let cases = [
             (

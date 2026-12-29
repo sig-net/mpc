@@ -1,14 +1,14 @@
 //! The respond output a Midnight request attests for an executed EVM transaction.
 //!
-//! Mirrors `executedEvmRespondOutput` in `@sig-net/midnight`: the bytes are the Borsh
-//! encoding of a struct with one member per output-schema field, in schema order, so the
-//! encoding derives from the output schema alone and the request's respond schema is
+//! Mirrors `executedEvmRespondOutput` in `@sig-net/midnight`: the bytes are the Compact
+//! serialisation of a struct with one member per output-schema field, in schema order, so
+//! the encoding derives from the output schema alone and the request's respond schema is
 //! ignored. Byte-level behavior is pinned by the TypeScript oracle corpus in
 //! `tests/fixtures/midnight_respond_vectors.json`.
 //!
 //! `TracedReturn` is deliberately neutral: an execution target converts its own trace
-//! result into it, and a void call's missing return data is empty output, so only trace
-//! availability is distinguished. Schema parsing keeps `alloy::json_abi::Param` because it
+//! result into it, and a void call's missing return data is a struct with no members, so
+//! only trace availability is distinguished. Schema parsing keeps `alloy::json_abi::Param` because it
 //! enforces Solidity-identifier validation whose exact rules the oracle corpus does not pin.
 
 use std::collections::HashSet;
@@ -17,6 +17,47 @@ use alloy::json_abi::Param;
 use alloy::primitives::Bytes;
 use anyhow::Context as _;
 use signet_midnight_serde::BorshSerialize;
+use signet_midnight_serde::borsh::io::{self, Write};
+
+/// Build the attested output of an executed transaction from its output schema, whether it
+/// was a contract call, and its traced return data.
+///
+/// An empty schema with no return data (a plain transfer, or a call that returned nothing)
+/// attests a struct with no members. A non-empty schema with canonical return data encodes every
+/// field. Any other combination, a non-canonical schema, or an unsupported type is refused.
+pub fn executed_output(
+    is_contract_call: bool,
+    output_schema: &[u8],
+    trace: TracedReturn,
+) -> anyhow::Result<Vec<u8>> {
+    let fields = parse_output_schema(output_schema)?;
+    let expects_output = !fields.is_empty();
+    if !is_contract_call {
+        anyhow::ensure!(
+            !expects_output,
+            "a plain transfer returns nothing, but the output schema declares return values"
+        );
+        return serialize(&OutputRecord(Vec::new()));
+    }
+    let return_data = match trace {
+        TracedReturn::NotTraced => {
+            anyhow::bail!("contract-call output extraction requires trace output")
+        }
+        TracedReturn::Returned(data) => data,
+    };
+    if return_data.is_empty() {
+        anyhow::ensure!(
+            !expects_output,
+            "the contract call returned no data, but the output schema declares return values"
+        );
+        return serialize(&OutputRecord(Vec::new()));
+    }
+    anyhow::ensure!(
+        expects_output,
+        "the contract call returned data, but the output schema declares no return values"
+    );
+    encode(&fields, &return_data)
+}
 
 const ABI_WORD_BYTES: usize = 32;
 const EVM_ADDRESS_BYTES: usize = 20;
@@ -62,15 +103,6 @@ impl OutputKind {
             .then_some(Self::FixedBytes(length))
     }
 
-    fn width(self) -> usize {
-        match self {
-            Self::Bool => 1,
-            Self::Uint256 => ABI_WORD_BYTES,
-            Self::Address => EVM_ADDRESS_BYTES,
-            Self::FixedBytes(length) => length,
-        }
-    }
-
     /// Whether `word` is the canonical ABI encoding of a value of this type.
     fn is_canonical(self, word: &[u8; ABI_WORD_BYTES]) -> bool {
         let zero = |bytes: &[u8]| bytes.iter().all(|byte| *byte == 0);
@@ -97,46 +129,6 @@ struct CanonicalField<'a> {
     typ: &'a str,
 }
 
-/// Build the attested output of an executed transaction from its output schema, whether it
-/// was a contract call, and its traced return data.
-///
-/// An empty schema with no return data (a plain transfer, or a call that returned nothing)
-/// attests an empty output. A non-empty schema with canonical return data encodes every
-/// field. Any other combination, a non-canonical schema, or an unsupported type is refused.
-pub fn executed_output(
-    is_contract_call: bool,
-    output_schema: &[u8],
-    trace: TracedReturn,
-) -> anyhow::Result<Vec<u8>> {
-    let fields = parse_output_schema(output_schema)?;
-    let expects_output = !fields.is_empty();
-    if !is_contract_call {
-        anyhow::ensure!(
-            !expects_output,
-            "a plain transfer returns nothing, but the output schema declares return values"
-        );
-        return Ok(Vec::new());
-    }
-    let return_data = match trace {
-        TracedReturn::NotTraced => {
-            anyhow::bail!("contract-call output extraction requires trace output")
-        }
-        TracedReturn::Returned(data) => data,
-    };
-    if return_data.is_empty() {
-        anyhow::ensure!(
-            !expects_output,
-            "the contract call returned no data, but the output schema declares return values"
-        );
-        return Ok(Vec::new());
-    }
-    anyhow::ensure!(
-        expects_output,
-        "the contract call returned data, but the output schema declares no return values"
-    );
-    encode(&fields, &return_data)
-}
-
 /// Refuse what [`executed_output`] refuses whatever the call returns, by running it on
 /// all-zero return data, canonical for every supported type.
 pub fn validate_output_schema(is_contract_call: bool, output_schema: &[u8]) -> anyhow::Result<()> {
@@ -145,8 +137,8 @@ pub fn validate_output_schema(is_contract_call: bool, output_schema: &[u8]) -> a
     executed_output(is_contract_call, output_schema, zeros).map(drop)
 }
 
-/// Check that the return data is canonical ABI for the declared fields, then append each
-/// field's Borsh encoding in schema order. Words past the declared fields are not checked.
+/// Check that the return data is canonical ABI for the declared fields, then serialise
+/// their values in schema order. Words past the declared fields are not checked.
 fn encode(fields: &[OutputField], return_data: &[u8]) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(
         return_data.len().is_multiple_of(ABI_WORD_BYTES),
@@ -161,8 +153,7 @@ fn encode(fields: &[OutputField], return_data: &[u8]) -> anyhow::Result<Vec<u8>>
         words.len(),
         fields.len()
     );
-    let width = fields.iter().map(|field| field.kind.width()).sum();
-    let mut out = Vec::with_capacity(width);
+    let mut values = Vec::with_capacity(fields.len());
     for (field, word) in fields.iter().zip(words) {
         anyhow::ensure!(
             field.kind.is_canonical(word),
@@ -170,23 +161,51 @@ fn encode(fields: &[OutputField], return_data: &[u8]) -> anyhow::Result<Vec<u8>>
             field.name,
             hex::encode(word)
         );
-        match field.kind {
-            OutputKind::Bool => (word[ABI_WORD_BYTES - 1] == 1).serialize(&mut out)?,
+        values.push(match field.kind {
+            OutputKind::Bool => FieldValue::Bool(word[ABI_WORD_BYTES - 1] == 1),
             OutputKind::Uint256 => {
-                let mut little_endian = *word;
+                let mut little_endian = word.to_vec();
                 little_endian.reverse();
-                little_endian.serialize(&mut out)?;
+                FieldValue::Bytes(little_endian)
             }
             OutputKind::Address => {
-                <[u8; EVM_ADDRESS_BYTES]>::try_from(&word[ABI_WORD_BYTES - EVM_ADDRESS_BYTES..])?
-                    .serialize(&mut out)?;
+                FieldValue::Bytes(word[ABI_WORD_BYTES - EVM_ADDRESS_BYTES..].to_vec())
             }
-            // A Borsh `[u8; N]` is its N bytes.
-            OutputKind::FixedBytes(length) => out.extend_from_slice(&word[..length]),
+            OutputKind::FixedBytes(length) => FieldValue::Bytes(word[..length].to_vec()),
+        });
+    }
+    serialize(&OutputRecord(values))
+}
+
+fn serialize(record: &OutputRecord) -> anyhow::Result<Vec<u8>> {
+    signet_midnight_serde::serialize(record, None).context("serialising the output struct")
+}
+
+/// A struct with one member per output-schema field, in schema order.
+struct OutputRecord(Vec<FieldValue>);
+
+/// The value of one output member, in the Borsh form of its Compact type.
+enum FieldValue {
+    Bool(bool),
+    /// A Borsh `[u8; N]` is its N bytes.
+    Bytes(Vec<u8>),
+}
+
+impl BorshSerialize for OutputRecord {
+    /// Writes the members back to back, as a struct does: no length prefix.
+    fn serialize<W: Write>(&self, writer: &mut W) -> io::Result<()> {
+        self.0.iter().try_for_each(|value| value.serialize(writer))
+    }
+}
+
+impl BorshSerialize for FieldValue {
+    /// Writes the member's value alone, as a struct member is: no variant tag.
+    fn serialize<W: Write>(&self, writer: &mut W) -> io::Result<()> {
+        match self {
+            Self::Bool(value) => value.serialize(writer),
+            Self::Bytes(bytes) => writer.write_all(bytes),
         }
     }
-    debug_assert_eq!(out.len(), width);
-    Ok(out)
 }
 
 /// Parse an output schema in its canonical on-chain form: the bytes before the first NUL
@@ -307,6 +326,22 @@ mod tests {
             }
         };
         executed_output(is_contract_call, output_schema, trace)
+    }
+
+    #[test]
+    fn plain_transfer_attests_the_version_bytes_alone() {
+        for output_schema in [&b""[..], b"[]"] {
+            let output = executed_output(false, output_schema, TracedReturn::NotTraced).unwrap();
+            assert_eq!(output, [0, 0]);
+        }
+    }
+
+    #[test]
+    fn call_without_return_data_attests_the_version_bytes_alone() {
+        for output_schema in [&b""[..], b"[]"] {
+            let trace = TracedReturn::Returned(Bytes::new());
+            assert_eq!(executed_output(true, output_schema, trace).unwrap(), [0, 0]);
+        }
     }
 
     #[test]

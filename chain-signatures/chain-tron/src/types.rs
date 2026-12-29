@@ -229,16 +229,16 @@ mod tests {
         let succeeded = receipt(Some("SUCCESS"), None);
         assert!(matches!(
             succeeded.execution_outcome(&watcher_tx(1).2).unwrap(),
-            ExecutionOutcome::Success { output } if output.is_empty()
+            ExecutionOutcome::Success { output } if output == [0, 0]
         ));
 
-        // contractResult[0] decoded and re-serialized: Borsh `false` (`OutputSchemaBorsh`).
+        // contractResult[0] decoded and re-serialized: the version bytes, then Borsh `false`.
         let returning = receipt_returning(vec![vec![0u8; 32]]);
         assert!(matches!(
             returning
                 .execution_outcome(&schema_carrying_tx(1).2)
                 .unwrap(),
-            ExecutionOutcome::Success { output } if output == vec![0]
+            ExecutionOutcome::Success { output } if output == [0, 0, 0]
         ));
         // Deterministic against immutable data: Terminal, not Retryable.
         let undecodable = receipt_returning(vec![vec![0u8; 2]]);
