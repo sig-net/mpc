@@ -12,7 +12,7 @@ pub enum RespondEncoding {
     /// Legacy mode: encode against the request's `respond_serialization_schema`
     /// (synthesizing defaults for plain transfers and void calls).
     RespondSchema(SerDeserFormat),
-    /// V1 mode (`doc/bidirectional-wire.md` §1, §3.2.2): the Compact serialisation,
+    /// V1 mode (`doc/bidirectional-wire.md` §3.2.2): the Compact serialisation,
     /// version bytes then Borsh, of a struct derived from
     /// `output_deserialization_schema` alone (no members for plain transfers and
     /// void calls, and an empty output for failures), enforcing Compact's canonical
