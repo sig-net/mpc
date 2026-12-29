@@ -103,6 +103,43 @@ enum ScanOutcome {
 }
 
 impl ScanCursor {
+    /// Walks backwards from `head` (`number > self.through.number`) by `parent_hash`
+    /// down to `self.through.hash`, returning the verified blocks in ascending order.
+    async fn unvisited_ancestors<C: SubmitChain>(
+        &self,
+        chain: &C,
+        head: BlockRef,
+    ) -> anyhow::Result<Vec<BlockRef>> {
+        let mut unvisited = vec![head];
+        loop {
+            let child = unvisited.last().expect("seeded with head");
+            let expected_number = child.number - 1;
+            let parent_hash = child.parent_hash;
+            if expected_number == self.through.number {
+                anyhow::ensure!(
+                    parent_hash == self.through.hash,
+                    "midnight block {} ({}) has parent {parent_hash}, expected finalized block {} \
+                     ({})",
+                    child.number,
+                    child.hash,
+                    self.through.number,
+                    self.through.hash,
+                );
+                unvisited.reverse();
+                return Ok(unvisited);
+            }
+            let parent = chain.block_ref(&parent_hash).await?;
+            anyhow::ensure!(
+                parent.hash == parent_hash && parent.number == expected_number,
+                "midnight block {parent_hash} reported header ({}, {}), expected \
+                 ({expected_number}, {parent_hash})",
+                parent.number,
+                parent.hash,
+            );
+            unvisited.push(parent);
+        }
+    }
+
     /// Verifies the `parent_hash` chain from `finalized_head` back to `through`,
     /// scans any unvisited finalized blocks in ascending order for `tx_hash`,
     /// then compares the head's time with `ttl`; `Ok(None)` when the head stands
@@ -134,34 +171,7 @@ impl ScanCursor {
                 );
             }
             std::cmp::Ordering::Greater => {
-                let mut unvisited = vec![head_ref];
-                loop {
-                    let child = unvisited.last().expect("seeded with head_ref");
-                    let expected_number = child.number - 1;
-                    let parent_hash = child.parent_hash;
-                    if expected_number == self.through.number {
-                        anyhow::ensure!(
-                            parent_hash == self.through.hash,
-                            "midnight block {} ({}) has parent {parent_hash}, expected finalized \
-                             block {} ({})",
-                            child.number,
-                            child.hash,
-                            self.through.number,
-                            self.through.hash,
-                        );
-                        break;
-                    }
-                    let parent = chain.block_ref(&parent_hash).await?;
-                    anyhow::ensure!(
-                        parent.hash == parent_hash && parent.number == expected_number,
-                        "midnight block {parent_hash} reported header ({}, {}), expected \
-                         ({expected_number}, {parent_hash})",
-                        parent.number,
-                        parent.hash,
-                    );
-                    unvisited.push(parent);
-                }
-                for block in unvisited.into_iter().rev() {
+                for block in self.unvisited_ancestors(chain, head_ref).await? {
                     if let Some(landing) = chain.landing(&block.hash, tx_hash).await? {
                         return Ok(Some(ScanOutcome::Landed(landing)));
                     }
