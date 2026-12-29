@@ -77,7 +77,7 @@ jobs:
           path: |
             ~/.compact
             ~/.local/bin/compact
-          key: compact-${{ runner.os }}-launcher0.5.3-compactc0.36.0
+          key: compact-${{ runner.os }}-launcher0.6.0-compactc0.38.0
 
       # The recipe sig-net/midnight-integration's ci.yml uses for the same pins.
       - name: Install pinned Compact toolchain
@@ -85,25 +85,25 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.compact/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$HOME/.compact/bin:$PATH"
-          # Launcher pinned to compact-v0.5.3 (never releases/latest).
+          # Launcher pinned to compact-v0.6.0 (never releases/latest).
           if ! command -v compact >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -LsSf --retry 4 -o /tmp/compact-installer.sh \
-              https://github.com/midnightntwrk/compact/releases/download/compact-v0.5.3/compact-installer.sh
-            echo "5ad9c8f53dd09c39ebd4290dc47d1742d36b01ad65859eed41e7658ac65bdff8  /tmp/compact-installer.sh" | sha256sum -c
+              https://github.com/midnightntwrk/compact/releases/download/compact-v0.6.0/compact-installer.sh
+            echo "b82823c052e65a322722d8b129b104c3ca7673312eecc0d1f9e38d23bc0a1a8c  /tmp/compact-installer.sh" | sha256sum -c
             sh /tmp/compact-installer.sh
           fi
-          # compactc 0.36.0, fetched by exact URL and checksum, then adopted by the launcher.
-          COMPACTC_DIR="$HOME/.compact/versions/0.36.0/x86_64-unknown-linux-musl"
+          # compactc 0.38.0, fetched by exact URL and checksum, then adopted by the launcher.
+          COMPACTC_DIR="$HOME/.compact/versions/0.38.0/x86_64-unknown-linux-musl"
           if [ ! -x "$COMPACTC_DIR/compactc" ]; then
             mkdir -p "$COMPACTC_DIR"
             curl -fsSL --retry 4 -o /tmp/compactc.zip \
-              https://github.com/LFDT-Minokawa/compact/releases/download/compactc-v0.36.0/compactc_v0.36.0_x86_64-unknown-linux-musl.zip
-            echo "7017b6121ebb9d53a562984bca616d143ef84fc7ee18b4da6c3a0a6615cb5e97  /tmp/compactc.zip" | sha256sum -c
+              https://github.com/LFDT-Minokawa/compact/releases/download/compactc-v0.38.0/compactc_v0.38.0_x86_64-unknown-linux-musl.zip
+            echo "4da602658f6b3472db3ce7d44cc2ad6f05431e212692c4436244b6c09af96b27  /tmp/compactc.zip" | sha256sum -c
             unzip -qo /tmp/compactc.zip -d "$COMPACTC_DIR"
             chmod +x "$COMPACTC_DIR"/*
           fi
           # Adopt the on-disk version. If the launcher refuses, wire its symlinks.
-          compact update 0.36.0 || ln -sfn "$COMPACTC_DIR"/* "$HOME/.compact/bin/"
+          compact update 0.38.0 || ln -sfn "$COMPACTC_DIR"/* "$HOME/.compact/bin/"
           compact compile --version
 
       # Key generation is nearly all of the fixture build. Its output is a pure function of the
@@ -117,7 +117,7 @@ jobs:
             chain-signatures/midnight-devtools/devtools/real-stack/managed/caller
             chain-signatures/midnight-devtools/devtools/real-stack/managed/erc20-vault
             chain-signatures/midnight-devtools/devtools/real-stack/managed/tron-vault
-          key: real-stack-contracts-compactc0.36.0-${{ hashFiles('chain-signatures/midnight-devtools/devtools/real-stack/*.compact', 'chain-signatures/midnight-devtools/devtools/real-stack/compile.mjs', 'chain-signatures/midnight-devtools/package-lock.json') }}
+          key: real-stack-contracts-compactc0.38.0-${{ hashFiles('chain-signatures/midnight-devtools/devtools/real-stack/*.compact', 'chain-signatures/midnight-devtools/devtools/real-stack/compile.mjs', 'chain-signatures/midnight-devtools/package-lock.json') }}
 
       - name: Build real-stack TypeScript fixtures
         run: just build midnight
