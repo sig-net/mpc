@@ -44,7 +44,7 @@ impl CheckpointDigest {
 pub struct SettledCheckpoint {
     #[serde(flatten)]
     pub checkpoint: CheckpointDigest,
-    /// Missing from a contract that does not count resets yet.
+    /// Missing from a contract or a node that does not count resets yet.
     #[serde(default)]
     pub resets: u64,
 }

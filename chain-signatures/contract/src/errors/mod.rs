@@ -25,6 +25,8 @@ pub enum CheckpointError {
     CheckpointBehind,
     #[error("A conflicting checkpoint already exists for this chain and height.")]
     ConflictingCheckpoint,
+    #[error("The vote's reset count is not the chain's.")]
+    ResetCountMismatch,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, thiserror::Error)]

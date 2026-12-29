@@ -22,9 +22,7 @@ use mpc_chain_integration_core::{
     utils::retry::{RetryConfig, RpcFailure, SharedBackoff, is_retryable, retry_op, retry_rpc},
 };
 pub use mpc_contract::primitives::{Read, View};
-use mpc_primitives::{
-    CheckpointDigest, RequestKind, SettledCheckpoint, SignId, SignKind, Signature,
-};
+use mpc_primitives::{RequestKind, SettledCheckpoint, SignId, SignKind, Signature};
 
 use near_account_id::AccountId;
 use std::collections::HashMap;
@@ -518,7 +516,7 @@ impl RpcExecutor {
                     tokio::spawn(run_checkpoint_vote(
                         checkpoint,
                         consensus[checkpoint.checkpoint.chain].clone(),
-                        execute_vote_checkpoint(near, checkpoint.checkpoint),
+                        execute_vote_checkpoint(near, checkpoint),
                     ));
                 }
             }
@@ -696,7 +694,7 @@ async fn run_checkpoint_vote<Fut>(
 
 async fn execute_vote_checkpoint(
     near: NearGovernanceClient,
-    checkpoint: CheckpointDigest,
+    checkpoint: SettledCheckpoint,
 ) -> anyhow::Result<bool> {
     vote_checkpoint_with_retry(
         &checkpoint,
@@ -711,7 +709,7 @@ async fn execute_vote_checkpoint(
 /// Submit a checkpoint vote and retry it after any error, waiting out the NEAR
 /// endpoint's shared cooldown before each attempt.
 async fn vote_checkpoint_with_retry<F, Fut>(
-    checkpoint: &CheckpointDigest,
+    checkpoint: &SettledCheckpoint,
     timeout: Duration,
     retry_config: RetryConfig,
     gate: &SharedBackoff,
@@ -768,7 +766,7 @@ mod tests {
     use mpc_chain_integration_core::GatedPublisher;
     use mpc_chain_integration_core::utils::retry::RpcFailure;
     use mpc_chain_integration_core::utils::test::make_publish_action;
-    use mpc_primitives::{SignId, SignKind};
+    use mpc_primitives::{CheckpointDigest, SignId, SignKind};
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -776,11 +774,7 @@ mod tests {
 
     #[tokio::test]
     async fn vote_checkpoint_with_retry_terminates_when_rpc_hangs() {
-        let checkpoint = CheckpointDigest {
-            chain: Chain::Ethereum,
-            height: 1,
-            digest: [0; 32],
-        };
+        let checkpoint = settled(0, 1, 0);
         let attempts = Arc::new(AtomicUsize::new(0));
         let counter = attempts.clone();
         let vote = move || {
@@ -932,7 +926,7 @@ mod tests {
             .create_async()
             .await;
         let near = test_governance_client(&server.url());
-        let checkpoint = checkpoint_digest(Chain::Ethereum, 10, 1);
+        let checkpoint = settled(0, 10, 1);
 
         // One send, and its real error, not a timeout hiding it.
         let err = near
@@ -974,7 +968,7 @@ mod tests {
             .create_async()
             .await;
         let near = test_governance_client(&server.url());
-        let checkpoint = checkpoint_digest(Chain::Ethereum, 10, 1);
+        let checkpoint = settled(0, 10, 1);
         let two_retries = RetryConfig {
             min_delay: Duration::from_millis(1),
             max_delay: Duration::from_millis(1),

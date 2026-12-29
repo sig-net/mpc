@@ -3,7 +3,7 @@ use mpc_chain_integration_core::utils::retry::{RetryConfig, RpcFailure, SharedBa
 use mpc_chain_near::NearRpcGates;
 pub use mpc_contract::primitives::{Read, View};
 use mpc_keys::hpke;
-use mpc_primitives::CheckpointDigest;
+use mpc_primitives::SettledCheckpoint;
 
 use near_account_id::AccountId;
 use near_crypto::InMemorySigner;
@@ -97,7 +97,7 @@ impl NearGovernanceClient {
 
     /// Submits a checkpoint vote once; `execute_vote_checkpoint` retries it. Returns whether
     /// it settled the checkpoint.
-    pub async fn vote_checkpoint(&self, checkpoint: &CheckpointDigest) -> anyhow::Result<bool> {
+    pub async fn vote_checkpoint(&self, checkpoint: &SettledCheckpoint) -> anyhow::Result<bool> {
         let call = self
             .client
             .call(&self.signer, &self.contract_id, "vote_checkpoint")
