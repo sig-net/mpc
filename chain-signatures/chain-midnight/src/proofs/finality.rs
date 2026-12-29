@@ -412,11 +412,11 @@ pub(crate) fn verify_child(
 mod tests {
     use super::super::state::{StateProof, storage_key};
     use super::super::testing::{
-        TestChain, Voter, authority_id, encode_proof, set_of, sign, sign_commit, unhex,
+        TestChain, Voter, authority_id, change_to, encode_proof, grandpa_log, set_of, sign,
+        sign_commit, unhex,
     };
     use super::*;
     use serde_json::Value;
-    use subxt::ext::codec::DecodeAll as _;
 
     const VOTERS: &[Voter] = &[(1, 1), (2, 1), (3, 1), (4, 1)];
 
@@ -459,8 +459,8 @@ mod tests {
         }
     }
 
-    /// Preview's set 7612 finalizes its last block, whose state names set 7613, which
-    /// finalizes a block after it.
+    /// Preview's set 7612 finalizes its last block, 648492, which hands over to set 7613.
+    /// That one finalizes a block after it.
     #[test]
     fn recorded_preview_proofs_verify_against_their_own_set() {
         let change = fixture(include_str!(
@@ -479,7 +479,8 @@ mod tests {
         assert_eq!(proof.hashes, [header_hash(&header), last]);
         assert_eq!(proof.headers.len(), 1);
         assert_eq!(proof.headers[0].hash, last);
-        let next = proven_set(&headers[0], &change["nextStateProof"]);
+        let next = set.after(&proof.headers).unwrap().expect("the set ends");
+        assert_eq!(next, proven_set(&headers[0], &change["nextStateProof"]));
         assert_eq!(next.id, 7613);
         // Both sets have the same keys, so only the set's number tells them apart.
         refused(proof.verify(&next), "finality-proof-invalid", "signature");
