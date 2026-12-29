@@ -94,7 +94,11 @@ node.
   affects no other sender. Each instance stream holds at most
   `MAX_MESSAGE_SUB_CHANNEL_SIZE` messages and drops the newest one when full;
   the posit channels hold up to `MAX_MESSAGE_POSIT_SUB_CHANNEL_SIZE`. *Holds
-  partly:* the per-instance bound holds.
+  partly:* each stream and channel is bounded, but the number of streams is
+  not: if a START is lost, messages for that instance still create a stream,
+  and it stays until restart, because only unsubscribing removes it. Senders
+  share the streams and channels, so one sender can fill them for the others.
+  `/msg` queues a batch before its sender is checked.
 
 ## 3. How the code enforces them today
 
