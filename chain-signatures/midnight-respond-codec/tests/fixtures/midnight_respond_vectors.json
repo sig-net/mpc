@@ -987,7 +987,7 @@
       "expectedReject": true
     },
     {
-      "name": "plain transfer with an empty schema attests an empty output",
+      "name": "plain transfer with an empty schema attests the version bytes alone",
       "outputSchemaHex": "5b5d",
       "isContractCall": false,
       "trace": {
@@ -996,7 +996,7 @@
       "expectedOutputHex": "0000"
     },
     {
-      "name": "plain transfer with no schema bytes attests an empty output",
+      "name": "plain transfer with no schema bytes attests the version bytes alone",
       "outputSchemaHex": "",
       "isContractCall": false,
       "trace": {
@@ -1032,7 +1032,7 @@
       "expectedReject": true
     },
     {
-      "name": "void call without return data attests an empty output",
+      "name": "void call without return data attests the version bytes alone",
       "outputSchemaHex": "5b5d",
       "isContractCall": true,
       "trace": {
@@ -1041,7 +1041,7 @@
       "expectedOutputHex": "0000"
     },
     {
-      "name": "void call with empty return data attests an empty output",
+      "name": "void call with empty return data attests the version bytes alone",
       "outputSchemaHex": "5b5d",
       "isContractCall": true,
       "trace": {
