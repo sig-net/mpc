@@ -90,8 +90,9 @@ The order must be fixed too: entries go in rid order, and an entry's transaction
 ### Governance contract
 
 ```
-vote_checkpoint(CheckpointDigest)      // carries chain, height and digest;
-                                       // accepted from committee nodes only
+vote_checkpoint(resets, CheckpointDigest)  // carries the node's reset count, chain,
+                                           // height and digest;
+                                           // accepted from committee nodes only
 
 latest_checkpoint(chain) -> (resets, CheckpointDigest)?
   // none until something has settled; resets counts the chain's resets
@@ -102,7 +103,7 @@ reset_checkpoints([(chain, height)])   // contract account only; not for mainnet
 
 The contract is the only writer of settled checkpoint digests.
 It settles a height when one digest has votes from t nodes or through a reset; without a reset it settles a height at most once, and its settled height never decreases.
-A vote arriving at or below the settled height is rejected, and votes it holds at or below a newly settled height are dropped in the settlement step.
+A vote whose reset count is not the chain's, or that arrives at or below the settled height, is rejected, and votes it holds at or below a newly settled height are dropped in the settlement step.
 The contract counts each node at most once per digest, so voting again for the same digest adds nothing; a node may still vote for several digests at one height.
 
 Any settlement threshold of at least f+1 votes guarantees that at least one node that voted for a settled digest is correct, since at most f are faulty, and that one correct voter is all S1's induction needs.
@@ -148,7 +149,7 @@ The exception is answering a request whose replay protection another request use
 Described for one node, one source chain; `backlog` is the node's backlog.
 
 `persist` writes `stored` and `resets` durably in one step and is retried until it succeeds.
-`vote(c)` calls `vote_checkpoint` with c's chain, height and digest, and is retried until the contract has recorded the vote or has settled that height or a later one, or the node reads a higher reset count.
+`vote(c)` calls `vote_checkpoint` with the reset count c was built under and c's chain, height and digest, and is retried until the contract has recorded the vote or has settled that height or a later one, or the node reads a higher reset count.
 
 ### Per-chain node state
 
@@ -284,7 +285,7 @@ A settled digest has votes from t nodes.
 At most f < t of them are faulty, so at least t - f are correct, and a correct node votes only for a checkpoint it built itself, from its base and the blocks after it.
 The digest covers the entries, so a checkpoint that matches it holds that backlog, and a peer serving it can substitute nothing.
 The base of that node is a settled checkpoint or genesis, so by induction over settled heights the chain goes back to genesis.
-A vote a correct node cast before it rebased or re-indexed stays valid: it is for a checkpoint built the same way from an earlier base.
+Between resets, a vote a correct node cast before it rebased or re-indexed stays valid: it is for a checkpoint built the same way from an earlier base.
 
 ### *S3, nodes act and vote inside a window around settled height.*
 For (i): when a poll reads a newer settled checkpoint the node does not hold, it stops the indexer and fetches that checkpoint, and it handles no block until it has rebased onto that checkpoint or a newer settled one.
@@ -335,11 +336,6 @@ Where no node can produce a checkpoint at all there is no recovery here (Section
 * A reset drops the unfinished requests admitted up to the reset height, and they are never answered.
   A later request is not answered either if it needs replay protection that a dropped request used up.
 * After a reset to a height above the source chain's head, no checkpoint settles until the chain reaches that height.
-* Votes cast after a reset can override it.
-  A node that has not read the reset yet keeps voting for checkpoints it built before the reset, and the contract accepts these votes, because a vote carries no reset count.
-  If t such votes are for the same checkpoint, that checkpoint settles and all nodes continue from it, ignoring the reset.
-  If another reset in between made the nodes delete that checkpoint, they all stop and wait.
-  In both cases the operator must reset again.
 
 ### Dependencies on features not implemented yet
 
