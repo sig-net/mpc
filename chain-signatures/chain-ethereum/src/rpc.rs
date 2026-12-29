@@ -740,7 +740,11 @@ mod tests {
         let target = target_for(0xab);
 
         let bad_cases = vec![
-            ("mismatched blockHash", vec![log_value(addr, 0xcd, 0)]),
+            ("mismatched blockHash", {
+                let mut bad_hash = log_value(addr, 0xab, 0);
+                bad_hash["blockHash"] = json!(format!("0x{:064x}", 0xcdu64));
+                vec![bad_hash]
+            }),
             ("removed log", {
                 let mut removed = log_value(addr, 0xab, 0);
                 removed["removed"] = json!(true);

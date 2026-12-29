@@ -58,15 +58,16 @@ pub(crate) fn logs_filter(address: Address, block_hash: B256) -> alloy::rpc::typ
         .at_block_hash(block_hash)
 }
 
-/// Catchup item yielded by [`EthereumClient::catchup_batch_stream`] and
-/// consumed by `process_catchup`.
+/// Catchup item yielded by `EthereumClient::catchup_batch_stream` and
+/// consumed by [`crate::EthereumIndexer::process_catchup_item`].
 #[derive(Debug, Clone)]
 pub enum CatchupItem {
-    /// A block fetched as part of a catchup batch, plus its logs.
-    /// `logs` is `Vec::new()` for blocks with no relevant logs.
+    /// A block fetched as part of a catchup batch, plus its validated contract
+    /// logs pre-sorted in canonical `(transaction_index, log_index)` order
+    /// (`Vec::new()` when the block has no relevant logs).
     BatchBlock { block: Box<Block>, logs: Vec<Log> },
-    /// A block that was missing from the catchup batch response.
-    /// `process_catchup` refetches both block and receipts individually.
+    /// A block that was missing (or whose logs batch failed) during catchup.
+    /// `process_catchup_item` refetches both the block and its logs individually.
     Missing(BlockId),
 }
 
