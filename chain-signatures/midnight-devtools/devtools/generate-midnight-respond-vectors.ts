@@ -1,10 +1,12 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import {
   executedEvmRespondOutput,
   type EvmTraceOutput,
   EvmTraceOutputKind,
   respondOutputWidth,
-} from "@sig-net/midnight-respond-oracle";
+} from "@sig-net/midnight";
 import { AbiCoder } from "ethers";
 
 type OracleTrace =
@@ -44,15 +46,22 @@ interface Case {
 
 const coder = AbiCoder.defaultAbiCoder();
 
-/**
- * `name@version` of an installed package. The oracle alias has no nested dependencies, so
- * it resolves the top-level serializer and ethers.
- */
-const installedPackage = (directory: string): string => {
-  const manifest = JSON.parse(
-    readFileSync(new URL(`../node_modules/${directory}/package.json`, import.meta.url), "utf8"),
-  ) as { name: string; version: string };
-  return `${manifest.name}@${manifest.version}`;
+/** `name@version` of the package that `name` resolves to from the module at `from`. */
+const installedPackage = (name: string, from: string = import.meta.url): string => {
+  let directory = dirname(createRequire(from).resolve(name));
+  for (;;) {
+    const manifestPath = join(directory, "package.json");
+    if (existsSync(manifestPath)) {
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+        name?: string;
+        version: string;
+      };
+      if (manifest.name === name) return `${name}@${manifest.version}`;
+    }
+    const parent = dirname(directory);
+    if (parent === directory) throw new Error(`no package.json of ${name} above its entry`);
+    directory = parent;
+  }
 };
 
 const textEncoder = new TextEncoder();
@@ -482,8 +491,11 @@ if (accepted === 0 || accepted === vectors.length) {
 
 const fixture: OracleFixture = {
   oracle: {
-    midnightPackage: installedPackage("@sig-net/midnight-respond-oracle"),
-    serializerPackage: installedPackage("@sig-net/midnight-serde"),
+    midnightPackage: installedPackage("@sig-net/midnight"),
+    serializerPackage: installedPackage(
+      "@sig-net/midnight-serde",
+      createRequire(import.meta.url).resolve("@sig-net/midnight"),
+    ),
     ethers: installedPackage("ethers"),
     sweepSeed: SWEEP_SEED,
   },
