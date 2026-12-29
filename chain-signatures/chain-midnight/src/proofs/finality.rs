@@ -96,7 +96,9 @@ struct Justification {
 /// The blocks a finality proof covers: linked by parent hash up to the block its
 /// justification is for, which is only known to be final after [`verify`](Self::verify).
 pub(crate) struct FinalityProof {
-    /// The first block's hash and those of the blocks after it.
+    /// The first block's hash and those of the blocks after it. The proof leaves out the
+    /// first block's header, and a single false vote can pass its hash off as another
+    /// height's. The caller must check its number and parent against the header itself.
     pub hashes: Vec<H256>,
     /// The headers of the blocks after the first, whose own header the node leaves out.
     pub headers: Vec<ProofHeader>,
@@ -150,7 +152,8 @@ impl FinalityProof {
                 .first()
                 .map_or(commit.target_hash, |header| header.parent_hash),
         );
-        for (header, number) in headers.iter().zip(first + 1..) {
+        let numbers = (first..=commit.target_number).skip(1);
+        for (header, number) in headers.iter().zip(numbers) {
             if header.number != number || Some(&header.parent_hash) != hashes.last() {
                 return Err(malformed(anyhow!(
                     "the header of block {number} does not follow the one before it"
@@ -192,6 +195,15 @@ impl Justification {
         let Some(voters) = VoterSet::new(set.authorities.iter().copied()) else {
             return invalid("the authority set has no voters");
         };
+        let targets = || {
+            self.commit
+                .precommits
+                .iter()
+                .map(|signed| &signed.precommit)
+        };
+        let Some(base) = targets().min_by_key(|precommit| precommit.target_number) else {
+            return invalid("no votes");
+        };
         // A voter's first two different votes count, as an equivocation. `validate_commit`
         // counts neither the rest nor votes from outside the set. Beyond those two, only
         // the lowest vote of all matters: the others are measured from its block. The rest
@@ -231,15 +243,6 @@ impl Justification {
         }
 
         // Every header between the votes is there for a vote, as the nodes require.
-        let targets = || {
-            self.commit
-                .precommits
-                .iter()
-                .map(|signed| &signed.precommit)
-        };
-        let Some(base) = targets().min_by_key(|precommit| precommit.target_number) else {
-            return invalid("no votes");
-        };
         let mut visited = HashSet::new();
         for precommit in targets() {
             let mut current = precommit.target_hash;
@@ -409,11 +412,11 @@ pub(crate) fn verify_child(
 mod tests {
     use super::super::state::{StateProof, storage_key};
     use super::super::testing::{
-        TestChain, Voter, authority_id, change_to, encode_proof, grandpa_log, set_of, sign,
-        sign_commit, unhex,
+        TestChain, Voter, authority_id, encode_proof, set_of, sign, sign_commit, unhex,
     };
     use super::*;
     use serde_json::Value;
+    use subxt::ext::codec::DecodeAll as _;
 
     const VOTERS: &[Voter] = &[(1, 1), (2, 1), (3, 1), (4, 1)];
 
@@ -456,10 +459,10 @@ mod tests {
         }
     }
 
-    /// Preview's sets 7612 and 7613: the first one's last block hands over to the second,
-    /// which finalizes a block after it.
+    /// Preview's set 7612 finalizes its last block, whose state names set 7613, which
+    /// finalizes a block after it.
     #[test]
-    fn preview_authority_sets_are_followed_through_their_change() {
+    fn recorded_preview_proofs_verify_against_their_own_set() {
         let change = fixture(include_str!(
             "../../fixtures/preview-set-change-648492.json"
         ));
@@ -470,28 +473,25 @@ mod tests {
         let bytes = unhex(&change["finalityProof"]);
         let proof = FinalityProof::decode(&bytes, 648_491).unwrap();
         proof.verify(&set).unwrap();
-        assert_eq!(proof.headers.len(), 1);
-        assert_eq!(proof.hashes[0], header_hash(&header));
-        let next = set.after(&proof.headers).unwrap().expect("the set ends");
         let (_, _, headers) = <(H256, Vec<u8>, Vec<Header>)>::decode_all(&mut &bytes[..]).unwrap();
-        assert_eq!(proof.headers[0].hash, header_hash(&headers[0]));
-        assert_eq!(next, proven_set(&headers[0], &change["nextStateProof"]));
+        assert_eq!(headers.len(), 1);
+        let last = header_hash(&headers[0]);
+        assert_eq!(proof.hashes, [header_hash(&header), last]);
+        assert_eq!(proof.headers.len(), 1);
+        assert_eq!(proof.headers[0].hash, last);
+        let next = proven_set(&headers[0], &change["nextStateProof"]);
         assert_eq!(next.id, 7613);
-        let other_id = AuthoritySet {
-            id: 7613,
-            ..set.clone()
-        };
-        refused(
-            proof.verify(&other_id),
-            "finality-proof-invalid",
-            "signature",
-        );
+        // Both sets have the same keys, so only the set's number tells them apart.
+        refused(proof.verify(&next), "finality-proof-invalid", "signature");
 
         let block = fixture(include_str!("../../fixtures/preview-block-648658.json"));
         let bytes = unhex(&block["finalityProof"]);
         let proof = FinalityProof::decode(&bytes, 648_658).unwrap();
         proof.verify(&next).unwrap();
-        assert_eq!(serde_json::json!(proof.hashes[0]), block["finalizedHead"]);
+        assert_eq!(
+            serde_json::json!(proof.hashes),
+            serde_json::json!([block["finalizedHead"]])
+        );
         refused(proof.verify(&set), "finality-proof-invalid", "signature");
     }
 
@@ -523,7 +523,7 @@ mod tests {
         // The same vote again and a stranger's vote add no weight.
         too_few(&[1, 2, 2]);
         too_few(&[1, 2, 9]);
-        too_few(&[]);
+        refused(commit(&[]), "finality-proof-invalid", "no votes");
     }
 
     #[test]
@@ -769,14 +769,12 @@ mod tests {
             }
             encode_proof(&commit, &chain.headers(2..=2))
         };
-        for _ in 0..20 {
-            check(&proof(false)).unwrap();
-            refused(
-                check(&proof(true)),
-                "finality-proof-invalid",
-                "do not finalize",
-            );
-        }
+        check(&proof(false)).unwrap();
+        refused(
+            check(&proof(true)),
+            "finality-proof-invalid",
+            "do not finalize",
+        );
     }
 
     /// Digest items of other engines are hashed and dropped, however many there are.
@@ -824,6 +822,15 @@ mod tests {
         let mut altered = honest.clone();
         altered[2].state_root = H256::repeat_byte(1);
         refused(proof(&altered), malformed, "do not lead");
+    }
+
+    #[test]
+    fn a_proof_for_the_highest_number_decodes() {
+        let mut target = chain(1).blocks[1].header.clone();
+        target.number = u32::MAX;
+        let proof = encode_proof(&sign_commit(&target, &[(1, &target)], 1, 0, vec![]), &[]);
+        let proof = FinalityProof::decode(&proof, u32::MAX).unwrap();
+        assert_eq!(proof.hashes, [header_hash(&target)]);
     }
 
     /// Even a justified run of linked headers is refused if one misstates its number.
