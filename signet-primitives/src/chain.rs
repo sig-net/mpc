@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
 /// Supported blockchain networks.
+/// Removing a variant never renumbers the rest, and a
+/// retired tag is never reused: new chains take the next free number.
 #[repr(u8)]
 #[derive(
     BorshDeserialize,
@@ -19,15 +21,16 @@ use std::{fmt, str::FromStr};
     Hash,
     enum_map::Enum,
 )]
+#[borsh(use_discriminant = true)]
 pub enum Chain {
-    NEAR,
-    Ethereum,
-    Solana,
-    Bitcoin,
-    Hydration,
-    Canton,
-    Midnight,
-    Tron,
+    NEAR = 0,
+    Ethereum = 1,
+    Solana = 2,
+    Bitcoin = 3,
+    // 4: Hydration, removed in #1796
+    Canton = 5,
+    Midnight = 6,
+    Tron = 7,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, thiserror::Error)]
@@ -45,20 +48,18 @@ impl Chain {
             Chain::Ethereum => "Ethereum",
             Chain::Solana => "Solana",
             Chain::Bitcoin => "Bitcoin",
-            Chain::Hydration => "Hydration",
             Chain::Canton => "Canton",
             Chain::Midnight => "Midnight",
             Chain::Tron => "Tron",
         }
     }
 
-    pub const fn iter() -> [Chain; 8] {
+    pub const fn iter() -> [Chain; 7] {
         [
             Chain::NEAR,
             Chain::Ethereum,
             Chain::Solana,
             Chain::Bitcoin,
-            Chain::Hydration,
             Chain::Canton,
             Chain::Midnight,
             Chain::Tron,
@@ -71,7 +72,6 @@ impl Chain {
             Chain::Ethereum => "0x1",
             Chain::Solana => "0x800001f5",
             Chain::Bitcoin => "bip122:000000000019d6689c085ae165831e93",
-            Chain::Hydration => "polkadot:2034",
             Chain::Canton => "canton:global",
             Chain::Midnight => "midnight:mainnet",
             Chain::Tron => "tron:mainnet",
@@ -84,7 +84,6 @@ impl Chain {
             Chain::Ethereum => "eip155:1",
             Chain::Solana => "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
             Chain::Bitcoin => "bip122:000000000019d6689c085ae165831e93",
-            Chain::Hydration => "polkadot:2034",
             // Synthetic — Canton has no registered CAIP-2 namespace in
             // ChainAgnostic/namespaces. "canton:global" follows the
             // namespace:reference format as a project-local identifier.
@@ -123,7 +122,6 @@ impl FromStr for Chain {
             "ethereum" | "eth" => Ok(Chain::Ethereum),
             "solana" | "sol" => Ok(Chain::Solana),
             "bitcoin" | "btc" => Ok(Chain::Bitcoin),
-            "hydration" | "hyd" => Ok(Chain::Hydration),
             "canton" | "ctn" => Ok(Chain::Canton),
             "midnight" => Ok(Chain::Midnight),
             "tron" | "trx" => Ok(Chain::Tron),
@@ -144,6 +142,34 @@ mod tests {
                 Ok(chain)
             );
         }
+    }
+
+    #[test]
+    fn borsh_tags_are_pinned_to_the_released_positions() {
+        let pinned = [
+            (Chain::NEAR, 0),
+            (Chain::Ethereum, 1),
+            (Chain::Solana, 2),
+            (Chain::Bitcoin, 3),
+            (Chain::Canton, 5),
+            (Chain::Midnight, 6),
+            (Chain::Tron, 7),
+        ];
+        assert_eq!(
+            pinned.len(),
+            Chain::iter().len(),
+            "every variant needs a pinned tag"
+        );
+        for (chain, tag) in pinned {
+            assert_eq!(borsh::to_vec(&chain).unwrap(), [tag], "{chain}");
+            assert_eq!(Chain::try_from_slice(&[tag]).unwrap(), chain);
+        }
+    }
+
+    #[test]
+    fn retired_hydration_tag_resolves_to_no_chain() {
+        let err = Chain::try_from_slice(&[4]).unwrap_err();
+        assert_eq!(format!("{err:#}"), "Unexpected variant tag: 4");
     }
 
     #[test]
