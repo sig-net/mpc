@@ -141,7 +141,7 @@ const REQUEST_MAPS = {
   [Action.redeem]: { field: "bidirectionalRedeemMap", path: [2, 13] },
 } as const;
 type VaultAction = keyof typeof REQUEST_MAPS;
-/** The actions whose start queues the request under an input index for a separate send. */
+/** The actions whose request is started under an input index and sent by a separate circuit. */
 type IndexedAction = Exclude<VaultAction, Action.deposit>;
 
 // The stale call's intent must outlive the proving of the transaction it rides in.
@@ -171,7 +171,7 @@ interface PlannedRequest {
   outputSchema: Uint8Array;
 }
 
-/** A request whose start queued it under `inIndex` for its send circuit. */
+/** A request started under `inIndex` for its send circuit. */
 interface IndexedRequest extends PlannedRequest {
   action: IndexedAction;
   inIndex: bigint;
@@ -761,13 +761,17 @@ class VaultRun {
     ] as const;
     // The ledger orders two intents' calls to one contract by segment, and refuses a fallible
     // call ahead of a guaranteed one, so the deposit's segment must be the lower.
-    const segmentsOf = (tx: UnprovenTransaction) => [...(tx.intents?.keys() ?? [])];
+    const intentSegmentsOf = (tx: UnprovenTransaction) => {
+      const segments = [...(tx.intents?.keys() ?? [])];
+      if (segments.length === 0) throw new Error("the transaction has no intents");
+      return segments;
+    };
     let parts: { deposit: UnprovenTransaction; stale: UnprovenTransaction } | undefined;
     let requestId: Uint8Array | undefined;
     for (let attempt = 0; attempt < 32 && parts === undefined; attempt += 1) {
       const { built, tx: deposit } = await this.buildCall("startDeposit", [...depositArgs]);
       requestId = built.private.result;
-      const highest = Math.max(...segmentsOf(deposit));
+      const highest = Math.max(...intentSegmentsOf(deposit));
       for (let restamp = 0; restamp < 8 && parts === undefined; restamp += 1) {
         const stale = await fallibleCallTransaction(
           this.providers.publicDataProvider,
@@ -777,7 +781,7 @@ class VaultRun {
           staleCall.built,
           STALE_CALL_TTL_MS,
         );
-        if (Math.min(...segmentsOf(stale)) > highest) parts = { deposit, stale };
+        if (Math.min(...intentSegmentsOf(stale)) > highest) parts = { deposit, stale };
       }
     }
     if (parts === undefined || requestId === undefined) {
