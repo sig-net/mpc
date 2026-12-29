@@ -1,7 +1,7 @@
 {
   "oracle": {
-    "midnightPackage": "@sig-net/midnight@0.24.0-rc.10",
-    "serializerPackage": "@sig-net/midnight-serde@0.24.0-rc.10",
+    "midnightPackage": "@sig-net/midnight@0.28.0-rc.3",
+    "serializerPackage": "@sig-net/midnight-serde@0.28.0-rc.3",
     "ethers": "ethers@6.17.0",
     "sweepSeed": 1592593157
   },
@@ -14,7 +14,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "bool false",
@@ -24,7 +24,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "00"
+      "expectedOutputHex": "000000"
     },
     {
       "name": "uint256 0 is little-endian",
@@ -34,7 +34,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "0000000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "00000000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "uint256 1 is little-endian",
@@ -44,7 +44,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "0100000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "00000100000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "uint256 340282366920938463463374607431768211455 is little-endian",
@@ -54,7 +54,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000ffffffffffffffffffffffffffffffff"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffff00000000000000000000000000000000"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffff00000000000000000000000000000000"
     },
     {
       "name": "uint256 340282366920938463463374607431768211456 is little-endian",
@@ -64,7 +64,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000100000000000000000000000000000000"
       },
-      "expectedOutputHex": "0000000000000000000000000000000001000000000000000000000000000000"
+      "expectedOutputHex": "00000000000000000000000000000000000001000000000000000000000000000000"
     },
     {
       "name": "uint256 57896044618658097711785492504343953926634992332820282019728792003956564819968 is little-endian",
@@ -74,7 +74,7 @@
         "kind": "Output",
         "returnDataHex": "8000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "0000000000000000000000000000000000000000000000000000000000000080"
+      "expectedOutputHex": "00000000000000000000000000000000000000000000000000000000000000000080"
     },
     {
       "name": "uint256 115792089237316195423570985008687907853269984665640564039457584007913129639935 is little-endian",
@@ -84,7 +84,7 @@
         "kind": "Output",
         "returnDataHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     },
     {
       "name": "address keeps wire byte order",
@@ -94,7 +94,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000102030405060708090a0b0c0d0e0f1011121314"
       },
-      "expectedOutputHex": "0102030405060708090a0b0c0d0e0f1011121314"
+      "expectedOutputHex": "00000102030405060708090a0b0c0d0e0f1011121314"
     },
     {
       "name": "bytes1 is verbatim",
@@ -104,7 +104,7 @@
         "kind": "Output",
         "returnDataHex": "0100000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "bytes2 is verbatim",
@@ -114,7 +114,7 @@
         "kind": "Output",
         "returnDataHex": "0102000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "0102"
+      "expectedOutputHex": "00000102"
     },
     {
       "name": "bytes16 is verbatim",
@@ -124,7 +124,7 @@
         "kind": "Output",
         "returnDataHex": "0102030405060708090a0b0c0d0e0f1000000000000000000000000000000000"
       },
-      "expectedOutputHex": "0102030405060708090a0b0c0d0e0f10"
+      "expectedOutputHex": "00000102030405060708090a0b0c0d0e0f10"
     },
     {
       "name": "bytes31 is verbatim",
@@ -134,7 +134,7 @@
         "kind": "Output",
         "returnDataHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00"
       },
-      "expectedOutputHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      "expectedOutputHex": "00000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
     },
     {
       "name": "bytes32 is verbatim",
@@ -144,7 +144,7 @@
         "kind": "Output",
         "returnDataHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
       },
-      "expectedOutputHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+      "expectedOutputHex": "00000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
     },
     {
       "name": "mixed fields keep schema order",
@@ -154,7 +154,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000102030405060708090a0b0c0d0e0f100000000000000000000000008ba1f109551bd432803012645ac136ddd64dba72deadbeef00000000000000000000000000000000000000000000000000000000abababababababababababababababababababababababababababababababab"
       },
-      "expectedOutputHex": "01100f0e0d0c0b0a090807060504030201000000000000000000000000000000008ba1f109551bd432803012645ac136ddd64dba72deadbeefabababababababababababababababababababababababababababababababab"
+      "expectedOutputHex": "000001100f0e0d0c0b0a090807060504030201000000000000000000000000000000008ba1f109551bd432803012645ac136ddd64dba72deadbeefabababababababababababababababababababababababababababababababab"
     },
     {
       "name": "reversed mixed fields keep schema order",
@@ -164,7 +164,7 @@
         "kind": "Output",
         "returnDataHex": "ababababababababababababababababababababababababababababababababdeadbeef000000000000000000000000000000000000000000000000000000000000000000000000000000008ba1f109551bd432803012645ac136ddd64dba72000000000000000000000000000000000102030405060708090a0b0c0d0e0f100000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "ababababababababababababababababababababababababababababababababdeadbeef8ba1f109551bd432803012645ac136ddd64dba72100f0e0d0c0b0a0908070605040302010000000000000000000000000000000001"
+      "expectedOutputHex": "0000ababababababababababababababababababababababababababababababababdeadbeef8ba1f109551bd432803012645ac136ddd64dba72100f0e0d0c0b0a0908070605040302010000000000000000000000000000000001"
     },
     {
       "name": "bytes12 then address keep schema order in a 64-byte schema",
@@ -174,7 +174,7 @@
         "kind": "Output",
         "returnDataHex": "a1a2a3a4a5a6a7a8a9aaabac00000000000000000000000000000000000000000000000000000000000000000102030405060708090a0b0c0d0e0f1011121314"
       },
-      "expectedOutputHex": "a1a2a3a4a5a6a7a8a9aaabac0102030405060708090a0b0c0d0e0f1011121314"
+      "expectedOutputHex": "0000a1a2a3a4a5a6a7a8a9aaabac0102030405060708090a0b0c0d0e0f1011121314"
     },
     {
       "name": "identifier name '$' is accepted",
@@ -184,7 +184,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "identifier name '_' is accepted",
@@ -194,7 +194,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "identifier name 'a$1' is accepted",
@@ -204,7 +204,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "identifier name 'A_b9' is accepted",
@@ -214,7 +214,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "identifier name 'constructor' is accepted",
@@ -224,7 +224,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "identifier name 'toString' is accepted",
@@ -234,7 +234,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "identifier name 'uint256' is accepted",
@@ -244,7 +244,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "name '1' is refused",
@@ -604,7 +604,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "NUL padding after the text",
@@ -614,7 +614,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "a non-NUL byte after the first NUL is refused",
@@ -782,7 +782,7 @@
       "trace": {
         "kind": "NoReturnData"
       },
-      "expectedOutputHex": ""
+      "expectedOutputHex": "0000"
     },
     {
       "name": "[] with NUL padding is the empty schema",
@@ -791,7 +791,7 @@
       "trace": {
         "kind": "NoReturnData"
       },
-      "expectedOutputHex": ""
+      "expectedOutputHex": "0000"
     },
     {
       "name": "no bytes is the empty schema",
@@ -800,7 +800,7 @@
       "trace": {
         "kind": "NoReturnData"
       },
-      "expectedOutputHex": ""
+      "expectedOutputHex": "0000"
     },
     {
       "name": "all-NUL bytes are the empty schema",
@@ -809,7 +809,7 @@
       "trace": {
         "kind": "NoReturnData"
       },
-      "expectedOutputHex": ""
+      "expectedOutputHex": "0000"
     },
     {
       "name": "[ ] is refused",
@@ -904,7 +904,7 @@
         "kind": "Output",
         "returnDataHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     },
     {
       "name": "dirty address padding is refused",
@@ -944,7 +944,7 @@
         "kind": "Output",
         "returnDataHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     },
     {
       "name": "trailing words past the last field are ignored",
@@ -954,7 +954,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "a partial trailing word is refused",
@@ -993,7 +993,7 @@
       "trace": {
         "kind": "NotTraced"
       },
-      "expectedOutputHex": ""
+      "expectedOutputHex": "0000"
     },
     {
       "name": "plain transfer with no schema bytes attests an empty output",
@@ -1002,7 +1002,7 @@
       "trace": {
         "kind": "NotTraced"
       },
-      "expectedOutputHex": ""
+      "expectedOutputHex": "0000"
     },
     {
       "name": "plain transfer with a non-empty schema is refused",
@@ -1038,7 +1038,7 @@
       "trace": {
         "kind": "NoReturnData"
       },
-      "expectedOutputHex": ""
+      "expectedOutputHex": "0000"
     },
     {
       "name": "void call with empty return data attests an empty output",
@@ -1048,7 +1048,7 @@
         "kind": "Output",
         "returnDataHex": ""
       },
-      "expectedOutputHex": ""
+      "expectedOutputHex": "0000"
     },
     {
       "name": "contract call without a trace is refused",
@@ -1096,7 +1096,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001b50000000000000000000000000000000000000000000000000000000000000000000000000000000000000066f3c604c7de1d39c4dc2703f79e277f59bac4070000000000000000000000000000000100000000000000000000000000000000"
       },
-      "expectedOutputHex": "01b566f3c604c7de1d39c4dc2703f79e277f59bac4070000000000000000000000000000000001000000000000000000000000000000"
+      "expectedOutputHex": "000001b566f3c604c7de1d39c4dc2703f79e277f59bac4070000000000000000000000000000000001000000000000000000000000000000"
     },
     {
       "name": "sweep 1: bool,bytes19,bool,uint256,address,bytes25 (trailing bytes, 3 NUL)",
@@ -1126,7 +1126,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000011f7f5d2205ceb06ffba1e89e00000000000000000000000000000000000000001fdecbe1dcf8f6bee7e61d831dd420b6cbbeab5b000000000000000000000000"
       },
-      "expectedOutputHex": "011f7f5d2205ceb06ffba1e89e1fdecbe1dcf8f6bee7e61d831dd420b6cbbeab5b"
+      "expectedOutputHex": "0000011f7f5d2205ceb06ffba1e89e1fdecbe1dcf8f6bee7e61d831dd420b6cbbeab5b"
     },
     {
       "name": "sweep 4: bool,address,bool (trailing words, 5 NUL)",
@@ -1136,7 +1136,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000010000000000000000000000004d4e22f1e34d28198dfc2fa06aa7791db2f7eede0000000000000000000000000000000000000000000000000000000000000001a399dfa3d6cbf3f4f2a2f3aa30fb4c2bf9a71480d23a440dfb7d205d623d29cf4166dc8e5b5c7a71bd5e8236d116ab2d85789769c7befd8ab9bbb59ff0529eb3"
       },
-      "expectedOutputHex": "014d4e22f1e34d28198dfc2fa06aa7791db2f7eede01"
+      "expectedOutputHex": "0000014d4e22f1e34d28198dfc2fa06aa7791db2f7eede01"
     },
     {
       "name": "sweep 5: uint256,bool,bool,bytes9,bytes11 (truncated, 4 NUL)",
@@ -1156,7 +1156,7 @@
         "kind": "Output",
         "returnDataHex": "61090f3a4100000000000000000000000000000000000000000000000000000000000000000000000000000082e21af1deda2e6ed2f4017af200d41a1915e6b700000000000000000000000000000000fffffffffffffffffffffffffffffffffe590a41dbd2ac80bf4a79431e9740f5d066a0711e54937add26bab7f8a9c246"
       },
-      "expectedOutputHex": "61090f3a4182e21af1deda2e6ed2f4017af200d41a1915e6b7ffffffffffffffffffffffffffffffff0000000000000000000000000000000046c2a9f8b7ba26dd7a93541e71a066d0f540971e43794abf80acd2db410a59fe"
+      "expectedOutputHex": "000061090f3a4182e21af1deda2e6ed2f4017af200d41a1915e6b7ffffffffffffffffffffffffffffffff0000000000000000000000000000000046c2a9f8b7ba26dd7a93541e71a066d0f540971e43794abf80acd2db410a59fe"
     },
     {
       "name": "sweep 7: uint256,address,bytes8 (empty, 8 NUL)",
@@ -1186,7 +1186,7 @@
         "kind": "Output",
         "returnDataHex": "792f65198cbfea8e33aa1834425ca718a0c87472c6056675d476b12456b84d4f00000000000000000000000026d608a4aac40f866c55ce63605ff48e9319914b"
       },
-      "expectedOutputHex": "4f4db85624b176d4756605c67274c8a018a75c423418aa338eeabf8c19652f7926d608a4aac40f866c55ce63605ff48e9319914b"
+      "expectedOutputHex": "00004f4db85624b176d4756605c67274c8a018a75c423418aa338eeabf8c19652f7926d608a4aac40f866c55ce63605ff48e9319914b"
     },
     {
       "name": "sweep 10: uint256,bool,bytes5,bool (clean, 1 NUL)",
@@ -1196,7 +1196,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ac0385752a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "000000000000000000000000000000000100000000000000000000000000000000ac0385752a01"
+      "expectedOutputHex": "0000000000000000000000000000000000000100000000000000000000000000000000ac0385752a01"
     },
     {
       "name": "sweep 11: bool,bool,bytes25,address,bool,uint256 (truncated, 7 NUL)",
@@ -1216,7 +1216,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000027927d9a8bdf54e7e2ef018ac391c63eaaf9e9d800c6523c79aa2b2753b80000000000000000000000000000000000000000000031c83accae7db9a3463fbdcbd52f0e961a9aa63c430a76a9a1ba9fb880c00000b94f0c27e90265d9089932a8b9e0b9f4d8812f9b682849986054787c5c52b7db"
       },
-      "expectedOutputHex": "0027927d9a8bdf54e7e2ef018ac391c63eaaf9e9d800c6523c79aa2b2753b831c83accae7db9a3463fbdcbd52f0e961a9aa63c430a76a9a1ba9fb880c0dbb7525c7c785460984928689b2f81d8f4b9e0b9a8329908d96502e9270c4fb9"
+      "expectedOutputHex": "00000027927d9a8bdf54e7e2ef018ac391c63eaaf9e9d800c6523c79aa2b2753b831c83accae7db9a3463fbdcbd52f0e961a9aa63c430a76a9a1ba9fb880c0dbb7525c7c785460984928689b2f81d8f4b9e0b9a8329908d96502e9270c4fb9"
     },
     {
       "name": "sweep 13: bytes6,address,uint256,uint256,uint256,bytes1 (trailing words, 2 NUL)",
@@ -1226,7 +1226,7 @@
         "kind": "Output",
         "returnDataHex": "1bbf98b149960000000000000000000000000000000000000000000000000000000000000000000000000000c2a829c953acf90c7526f5dd79a0dabef77fc3b2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000001e4fafd7a4c1d83ab842fc0d497398321d6f1403d234664c1707dc0afe118658621000000000000000000000000000000000000000000000000000000000000009d92bc83397187cb42cf8a518aa026e24211ead71a9e8140bde4115981c5905b"
       },
-      "expectedOutputHex": "1bbf98b14996c2a829c953acf90c7526f5dd79a0dabef77fc3b2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0100000000000000000000000000000000000000000000000000000000000000866518e1afc07d70c16446233d40f1d621833997d4c02f84ab831d4c7afdfae421"
+      "expectedOutputHex": "00001bbf98b14996c2a829c953acf90c7526f5dd79a0dabef77fc3b2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0100000000000000000000000000000000000000000000000000000000000000866518e1afc07d70c16446233d40f1d621833997d4c02f84ab831d4c7afdfae421"
     },
     {
       "name": "sweep 14: address,uint256,address,bytes10 (trailing bytes, 6 NUL)",
@@ -1246,7 +1246,7 @@
         "kind": "Output",
         "returnDataHex": "f15a9844fa43ef4b7a69a36ec841217057429c818ef4f865e716ec0750b95e0b00000000000000000000000087bb5e7b79dbfe7329f65fbdf483d0175716f144c78c22a399bc103824e7d40000000000000000000000000000000000000000008593c4eb9100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "0b5eb95007ec16e765f8f48e819c4257702141c86ea3697a4bef43fa44985af187bb5e7b79dbfe7329f65fbdf483d0175716f144c78c22a399bc103824e7d48593c4eb910100"
+      "expectedOutputHex": "00000b5eb95007ec16e765f8f48e819c4257702141c86ea3697a4bef43fa44985af187bb5e7b79dbfe7329f65fbdf483d0175716f144c78c22a399bc103824e7d48593c4eb910100"
     },
     {
       "name": "sweep 16: bool,bool,address,address (empty, 7 NUL)",
@@ -1266,7 +1266,7 @@
         "kind": "Output",
         "returnDataHex": "0ff5ee77f4c3edb1f8939abda8de2f458456ac979b5c1be503768f150e943ada0000005a00000000000000000000000000000000000000000000000000000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000000000000000000091e6bb6c79780364267bfd307f43f52e3011c1ef0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "da3a940e158f7603e51b5c9b97ac5684452fdea8bd9a93f8b1edc3f477eef50f010000000000000000000000000000000000000000000000000000005a000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff91e6bb6c79780364267bfd307f43f52e3011c1ef01"
+      "expectedOutputHex": "0000da3a940e158f7603e51b5c9b97ac5684452fdea8bd9a93f8b1edc3f477eef50f010000000000000000000000000000000000000000000000000000005a000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff91e6bb6c79780364267bfd307f43f52e3011c1ef01"
     },
     {
       "name": "sweep 18: bytes28,uint256 (clean, 1 NUL)",
@@ -1276,7 +1276,7 @@
         "kind": "Output",
         "returnDataHex": "91b89d99ebd5bdd2061ee4fa86d9b4d5ba30522eb10d4da316bbadd0000000003da7ab0dcd7d2e95205425f5c0bbd1319658443336edef6ffe645891701203f4"
       },
-      "expectedOutputHex": "91b89d99ebd5bdd2061ee4fa86d9b4d5ba30522eb10d4da316bbadd0f4031270915864fe6fefed363344589631d1bbc0f5255420952e7dcd0daba73d"
+      "expectedOutputHex": "000091b89d99ebd5bdd2061ee4fa86d9b4d5ba30522eb10d4da316bbadd0f4031270915864fe6fefed363344589631d1bbc0f5255420952e7dcd0daba73d"
     },
     {
       "name": "sweep 19: bool,bytes26,bytes12 (dirty word 1, 6 NUL)",
@@ -1296,7 +1296,7 @@
         "kind": "Output",
         "returnDataHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1fab2500000000000000000000000000000000000000000000000000000000006e19f58ca8d3c0a809ce9f7b69d1595cdc9700000000000000000000000000000000000000000000000000004ce55edb71becc8bcec2c772777abb6af9ed6120"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1fab256e19f58ca8d3c0a809ce9f7b69d1595cdc974ce55edb71becc8bcec2c772777abb6af9ed6120"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff1fab256e19f58ca8d3c0a809ce9f7b69d1595cdc974ce55edb71becc8bcec2c772777abb6af9ed6120"
     },
     {
       "name": "sweep 21: uint256,bool,address (clean, 4 NUL)",
@@ -1306,7 +1306,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000013eec319067b1c1861803ace98ed13c4c24c566f"
       },
-      "expectedOutputHex": "00000000000000000000000000000000000000000000000000000000000000000113eec319067b1c1861803ace98ed13c4c24c566f"
+      "expectedOutputHex": "000000000000000000000000000000000000000000000000000000000000000000000113eec319067b1c1861803ace98ed13c4c24c566f"
     },
     {
       "name": "sweep 22: bool,bool,bool (truncated, 8 NUL)",
@@ -1336,7 +1336,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "0100000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff01"
+      "expectedOutputHex": "00000100000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff01"
     },
     {
       "name": "sweep 25: uint256,uint256,bool,address,bool,address (dirty word 1, 3 NUL)",
@@ -1346,7 +1346,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000ffffffffffffffffffffffffffffffff7d92e88de680ebe6c87f8b712399c5fd5c3c1494988e0c4b11ca77f67de96340000000000000000000000000000000000000000000000000000000000000000000000000000000000000000056ab96d9f9a4e1ca19ffddefd5f40964664d6c990000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b64aa1a042ac4ce6b73f7f0f2dfc5c3be1719bcf"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffff000000000000000000000000000000004063e97df677ca114b0c8e9894143c5cfdc59923718b7fc8e6eb80e68de8927d0056ab96d9f9a4e1ca19ffddefd5f40964664d6c9900b64aa1a042ac4ce6b73f7f0f2dfc5c3be1719bcf"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffff000000000000000000000000000000004063e97df677ca114b0c8e9894143c5cfdc59923718b7fc8e6eb80e68de8927d0056ab96d9f9a4e1ca19ffddefd5f40964664d6c9900b64aa1a042ac4ce6b73f7f0f2dfc5c3be1719bcf"
     },
     {
       "name": "sweep 26: bytes8,bool (dirty word 0, 5 NUL)",
@@ -1366,7 +1366,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000c7c3e452d1f05603cb98ec20522a8ccb3bd031690000000000000000000000000000000000000000000000000000000000000001649e937b90465b75d4ae34c5c5f22ed0c9552bec7a29534a798ac6124ceeadeb0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "c7c3e452d1f05603cb98ec20522a8ccb3bd0316901649e937b90465b75d4ae34c5c5f22ed0c9552bec7a29534a798ac6124ceeadeb0100000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "0000c7c3e452d1f05603cb98ec20522a8ccb3bd0316901649e937b90465b75d4ae34c5c5f22ed0c9552bec7a29534a798ac6124ceeadeb0100000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 28: bool,uint256 (empty, 6 NUL)",
@@ -1396,7 +1396,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000156e0d99f45000000000000000000000000000000000000000000000000000000db212a711233d9c6bc95a79a6d2ea330eaf39fe8ba287ddf49dcb99bed1ac13fc23f7d622d6c7815c316365b22208dbc60a6ceb54e80a39c834ed4a97be5e1c5"
       },
-      "expectedOutputHex": "0156e0d99f453fc11aed9bb9dc49df7d28bae89ff3ea30a32e6d9aa795bcc6d93312712a21dbc5e1e57ba9d44e839ca3804eb5cea660bc8d20225b3616c315786c2d627d3fc2"
+      "expectedOutputHex": "00000156e0d99f453fc11aed9bb9dc49df7d28bae89ff3ea30a32e6d9aa795bcc6d93312712a21dbc5e1e57ba9d44e839ca3804eb5cea660bc8d20225b3616c315786c2d627d3fc2"
     },
     {
       "name": "sweep 31: bytes26,bool,uint256 (dirty word 1, 2 NUL)",
@@ -1426,7 +1426,7 @@
         "kind": "Output",
         "returnDataHex": "bdaee910b96c8e3a1a6d23fce484f2564d2510e487078861eb080af3c125c59603c4905ff166bfb63d0650afe78cf117c46ec4c6a630e1cef18942251606ce0a746b6d0a1848ffefa7ac2e7ae8fb097a0f055100000000000000000000000000"
       },
-      "expectedOutputHex": "96c525c1f30a08eb61880787e410254d56f284e4fc236d1a3a8e6cb910e9aebd0ace0616254289f1cee130a6c6c46ec417f18ce7af50063db6bf66f15f90c403746b6d0a1848ffefa7ac2e7ae8fb097a0f0551"
+      "expectedOutputHex": "000096c525c1f30a08eb61880787e410254d56f284e4fc236d1a3a8e6cb910e9aebd0ace0616254289f1cee130a6c6c46ec417f18ce7af50063db6bf66f15f90c403746b6d0a1848ffefa7ac2e7ae8fb097a0f0551"
     },
     {
       "name": "sweep 34: address,uint256,bool,uint256,bytes21 (empty, 2 NUL)",
@@ -1446,7 +1446,7 @@
         "kind": "Output",
         "returnDataHex": "d0b1e0d8d00948788bc19ba44dbaa806eb4449d37356314ea776bdbdbb92b830"
       },
-      "expectedOutputHex": "30b892bbbdbd76a74e315673d34944eb06a8ba4da49bc18b784809d0d8e0b1d0"
+      "expectedOutputHex": "000030b892bbbdbd76a74e315673d34944eb06a8ba4da49bc18b784809d0d8e0b1d0"
     },
     {
       "name": "sweep 36: bytes22,bool,uint256,address,bytes6 (clean, 1 NUL)",
@@ -1456,7 +1456,7 @@
         "kind": "Output",
         "returnDataHex": "542fcf77a5ecb6e796587153ec72e48a468413bc9976000000000000000000000000000000000000000000000000000000000000000000000000000000000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff000000000000000000000000baea63ed04b7da32fe39bc521fd34e642d5b38d48a77216b68000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "542fcf77a5ecb6e796587153ec72e48a468413bc997601ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffbaea63ed04b7da32fe39bc521fd34e642d5b38d48a77216b6800"
+      "expectedOutputHex": "0000542fcf77a5ecb6e796587153ec72e48a468413bc997601ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffbaea63ed04b7da32fe39bc521fd34e642d5b38d48a77216b6800"
     },
     {
       "name": "sweep 37: uint256,address,address,bool,uint256,bytes30 (empty, 3 NUL)",
@@ -1486,7 +1486,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001a0ae4cc6ae5aceded5f79200dceb0000000000000000000000000000000000009aa7765aa674f59766b50675be433e9eaec151cdf76eb8d55db08fd1eef4039a"
       },
-      "expectedOutputHex": "01a0ae4cc6ae5aceded5f79200dceb9a03f4eed18fb05dd5b86ef7cd51c1ae9e3e43be7506b56697f574a65a76a79a"
+      "expectedOutputHex": "000001a0ae4cc6ae5aceded5f79200dceb9a03f4eed18fb05dd5b86ef7cd51c1ae9e3e43be7506b56697f574a65a76a79a"
     },
     {
       "name": "sweep 40: bytes15,uint256,uint256,bytes10 (trailing bytes, 1 NUL)",
@@ -1506,7 +1506,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000be86e6185c3108c0caefaaef8c2c0da9bb38a5d70000000000000000000000000000000000000000000000000000000000000000000000000000000000000000975ce0b7a83a9a82a7ffa76f1308db00a2133d10342069e8e751fd885c68d41d14f37eb24131ffbd641c00000000000000000000475ba87a415acff305197e2364ad72b56c77de57b8084c97536ce3b20e5f581931c1eabd9ad99c9381c12dd2b600885987b1add51228f4c87b23f0f67726dca6"
       },
-      "expectedOutputHex": "01be86e6185c3108c0caefaaef8c2c0da9bb38a5d700975ce0b7a83a9a82a7ffa76f1308db00a2133d10342069e8e751fd885c68d41d14f37eb24131ffbd641c19585f0eb2e36c53974c08b857de776cb572ad64237e1905f3cf5a417aa85b47"
+      "expectedOutputHex": "000001be86e6185c3108c0caefaaef8c2c0da9bb38a5d700975ce0b7a83a9a82a7ffa76f1308db00a2133d10342069e8e751fd885c68d41d14f37eb24131ffbd641c19585f0eb2e36c53974c08b857de776cb572ad64237e1905f3cf5a417aa85b47"
     },
     {
       "name": "sweep 42: uint256,address (clean, 4 NUL)",
@@ -1516,7 +1516,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000ffffffffffffffffffffffffffffffff0000000000000000000000006ae8d654144b8fa4430dc6e82bfe0b494b344ad8"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffff000000000000000000000000000000006ae8d654144b8fa4430dc6e82bfe0b494b344ad8"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffff000000000000000000000000000000006ae8d654144b8fa4430dc6e82bfe0b494b344ad8"
     },
     {
       "name": "sweep 43: bytes5,bool (clean, 2 NUL)",
@@ -1526,7 +1526,7 @@
         "kind": "Output",
         "returnDataHex": "82cdcf104f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "82cdcf104f01"
+      "expectedOutputHex": "000082cdcf104f01"
     },
     {
       "name": "sweep 44: address,uint256 (trailing words, 5 NUL)",
@@ -1536,7 +1536,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000b5e02fa5cac89d24f00eea819163e9f0717a2c9b0000000000000000000000000000000000000000000000000000000000000001affa466a5a7428e0491d6b618b1d8acd4848f1784935317cd760e9855e6380ce"
       },
-      "expectedOutputHex": "b5e02fa5cac89d24f00eea819163e9f0717a2c9b0100000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "0000b5e02fa5cac89d24f00eea819163e9f0717a2c9b0100000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 45: uint256,uint256,address (clean, 2 NUL)",
@@ -1546,7 +1546,7 @@
         "kind": "Output",
         "returnDataHex": "4ae018da7bf7703831963aab7e2ba9c37f73c0d8197ac6a706d64e979d3372806a917707f047ec926da09111544d06c63c80dfa111982183a993d92b62537eb4000000000000000000000000426b08157386adcea4cde9c265747d1aacbcd5ca"
       },
-      "expectedOutputHex": "8072339d974ed606a7c67a19d8c0737fc3a92b7eab3a96313870f77bda18e04ab47e53622bd993a983219811a1df803cc6064d541191a06d92ec47f00777916a426b08157386adcea4cde9c265747d1aacbcd5ca"
+      "expectedOutputHex": "00008072339d974ed606a7c67a19d8c0737fc3a92b7eab3a96313870f77bda18e04ab47e53622bd993a983219811a1df803cc6064d541191a06d92ec47f00777916a426b08157386adcea4cde9c265747d1aacbcd5ca"
     },
     {
       "name": "sweep 46: bool,address (dirty word 1, 0 NUL)",
@@ -1566,7 +1566,7 @@
         "kind": "Output",
         "returnDataHex": "e4c32d763dbc3c2238d3e2e81b18f7320000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f01218753b478c000000000000000000000000000000000000000000000000216a1582912a8f3e9fb9f13114f96d57a391ec12be4b7efbbd91bee229cf03c8369549e907527fdff4ff8c2e713bc477cb89be13113ddf0aded8d2bbe30508f9ee1d3595e2fcc86602b832df37051cca3b28134382b7a4c3814a2dc1aa15e8d7"
       },
-      "expectedOutputHex": "e4c32d763dbc3c2238d3e2e81b18f7320101fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f01218753b478cc803cf29e2be91bdfb7e4bbe12ec91a3576df91431f1b99f3e8f2a9182156a21"
+      "expectedOutputHex": "0000e4c32d763dbc3c2238d3e2e81b18f7320101fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f01218753b478cc803cf29e2be91bdfb7e4bbe12ec91a3576df91431f1b99f3e8f2a9182156a21"
     },
     {
       "name": "sweep 48: bytes2,bytes15,address,bytes10,bytes31 (clean, 3 NUL)",
@@ -1576,7 +1576,7 @@
         "kind": "Output",
         "returnDataHex": "25410000000000000000000000000000000000000000000000000000000000006a531b00e038ea181f6a36b4c209fc0000000000000000000000000000000000000000000000000000000000fdcc4f6f074a48344328b1c75a13f96eb3bc772152e2b3fd390443c0273f0000000000000000000000000000000000000000000053ccf728af79da103d1859403bd40ae37b55784c5fb512ea5f1c51c12d3e8b00"
       },
-      "expectedOutputHex": "25416a531b00e038ea181f6a36b4c209fcfdcc4f6f074a48344328b1c75a13f96eb3bc772152e2b3fd390443c0273f53ccf728af79da103d1859403bd40ae37b55784c5fb512ea5f1c51c12d3e8b"
+      "expectedOutputHex": "000025416a531b00e038ea181f6a36b4c209fcfdcc4f6f074a48344328b1c75a13f96eb3bc772152e2b3fd390443c0273f53ccf728af79da103d1859403bd40ae37b55784c5fb512ea5f1c51c12d3e8b"
     },
     {
       "name": "sweep 49: bytes12,uint256,bool,uint256,bytes19,bytes1 (trailing bytes, 1 NUL)",
@@ -1606,7 +1606,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000fd9e05e2dd7ee3ac5f028f658b13052e36d290a0cfeba90227f25a000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "00fd9e05e2dd7ee3ac5f028f658b13052e36d290a0cfeba90227f25a01000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "000000fd9e05e2dd7ee3ac5f028f658b13052e36d290a0cfeba90227f25a01000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 52: bool,address,uint256,bool,bytes20 (trailing words, 8 NUL)",
@@ -1616,7 +1616,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000e442a3676df82929474ab7757b78f107574cea89000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000008a3be28bbcd89711d408bc2044f120de32358fcc00000000000000000000000019267a2ae01413503ae0d2b6d3ead6a4e16aee2206413da8e24489753c9e3100beefcbbbbef1194849fd5ecb50b7ea65dc86e6fd6e740494200998155f2d83e9393210e47e6c520f076e85154dd5c13673a6b55c22a618e8d8523e309b9b37c1"
       },
-      "expectedOutputHex": "01e442a3676df82929474ab7757b78f107574cea890100000000000000000000000000000000000000000000000000000000000000008a3be28bbcd89711d408bc2044f120de32358fcc"
+      "expectedOutputHex": "000001e442a3676df82929474ab7757b78f107574cea890100000000000000000000000000000000000000000000000000000000000000008a3be28bbcd89711d408bc2044f120de32358fcc"
     },
     {
       "name": "sweep 53: address,uint256 (truncated, 5 NUL)",
@@ -1636,7 +1636,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000ddd68fc74ce66b98163fc5e2491122c5c83b6dbe5a66ff27b9b5d8f53858b7325a7ca2817447079796b2299ef1a030c9e1c13ca6fa148e00000000000000000000000000000000000000000000000000000000003474f58a00000000000000000000000000000000000000000000000000000000000000000000000000000000b1969c189d73364bd16a28df43818ff3a3d68dcb0474d862ed61428dc58edb3b9202c0d8c617ef9522fb0463bededcb4cb000000"
       },
-      "expectedOutputHex": "ddd68fc74ce66b98163fc5e2491122c5c83b6dbea63cc1e1c930a0f19e29b2969707477481a27c5a32b75838f5d8b5b927ff665afa148e3474f58ab1969c189d73364bd16a28df43818ff3a3d68dcb0474d862ed61428dc58edb3b9202c0d8c617ef9522fb0463bededcb4cb"
+      "expectedOutputHex": "0000ddd68fc74ce66b98163fc5e2491122c5c83b6dbea63cc1e1c930a0f19e29b2969707477481a27c5a32b75838f5d8b5b927ff665afa148e3474f58ab1969c189d73364bd16a28df43818ff3a3d68dcb0474d862ed61428dc58edb3b9202c0d8c617ef9522fb0463bededcb4cb"
     },
     {
       "name": "sweep 55: bool,bool (trailing words, 2 NUL)",
@@ -1646,7 +1646,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e5e559e8d1800ad591b8a55fece0237caf0db3244f10f321f889dff4a373b5f3f44d2848ac51b3429a3ed7578b66a391af04d1a9779259df37c04ccaec4ff00004282cbc820fd2f911bdb50f29f879443b04a9b446cbcd60e455fd93af38c6d1"
       },
-      "expectedOutputHex": "0001"
+      "expectedOutputHex": "00000001"
     },
     {
       "name": "sweep 56: uint256,bytes3,uint256,uint256,address (trailing words, 1 NUL)",
@@ -1656,7 +1656,7 @@
         "kind": "Output",
         "returnDataHex": "56cbbf92d8603fe8a03e40d32b0cf87e6393c4eccafdc92742e59d494a55d745b133540000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffff00000000000000000000000034644fe7aad85b7f8a52d42d1807d5f3140ab710fd542c59ede0771c7118abb0d095a2d23c385103bceece03decf1e1253bb43ff1b997c60976700971d03599293e8759e3d987bfee06a939ebc54988e70df1d1cbdc9de2350f8d50cb94704bb12285ad2548d8af4181b9f77483556012e8aab33"
       },
-      "expectedOutputHex": "45d7554a499de54227c9fdcaecc493637ef80c2bd3403ea0e83f60d892bfcb56b133540000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffff0000000000000000000000000000000034644fe7aad85b7f8a52d42d1807d5f3140ab710"
+      "expectedOutputHex": "000045d7554a499de54227c9fdcaecc493637ef80c2bd3403ea0e83f60d892bfcb56b133540000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffff0000000000000000000000000000000034644fe7aad85b7f8a52d42d1807d5f3140ab710"
     },
     {
       "name": "sweep 57: bool,bytes7,bytes31 (clean, 2 NUL)",
@@ -1666,7 +1666,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000011a53f3d7c3cf06000000000000000000000000000000000000000000000000009de707f43e29b2cee875666c09ec61244524ebf5d59a9f1e1ad16af2af33fc00"
       },
-      "expectedOutputHex": "011a53f3d7c3cf069de707f43e29b2cee875666c09ec61244524ebf5d59a9f1e1ad16af2af33fc"
+      "expectedOutputHex": "0000011a53f3d7c3cf069de707f43e29b2cee875666c09ec61244524ebf5d59a9f1e1ad16af2af33fc"
     },
     {
       "name": "sweep 58: address,uint256 (dirty word 1, 5 NUL)",
@@ -1676,7 +1676,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000086acfc72e1ce9f9ac2bae1afd72c36ae07fb8c0a020bf7680a8aaaabd84045ee4fde72903056a7222cba699b0830c50e6720ccb6"
       },
-      "expectedOutputHex": "86acfc72e1ce9f9ac2bae1afd72c36ae07fb8c0ab6cc20670ec530089b69ba2c22a756309072de4fee4540d8abaa8a0a68f70b02"
+      "expectedOutputHex": "000086acfc72e1ce9f9ac2bae1afd72c36ae07fb8c0ab6cc20670ec530089b69ba2c22a756309072de4fee4540d8abaa8a0a68f70b02"
     },
     {
       "name": "sweep 59: uint256,address,address,address,address (clean, 7 NUL)",
@@ -1686,7 +1686,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f21fe990499dba539cdd01913a3143c3227357d30000000000000000000000008d40d58fb499446d102a4a39b872bc80c0f086b60000000000000000000000005f833c1d449915e346330c6c33d5f1e6829a892400000000000000000000000061eea157e6f4455805270845154eb1b4c5cdff92"
       },
-      "expectedOutputHex": "0000000000000000000000000000000000000000000000000000000000000000f21fe990499dba539cdd01913a3143c3227357d38d40d58fb499446d102a4a39b872bc80c0f086b65f833c1d449915e346330c6c33d5f1e6829a892461eea157e6f4455805270845154eb1b4c5cdff92"
+      "expectedOutputHex": "00000000000000000000000000000000000000000000000000000000000000000000f21fe990499dba539cdd01913a3143c3227357d38d40d58fb499446d102a4a39b872bc80c0f086b65f833c1d449915e346330c6c33d5f1e6829a892461eea157e6f4455805270845154eb1b4c5cdff92"
     },
     {
       "name": "sweep 60: uint256,address,address,uint256 (clean, 7 NUL)",
@@ -1696,7 +1696,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d8eb8e411deae5f983d5ca0a77b100269a516cda000000000000000000000000b58ed4a33f712573be3bba6021c4cce9414a76010000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "0000000000000000000000000000000000000000000000000000000000000000d8eb8e411deae5f983d5ca0a77b100269a516cdab58ed4a33f712573be3bba6021c4cce9414a76010100000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "00000000000000000000000000000000000000000000000000000000000000000000d8eb8e411deae5f983d5ca0a77b100269a516cdab58ed4a33f712573be3bba6021c4cce9414a76010100000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 61: bytes5 (clean, 2 NUL)",
@@ -1706,7 +1706,7 @@
         "kind": "Output",
         "returnDataHex": "c719814c6a000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "c719814c6a"
+      "expectedOutputHex": "0000c719814c6a"
     },
     {
       "name": "sweep 62: uint256 (trailing bytes, 8 NUL)",
@@ -1726,7 +1726,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000"
       },
-      "expectedOutputHex": "000000000000000000000000000000000001000000000000000000000000000000"
+      "expectedOutputHex": "0000000000000000000000000000000000000001000000000000000000000000000000"
     },
     {
       "name": "sweep 64: bool (dirty word 0, 7 NUL)",
@@ -1756,7 +1756,7 @@
         "kind": "Output",
         "returnDataHex": "5a920476a98c85de0b7ef900000000000000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffff00000000000000000000000000000000000000000000000000000000000000010000000000000000000000005ecf55a3f8043f089c557d0e2ce20b6d1ad84479"
       },
-      "expectedOutputHex": "5a920476a98c85de0b7ef9ffffffffffffffffffffffffffffffff00000000000000000000000000000000015ecf55a3f8043f089c557d0e2ce20b6d1ad84479"
+      "expectedOutputHex": "00005a920476a98c85de0b7ef9ffffffffffffffffffffffffffffffff00000000000000000000000000000000015ecf55a3f8043f089c557d0e2ce20b6d1ad84479"
     },
     {
       "name": "sweep 67: bytes17,uint256,bytes22,uint256,bytes5,address (trailing bytes, 8 NUL)",
@@ -1786,7 +1786,7 @@
         "kind": "Output",
         "returnDataHex": "b42f2fd0e9204536af7c4cdba9e49ae1d4b59b305ac934a003059a8de6de1f9b2b30e80000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000067f3746a9ffc3c3a9c38be79b09bd9e56197c3cf38dacbe531bcc6000000000085b10c5a59399692fe23165abe1785f65a1160b24895f2ce41e1cd4b00000000962b922dc35f1a9403c5a5d84d4c000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "9b1fdee68d9a0503a034c95a309bb5d4e19ae4a9db4c7caf364520e9d02f2fb42b30e80067f3746a9ffc3c3a9c38be79b09bd9e56197c3cf38dacbe531bcc685b10c5a59399692fe23165abe1785f65a1160b24895f2ce41e1cd4b962b922dc35f1a9403c5a5d84d4c"
+      "expectedOutputHex": "00009b1fdee68d9a0503a034c95a309bb5d4e19ae4a9db4c7caf364520e9d02f2fb42b30e80067f3746a9ffc3c3a9c38be79b09bd9e56197c3cf38dacbe531bcc685b10c5a59399692fe23165abe1785f65a1160b24895f2ce41e1cd4b962b922dc35f1a9403c5a5d84d4c"
     },
     {
       "name": "sweep 70: address,bool,uint256,address,address (truncated, 7 NUL)",
@@ -1816,7 +1816,7 @@
         "kind": "Output",
         "returnDataHex": "82a676f4442bb102b779ec200c21398172d3d5374735c207d8a5b0f80e00000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000100000000000000000000000000000000"
       },
-      "expectedOutputHex": "82a676f4442bb102b779ec200c21398172d3d5374735c207d8a5b0f80e010000000000000000000000000000000001000000000000000000000000000000"
+      "expectedOutputHex": "000082a676f4442bb102b779ec200c21398172d3d5374735c207d8a5b0f80e010000000000000000000000000000000001000000000000000000000000000000"
     },
     {
       "name": "sweep 73: uint256,bool,bytes11,uint256,uint256,address (empty, 7 NUL)",
@@ -1836,7 +1836,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000afab543df90486ce0676d49b446da4835e2850a0000000000000000000000001649e2288ed81b92efe664f8cf3143dc93c2a8f60000000000000000000000000000000000000000000000000000000000000000bdcfd2e5478ba1521b871e58557f7c1f4f55dbc41ca0174fe3adf79d6fd1998f0000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "000afab543df90486ce0676d49b446da4835e2850a1649e2288ed81b92efe664f8cf3143dc93c2a8f6008f99d16f9df7ade34f17a01cc4db554f1f7c7f55581e871b52a18b47e5d2cfbd0000000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "0000000afab543df90486ce0676d49b446da4835e2850a1649e2288ed81b92efe664f8cf3143dc93c2a8f6008f99d16f9df7ade34f17a01cc4db554f1f7c7f55581e871b52a18b47e5d2cfbd0000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 75: uint256,bytes7,address,bytes25,bool,bytes4 (clean, 2 NUL)",
@@ -1846,7 +1846,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000100000000000000000000000000000000a32cdc3f3b9a68000000000000000000000000000000000000000000000000000000000000000000000000006e45e66da6627e02cc6d163c71df92368957388b73af3eb4267e60404d8ba2f7e09dff84c5c495b856adcc117a000000000000000000000000000000000000000000000000000000000000000000000000000000996311d500000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "0000000000000000000000000000000001000000000000000000000000000000a32cdc3f3b9a686e45e66da6627e02cc6d163c71df92368957388b73af3eb4267e60404d8ba2f7e09dff84c5c495b856adcc117a00996311d5"
+      "expectedOutputHex": "00000000000000000000000000000000000001000000000000000000000000000000a32cdc3f3b9a686e45e66da6627e02cc6d163c71df92368957388b73af3eb4267e60404d8ba2f7e09dff84c5c495b856adcc117a00996311d5"
     },
     {
       "name": "sweep 76: uint256,bool,address,uint256,address,uint256 (trailing words, 6 NUL)",
@@ -1856,7 +1856,7 @@
         "kind": "Output",
         "returnDataHex": "9c904d8eedc5f94ad9db06447f92ffdfc1b1b4445ddde613a7e02618b0f9c1da0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d6b4e4db5fffbd0118246e36b847154d1bc6832b2cb29abab6e228cfba8ad15b5851a34ca1468418f473cc55406ba3ef984702370000000000000000000000003adef2b4eec25f5b8e6c7519a0c994f570d68000000000000000000000000000000000000000000000000000000000000000000165c45d6f2831258d9de675bd6edb3b86f07fe127af082dfa88a71b6b13e53022eb62f3b816f2101641845e325684b24e2922fa0ef6a2a047a7868d4ea093a78e07e5dd13723b222cb94d7629cf91ca8d2ce94f764e33151cb5f4e7e5dc18b3aa"
       },
-      "expectedOutputHex": "dac1f9b01826e0a713e6dd5d44b4b1c1dfff927f4406dbd94af9c5ed8e4d909c00d6b4e4db5fffbd0118246e36b847154d1bc6832b37024798efa36b4055cc73f4188446a14ca351585bd18abacf28e2b6ba9ab22c3adef2b4eec25f5b8e6c7519a0c994f570d680000100000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "0000dac1f9b01826e0a713e6dd5d44b4b1c1dfff927f4406dbd94af9c5ed8e4d909c00d6b4e4db5fffbd0118246e36b847154d1bc6832b37024798efa36b4055cc73f4188446a14ca351585bd18abacf28e2b6ba9ab22c3adef2b4eec25f5b8e6c7519a0c994f570d680000100000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 77: bool,bytes27,address,bytes18,address,bool (trailing words, 6 NUL)",
@@ -1866,7 +1866,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000d2e00386f2821908ac81290f8ffd7f9a7abc339b700933ff5ee5990000000000000000000000000000000000b250e8e982435427108632d7d6817e4d195f5110a6ba4beebba9d69c6d176a47e49cd14ddc8700000000000000000000000000000000000000000000000000002c6ce536bbe6fc1ad3f8c5ad2216c2b52ab21e7f0000000000000000000000000000000000000000000000000000000000000001e9acb9ce70acc4eb797603e9f1a9bdd8d7e82e722af274c1de58e92332631239373547f1a9106d7efa7a1405d0ff0df3043dee94c35f10d380f53ed929849e93"
       },
-      "expectedOutputHex": "00d2e00386f2821908ac81290f8ffd7f9a7abc339b700933ff5ee599b250e8e982435427108632d7d6817e4d195f5110a6ba4beebba9d69c6d176a47e49cd14ddc872c6ce536bbe6fc1ad3f8c5ad2216c2b52ab21e7f01"
+      "expectedOutputHex": "000000d2e00386f2821908ac81290f8ffd7f9a7abc339b700933ff5ee599b250e8e982435427108632d7d6817e4d195f5110a6ba4beebba9d69c6d176a47e49cd14ddc872c6ce536bbe6fc1ad3f8c5ad2216c2b52ab21e7f01"
     },
     {
       "name": "sweep 78: bytes17,uint256 (clean, 5 NUL)",
@@ -1876,7 +1876,7 @@
         "kind": "Output",
         "returnDataHex": "20c333af7416ec9a105da699c87406274600000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffff"
       },
-      "expectedOutputHex": "20c333af7416ec9a105da699c874062746ffffffffffffffffffffffffffffffff00000000000000000000000000000000"
+      "expectedOutputHex": "000020c333af7416ec9a105da699c874062746ffffffffffffffffffffffffffffffff00000000000000000000000000000000"
     },
     {
       "name": "sweep 79: bytes27 (truncated, 5 NUL)",
@@ -1896,7 +1896,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000100000000000000000000000000000000bde9b594750704e4f1615850e6051d0e23496d03b91f031e1a71be944705a0c55277a3060105b2973b64675db7cdb2f853c5a5c6f6bbd4889749eb4dd28c95e0ee19546bddceb0a45679cb63078226abaf93762fc6dd0c2018b0c8aef6c519cf"
       },
-      "expectedOutputHex": "0000000000000000000000000000000001000000000000000000000000000000c5a0054794be711a1e031fb9036d49230e1d05e6505861f1e404077594b5e9bd"
+      "expectedOutputHex": "00000000000000000000000000000000000001000000000000000000000000000000c5a0054794be711a1e031fb9036d49230e1d05e6505861f1e404077594b5e9bd"
     },
     {
       "name": "sweep 81: bool (clean, 0 NUL)",
@@ -1906,7 +1906,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "sweep 82: uint256,bool,address (clean, 1 NUL)",
@@ -1916,7 +1916,7 @@
         "kind": "Output",
         "returnDataHex": "d5f32e9a90b0de4f9f014a145e84b7eafc60f2f23d82067fe514f70838c26bdd0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000de44aa3c6fdf239406c3e97bd4dd7e3fc3d3f539"
       },
-      "expectedOutputHex": "dd6bc23808f714e57f06823df2f260fceab7845e144a019f4fdeb0909a2ef3d501de44aa3c6fdf239406c3e97bd4dd7e3fc3d3f539"
+      "expectedOutputHex": "0000dd6bc23808f714e57f06823df2f260fceab7845e144a019f4fdeb0909a2ef3d501de44aa3c6fdf239406c3e97bd4dd7e3fc3d3f539"
     },
     {
       "name": "sweep 83: bytes19,uint256,uint256 (dirty word 2, 6 NUL)",
@@ -1926,7 +1926,7 @@
         "kind": "Output",
         "returnDataHex": "f000dbb4242aeba2fb121fa6f096119c28cae6000000000000000000000000004e7cbdb85d2e1009f6d7f0b3c4459d0bc1a11c8b12a424b47cde8876ac530335ffffffffffffffffffffffffffffffffffffffffffff6bffffffffffffffffff"
       },
-      "expectedOutputHex": "f000dbb4242aeba2fb121fa6f096119c28cae6350353ac7688de7cb424a4128b1ca1c10b9d45c4b3f0d7f609102e5db8bd7c4effffffffffffffffff6bffffffffffffffffffffffffffffffffffffffffffff"
+      "expectedOutputHex": "0000f000dbb4242aeba2fb121fa6f096119c28cae6350353ac7688de7cb424a4128b1ca1c10b9d45c4b3f0d7f609102e5db8bd7c4effffffffffffffffff6bffffffffffffffffffffffffffffffffffffffffffff"
     },
     {
       "name": "sweep 84: bytes31,address,bytes11,uint256,uint256,bool (clean, 5 NUL)",
@@ -1936,7 +1936,7 @@
         "kind": "Output",
         "returnDataHex": "98f0e41c324c2b62e144fc05a680d44c7d9e56d04ee03eb65b7a053b34da4700000000000000000000000000fbc08530e7705e1122f19dfa0e22b3b0b1c559b37696e13cd468b6d3e94bf8000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff4867028f4b22ab8389d596093d6518fb37dd6075a9d008c04eca34ea28404c8f0000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "98f0e41c324c2b62e144fc05a680d44c7d9e56d04ee03eb65b7a053b34da47fbc08530e7705e1122f19dfa0e22b3b0b1c559b37696e13cd468b6d3e94bf8ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8f4c4028ea34ca4ec008d0a97560dd37fb18653d0996d58983ab224b8f02674800"
+      "expectedOutputHex": "000098f0e41c324c2b62e144fc05a680d44c7d9e56d04ee03eb65b7a053b34da47fbc08530e7705e1122f19dfa0e22b3b0b1c559b37696e13cd468b6d3e94bf8ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8f4c4028ea34ca4ec008d0a97560dd37fb18653d0996d58983ab224b8f02674800"
     },
     {
       "name": "sweep 85: address,uint256 (dirty word 0, 6 NUL)",
@@ -1966,7 +1966,7 @@
         "kind": "Output",
         "returnDataHex": "5fc543f855834ceb55b4e6f861aeab039373d3f8de7ffd681adffbf20000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001e10f16aaf9ca0c35710000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "5fc543f855834ceb55b4e6f861aeab039373d3f8de7ffd681adffbf20001e10f16aaf9ca0c3571"
+      "expectedOutputHex": "00005fc543f855834ceb55b4e6f861aeab039373d3f8de7ffd681adffbf20001e10f16aaf9ca0c3571"
     },
     {
       "name": "sweep 88: bool,bytes19,bytes5,bool,address,uint256 (empty, 5 NUL)",
@@ -1986,7 +1986,7 @@
         "kind": "Output",
         "returnDataHex": "6259b32b016480311159859fa732e0cce44c190ff18745bb05000000000000000000000000000000000000005a5e5bd87a9c3f2383fa0a62d298eed9f3497e7de32b01aecdc3a3fa873a402b1dc58b4788b1de6d269c1d9c067a3143ac9494971a59baad862dac7a9a6e3b46575894c5d8e390165e1f0a7a88bdb20fb40000000b382679830d6e3f28b6b42759ab7e0000000000000000000000000000000000be717f11da108ca1048bb7b1ea46e3862b9354ff7d9d59490000000000000000"
       },
-      "expectedOutputHex": "6259b32b016480311159859fa732e0cce44c190ff18745bb055a5e5bd87a9c3f2383fa0a62d298eed9f3497e7d979494ac43317a069c1d9c266ddeb188478bc51d2b403a87faa3c3cdae012be31a59baad862dac7a9a6e3b46575894c5d8e390165e1f0a7a88bdb20fb40b382679830d6e3f28b6b42759ab7ebe717f11da108ca1048bb7b1ea46e3862b9354ff7d9d5949"
+      "expectedOutputHex": "00006259b32b016480311159859fa732e0cce44c190ff18745bb055a5e5bd87a9c3f2383fa0a62d298eed9f3497e7d979494ac43317a069c1d9c266ddeb188478bc51d2b403a87faa3c3cdae012be31a59baad862dac7a9a6e3b46575894c5d8e390165e1f0a7a88bdb20fb40b382679830d6e3f28b6b42759ab7ebe717f11da108ca1048bb7b1ea46e3862b9354ff7d9d5949"
     },
     {
       "name": "sweep 90: bytes12,address,address,bool,uint256 (clean, 0 NUL)",
@@ -1996,7 +1996,7 @@
         "kind": "Output",
         "returnDataHex": "56f48afdb5c9d4e2346ba2be0000000000000000000000000000000000000000000000000000000000000000545d549316db8e0d140467d66f46b08e3c4b1c8d0000000000000000000000000bc0baa16d361a8159d9415689c96dccadadd3600000000000000000000000000000000000000000000000000000000000000001be659d05c06d3296d645db0af8c21b259b38c6e8bd8d1b2ff5ab5abab22eb2b0"
       },
-      "expectedOutputHex": "56f48afdb5c9d4e2346ba2be545d549316db8e0d140467d66f46b08e3c4b1c8d0bc0baa16d361a8159d9415689c96dccadadd36001b0b22eb2ba5aabf52f1b8dbde8c6389b251bc2f80adb45d696326dc0059d65be"
+      "expectedOutputHex": "000056f48afdb5c9d4e2346ba2be545d549316db8e0d140467d66f46b08e3c4b1c8d0bc0baa16d361a8159d9415689c96dccadadd36001b0b22eb2ba5aabf52f1b8dbde8c6389b251bc2f80adb45d696326dc0059d65be"
     },
     {
       "name": "sweep 91: bool (trailing words, 5 NUL)",
@@ -2006,7 +2006,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000008e33ddaaa0a823fe4200203c5f9a59b5b53f49ddec195b87bbdaa8d036f64fb2d47ce7af95b6052ca32ceda3309e92fa2789b521bcdddf91cbe1c02fc43b40e"
       },
-      "expectedOutputHex": "00"
+      "expectedOutputHex": "000000"
     },
     {
       "name": "sweep 92: uint256,bool,bool,uint256,address,bytes20 (empty, 2 NUL)",
@@ -2026,7 +2026,7 @@
         "kind": "Output",
         "returnDataHex": "622aba6a6ecd5be023000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "622aba6a6ecd5be0230100"
+      "expectedOutputHex": "0000622aba6a6ecd5be0230100"
     },
     {
       "name": "sweep 94: address,uint256,uint256,bytes27 (trailing bytes, 0 NUL)",
@@ -2056,7 +2056,7 @@
         "kind": "Output",
         "returnDataHex": "9e48672b27316a86fcdab62efc4e581a00000000000000000000000000000000"
       },
-      "expectedOutputHex": "9e48672b27316a86fcdab62efc4e581a"
+      "expectedOutputHex": "00009e48672b27316a86fcdab62efc4e581a"
     },
     {
       "name": "sweep 97: bytes14,address,uint256,bool (trailing bytes, 3 NUL)",
@@ -2086,7 +2086,7 @@
         "kind": "Output",
         "returnDataHex": "6095697d7ed47315ab79cd65e5000000000000000000000000000000000000006c1e2327d6a509eafb27e7000000000000000000000000000000000000000000000000000000000000000000b6c4a72a52aebae51553b986baeb658e2fe47bcd"
       },
-      "expectedOutputHex": "6095697d7ed47315ab79cd65e56c1e2327d6a509eafb27e7b6c4a72a52aebae51553b986baeb658e2fe47bcd"
+      "expectedOutputHex": "00006095697d7ed47315ab79cd65e56c1e2327d6a509eafb27e7b6c4a72a52aebae51553b986baeb658e2fe47bcd"
     },
     {
       "name": "sweep 100: uint256,address,bool,bool,address,bool (trailing bytes, 1 NUL)",
@@ -2106,7 +2106,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000041c837473a3d1398e0393bc2cef2b4cf422acd93f14c8b05cbb3c456f7425ef94b04f2896003f7c1880591155f0f6ed2d2f39e5cdb398f798d6b04aafebbdacec3e7bdb877c5e6bafed558848809a6cab6681cbb"
       },
-      "expectedOutputHex": "41c837473a3d1398e0393bc2cef2b4cf422acd935c9ef3d2d26e0f5f15910588c1f7036089f2044bf95e42f756c4b3cb058b4cf1"
+      "expectedOutputHex": "000041c837473a3d1398e0393bc2cef2b4cf422acd935c9ef3d2d26e0f5f15910588c1f7036089f2044bf95e42f756c4b3cb058b4cf1"
     },
     {
       "name": "sweep 102: address,uint256,bytes24 (clean, 8 NUL)",
@@ -2116,7 +2116,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000064e97d7df8209697f79cb1c80a257672e95f9501ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff378cdec24c84df826d0e26a0ad239dd29f08ac0040af59b50000000000000000"
       },
-      "expectedOutputHex": "64e97d7df8209697f79cb1c80a257672e95f9501ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff378cdec24c84df826d0e26a0ad239dd29f08ac0040af59b5"
+      "expectedOutputHex": "000064e97d7df8209697f79cb1c80a257672e95f9501ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff378cdec24c84df826d0e26a0ad239dd29f08ac0040af59b5"
     },
     {
       "name": "sweep 103: uint256,address,address (trailing bytes, 1 NUL)",
@@ -2146,7 +2146,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000cc694cdead2d4789ebace9e7188bb40f94ef0b0a"
       },
-      "expectedOutputHex": "cc694cdead2d4789ebace9e7188bb40f94ef0b0a"
+      "expectedOutputHex": "0000cc694cdead2d4789ebace9e7188bb40f94ef0b0a"
     },
     {
       "name": "sweep 106: address,address,bytes6,bool,bool (trailing words, 0 NUL)",
@@ -2156,7 +2156,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000005553a12f08b727656454334c4f6a6743e3806ff200000000000000000000000056813e379249f5507cc98946814c52aeafcc9723b917173e61bd000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001aa8c90b01018264d2b09174575696eda4175625f26ad6e1b065207267a33d3d6580f3151535ca53083a43e2985d7a3a91ef3a405ad95c97ba503f31d14e11637a71adf7b3f53ef6eb653fdf9331715da828d8b5b50b23cf57379a6179ddf3c33"
       },
-      "expectedOutputHex": "5553a12f08b727656454334c4f6a6743e3806ff256813e379249f5507cc98946814c52aeafcc9723b917173e61bd0101"
+      "expectedOutputHex": "00005553a12f08b727656454334c4f6a6743e3806ff256813e379249f5507cc98946814c52aeafcc9723b917173e61bd0101"
     },
     {
       "name": "sweep 107: bool (trailing bytes, 6 NUL)",
@@ -2176,7 +2176,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "0100"
+      "expectedOutputHex": "00000100"
     },
     {
       "name": "sweep 109: bytes31 (truncated, 0 NUL)",
@@ -2196,7 +2196,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000009c33aa418ae72a73ee1a0153d23feb14274930b700000000000000000000000000000000000000000000000000000000000000017d3bbd11d10000000000000000000000000000000000000000000000000000008990cb912d6d5fea79cf8953d7b44496b5d004b6f73b7c943e4ce91986511977"
       },
-      "expectedOutputHex": "9c33aa418ae72a73ee1a0153d23feb14274930b701000000000000000000000000000000000000000000000000000000000000007d3bbd11d1"
+      "expectedOutputHex": "00009c33aa418ae72a73ee1a0153d23feb14274930b701000000000000000000000000000000000000000000000000000000000000007d3bbd11d1"
     },
     {
       "name": "sweep 111: uint256,bool,bool,bool (clean, 5 NUL)",
@@ -2206,7 +2206,7 @@
         "kind": "Output",
         "returnDataHex": "a808f582bf97079bb64c8144c3b50d976eec80d3b9ace494c36d02d8bc655f97000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "975f65bcd8026dc394e4acb9d380ec6e970db5c344814cb69b0797bf82f508a8010101"
+      "expectedOutputHex": "0000975f65bcd8026dc394e4acb9d380ec6e970db5c344814cb69b0797bf82f508a8010101"
     },
     {
       "name": "sweep 112: address,bytes7,bool,address (trailing bytes, 3 NUL)",
@@ -2236,7 +2236,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000ca40279f4ca8247924c59d7b07d853f7c5e4339cd4f7e4b82d70312dfbfbc82c0af52333b45fb6493e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "ca40279f4ca8247924c59d7b07d853f7c5e4339cd4f7e4b82d70312dfbfbc82c0af52333b45fb6493e00"
+      "expectedOutputHex": "0000ca40279f4ca8247924c59d7b07d853f7c5e4339cd4f7e4b82d70312dfbfbc82c0af52333b45fb6493e00"
     },
     {
       "name": "sweep 115: uint256 (trailing words, 6 NUL)",
@@ -2246,7 +2246,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000197ced08381ee00cef889da0c3e488ea4891e56ee4a526043e21225dfe7ebc21b098ebf48a823502d2410db8588c94a51a18b8ead6c5ebfc0a6b793ce5d8fa2b1"
       },
-      "expectedOutputHex": "0100000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "00000100000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 116: address,bool (empty, 0 NUL)",
@@ -2266,7 +2266,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000100000000000000000000000000000000"
       },
-      "expectedOutputHex": "0000000000000000000000000000000001000000000000000000000000000000"
+      "expectedOutputHex": "00000000000000000000000000000000000001000000000000000000000000000000"
     },
     {
       "name": "sweep 118: bytes18,bool (empty, 0 NUL)",
@@ -2296,7 +2296,7 @@
         "kind": "Output",
         "returnDataHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000000000000000000000000001000000000000000000000000000000006da5b36bd75b8ad61894cfe26db5072fe818ebad48bfbed041afaace37005e00000000000000000000000000cbd3763fb0265e31bdeb2e688aeae08d24dd3283778a48c90d6fdae7ebbbe573948f407fe958213e08eaa9cda2d526f500000000"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000000000000000000000000000010000000000000000000000000000006da5b36bd75b8ad61894cfe26db5072fe818ebad48bfbed041afaace37005ecbd3763fb0265e31bdeb2e688aeae08d24dd3283778a48c90d6fdae7ebbbe573948f407fe958213e08eaa9cda2d526f5"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000000000000000000000000000010000000000000000000000000000006da5b36bd75b8ad61894cfe26db5072fe818ebad48bfbed041afaace37005ecbd3763fb0265e31bdeb2e688aeae08d24dd3283778a48c90d6fdae7ebbbe573948f407fe958213e08eaa9cda2d526f5"
     },
     {
       "name": "sweep 121: bool,address,address,address (empty, 0 NUL)",
@@ -2326,7 +2326,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000f33619b740e1234d30b969f001555d0d5b4fea020000000000000000000000000000000000000000000000000000000000000000db000000000000000000000000000000000000000000000000000000000000000000000000000000000000009e599edeff0fba2c592c8aee239f04f207a56622"
       },
-      "expectedOutputHex": "f33619b740e1234d30b969f001555d0d5b4fea0200db9e599edeff0fba2c592c8aee239f04f207a56622"
+      "expectedOutputHex": "0000f33619b740e1234d30b969f001555d0d5b4fea0200db9e599edeff0fba2c592c8aee239f04f207a56622"
     },
     {
       "name": "sweep 124: bytes18,bool,bytes4 (trailing bytes, 0 NUL)",
@@ -2356,7 +2356,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000bc047470d9c900d1aafea711eacb03f7a4f6b87100000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "bc047470d9c900d1aafea711eacb03f7a4f6b8710101"
+      "expectedOutputHex": "0000bc047470d9c900d1aafea711eacb03f7a4f6b8710101"
     },
     {
       "name": "sweep 127: bytes28,bytes8,uint256 (trailing words, 6 NUL)",
@@ -2366,7 +2366,7 @@
         "kind": "Output",
         "returnDataHex": "eaf73c237751dd61d4451c28afeb273b1e0b5f537743f54ccf43a47d000000006fed0a82e8eb20f3000000000000000000000000000000000000000000000000e139b1d2ad783398eedff033db2e76c9cc62e6c4841adfd3c660f4753dfcfbd7a79bb7857b7ff5a9a559f1071f35314c4532f979274c46d5b01bc6c5b38236e1c8dc2a8751719b5ca840369424b6ec192918fbf36f5fa218389ed9066350c75b"
       },
-      "expectedOutputHex": "eaf73c237751dd61d4451c28afeb273b1e0b5f537743f54ccf43a47d6fed0a82e8eb20f3d7fbfc3d75f460c6d3df1a84c4e662ccc9762edb33f0dfee983378add2b139e1"
+      "expectedOutputHex": "0000eaf73c237751dd61d4451c28afeb273b1e0b5f537743f54ccf43a47d6fed0a82e8eb20f3d7fbfc3d75f460c6d3df1a84c4e662ccc9762edb33f0dfee983378add2b139e1"
     },
     {
       "name": "sweep 128: address,uint256,address,address,bytes6,address (clean, 4 NUL)",
@@ -2376,7 +2376,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000ade76f6189b6c97db7bc3227c5664465c64aab6400000000000000000000000000000000000000000000000000000000000000000000000000000000000000005848ce24b9b536fc55ac257c4671e015d488782d0000000000000000000000007c4ca669df65464859dd3cf03f99eecb98d9b8fc87c0722f6b7b000000000000000000000000000000000000000000000000000000000000000000000000000011c5cc8e40a7bb1c627c081e9408870deaa35ee8"
       },
-      "expectedOutputHex": "ade76f6189b6c97db7bc3227c5664465c64aab6400000000000000000000000000000000000000000000000000000000000000005848ce24b9b536fc55ac257c4671e015d488782d7c4ca669df65464859dd3cf03f99eecb98d9b8fc87c0722f6b7b11c5cc8e40a7bb1c627c081e9408870deaa35ee8"
+      "expectedOutputHex": "0000ade76f6189b6c97db7bc3227c5664465c64aab6400000000000000000000000000000000000000000000000000000000000000005848ce24b9b536fc55ac257c4671e015d488782d7c4ca669df65464859dd3cf03f99eecb98d9b8fc87c0722f6b7b11c5cc8e40a7bb1c627c081e9408870deaa35ee8"
     },
     {
       "name": "sweep 129: address (clean, 7 NUL)",
@@ -2386,7 +2386,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000009e2e0587810e6231d5c242c8d9cf91a08e5cef3b"
       },
-      "expectedOutputHex": "9e2e0587810e6231d5c242c8d9cf91a08e5cef3b"
+      "expectedOutputHex": "00009e2e0587810e6231d5c242c8d9cf91a08e5cef3b"
     },
     {
       "name": "sweep 130: bytes21,bool (dirty word 1, 8 NUL)",
@@ -2416,7 +2416,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004e34eba49d7330ee17857858319af08770bedead0000000000000000000000000000000100000000000000000000000000000000000000000000000000000000e49c867dfa752b8d909ac74d9b27e7ea2a2471516200000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "0000000000000000000000000000000001000000000000000000000000000000004e34eba49d7330ee17857858319af08770bedead0000000000000000000000000000000001000000000000000000000000000000e49c867dfa752b8d909ac74d9b27e7ea2a24715162"
+      "expectedOutputHex": "00000000000000000000000000000000000001000000000000000000000000000000004e34eba49d7330ee17857858319af08770bedead0000000000000000000000000000000001000000000000000000000000000000e49c867dfa752b8d909ac74d9b27e7ea2a24715162"
     },
     {
       "name": "sweep 133: bytes25,address,uint256,bytes6,address (truncated, 8 NUL)",
@@ -2446,7 +2446,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000300bda6d8449bfd3287e6c0c1631b4e928aafdebffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000100000000000000000000000000000000000000000000000000000000568c415624e8c9fceeee710083762499f01b98c67de6b3636715bf7bc2a91234c072041bd0ff6f21ce1c87c36dedcec5f91485b5"
       },
-      "expectedOutputHex": "300bda6d8449bfd3287e6c0c1631b4e928aafdebffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000001000000000000000000000000000000568c415624e8c9fceeee710083762499f01b98c67de6b3636715bf7bc2a91234c072041bd0ff6f21ce1c87c36dedcec5f91485b5"
+      "expectedOutputHex": "0000300bda6d8449bfd3287e6c0c1631b4e928aafdebffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000001000000000000000000000000000000568c415624e8c9fceeee710083762499f01b98c67de6b3636715bf7bc2a91234c072041bd0ff6f21ce1c87c36dedcec5f91485b5"
     },
     {
       "name": "sweep 136: bytes8,address (clean, 3 NUL)",
@@ -2456,7 +2456,7 @@
         "kind": "Output",
         "returnDataHex": "73e1fcfcc5435bb8000000000000000000000000000000000000000000000000000000000000000000000000a061d559f0d7120ed35ad16c8614eede09459658"
       },
-      "expectedOutputHex": "73e1fcfcc5435bb8a061d559f0d7120ed35ad16c8614eede09459658"
+      "expectedOutputHex": "000073e1fcfcc5435bb8a061d559f0d7120ed35ad16c8614eede09459658"
     },
     {
       "name": "sweep 137: bool (dirty word 0, 8 NUL)",
@@ -2476,7 +2476,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000313d91700f2ba5d84a8b6d9a28176f7b045aabb321dfc524c000000000000000000000000000000000000000000000000000000c4d3d9cc9e91df662585b0143848a364466b2c036649b895a57ae3b4aca94770000000000000000000000000000000000000000000000000000000000000000000000000000000000000000034fb3292319ad6f50433dd501f5129d92bf51353"
       },
-      "expectedOutputHex": "010313d91700f2ba5d84a8b6d9a28176f7b045aabb321dfc524c7047a9acb4e37aa595b84966032c6b4664a3483814b0852566df919eccd9d3c40034fb3292319ad6f50433dd501f5129d92bf51353"
+      "expectedOutputHex": "0000010313d91700f2ba5d84a8b6d9a28176f7b045aabb321dfc524c7047a9acb4e37aa595b84966032c6b4664a3483814b0852566df919eccd9d3c40034fb3292319ad6f50433dd501f5129d92bf51353"
     },
     {
       "name": "sweep 139: uint256,uint256 (truncated, 7 NUL)",
@@ -2506,7 +2506,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000008c515eaf8fbfbab2dcf899ccb10228ec11b38c66597cf28e0d7ce2109b50f5640d6ab36c88c792e8b5dfa9959d9599e0d7705fff00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001000000000000000000000000dea08e7d23d1470e79f405c1d36cfca91fb0ee08"
       },
-      "expectedOutputHex": "8c515eaf8fbfbab2dcf899ccb10228ec11b38c66ff5f70d7e099959d95a9dfb5e892c7886cb36a0d64f5509b10e27c0d8ef27c59010100000000000000000000000000000000000000000000000000000000000000dea08e7d23d1470e79f405c1d36cfca91fb0ee08"
+      "expectedOutputHex": "00008c515eaf8fbfbab2dcf899ccb10228ec11b38c66ff5f70d7e099959d95a9dfb5e892c7886cb36a0d64f5509b10e27c0d8ef27c59010100000000000000000000000000000000000000000000000000000000000000dea08e7d23d1470e79f405c1d36cfca91fb0ee08"
     },
     {
       "name": "sweep 142: bytes19,bytes2,uint256,uint256,address (trailing words, 4 NUL)",
@@ -2516,7 +2516,7 @@
         "kind": "Output",
         "returnDataHex": "161eddc79f7a950395a1bda1cc126fdb869f7f000000000000000000000000008cd6000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff79143d8f13a37d7f3ca688c91ccf56a94c172bc18bbf46fda61de9f9a8a86473000000000000000000000000c6d0ca671e6642fb8ac73032bc86e863c3f0c5202aa2aa09d1388c3ab4f77a6b744b0d65ee96a7e049fe5c8fe0d418f00033c0312d85580c08a813d1e09253c4e130909d1bf9fa0a6da97bcdcff5299688071269c1d02631f0f7b033f35d01df2e6449a46a54c3104fcbfe43d74f03a7245f4718"
       },
-      "expectedOutputHex": "161eddc79f7a950395a1bda1cc126fdb869f7f8cd6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7364a8a8f9e91da6fd46bf8bc12b174ca956cf1cc988a63c7f7da3138f3d1479c6d0ca671e6642fb8ac73032bc86e863c3f0c520"
+      "expectedOutputHex": "0000161eddc79f7a950395a1bda1cc126fdb869f7f8cd6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7364a8a8f9e91da6fd46bf8bc12b174ca956cf1cc988a63c7f7da3138f3d1479c6d0ca671e6642fb8ac73032bc86e863c3f0c520"
     },
     {
       "name": "sweep 143: bytes8,bytes14,uint256,bool,bool (dirty word 0, 6 NUL)",
@@ -2536,7 +2536,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005b70413c1935cbcf2624c77ebbd72d955cb91ebe694496c1c78acba82cc779f6"
       },
-      "expectedOutputHex": "01000000000000000000000000000000000000000000000000000000000000000000f679c72ca8cb8ac7c1964469be1eb95c952dd7bb7ec72426cfcb35193c41705b"
+      "expectedOutputHex": "000001000000000000000000000000000000000000000000000000000000000000000000f679c72ca8cb8ac7c1964469be1eb95c952dd7bb7ec72426cfcb35193c41705b"
     },
     {
       "name": "sweep 145: bool,uint256,bool,bool,bool,bytes3 (clean, 4 NUL)",
@@ -2546,7 +2546,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000ffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000004db2740000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "01ffffffffffffffffffffffffffffffff000000000000000000000000000000000101004db274"
+      "expectedOutputHex": "000001ffffffffffffffffffffffffffffffff000000000000000000000000000000000101004db274"
     },
     {
       "name": "sweep 146: uint256,uint256 (truncated, 2 NUL)",
@@ -2566,7 +2566,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000010000000000000000000000002930647c80e7edc36c1769b588e3f055b95c0a5a0000000000000000000000000000000100000000000000000000000000000000a9dc993e6d38d1fad40f382e0000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "01000000000000000000000000000000000000000000000000000000000000002930647c80e7edc36c1769b588e3f055b95c0a5a0000000000000000000000000000000001000000000000000000000000000000a9dc993e6d38d1fad40f382e"
+      "expectedOutputHex": "000001000000000000000000000000000000000000000000000000000000000000002930647c80e7edc36c1769b588e3f055b95c0a5a0000000000000000000000000000000001000000000000000000000000000000a9dc993e6d38d1fad40f382e"
     },
     {
       "name": "sweep 148: uint256 (trailing bytes, 1 NUL)",
@@ -2586,7 +2586,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000003e48081f024d5050863112513ae41952d7d20b61cc883e9b99b6ffa71d2d32bc3078870edea412f8030b16926ab87a060a254cdf0000000000000000000000000000000100000000000000000000000000000000f063164f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000012c3ae81fad3a41f760ef05ae15eaeb125f2a8c81579983bfca61d3f7ee72cc83"
       },
-      "expectedOutputHex": "3e48081f024d5050863112513ae41952d7d20b61df4c250a067ab86a92160b03f812a4de0e877830bc322d1da7ffb6999b3e88cc0000000000000000000000000000000001000000000000000000000000000000f063164f01"
+      "expectedOutputHex": "00003e48081f024d5050863112513ae41952d7d20b61df4c250a067ab86a92160b03f812a4de0e877830bc322d1da7ffb6999b3e88cc0000000000000000000000000000000001000000000000000000000000000000f063164f01"
     },
     {
       "name": "sweep 150: uint256,uint256,bytes18,bytes7,bytes1,bytes23 (clean, 3 NUL)",
@@ -2596,7 +2596,7 @@
         "kind": "Output",
         "returnDataHex": "930cfefc6f103c32b1589996b23a53bd372b2c104904baa3e46891a584d7c1f0000000000000000000000000000000010000000000000000000000000000000091219879c996c382bceeb4efa2ddef03c03b00000000000000000000000000000ec23bc5b8faa9000000000000000000000000000000000000000000000000004b00000000000000000000000000000000000000000000000000000000000000a74f5ca63ece19706153a5c9795654394f245b5ac9e036000000000000000000"
       },
-      "expectedOutputHex": "f0c1d784a59168e4a3ba0449102c2b37bd533ab2969958b1323c106ffcfe0c93000000000000000000000000000000000100000000000000000000000000000091219879c996c382bceeb4efa2ddef03c03b0ec23bc5b8faa94ba74f5ca63ece19706153a5c9795654394f245b5ac9e036"
+      "expectedOutputHex": "0000f0c1d784a59168e4a3ba0449102c2b37bd533ab2969958b1323c106ffcfe0c93000000000000000000000000000000000100000000000000000000000000000091219879c996c382bceeb4efa2ddef03c03b0ec23bc5b8faa94ba74f5ca63ece19706153a5c9795654394f245b5ac9e036"
     },
     {
       "name": "sweep 151: bool,bytes21,bool,address,address (truncated, 3 NUL)",
@@ -2616,7 +2616,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b52263ae464c035e4fbc3e41e463de55c42980cf96ad8b40df85c386317ad30d1d59c90143d75343d32e5515b35fded47714dbf06bf1618b6676fd302bc094b7bd8cabe126539594fdd6070cd392f1e64fd04a26c99b181363eb511a21ca04226cc89087e4ec3be5b60c37e9a94c0e82dcc2ffeccfd3cbcfa04efa68426eddf372d7f5d16ad06bd653202c8ef403067a56897689"
       },
-      "expectedOutputHex": "00b52263ae464c035e4fbc3e41e463de55c42980cff0db1477d4de5fb315552ed34353d74301c9591d0dd37a3186c385df408bad96"
+      "expectedOutputHex": "000000b52263ae464c035e4fbc3e41e463de55c42980cff0db1477d4de5fb315552ed34353d74301c9591d0dd37a3186c385df408bad96"
     },
     {
       "name": "sweep 153: address,bool,bytes12,bytes16 (clean, 5 NUL)",
@@ -2626,7 +2626,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000f3bf4aec3cf28474db5cf3f0684392a368792517000000000000000000000000000000000000000000000000000000000000000031ffc1e70f6bd4aa4f00a5cb0000000000000000000000000000000000000000067befa2c777e2bbdb44af02dde1fbbd00000000000000000000000000000000"
       },
-      "expectedOutputHex": "f3bf4aec3cf28474db5cf3f0684392a3687925170031ffc1e70f6bd4aa4f00a5cb067befa2c777e2bbdb44af02dde1fbbd"
+      "expectedOutputHex": "0000f3bf4aec3cf28474db5cf3f0684392a3687925170031ffc1e70f6bd4aa4f00a5cb067befa2c777e2bbdb44af02dde1fbbd"
     },
     {
       "name": "sweep 154: bool,bool,bytes24,bool,bytes5 (dirty word 0, 5 NUL)",
@@ -2646,7 +2646,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "00000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000001"
+      "expectedOutputHex": "000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000001"
     },
     {
       "name": "sweep 156: bool,bool (clean, 4 NUL)",
@@ -2656,7 +2656,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "0101"
+      "expectedOutputHex": "00000101"
     },
     {
       "name": "sweep 157: address,address (trailing words, 0 NUL)",
@@ -2666,7 +2666,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000f9817babc78b5a137a55980e088ae05f8bc042dc000000000000000000000000863ced169439bfc5b440835bf5bc3e50523cde390ddbc0be9a0922986b44b796199babdfcda65565b254da07666ffcf6b3872c93f9b65fda94417f0439ffd9ffbd4a47cfdf4946479d8f4c9567f1186569fecfdec2043851266d78321a50e809f0ffb4ffa15f34b16a23dcdc41c17f4d3393b2f0"
       },
-      "expectedOutputHex": "f9817babc78b5a137a55980e088ae05f8bc042dc863ced169439bfc5b440835bf5bc3e50523cde39"
+      "expectedOutputHex": "0000f9817babc78b5a137a55980e088ae05f8bc042dc863ced169439bfc5b440835bf5bc3e50523cde39"
     },
     {
       "name": "sweep 158: address (trailing bytes, 5 NUL)",
@@ -2686,7 +2686,7 @@
         "kind": "Output",
         "returnDataHex": "0f95ccd90bb0abfec9f6a1998fde0ca4fc2154290000000000000000000000002c47d87936a2b88406bff86a2c59000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "0f95ccd90bb0abfec9f6a1998fde0ca4fc2154292c47d87936a2b88406bff86a2c59"
+      "expectedOutputHex": "00000f95ccd90bb0abfec9f6a1998fde0ca4fc2154292c47d87936a2b88406bff86a2c59"
     },
     {
       "name": "sweep 160: bytes32,uint256,address,bytes28 (dirty word 2, 5 NUL)",
@@ -2716,7 +2716,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000113e3e8db16272490448379109f9f618bed7b33b4a4759f022dbc6b000000000000000000000000000000000094d5c167aa8c7229f08fe0a24d95528bc17b7d3300000000000000000000000000000000ffffffffffffffffffffffffffffffff000000000000000000000000d3d871f2f5eda833322258a4238c4bfdbc6013d6"
       },
-      "expectedOutputHex": "010113e3e8db16272490448379109f9f618bed7b33b4a4759f022dbc6b94d5c167aa8c7229f08fe0a24d95528bc17b7d33ffffffffffffffffffffffffffffffff00000000000000000000000000000000d3d871f2f5eda833322258a4238c4bfdbc6013d6"
+      "expectedOutputHex": "0000010113e3e8db16272490448379109f9f618bed7b33b4a4759f022dbc6b94d5c167aa8c7229f08fe0a24d95528bc17b7d33ffffffffffffffffffffffffffffffff00000000000000000000000000000000d3d871f2f5eda833322258a4238c4bfdbc6013d6"
     },
     {
       "name": "sweep 163: uint256,bytes26,bool,uint256 (trailing words, 6 NUL)",
@@ -2726,7 +2726,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000013965fe4649ca3ac36a76817016dad95912cda08a05e9671a2c53000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffe5b4c82b517c262db4d930aba31ecc141f5fc7e355bec44b2bd19d401cc98215"
       },
-      "expectedOutputHex": "01000000000000000000000000000000000000000000000000000000000000003965fe4649ca3ac36a76817016dad95912cda08a05e9671a2c5300ffffffffffffffffffffffffffffffff00000000000000000000000000000000"
+      "expectedOutputHex": "000001000000000000000000000000000000000000000000000000000000000000003965fe4649ca3ac36a76817016dad95912cda08a05e9671a2c5300ffffffffffffffffffffffffffffffff00000000000000000000000000000000"
     },
     {
       "name": "sweep 164: uint256,bool,bytes28,bytes10 (dirty word 3, 5 NUL)",
@@ -2746,7 +2746,7 @@
         "kind": "Output",
         "returnDataHex": "1a5485b71e6633d0d045fcd40db6786c6dfbafa2242ee5ca0337f4334d9647050000000000000000000000000000000000000000000000000000000000000000000000000000000000000000392b9bf7f226e536e02ff802229d0f00f82377b500000000000000000000000036341fc4c40e70909546569a66106e1ec057e26e"
       },
-      "expectedOutputHex": "0547964d33f43703cae52e24a2affb6d6c78b60dd4fc45d0d033661eb785541a00392b9bf7f226e536e02ff802229d0f00f82377b536341fc4c40e70909546569a66106e1ec057e26e"
+      "expectedOutputHex": "00000547964d33f43703cae52e24a2affb6d6c78b60dd4fc45d0d033661eb785541a00392b9bf7f226e536e02ff802229d0f00f82377b536341fc4c40e70909546569a66106e1ec057e26e"
     },
     {
       "name": "sweep 166: uint256,address (dirty word 1, 5 NUL)",
@@ -2776,7 +2776,7 @@
         "kind": "Output",
         "returnDataHex": "08e63659ae6c4989334f00000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "08e63659ae6c4989334f"
+      "expectedOutputHex": "000008e63659ae6c4989334f"
     },
     {
       "name": "sweep 169: bool,bytes30,bytes7,bytes26,address (clean, 3 NUL)",
@@ -2786,7 +2786,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000e918fa81d7da04d96006921171519ec56b8a14311965b84933259cf07a4d0000c8eccea0372cd300000000000000000000000000000000000000000000000000bd3d7306626098d1c722a6f5cc068289570d2b7b0656c2bc20240000000000000000000000000000000000001277fe960c36dea4f65ff0c8330f0011172412e4"
       },
-      "expectedOutputHex": "00e918fa81d7da04d96006921171519ec56b8a14311965b84933259cf07a4dc8eccea0372cd3bd3d7306626098d1c722a6f5cc068289570d2b7b0656c2bc20241277fe960c36dea4f65ff0c8330f0011172412e4"
+      "expectedOutputHex": "000000e918fa81d7da04d96006921171519ec56b8a14311965b84933259cf07a4dc8eccea0372cd3bd3d7306626098d1c722a6f5cc068289570d2b7b0656c2bc20241277fe960c36dea4f65ff0c8330f0011172412e4"
     },
     {
       "name": "sweep 170: bool,address,bytes29,bytes18,bytes27 (trailing words, 7 NUL)",
@@ -2796,7 +2796,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000de0fc8c6cfe92c060122cbdc8c5d8fa138f060239875afe8794b92b6106e6265f10213cbe2b209239461233a0f57d1455a0000009536d6bdb1c14e6c27f676c4326c2a31d3240000000000000000000000000000ff7f60e1b3abe65c95718d30280d05f5dfe006fac306c837947fb1000000000069496749ad8009ca37aa88be62ca662cc4cab9c76042cd8c16abce217fd7fed3d851c7dcc241b61c516a0f1db7a7507aa3785d2cbe9b49dc44964cb6e07ae2c3"
       },
-      "expectedOutputHex": "01de0fc8c6cfe92c060122cbdc8c5d8fa138f060239875afe8794b92b6106e6265f10213cbe2b209239461233a0f57d1455a9536d6bdb1c14e6c27f676c4326c2a31d324ff7f60e1b3abe65c95718d30280d05f5dfe006fac306c837947fb1"
+      "expectedOutputHex": "000001de0fc8c6cfe92c060122cbdc8c5d8fa138f060239875afe8794b92b6106e6265f10213cbe2b209239461233a0f57d1455a9536d6bdb1c14e6c27f676c4326c2a31d324ff7f60e1b3abe65c95718d30280d05f5dfe006fac306c837947fb1"
     },
     {
       "name": "sweep 171: address,bytes26,uint256,bool,bytes4 (clean, 0 NUL)",
@@ -2806,7 +2806,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000004a620be8595232ac442bfec79b94fa4cf2371ad666c6771c3878e66eff61f9d2d7a8e05203a726a321a7d7e46357000000000000a54c7c28298e3805ce541633c11f6dce7db7de761dc47b74b57f8c6bf6e8246a0000000000000000000000000000000000000000000000000000000000000001b0589cd700000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "4a620be8595232ac442bfec79b94fa4cf2371ad666c6771c3878e66eff61f9d2d7a8e05203a726a321a7d7e463576a24e8f66b8c7fb5747bc41d76deb77dce6d1fc1331654ce05388e29287c4ca501b0589cd7"
+      "expectedOutputHex": "00004a620be8595232ac442bfec79b94fa4cf2371ad666c6771c3878e66eff61f9d2d7a8e05203a726a321a7d7e463576a24e8f66b8c7fb5747bc41d76deb77dce6d1fc1331654ce05388e29287c4ca501b0589cd7"
     },
     {
       "name": "sweep 172: bytes7,bool (trailing bytes, 3 NUL)",
@@ -2826,7 +2826,7 @@
         "kind": "Output",
         "returnDataHex": "f67f557168210ab38ea79965de65770000000000000000000000000000000000000000000000000000000000e545c81603d06439e05e0f10afac55543ceb45cb547894f47a7b76da34726fc4d8e0bf87ad23f17862fa91e9617c523ddb1c22ab"
       },
-      "expectedOutputHex": "f67f557168210ab38ea79965de6577e545c81603d06439e05e0f10afac55543ceb45cb"
+      "expectedOutputHex": "0000f67f557168210ab38ea79965de6577e545c81603d06439e05e0f10afac55543ceb45cb"
     },
     {
       "name": "sweep 174: bool,bytes25,bool,bool,address (clean, 7 NUL)",
@@ -2836,7 +2836,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000060f1ad68a264ee8ccfc58d97d2bfa47dd86ac999ff7076959f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b899f1afbb0b502e6f97789456b9e326af955fae"
       },
-      "expectedOutputHex": "0060f1ad68a264ee8ccfc58d97d2bfa47dd86ac999ff7076959f0000b899f1afbb0b502e6f97789456b9e326af955fae"
+      "expectedOutputHex": "00000060f1ad68a264ee8ccfc58d97d2bfa47dd86ac999ff7076959f0000b899f1afbb0b502e6f97789456b9e326af955fae"
     },
     {
       "name": "sweep 175: uint256,uint256,bytes31,bool,bytes30 (dirty word 1, 2 NUL)",
@@ -2846,7 +2846,7 @@
         "kind": "Output",
         "returnDataHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff01ce3f5eeed9e7447ac9a16307be87651824ba8bcf65563034832767292fe10d7af72518eac2b85e8e3c24185afb6a8119d5f5a42f65f2ca89097df4f4ca8f000000000000000000000000000000000000000000000000000000000000000001ca247a1c28e7e7999ee5aa68f7544cd48263d392a84bdf40009bb9e22b190000"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0de12f2967278334305665cf8bba24186587be0763a1c97a44e7d9ee5e3fce017af72518eac2b85e8e3c24185afb6a8119d5f5a42f65f2ca89097df4f4ca8f01ca247a1c28e7e7999ee5aa68f7544cd48263d392a84bdf40009bb9e22b19"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0de12f2967278334305665cf8bba24186587be0763a1c97a44e7d9ee5e3fce017af72518eac2b85e8e3c24185afb6a8119d5f5a42f65f2ca89097df4f4ca8f01ca247a1c28e7e7999ee5aa68f7544cd48263d392a84bdf40009bb9e22b19"
     },
     {
       "name": "sweep 176: address,bytes12,uint256,uint256 (clean, 4 NUL)",
@@ -2856,7 +2856,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000e715f7b5568b4bbc5c3034bc8b177af655ab23b8750c13f7f351fab03fea2ab0000000000000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffff0000000000000000000000000000000100000000000000000000000000000000"
       },
-      "expectedOutputHex": "e715f7b5568b4bbc5c3034bc8b177af655ab23b8750c13f7f351fab03fea2ab0ffffffffffffffffffffffffffffffff000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000"
+      "expectedOutputHex": "0000e715f7b5568b4bbc5c3034bc8b177af655ab23b8750c13f7f351fab03fea2ab0ffffffffffffffffffffffffffffffff000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000"
     },
     {
       "name": "sweep 177: address,uint256,address (clean, 6 NUL)",
@@ -2866,7 +2866,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000003dafbba7f2cd540042f4d5a2ad653c73c51da71720aab74109d9c684b7e4d8a7ef251a472bfbc83f55d989c7719ae5c4e164d2ec0000000000000000000000004d9c0502e61a3ec4fd4472700e2ce430a436f62c"
       },
-      "expectedOutputHex": "3dafbba7f2cd540042f4d5a2ad653c73c51da717ecd264e1c4e59a71c789d9553fc8fb2b471a25efa7d8e4b784c6d90941b7aa204d9c0502e61a3ec4fd4472700e2ce430a436f62c"
+      "expectedOutputHex": "00003dafbba7f2cd540042f4d5a2ad653c73c51da717ecd264e1c4e59a71c789d9553fc8fb2b471a25efa7d8e4b784c6d90941b7aa204d9c0502e61a3ec4fd4472700e2ce430a436f62c"
     },
     {
       "name": "sweep 178: bool,uint256,uint256,bool,address,address (clean, 2 NUL)",
@@ -2876,7 +2876,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8893f6f72318cef8e8ac759d90f03308b132ffb6dae1d62482d000cde2ab058f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000009a46f9dc7d9c01fbdac4daf568c1a6b1b63737ee000000000000000000000000ccbe52752aeb9b5f27b34d0c043216c1a611c6b8"
       },
-      "expectedOutputHex": "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8f05abe2cd00d08224d6e1dab6ff32b10833f0909d75ace8f8ce1823f7f69388009a46f9dc7d9c01fbdac4daf568c1a6b1b63737eeccbe52752aeb9b5f27b34d0c043216c1a611c6b8"
+      "expectedOutputHex": "000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8f05abe2cd00d08224d6e1dab6ff32b10833f0909d75ace8f8ce1823f7f69388009a46f9dc7d9c01fbdac4daf568c1a6b1b63737eeccbe52752aeb9b5f27b34d0c043216c1a611c6b8"
     },
     {
       "name": "sweep 179: uint256,uint256,uint256,bytes12,bytes32,uint256 (dirty word 3, 3 NUL)",
@@ -2896,7 +2896,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000fe182463b825e453b757d1ceb5290cac69fe853900000000000000000000000008d83fc1c364a12b5fba878d0d60aef1a49c3d8e3d75d03226d8e754e517c7e8f37e38850f619896c38a29fa5ec46b00930000000000000000000000000000006e8d46fe6d45d230815370a39a561dbb498628b6"
       },
-      "expectedOutputHex": "fe182463b825e453b757d1ceb5290cac69fe853908d83fc1c364a12b5fba878d0d60aef1a49c3d8e3d75d03226d8e754e517c7e8f37e38850f619896c38a29fa5ec46b00936e8d46fe6d45d230815370a39a561dbb498628b6"
+      "expectedOutputHex": "0000fe182463b825e453b757d1ceb5290cac69fe853908d83fc1c364a12b5fba878d0d60aef1a49c3d8e3d75d03226d8e754e517c7e8f37e38850f619896c38a29fa5ec46b00936e8d46fe6d45d230815370a39a561dbb498628b6"
     },
     {
       "name": "sweep 181: address,bytes9,bool,address,bool,bytes24 (empty, 6 NUL)",
@@ -2926,7 +2926,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000755686e623ccc4c1df169530dc16755424009173"
       },
-      "expectedOutputHex": "755686e623ccc4c1df169530dc16755424009173"
+      "expectedOutputHex": "0000755686e623ccc4c1df169530dc16755424009173"
     },
     {
       "name": "sweep 184: address,bool,address (trailing words, 2 NUL)",
@@ -2936,7 +2936,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000005493a3d69b4c5eebfbf01e0845385d88ee71d03c000000000000000000000000000000000000000000000000000000000000000000000000000000000000000047fb81aad401ab7167203399b8f87050da2c1ee571c63334d27ce48894644bdf902a5657f7823d8a9db35f5131f8425c32cabb91"
       },
-      "expectedOutputHex": "5493a3d69b4c5eebfbf01e0845385d88ee71d03c0047fb81aad401ab7167203399b8f87050da2c1ee5"
+      "expectedOutputHex": "00005493a3d69b4c5eebfbf01e0845385d88ee71d03c0047fb81aad401ab7167203399b8f87050da2c1ee5"
     },
     {
       "name": "sweep 185: address,bytes20 (trailing bytes, 2 NUL)",
@@ -2956,7 +2956,7 @@
         "kind": "Output",
         "returnDataHex": "73c9c825f7fd5d735be9eceb1200ad22cc6a1c00000000000000000000000000"
       },
-      "expectedOutputHex": "73c9c825f7fd5d735be9eceb1200ad22cc6a1c"
+      "expectedOutputHex": "000073c9c825f7fd5d735be9eceb1200ad22cc6a1c"
     },
     {
       "name": "sweep 187: bytes18,bytes1,address (clean, 2 NUL)",
@@ -2966,7 +2966,7 @@
         "kind": "Output",
         "returnDataHex": "e04a5f8a2d8ecf2b5e9640bcbf84b437ae9300000000000000000000000000001200000000000000000000000000000000000000000000000000000000000000000000000000000000000000fbfebf8ea4beb4f9f3a5cdff8a3627124b4a05ad"
       },
-      "expectedOutputHex": "e04a5f8a2d8ecf2b5e9640bcbf84b437ae9312fbfebf8ea4beb4f9f3a5cdff8a3627124b4a05ad"
+      "expectedOutputHex": "0000e04a5f8a2d8ecf2b5e9640bcbf84b437ae9312fbfebf8ea4beb4f9f3a5cdff8a3627124b4a05ad"
     },
     {
       "name": "sweep 188: uint256,bool,address (trailing words, 3 NUL)",
@@ -2976,7 +2976,7 @@
         "kind": "Output",
         "returnDataHex": "84cb76d950c33eb579c7d311d6378fa88c80d1810524d0ca29449fcbb4bc52df000000000000000000000000000000000000000000000000000000000000000000000000000000000000000081b7ecf24a7bb2c0b3be8e76b4de2d9bba287611e0fcd90feee068dca9247f6bf2ac0234b0414e18ed35a8b32fae61dc34554ee380d6fdacb64b5d6bba7a982867be0ad731b451f011a2f0a073afb22267651fadc490ffe2d0382be87b1b7aa790df1a14bd0adc16c439925e4cee40b16cb26df4"
       },
-      "expectedOutputHex": "df52bcb4cb9f4429cad0240581d1808ca88f37d611d3c779b53ec350d976cb840081b7ecf24a7bb2c0b3be8e76b4de2d9bba287611"
+      "expectedOutputHex": "0000df52bcb4cb9f4429cad0240581d1808ca88f37d611d3c779b53ec350d976cb840081b7ecf24a7bb2c0b3be8e76b4de2d9bba287611"
     },
     {
       "name": "sweep 189: bool,bytes19,bytes17 (clean, 5 NUL)",
@@ -2986,7 +2986,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001b3e1ffd8ca655f389e45d05c46e1c4195b665100000000000000000000000000911f19c3c1266a3ba6cf68ec8a3c5f7171000000000000000000000000000000"
       },
-      "expectedOutputHex": "01b3e1ffd8ca655f389e45d05c46e1c4195b6651911f19c3c1266a3ba6cf68ec8a3c5f7171"
+      "expectedOutputHex": "000001b3e1ffd8ca655f389e45d05c46e1c4195b6651911f19c3c1266a3ba6cf68ec8a3c5f7171"
     },
     {
       "name": "sweep 190: uint256,address,bool (empty, 0 NUL)",
@@ -3006,7 +3006,7 @@
         "kind": "Output",
         "returnDataHex": "75ed0624c5a5c7f7c76b2ba5c67ba53753da63837dc4527eb668e459a6950d890000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000170958c1aea37a52248e6f1a944d3555c000000000000000000000000000000004b10b390e9f39d4696e691746e2dca2c927848c3ba52b782142f352e02a79e9f0000000000000000000000001620af8fce589145ed402fda201d440d2fdc8d0a8222769f10ffabf73b2555ffefcd85650dc6687c12e0aab30445ac1ad9a4e82862e373c01e2f11aab863d866ea9c92c42c029ae6966c5068c7fa785948b6225294eae025a3769ebed2723ab052514198736345b4e9a8beaffcb648c1089ad199"
       },
-      "expectedOutputHex": "890d95a659e468b67e52c47d8363da5337a57bc6a52b6bc7f7c7a5c52406ed75010170958c1aea37a52248e6f1a944d3555c9f9ea7022e352f1482b752bac34878922cca2d6e7491e696469df3e990b3104b1620af8fce589145ed402fda201d440d2fdc8d0a"
+      "expectedOutputHex": "0000890d95a659e468b67e52c47d8363da5337a57bc6a52b6bc7f7c7a5c52406ed75010170958c1aea37a52248e6f1a944d3555c9f9ea7022e352f1482b752bac34878922cca2d6e7491e696469df3e990b3104b1620af8fce589145ed402fda201d440d2fdc8d0a"
     },
     {
       "name": "sweep 192: uint256,address,address,bytes18,address,address (clean, 0 NUL)",
@@ -3016,7 +3016,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000ffffffffffffffffffffffffffffffff00000000000000000000000000bab8736c5b9d5d0ade6bbf521a087a8c6fbab700000000000000000000000064dac0692a42ac1c0ebd78fc4fb1332164b8db86a887dbb69f5d7ea0ca8fb3338fddd903109d00000000000000000000000000000000000000000000000000000c4eed323be90cb1bd9db6497ec60cc9737937a8000000000000000000000000f40c94fe82abee56b3bc2a40ed208a274131cd8d"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffff0000000000000000000000000000000000bab8736c5b9d5d0ade6bbf521a087a8c6fbab764dac0692a42ac1c0ebd78fc4fb1332164b8db86a887dbb69f5d7ea0ca8fb3338fddd903109d0c4eed323be90cb1bd9db6497ec60cc9737937a8f40c94fe82abee56b3bc2a40ed208a274131cd8d"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffff0000000000000000000000000000000000bab8736c5b9d5d0ade6bbf521a087a8c6fbab764dac0692a42ac1c0ebd78fc4fb1332164b8db86a887dbb69f5d7ea0ca8fb3338fddd903109d0c4eed323be90cb1bd9db6497ec60cc9737937a8f40c94fe82abee56b3bc2a40ed208a274131cd8d"
     },
     {
       "name": "sweep 193: uint256,bytes1,bool,bool (dirty word 2, 1 NUL)",
@@ -3036,7 +3036,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000001bc1421534be3ddac44b6e058a577867f3511d0643f1b414efae36900000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000008e22acf8d3d5992d80b45c2a22b67fbf4a509a370000000000000000000000006c6aa87859836fe9da0f97178882df28ee052f021db66702eab6e407c1e418b1e750244f94854b803e79d433610a22349e4c44de7e77dcec72398c422fb65659b470511567714c3aa86411078411fe8307cd3448"
       },
-      "expectedOutputHex": "0100000000000000000000000000000000000000000000000000000000000000001bc1421534be3ddac44b6e058a577867f3511d0643f1b414efae3690018e22acf8d3d5992d80b45c2a22b67fbf4a509a376c6aa87859836fe9da0f97178882df28ee052f02"
+      "expectedOutputHex": "00000100000000000000000000000000000000000000000000000000000000000000001bc1421534be3ddac44b6e058a577867f3511d0643f1b414efae3690018e22acf8d3d5992d80b45c2a22b67fbf4a509a376c6aa87859836fe9da0f97178882df28ee052f02"
     },
     {
       "name": "sweep 195: bool,uint256,uint256,bytes12,bytes25 (clean, 7 NUL)",
@@ -3046,7 +3046,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000c54d6f2398d4723c10841299aa2b8fd4aa512a75939217971fa3cdf443da8b452e1c7cf2e597df80d86a4a0c33ccee7a602a0b38568d7a89690b474b461a6c60c09f5cf696f885397e94bbeb00000000000000000000000000000000000000004752fa8a3a8566ebcb0a2f87ea52f0be723989b6aa4ad1133200000000000000"
       },
-      "expectedOutputHex": "00458bda43f4cda31f97179293752a51aad48f2baa991284103c72d498236f4dc5606c1a464b470b69897a8d56380b2a607aeecc330c4a6ad880df97e5f27c1c2ec09f5cf696f885397e94bbeb4752fa8a3a8566ebcb0a2f87ea52f0be723989b6aa4ad11332"
+      "expectedOutputHex": "000000458bda43f4cda31f97179293752a51aad48f2baa991284103c72d498236f4dc5606c1a464b470b69897a8d56380b2a607aeecc330c4a6ad880df97e5f27c1c2ec09f5cf696f885397e94bbeb4752fa8a3a8566ebcb0a2f87ea52f0be723989b6aa4ad11332"
     },
     {
       "name": "sweep 196: uint256,bytes11,bytes6,bool (truncated, 1 NUL)",
@@ -3066,7 +3066,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000014b774d6e4ddf3b16f0528d5b406ba4ae6b974fdc4cfe54b5ee513df901c4169364624e28ce5317f3aef266271e840b1ea917f3ac21a3a71134630ce48aa4eae0ed2602294f596222dce96b091cc7d7decbf7e75"
       },
-      "expectedOutputHex": "14b774d6e4ddf3b16f0528d5b406ba4ae6b974fd3a7f91eab140e8716226ef3a7f31e58ce224463669411c90df13e55e4be5cfc4"
+      "expectedOutputHex": "000014b774d6e4ddf3b16f0528d5b406ba4ae6b974fd3a7f91eab140e8716226ef3a7f31e58ce224463669411c90df13e55e4be5cfc4"
     },
     {
       "name": "sweep 198: bool,bool,address (clean, 2 NUL)",
@@ -3076,7 +3076,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001000000000000000000000000d1341b4f1cdd00520fecc5ad93a1902fa06e2c51"
       },
-      "expectedOutputHex": "0101d1341b4f1cdd00520fecc5ad93a1902fa06e2c51"
+      "expectedOutputHex": "00000101d1341b4f1cdd00520fecc5ad93a1902fa06e2c51"
     },
     {
       "name": "sweep 199: bool,bytes14,address,address (dirty word 0, 1 NUL)",
@@ -3096,7 +3096,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000001ec7cb1aede631c8944ec8b42a49333ceab7f8b10000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "1ec7cb1aede631c8944ec8b42a49333ceab7f8b101"
+      "expectedOutputHex": "00001ec7cb1aede631c8944ec8b42a49333ceab7f8b101"
     },
     {
       "name": "sweep 201: bytes7,uint256,address,uint256,address,bytes28 (clean, 6 NUL)",
@@ -3106,7 +3106,7 @@
         "kind": "Output",
         "returnDataHex": "d7c629f782a49400000000000000000000000000000000000000000000000000c88d1c90d0ffdeeb23532b2a889252d571645aef9fec9f8d1dd035647d0b88e4000000000000000000000000f5b059904fbc5483c775adbfaea78994ddd3773600000000000000000000000000000000000000000000000000000000000000010000000000000000000000001aa44607e2f813827407b2d60fcb7446d47ca6f7d92f24fd1b6c927538905e52b1db728cd502e6b7692dc3b4cb97912100000000"
       },
-      "expectedOutputHex": "d7c629f782a494e4880b7d6435d01d8d9fec9fef5a6471d55292882a2b5323ebdeffd0901c8dc8f5b059904fbc5483c775adbfaea78994ddd3773601000000000000000000000000000000000000000000000000000000000000001aa44607e2f813827407b2d60fcb7446d47ca6f7d92f24fd1b6c927538905e52b1db728cd502e6b7692dc3b4cb979121"
+      "expectedOutputHex": "0000d7c629f782a494e4880b7d6435d01d8d9fec9fef5a6471d55292882a2b5323ebdeffd0901c8dc8f5b059904fbc5483c775adbfaea78994ddd3773601000000000000000000000000000000000000000000000000000000000000001aa44607e2f813827407b2d60fcb7446d47ca6f7d92f24fd1b6c927538905e52b1db728cd502e6b7692dc3b4cb979121"
     },
     {
       "name": "sweep 202: bool,address,bytes30,bytes24,bool,uint256 (dirty word 4, 2 NUL)",
@@ -3136,7 +3136,7 @@
         "kind": "Output",
         "returnDataHex": "344eab420000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000019c86d042f4306a9e940d2c9197985941fe5500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000856728946a2f17dcebb351dea0bb3f9caf2528a1"
       },
-      "expectedOutputHex": "344eab42019c86d042f4306a9e940d2c9197985941fe5501856728946a2f17dcebb351dea0bb3f9caf2528a1"
+      "expectedOutputHex": "0000344eab42019c86d042f4306a9e940d2c9197985941fe5501856728946a2f17dcebb351dea0bb3f9caf2528a1"
     },
     {
       "name": "sweep 205: address,uint256,address,bytes20,uint256 (trailing words, 0 NUL)",
@@ -3146,7 +3146,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000ddcf3649341a75ba025e3bc57f24be657b4ac928000000000000000000000000000000000000000000000000000000000000000000000000000000000000000088b852f335287e31fd70482e81cef9d30248a61b0e343bc6a6ce277bca6b547aa578f950fe9ab5890000000000000000000000004c3993612469e66487f6a5d599ed63eb7a798fdacf91e0aa80ea8fbdbcd9df253dc1f7e842321bd81284d0fe1ec4728a67a24b9facaedfd4e877dde4d49c1d15e99bdf2a29375f3c43c707f8e0d59daa2b4390f7a4424fdc56b4272b092b8fb6"
       },
-      "expectedOutputHex": "ddcf3649341a75ba025e3bc57f24be657b4ac928000000000000000000000000000000000000000000000000000000000000000088b852f335287e31fd70482e81cef9d30248a61b0e343bc6a6ce277bca6b547aa578f950fe9ab58925dfd9bcbd8fea80aae091cfda8f797aeb63ed99d5a5f68764e669246193394c"
+      "expectedOutputHex": "0000ddcf3649341a75ba025e3bc57f24be657b4ac928000000000000000000000000000000000000000000000000000000000000000088b852f335287e31fd70482e81cef9d30248a61b0e343bc6a6ce277bca6b547aa578f950fe9ab58925dfd9bcbd8fea80aae091cfda8f797aeb63ed99d5a5f68764e669246193394c"
     },
     {
       "name": "sweep 206: address,bytes12,address,bool (trailing bytes, 5 NUL)",
@@ -3166,7 +3166,7 @@
         "kind": "Output",
         "returnDataHex": "f8332045d88a2bb9d8bc3222bca5b0aad7212b5c07b16730162f51be67e626a30000000000000000000000003f63022c3776afd05be76133be86d63c299f58b43256ef1b4d127a684cca550000000000000000000000000000000000000000003bab29ffc24ba3fbdbc478c223aa93d5e816bb5f4fb9c86a8a3f9da2234a000000000000000000000000000000000000000000000000000000000000000000005b3cc0733f2edcbbe0206b0a499d000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "a326e667be512f163067b1075c2b21d7aab0a5bc2232bcd8b92b8ad8452033f83f63022c3776afd05be76133be86d63c299f58b43256ef1b4d127a684cca553bab29ffc24ba3fbdbc478c223aa93d5e816bb5f4fb9c86a8a3f9da2234a00000000000000000000000000000000000000000000000000000000000000005b3cc0733f2edcbbe0206b0a499d"
+      "expectedOutputHex": "0000a326e667be512f163067b1075c2b21d7aab0a5bc2232bcd8b92b8ad8452033f83f63022c3776afd05be76133be86d63c299f58b43256ef1b4d127a684cca553bab29ffc24ba3fbdbc478c223aa93d5e816bb5f4fb9c86a8a3f9da2234a00000000000000000000000000000000000000000000000000000000000000005b3cc0733f2edcbbe0206b0a499d"
     },
     {
       "name": "sweep 208: bool (clean, 7 NUL)",
@@ -3176,7 +3176,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "00"
+      "expectedOutputHex": "000000"
     },
     {
       "name": "sweep 209: bytes15 (dirty word 0, 1 NUL)",
@@ -3196,7 +3196,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000a00772528f56ff4b16eb751655686ef2495aaf53203645b7520e77aa0ad50dbb7a3503aa618a455de40000000000000000000000"
       },
-      "expectedOutputHex": "a00772528f56ff4b16eb751655686ef2495aaf53203645b7520e77aa0ad50dbb7a3503aa618a455de4"
+      "expectedOutputHex": "0000a00772528f56ff4b16eb751655686ef2495aaf53203645b7520e77aa0ad50dbb7a3503aa618a455de4"
     },
     {
       "name": "sweep 211: bytes4,bytes29,uint256,bool,address (truncated, 3 NUL)",
@@ -3216,7 +3216,7 @@
         "kind": "Output",
         "returnDataHex": "0000700000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "0000000000000000000000000000000000000000000000000000000000700000"
+      "expectedOutputHex": "00000000000000000000000000000000000000000000000000000000000000700000"
     },
     {
       "name": "sweep 213: uint256,bool,address,address,uint256,uint256 (clean, 2 NUL)",
@@ -3226,7 +3226,7 @@
         "kind": "Output",
         "returnDataHex": "2cfdcb8293bc3095dcc1bdc60314f58d40b82a4bfebf138ffde01c80ecf89c340000000000000000000000000000000000000000000000000000000000000000000000000000000000000000cb24493b796bca4fff70dc320ddf8b51be8c28df0000000000000000000000003ccd1a6b0a71a68010bdc9f7aa2347e2e7b105be0000000000000000000000000000000000000000000000000000000000000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
       },
-      "expectedOutputHex": "349cf8ec801ce0fd8f13bffe4b2ab8408df51403c6bdc1dc9530bc9382cbfd2c00cb24493b796bca4fff70dc320ddf8b51be8c28df3ccd1a6b0a71a68010bdc9f7aa2347e2e7b105be0100000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      "expectedOutputHex": "0000349cf8ec801ce0fd8f13bffe4b2ab8408df51403c6bdc1dc9530bc9382cbfd2c00cb24493b796bca4fff70dc320ddf8b51be8c28df3ccd1a6b0a71a68010bdc9f7aa2347e2e7b105be0100000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     },
     {
       "name": "sweep 214: uint256,bool (dirty word 1, 6 NUL)",
@@ -3246,7 +3246,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000010000000000000000000000009d0d19ef1487dbb63deacc447215631687fc86f300000000000000000000000050febc7402eef9398fc8722a6a8ce417c93fdafaf3f667dc43dae81bf76af2745b6e5dd1a266e0071809f4f7ac87d6a73a4b6b3abed519af70ce53e4589fb7802874b3ba6152b82ba6ee0de9e7a718b226132028"
       },
-      "expectedOutputHex": "019d0d19ef1487dbb63deacc447215631687fc86f350febc7402eef9398fc8722a6a8ce417c93fdafa"
+      "expectedOutputHex": "0000019d0d19ef1487dbb63deacc447215631687fc86f350febc7402eef9398fc8722a6a8ce417c93fdafa"
     },
     {
       "name": "sweep 216: bytes24,bool,bool,address,uint256 (clean, 4 NUL)",
@@ -3256,7 +3256,7 @@
         "kind": "Output",
         "returnDataHex": "c91a77d608a3ff4b6192405c7404e87b04f26f952f93b3e00000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000006d6783eb4fc8325b6dbd60ba28a1856d472145a8ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
       },
-      "expectedOutputHex": "c91a77d608a3ff4b6192405c7404e87b04f26f952f93b3e001006d6783eb4fc8325b6dbd60ba28a1856d472145a8ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      "expectedOutputHex": "0000c91a77d608a3ff4b6192405c7404e87b04f26f952f93b3e001006d6783eb4fc8325b6dbd60ba28a1856d472145a8ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     },
     {
       "name": "sweep 217: bool,uint256,uint256 (empty, 1 NUL)",
@@ -3286,7 +3286,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000004886f9478fecaad239ee206af3cce30b9b0dc51c"
       },
-      "expectedOutputHex": "004886f9478fecaad239ee206af3cce30b9b0dc51c"
+      "expectedOutputHex": "0000004886f9478fecaad239ee206af3cce30b9b0dc51c"
     },
     {
       "name": "sweep 220: bytes20,bytes31 (trailing bytes, 7 NUL)",
@@ -3316,7 +3316,7 @@
         "kind": "Output",
         "returnDataHex": "0a079d83624f69a54df45eff0c027602ef1cff55c9354a0f82fabd00000000007400d1992dfc1e785e7e86763bbf0d3e814f742ee86147917ca70dd8c3e6758b"
       },
-      "expectedOutputHex": "0a079d83624f69a54df45eff0c027602ef1cff55c9354a0f82fabd8b75e6c3d80da77c914761e82e744f813e0dbf3b76867e5e781efc2d99d10074"
+      "expectedOutputHex": "00000a079d83624f69a54df45eff0c027602ef1cff55c9354a0f82fabd8b75e6c3d80da77c914761e82e744f813e0dbf3b76867e5e781efc2d99d10074"
     },
     {
       "name": "sweep 223: bytes24,uint256,bool,bool,bool,bool (clean, 4 NUL)",
@@ -3326,7 +3326,7 @@
         "kind": "Output",
         "returnDataHex": "6abb0cf3fd6b2f09c172ac00b87c67e36f5d385eaaf1d484000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "6abb0cf3fd6b2f09c172ac00b87c67e36f5d385eaaf1d484010000000000000000000000000000000000000000000000000000000000000001000101"
+      "expectedOutputHex": "00006abb0cf3fd6b2f09c172ac00b87c67e36f5d385eaaf1d484010000000000000000000000000000000000000000000000000000000000000001000101"
     },
     {
       "name": "sweep 224: bool,bool,uint256,uint256 (trailing bytes, 3 NUL)",
@@ -3346,7 +3346,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000100000000000000000000000000000000"
       },
-      "expectedOutputHex": "0000000000000000000000000000000001000000000000000000000000000000"
+      "expectedOutputHex": "00000000000000000000000000000000000001000000000000000000000000000000"
     },
     {
       "name": "sweep 226: address,bool (trailing bytes, 1 NUL)",
@@ -3376,7 +3376,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000016a1559d0ed9d94b71b8e786a599fdf53e0e5d48b3055497ff4776c6755e3afd9e0475951a34a14ccdd0000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "01d9afe355676c77f47f4955308bd4e5e053df9f596a788e1bb7949dedd059156ae0475951a34a14ccdd"
+      "expectedOutputHex": "000001d9afe355676c77f47f4955308bd4e5e053df9f596a788e1bb7949dedd059156ae0475951a34a14ccdd"
     },
     {
       "name": "sweep 229: address,bool (trailing bytes, 6 NUL)",
@@ -3396,7 +3396,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000d4401643171169ce54d48922ca0a2a3f77a65066000000000000000000000000a30636b00322968d7f48deaacdced743c1f9a49a00000000000000000000000099d024c5733be165ed1f94d48f888ec792ac9a550000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "d4401643171169ce54d48922ca0a2a3f77a65066a30636b00322968d7f48deaacdced743c1f9a49a99d024c5733be165ed1f94d48f888ec792ac9a5500"
+      "expectedOutputHex": "0000d4401643171169ce54d48922ca0a2a3f77a65066a30636b00322968d7f48deaacdced743c1f9a49a99d024c5733be165ed1f94d48f888ec792ac9a5500"
     },
     {
       "name": "sweep 231: address,uint256,bool,uint256 (clean, 6 NUL)",
@@ -3406,7 +3406,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000026a0b284880d975fd7c2c29a23a78d37961f0f98188c563d1671b07988574cf27f0ac8913ec5abbcf3b78eac47939930b3ecb5d900000000000000000000000000000000000000000000000000000000000000004d6bd82dc9c879a49e8af68b6585b4846c212286584b56284702a153d123d1bb"
       },
-      "expectedOutputHex": "26a0b284880d975fd7c2c29a23a78d37961f0f98d9b5ecb330999347ac8eb7f3bcabc53e91c80a7ff24c578879b071163d568c1800bbd123d153a1024728564b588622216c84b485658bf68a9ea479c8c92dd86b4d"
+      "expectedOutputHex": "000026a0b284880d975fd7c2c29a23a78d37961f0f98d9b5ecb330999347ac8eb7f3bcabc53e91c80a7ff24c578879b071163d568c1800bbd123d153a1024728564b588622216c84b485658bf68a9ea479c8c92dd86b4d"
     },
     {
       "name": "sweep 232: address (empty, 6 NUL)",
@@ -3426,7 +3426,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000002d35a7f882fa31d0d09201dda3048666b6a95540000000000000000000000009a3b74f98bdca171869c5d00556f26a6ab1fb5270000000000000000000000000000000000000000000000000000000000000001ad766d6eab9649ae89353f17371cb8a4a336c013bf86daf5be0ebc26f26f181fb02c62261c14b77aa31324cb8f74743b835bd9c8adcef83883aa320cc22972bb"
       },
-      "expectedOutputHex": "02d35a7f882fa31d0d09201dda3048666b6a95549a3b74f98bdca171869c5d00556f26a6ab1fb52701"
+      "expectedOutputHex": "000002d35a7f882fa31d0d09201dda3048666b6a95549a3b74f98bdca171869c5d00556f26a6ab1fb52701"
     },
     {
       "name": "sweep 234: uint256,bool,uint256 (clean, 2 NUL)",
@@ -3436,7 +3436,7 @@
         "kind": "Output",
         "returnDataHex": "4cf414da367e7f0da1dbc70cb258012ae6e2cd4944dccf3795b9b45533150d4300000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "430d153355b4b99537cfdc4449cde2e62a0158b20cc7dba10d7f7e36da14f44c010000000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "0000430d153355b4b99537cfdc4449cde2e62a0158b20cc7dba10d7f7e36da14f44c010000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 235: bytes9,address,uint256 (trailing bytes, 8 NUL)",
@@ -3456,7 +3456,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001d3f4b63bc15dff97a077023c9d810f009c3789aba766a3321f9b6662f971fe86"
       },
-      "expectedOutputHex": "0186fe71f962669b1f32a366a7ab89379c000f819d3c0277a097ff5dc13bb6f4d3"
+      "expectedOutputHex": "00000186fe71f962669b1f32a366a7ab89379c000f819d3c0277a097ff5dc13bb6f4d3"
     },
     {
       "name": "sweep 237: bool,bool,uint256,bool (clean, 1 NUL)",
@@ -3466,7 +3466,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "0001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff01"
+      "expectedOutputHex": "00000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff01"
     },
     {
       "name": "sweep 238: uint256,bool,bytes2,bool (dirty word 0, 1 NUL)",
@@ -3476,7 +3476,7 @@
         "kind": "Output",
         "returnDataHex": "65d3713063c6dbca798ac9d5c2c3d106e56f3f40b2427467af73ef9ae70a269900000000000000000000000000000000000000000000000000000000000000009f1c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "99260ae79aef73af677442b2403f6fe506d1c3c2d5c98a79cadbc6633071d365009f1c01"
+      "expectedOutputHex": "000099260ae79aef73af677442b2403f6fe506d1c3c2d5c98a79cadbc6633071d365009f1c01"
     },
     {
       "name": "sweep 239: bytes24,address,address (clean, 4 NUL)",
@@ -3486,7 +3486,7 @@
         "kind": "Output",
         "returnDataHex": "35fe5c26fa082c3b4f491f7597c84e403a39fc59de08b5e500000000000000000000000000000000000000004d836f11a128ae55ed8fb5f16ba7c0c331c66230000000000000000000000000d2cde25f682e5fd282ce24c9b10715a3baad4a40"
       },
-      "expectedOutputHex": "35fe5c26fa082c3b4f491f7597c84e403a39fc59de08b5e54d836f11a128ae55ed8fb5f16ba7c0c331c66230d2cde25f682e5fd282ce24c9b10715a3baad4a40"
+      "expectedOutputHex": "000035fe5c26fa082c3b4f491f7597c84e403a39fc59de08b5e54d836f11a128ae55ed8fb5f16ba7c0c331c66230d2cde25f682e5fd282ce24c9b10715a3baad4a40"
     },
     {
       "name": "sweep 240: address,bool (clean, 0 NUL)",
@@ -3496,7 +3496,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000059e32b9a1db393b92d65763805c809445e2e2e380000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "59e32b9a1db393b92d65763805c809445e2e2e3801"
+      "expectedOutputHex": "000059e32b9a1db393b92d65763805c809445e2e2e3801"
     },
     {
       "name": "sweep 241: bool,bool,address,address,address (truncated, 4 NUL)",
@@ -3516,7 +3516,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001c1232f0406420f57c8bc00000000000000000000000000000000000000000000bcbf2ab3dbfd26d06dc6c372d76839a32f5c468a436401ce60042f958f4a3a94ca146e11ad3fff0f0145d54a0f998c8c8d83d2b585e710d6773b9da308680d9952478d3cc00c264d45945f4cdd239f36b8f0f464b1bef964950aede1ac4023b0"
       },
-      "expectedOutputHex": "010101c1232f0406420f57c8bc"
+      "expectedOutputHex": "0000010101c1232f0406420f57c8bc"
     },
     {
       "name": "sweep 243: bool,bool,uint256,address,uint256 (clean, 3 NUL)",
@@ -3526,7 +3526,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff000000000000000000000000be435be799493b7a03c7e2f97d34ec0d5ea669b30000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "0100ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffbe435be799493b7a03c7e2f97d34ec0d5ea669b30100000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "00000100ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffbe435be799493b7a03c7e2f97d34ec0d5ea669b30100000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 244: address,bytes21,bool,address (dirty word 0, 4 NUL)",
@@ -3556,7 +3556,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001a15e82e45b500000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "00010000000000000000000000000000000000000000000000000000000000000001a15e82e45b50"
+      "expectedOutputHex": "000000010000000000000000000000000000000000000000000000000000000000000001a15e82e45b50"
     },
     {
       "name": "sweep 247: bytes1,bytes2,uint256,address (trailing words, 5 NUL)",
@@ -3566,7 +3566,7 @@
         "kind": "Output",
         "returnDataHex": "3200000000000000000000000000000000000000000000000000000000000000be6d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000be1f47e54fa69e638e54474562c826deafd200238fbff91ec59bc24e03b64df6abed01c2ff2449290e3d3297966ed45b87e927d9fe77a9ef9f6d6080d360274661868ba4be2024f877f4539e4f982cd33afe3a61"
       },
-      "expectedOutputHex": "32be6d0100000000000000000000000000000000000000000000000000000000000000be1f47e54fa69e638e54474562c826deafd20023"
+      "expectedOutputHex": "000032be6d0100000000000000000000000000000000000000000000000000000000000000be1f47e54fa69e638e54474562c826deafd20023"
     },
     {
       "name": "sweep 248: address,bytes8,address,uint256,uint256,address (truncated, 5 NUL)",
@@ -3586,7 +3586,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000a99a315627cbce92c58b5563bf75bd2321fdf5407b83f80789629a6abb83434a1c4a9fa1bfaecedd1800000000000000000000008404c3e37b17833f5cb7d7afdf8f4bc39e8202a5a19819ee03892807b34f3d8a8234db607f714edd3b0df4ad25c040168c21ffdf21b740b16f6693a270e9115d"
       },
-      "expectedOutputHex": "a99a315627cbce92c58b5563bf75bd2321fdf5407b83f80789629a6abb83434a1c4a9fa1bfaecedd18008a3d4fb307288903ee1998a1a502829ec34b8fdfafd7b75c3f83177be3c304845d11e970a293666fb140b721dfff218c1640c025adf40d3bdd4e717f60db3482"
+      "expectedOutputHex": "0000a99a315627cbce92c58b5563bf75bd2321fdf5407b83f80789629a6abb83434a1c4a9fa1bfaecedd18008a3d4fb307288903ee1998a1a502829ec34b8fdfafd7b75c3f83177be3c304845d11e970a293666fb140b721dfff218c1640c025adf40d3bdd4e717f60db3482"
     },
     {
       "name": "sweep 250: bool,bool,address,bytes7 (clean, 5 NUL)",
@@ -3596,7 +3596,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000001355af10107169e5e9f12428f16660490a65511567320f669bbfd700000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "01001355af10107169e5e9f12428f16660490a65511567320f669bbfd7"
+      "expectedOutputHex": "000001001355af10107169e5e9f12428f16660490a65511567320f669bbfd7"
     },
     {
       "name": "sweep 251: address,bytes17,address,bool,uint256 (empty, 3 NUL)",
@@ -3616,7 +3616,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "00"
+      "expectedOutputHex": "000000"
     },
     {
       "name": "sweep 253: bytes31,bytes10 (clean, 8 NUL)",
@@ -3626,7 +3626,7 @@
         "kind": "Output",
         "returnDataHex": "4b8779a4e311f6c3eee122d439d5f9baf628c9713233bece0b64981045019f006770b1c8b786dd4234bb00000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "4b8779a4e311f6c3eee122d439d5f9baf628c9713233bece0b64981045019f6770b1c8b786dd4234bb"
+      "expectedOutputHex": "00004b8779a4e311f6c3eee122d439d5f9baf628c9713233bece0b64981045019f6770b1c8b786dd4234bb"
     },
     {
       "name": "sweep 254: bytes12,bytes1 (clean, 4 NUL)",
@@ -3636,7 +3636,7 @@
         "kind": "Output",
         "returnDataHex": "c451f5ef8ca387d724da4c3800000000000000000000000000000000000000001900000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "c451f5ef8ca387d724da4c3819"
+      "expectedOutputHex": "0000c451f5ef8ca387d724da4c3819"
     },
     {
       "name": "sweep 255: uint256,bool,address,uint256,bool,address (clean, 7 NUL)",
@@ -3646,7 +3646,7 @@
         "kind": "Output",
         "returnDataHex": "9467ccb36316367507f80fbdb01dc9d2ad13308502ec11548f31b7d055fe74ae00000000000000000000000000000000000000000000000000000000000000010000000000000000000000004254085c7194560abfafbd0a636ad3c73cee3eb853e698c017e660923940a960ab67c23c725acf2691144cf87d8ac158053083370000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a97731dd6764942989da86de7d8df1c4ca09962f"
       },
-      "expectedOutputHex": "ae74fe55d0b7318f5411ec02853013add2c91db0bd0ff80775361663b3cc6794014254085c7194560abfafbd0a636ad3c73cee3eb83783300558c18a7df84c149126cf5a723cc267ab60a940399260e617c098e65300a97731dd6764942989da86de7d8df1c4ca09962f"
+      "expectedOutputHex": "0000ae74fe55d0b7318f5411ec02853013add2c91db0bd0ff80775361663b3cc6794014254085c7194560abfafbd0a636ad3c73cee3eb83783300558c18a7df84c149126cf5a723cc267ab60a940399260e617c098e65300a97731dd6764942989da86de7d8df1c4ca09962f"
     },
     {
       "name": "sweep 256: address,bytes3,uint256 (dirty word 1, 6 NUL)",
@@ -3676,7 +3676,7 @@
         "kind": "Output",
         "returnDataHex": "7c59021b96b4577be2a1c8ffb7c2d22ab6c455733b2421daf9ad7c8f965b53398ca5984298bafb63c1ff3343e7fed8d42ff32dfd287db05f484b33d8a7000000000000000000000000000000a771fd2847a6c49839cace70d91a98119657731b0000000000000000000000003a30e36043e5ddcc9e681e1f20a15b4ee686508f0000000000000000000000008c2bc30b8fc08cfebbcd415755233ba97a143f33000000000000000000000000451a1a55aab54846276f86d9e8dd533997ee9c6c"
       },
-      "expectedOutputHex": "39535b968f7cadf9da21243b7355c4b62ad2c2b7ffc8a1e27b57b4961b02597c8ca5984298bafb63c1ff3343e7fed8d42ff32dfd287db05f484b33d8a7a771fd2847a6c49839cace70d91a98119657731b3a30e36043e5ddcc9e681e1f20a15b4ee686508f8c2bc30b8fc08cfebbcd415755233ba97a143f33451a1a55aab54846276f86d9e8dd533997ee9c6c"
+      "expectedOutputHex": "000039535b968f7cadf9da21243b7355c4b62ad2c2b7ffc8a1e27b57b4961b02597c8ca5984298bafb63c1ff3343e7fed8d42ff32dfd287db05f484b33d8a7a771fd2847a6c49839cace70d91a98119657731b3a30e36043e5ddcc9e681e1f20a15b4ee686508f8c2bc30b8fc08cfebbcd415755233ba97a143f33451a1a55aab54846276f86d9e8dd533997ee9c6c"
     },
     {
       "name": "sweep 259: bytes15,bytes21,uint256,bytes9,bool,bytes18 (truncated, 3 NUL)",
@@ -3696,7 +3696,7 @@
         "kind": "Output",
         "returnDataHex": "be81d105dab5cf598fd7d9dfc0713f9b5ce544ce378430fc9c5f6420cd56248f0000000000000000000000000000000100da00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "8f2456cd20645f9cfc308437ce44e55c9b3f71c0dfd9d78f59cfb5da05d181be0000000000000000000000000000da000100000000000000000000000000000001"
+      "expectedOutputHex": "00008f2456cd20645f9cfc308437ce44e55c9b3f71c0dfd9d78f59cfb5da05d181be0000000000000000000000000000da000100000000000000000000000000000001"
     },
     {
       "name": "sweep 261: bytes9,bytes20,address,bytes26 (clean, 6 NUL)",
@@ -3706,7 +3706,7 @@
         "kind": "Output",
         "returnDataHex": "442d00215f3793003c0000000000000000000000000000000000000000000000dac8b8befc9deb467b760efbc169708596263f050000000000000000000000000000000000000000000000008b325f818f550f73ecfcb03ff6c78abf32419b6309e899d8f97b8e1169e492843213f7860cc4cdaaa48ec23fd464000000000000"
       },
-      "expectedOutputHex": "442d00215f3793003cdac8b8befc9deb467b760efbc169708596263f058b325f818f550f73ecfcb03ff6c78abf32419b6309e899d8f97b8e1169e492843213f7860cc4cdaaa48ec23fd464"
+      "expectedOutputHex": "0000442d00215f3793003cdac8b8befc9deb467b760efbc169708596263f058b325f818f550f73ecfcb03ff6c78abf32419b6309e899d8f97b8e1169e492843213f7860cc4cdaaa48ec23fd464"
     },
     {
       "name": "sweep 262: bytes27,bool,bool,address,uint256,bool (clean, 4 NUL)",
@@ -3716,7 +3716,7 @@
         "kind": "Output",
         "returnDataHex": "edf243c2d51a33c61d6a5cbf2914890647fda11a74e12c3aab9b9b0000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000010000000000000000000000003fbcf246dbc6dc699803b4d926d0641ce9908e4239bbae94aefaeafb8f4d945a77d51e2c24686c8b43b014d9378d925fc6462ddd0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "edf243c2d51a33c61d6a5cbf2914890647fda11a74e12c3aab9b9b01013fbcf246dbc6dc699803b4d926d0641ce9908e42dd2d46c65f928d37d914b0438b6c68242c1ed5775a944d8ffbeafaae94aebb3901"
+      "expectedOutputHex": "0000edf243c2d51a33c61d6a5cbf2914890647fda11a74e12c3aab9b9b01013fbcf246dbc6dc699803b4d926d0641ce9908e42dd2d46c65f928d37d914b0438b6c68242c1ed5775a944d8ffbeafaae94aebb3901"
     },
     {
       "name": "sweep 263: bytes28,bool (dirty word 1, 1 NUL)",
@@ -3736,7 +3736,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000010e8f2a80e986c101a3376aefb94e89d68481b3694f2e1206678b8ca0ba1f67200000000000000000000000000000000ffffffffffffffffffffffffffffffff000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000007ea7ae81b587844e0ec95f9f1ba3817be1465bac"
       },
-      "expectedOutputHex": "0072f6a10bcab8786620e1f294361b48689de894fbae76331a106c980ea8f2e810ffffffffffffffffffffffffffffffff0000000000000000000000000000000001007ea7ae81b587844e0ec95f9f1ba3817be1465bac"
+      "expectedOutputHex": "00000072f6a10bcab8786620e1f294361b48689de894fbae76331a106c980ea8f2e810ffffffffffffffffffffffffffffffff0000000000000000000000000000000001007ea7ae81b587844e0ec95f9f1ba3817be1465bac"
     },
     {
       "name": "sweep 265: bool,bool,bytes30,bytes7 (trailing words, 4 NUL)",
@@ -3746,7 +3746,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000004edca33068bf6fc5cdad4bb568b8f77e2c9971602a0c7f38882ff368aef600000a67cdc5414b6100000000000000000000000000000000000000000000000000bf08f4401efc4d963e4f8043a67e2067b19d9a41fd671b139d51c4da4bd58075"
       },
-      "expectedOutputHex": "01004edca33068bf6fc5cdad4bb568b8f77e2c9971602a0c7f38882ff368aef60a67cdc5414b61"
+      "expectedOutputHex": "000001004edca33068bf6fc5cdad4bb568b8f77e2c9971602a0c7f38882ff368aef60a67cdc5414b61"
     },
     {
       "name": "sweep 266: address,address (trailing words, 8 NUL)",
@@ -3756,7 +3756,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000003a66283a98c5fff0fb401a489cc0391e78ea06480000000000000000000000000db998901b4e189178ce4c0d02f2d1e4b5299a5b91d621c9291390f54aa2a965df49d8063eb4dcbb77a384d0e486065f3e7c7f6bb19da14b74464140deddf744aa3a19e4d054c492bf2cfc8600f5afb7c95e9e0b"
       },
-      "expectedOutputHex": "3a66283a98c5fff0fb401a489cc0391e78ea06480db998901b4e189178ce4c0d02f2d1e4b5299a5b"
+      "expectedOutputHex": "00003a66283a98c5fff0fb401a489cc0391e78ea06480db998901b4e189178ce4c0d02f2d1e4b5299a5b"
     },
     {
       "name": "sweep 267: bytes4,bytes30,address,bool (clean, 7 NUL)",
@@ -3766,7 +3766,7 @@
         "kind": "Output",
         "returnDataHex": "2d090d2c00000000000000000000000000000000000000000000000000000000fff2e2fa6f82913263c7d5e8d036dd12eba157fbc72237e183aa6065838a0000000000000000000000000000a91dea7aabdb16c5fe345b2f1f9e1066734d71d60000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "2d090d2cfff2e2fa6f82913263c7d5e8d036dd12eba157fbc72237e183aa6065838aa91dea7aabdb16c5fe345b2f1f9e1066734d71d601"
+      "expectedOutputHex": "00002d090d2cfff2e2fa6f82913263c7d5e8d036dd12eba157fbc72237e183aa6065838aa91dea7aabdb16c5fe345b2f1f9e1066734d71d601"
     },
     {
       "name": "sweep 268: bool,bool (truncated, 2 NUL)",
@@ -3796,7 +3796,7 @@
         "kind": "Output",
         "returnDataHex": "8b4795d8fdbd7d3735e07adfce65d000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "8b4795d8fdbd7d3735e07adfce65d001"
+      "expectedOutputHex": "00008b4795d8fdbd7d3735e07adfce65d001"
     },
     {
       "name": "sweep 271: uint256,bool (clean, 1 NUL)",
@@ -3806,7 +3806,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "000000000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "0000000000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 272: uint256,address,address,address (trailing words, 0 NUL)",
@@ -3816,7 +3816,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000100000000000000000000000000000000000000000000000000000000a5daef1ba99f229daeb20fefd490862569d4f70b000000000000000000000000d945628f2956bf3e17f7d80be4991adecfdcbe17000000000000000000000000645547869ff71f7059354f602f4b00cf565d98a256ed9cf5ee1323356901b3c84b3345dd4f826bcb0beaca13841c76b7132c0d195b49e6530349e622c7fdf720e88aad22f94c42ae2ff40bc0fd8931af3d38632d1f53ae548cabf8c281d3a67aca13175a22ce00cbe5a5ea2ef02fde93f79e84f2"
       },
-      "expectedOutputHex": "0000000000000000000000000000000001000000000000000000000000000000a5daef1ba99f229daeb20fefd490862569d4f70bd945628f2956bf3e17f7d80be4991adecfdcbe17645547869ff71f7059354f602f4b00cf565d98a2"
+      "expectedOutputHex": "00000000000000000000000000000000000001000000000000000000000000000000a5daef1ba99f229daeb20fefd490862569d4f70bd945628f2956bf3e17f7d80be4991adecfdcbe17645547869ff71f7059354f602f4b00cf565d98a2"
     },
     {
       "name": "sweep 273: uint256 (clean, 5 NUL)",
@@ -3826,7 +3826,7 @@
         "kind": "Output",
         "returnDataHex": "719bd9555cd07906297bd3d95b1f1f8cd43056b008aebc5f1d255581387f837b"
       },
-      "expectedOutputHex": "7b837f388155251d5fbcae08b05630d48c1f1f5bd9d37b290679d05c55d99b71"
+      "expectedOutputHex": "00007b837f388155251d5fbcae08b05630d48c1f1f5bd9d37b290679d05c55d99b71"
     },
     {
       "name": "sweep 274: uint256,bool (dirty word 1, 4 NUL)",
@@ -3856,7 +3856,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000d86993e844d638b78012a5c04ad9f09416b54e3a0000000000000000000000000000000000000000000000000000000000000000a4d0f292cacf9be2e8a613860b0758da96c55d16bbe1cc376bcb0dda4dfbd9d6"
       },
-      "expectedOutputHex": "01d86993e844d638b78012a5c04ad9f09416b54e3a00d6d9fb4dda0dcb6b37cce1bb165dc596da58070b8613a6e8e29bcfca92f2d0a4"
+      "expectedOutputHex": "000001d86993e844d638b78012a5c04ad9f09416b54e3a00d6d9fb4dda0dcb6b37cce1bb165dc596da58070b8613a6e8e29bcfca92f2d0a4"
     },
     {
       "name": "sweep 277: bytes16,address,uint256 (truncated, 4 NUL)",
@@ -3876,7 +3876,7 @@
         "kind": "Output",
         "returnDataHex": "2977ac97b1115817fd4b052f604e864d0000000000000000000000000000000067ae64f056b3c183aa99cc66b4561218f75ed5c5f32066821841e6d07651e0a0000000000000000000000000f6c1dff4e28e1b622b9e016c7450aa1f81d15c4e0000000000000000000000001e1abf372aa40b2c37301803d5de5be880ec1294000000000000000000000000059698b25c407eee44c6005db18edda67efcd2d8"
       },
-      "expectedOutputHex": "2977ac97b1115817fd4b052f604e864da0e05176d0e64118826620f3c5d55ef7181256b466cc99aa83c1b356f064ae67f6c1dff4e28e1b622b9e016c7450aa1f81d15c4e1e1abf372aa40b2c37301803d5de5be880ec1294059698b25c407eee44c6005db18edda67efcd2d8"
+      "expectedOutputHex": "00002977ac97b1115817fd4b052f604e864da0e05176d0e64118826620f3c5d55ef7181256b466cc99aa83c1b356f064ae67f6c1dff4e28e1b622b9e016c7450aa1f81d15c4e1e1abf372aa40b2c37301803d5de5be880ec1294059698b25c407eee44c6005db18edda67efcd2d8"
     },
     {
       "name": "sweep 279: bytes32,bytes11,bytes4,address,bool (clean, 3 NUL)",
@@ -3886,7 +3886,7 @@
         "kind": "Output",
         "returnDataHex": "70c6fcfb57f057712dbf73c3524a49db010541b99e2cb8d50b07e770d65f8c23717c2d93d42a6667c630ee000000000000000000000000000000000000000000a46670c6000000000000000000000000000000000000000000000000000000000000000000000000000000008b949460efd4c0acb97dc9d50188da16d178f0260000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "70c6fcfb57f057712dbf73c3524a49db010541b99e2cb8d50b07e770d65f8c23717c2d93d42a6667c630eea46670c68b949460efd4c0acb97dc9d50188da16d178f02600"
+      "expectedOutputHex": "000070c6fcfb57f057712dbf73c3524a49db010541b99e2cb8d50b07e770d65f8c23717c2d93d42a6667c630eea46670c68b949460efd4c0acb97dc9d50188da16d178f02600"
     },
     {
       "name": "sweep 280: address,bool (clean, 2 NUL)",
@@ -3896,7 +3896,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000573ca171c2de9abad432fa24385f94efd18deb630000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "573ca171c2de9abad432fa24385f94efd18deb6300"
+      "expectedOutputHex": "0000573ca171c2de9abad432fa24385f94efd18deb6300"
     },
     {
       "name": "sweep 281: bytes24,uint256,bytes1,uint256,uint256,uint256 (truncated, 6 NUL)",
@@ -3916,7 +3916,7 @@
         "kind": "Output",
         "returnDataHex": "da1adf717f10e900000000000000000000000000000000000000000000000000f4ddf24cc4365e7e0f552c2b50ad56e4d3cb11a46cd00da3e0016cc4ad56df4d0000000000000000000000000000000000000000000000000000000000000000181b3d0a4517559e5481741a284618da9712cb439041865ccd59d9f7febb9d759b1130ac6272aaf092c62ba05f2317686fd3f4e400000000000000000000000000000000000000000000000020b6de958b175e0ad345b0d9d1dd225bb907995b"
       },
-      "expectedOutputHex": "da1adf717f10e94ddf56adc46c01e0a30dd06ca411cbd3e456ad502b2c550f7e5e36c44cf2ddf40000000000000000000000000000000000000000000000000000000000000000181b3d0a4517559e5481741a284618da9712cb439041865ccd59d9f7febb9d759b1130ac6272aaf092c62ba05f2317686fd3f4e420b6de958b175e0ad345b0d9d1dd225bb907995b"
+      "expectedOutputHex": "0000da1adf717f10e94ddf56adc46c01e0a30dd06ca411cbd3e456ad502b2c550f7e5e36c44cf2ddf40000000000000000000000000000000000000000000000000000000000000000181b3d0a4517559e5481741a284618da9712cb439041865ccd59d9f7febb9d759b1130ac6272aaf092c62ba05f2317686fd3f4e420b6de958b175e0ad345b0d9d1dd225bb907995b"
     },
     {
       "name": "sweep 283: bool,bool,bytes5,uint256,address,bytes26 (clean, 3 NUL)",
@@ -3926,7 +3926,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000018372547bfa0000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000cbf388bd69f45a7b8721cce1a72a3df172dfbe3f0bfd29f323726ea2a841909e094fbdb4262ec00a77a7845bd823000000000000"
       },
-      "expectedOutputHex": "00018372547bfa0000000000000000000000000000000001000000000000000000000000000000cbf388bd69f45a7b8721cce1a72a3df172dfbe3f0bfd29f323726ea2a841909e094fbdb4262ec00a77a7845bd823"
+      "expectedOutputHex": "000000018372547bfa0000000000000000000000000000000001000000000000000000000000000000cbf388bd69f45a7b8721cce1a72a3df172dfbe3f0bfd29f323726ea2a841909e094fbdb4262ec00a77a7845bd823"
     },
     {
       "name": "sweep 284: address,address,uint256,bytes6 (truncated, 6 NUL)",
@@ -3946,7 +3946,7 @@
         "kind": "Output",
         "returnDataHex": "ab7787d8b0458877d2e6c1161ef63938a2e9d865d90d0000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "ab7787d8b0458877d2e6c1161ef63938a2e9d865d90d0101"
+      "expectedOutputHex": "0000ab7787d8b0458877d2e6c1161ef63938a2e9d865d90d0101"
     },
     {
       "name": "sweep 286: bytes19,bytes7,address (clean, 0 NUL)",
@@ -3956,7 +3956,7 @@
         "kind": "Output",
         "returnDataHex": "cee4c99354dbe15c6f4cf18001318f596d469000000000000000000000000000c247ebfed7f4af00000000000000000000000000000000000000000000000000000000000000000000000000220042f8ca2a5bbf274c7a5545ad81094045ed2b"
       },
-      "expectedOutputHex": "cee4c99354dbe15c6f4cf18001318f596d4690c247ebfed7f4af220042f8ca2a5bbf274c7a5545ad81094045ed2b"
+      "expectedOutputHex": "0000cee4c99354dbe15c6f4cf18001318f596d4690c247ebfed7f4af220042f8ca2a5bbf274c7a5545ad81094045ed2b"
     },
     {
       "name": "sweep 287: bool,address,bytes2,bytes21 (empty, 3 NUL)",
@@ -3976,7 +3976,7 @@
         "kind": "Output",
         "returnDataHex": "eb6f8d2f4734c0e422eab93772e5a4da822e1b33c52e96cbe8ff3f553dbf4f5c0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "5c4fbf3d553fffe8cb962ec5331b2e82daa4e57237b9ea22e4c034472f8d6feb0100000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "00005c4fbf3d553fffe8cb962ec5331b2e82daa4e57237b9ea22e4c034472f8d6feb0100000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 289: uint256,bool,bytes1 (dirty word 2, 7 NUL)",
@@ -4006,7 +4006,7 @@
         "kind": "Output",
         "returnDataHex": "f92880f30a49fb4611a905deba69467693b3b5d35e3a9bcd09ed39e13d7a8f5200000000000000000000000088891ea010e6924f7dea23b278831c5dae954ae9243c360a9d33f0d1eb996fa0204a879022bf4d0962c08426a0082b0b04c99cd70000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d731c2fd9f0924eab880367566b95e10d6dfcdce"
       },
-      "expectedOutputHex": "528f7a3de139ed09cd9b3a5ed3b5b393764669bade05a91146fb490af38028f988891ea010e6924f7dea23b278831c5dae954ae9d79cc9040b2b08a02684c062094dbf2290874a20a06f99ebd1f0339d0a363c240000000000000000000000000000000000000000000000000000000000000000d731c2fd9f0924eab880367566b95e10d6dfcdce"
+      "expectedOutputHex": "0000528f7a3de139ed09cd9b3a5ed3b5b393764669bade05a91146fb490af38028f988891ea010e6924f7dea23b278831c5dae954ae9d79cc9040b2b08a02684c062094dbf2290874a20a06f99ebd1f0339d0a363c240000000000000000000000000000000000000000000000000000000000000000d731c2fd9f0924eab880367566b95e10d6dfcdce"
     },
     {
       "name": "sweep 292: uint256,address,address (trailing bytes, 4 NUL)",
@@ -4016,7 +4016,7 @@
         "kind": "Output",
         "returnDataHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff000000000000000000000000acd86c40a19cd2bfc7377b3adcb60d0ff7bebf3a000000000000000000000000a57325eb9b48b98cfdddac705c2b6461b21f322138ef41ebd975cfae85c03825d3aec6d7a9f9972f370e9f0627597797ea0025ee"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffacd86c40a19cd2bfc7377b3adcb60d0ff7bebf3aa57325eb9b48b98cfdddac705c2b6461b21f3221"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffacd86c40a19cd2bfc7377b3adcb60d0ff7bebf3aa57325eb9b48b98cfdddac705c2b6461b21f3221"
     },
     {
       "name": "sweep 293: address (trailing bytes, 3 NUL)",
@@ -4036,7 +4036,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000100000000000000000000000000000000a6f312ea19289899b503d2edd7a1881333d2ea041cca16d6ad6486000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000"
       },
-      "expectedOutputHex": "0000000000000000000000000000000001000000000000000000000000000000a6f312ea19289899b503d2edd7a1881333d2ea041cca16d6ad648600000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000"
+      "expectedOutputHex": "00000000000000000000000000000000000001000000000000000000000000000000a6f312ea19289899b503d2edd7a1881333d2ea041cca16d6ad648600000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000"
     },
     {
       "name": "sweep 295: uint256,bytes24,address (empty, 5 NUL)",
@@ -4056,7 +4056,7 @@
         "kind": "Output",
         "returnDataHex": "4da06533016a476df06ec8f42e3ec3b957bedc0e6bf3b9de8ba16843ed7a90d100000000000000008200000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "4da06533016a476df06ec8f42e3ec3b957bedc0e6bf3b9de8ba16843ed7a90d1010000000000000000000000000000000000000000000082000000000000000000"
+      "expectedOutputHex": "00004da06533016a476df06ec8f42e3ec3b957bedc0e6bf3b9de8ba16843ed7a90d1010000000000000000000000000000000000000000000082000000000000000000"
     },
     {
       "name": "sweep 297: uint256,bytes1,address (clean, 5 NUL)",
@@ -4066,7 +4066,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000100000000000000000000000000000000d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000002fb56fae37d5925138506ab2b5bc472310f87e7e"
       },
-      "expectedOutputHex": "0000000000000000000000000000000001000000000000000000000000000000d02fb56fae37d5925138506ab2b5bc472310f87e7e"
+      "expectedOutputHex": "00000000000000000000000000000000000001000000000000000000000000000000d02fb56fae37d5925138506ab2b5bc472310f87e7e"
     },
     {
       "name": "sweep 298: uint256,bool,address,address,address,uint256 (empty, 8 NUL)",
@@ -4086,7 +4086,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000009f50c4cf899643e3a26a7ce2c68d5d5fb27993960000000000000000000000000000000000000000000000000000000000000000fc9e4765eccd54e3d5f69bc97a7d0285ec6697b957e04859ac1ccf29aae4386e"
       },
-      "expectedOutputHex": "9f50c4cf899643e3a26a7ce2c68d5d5fb279939600"
+      "expectedOutputHex": "00009f50c4cf899643e3a26a7ce2c68d5d5fb279939600"
     },
     {
       "name": "sweep 300: uint256,bool (clean, 8 NUL)",
@@ -4096,7 +4096,7 @@
         "kind": "Output",
         "returnDataHex": "affa2534a1b61f9c6156d10b0819d3c6eb50da9c5b8e21b1f62af4bf8a564aa10000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "a14a568abff42af6b1218e5b9cda50ebc6d319080bd156619c1fb6a13425faaf01"
+      "expectedOutputHex": "0000a14a568abff42af6b1218e5b9cda50ebc6d319080bd156619c1fb6a13425faaf01"
     },
     {
       "name": "sweep 301: address,uint256,uint256,bool (trailing bytes, 1 NUL)",
@@ -4116,7 +4116,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000e06193f3273a58c0a1b3d6bf6101a1a500ba496b1029786667cfc93aefb3963d"
       },
-      "expectedOutputHex": "00"
+      "expectedOutputHex": "000000"
     },
     {
       "name": "sweep 303: address,bool,bool,bool,bytes21,bytes22 (clean, 8 NUL)",
@@ -4126,7 +4126,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000006c2f7b5bad5ec48244235f497301412c028e39a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010f35d48980ce0023a4283111c93ff562f3d7aff82200000000000000000000000f55768d07b2d5f7e3c950528cc662d1b9a4661a600100000000000000000000"
       },
-      "expectedOutputHex": "06c2f7b5bad5ec48244235f497301412c028e39a0000010f35d48980ce0023a4283111c93ff562f3d7aff8220f55768d07b2d5f7e3c950528cc662d1b9a4661a6001"
+      "expectedOutputHex": "000006c2f7b5bad5ec48244235f497301412c028e39a0000010f35d48980ce0023a4283111c93ff562f3d7aff8220f55768d07b2d5f7e3c950528cc662d1b9a4661a6001"
     },
     {
       "name": "sweep 304: uint256,bool,address,bytes12 (clean, 0 NUL)",
@@ -4136,7 +4136,7 @@
         "kind": "Output",
         "returnDataHex": "57bebbd9bc7fb3fc17e5ff1c0c7758a1b9c258eb03aa100ca0f26d26b7d3427500000000000000000000000000000000000000000000000000000000000000000000000000000000000000006228fc6c08583dd54eb9019f004ab1ffc28f37d3313470336cee60bba71b36640000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "7542d3b7266df2a00c10aa03eb58c2b9a158770c1cffe517fcb37fbcd9bbbe57006228fc6c08583dd54eb9019f004ab1ffc28f37d3313470336cee60bba71b3664"
+      "expectedOutputHex": "00007542d3b7266df2a00c10aa03eb58c2b9a158770c1cffe517fcb37fbcd9bbbe57006228fc6c08583dd54eb9019f004ab1ffc28f37d3313470336cee60bba71b3664"
     },
     {
       "name": "sweep 305: bytes26,address,bool (trailing words, 6 NUL)",
@@ -4146,7 +4146,7 @@
         "kind": "Output",
         "returnDataHex": "f21145671db6779a0b22482076d05ef7e4d30d7e7b068b30b6b1000000000000000000000000000000000000a683e1c87ff61895a43128f8037262520acda4ef00000000000000000000000000000000000000000000000000000000000000012ac5efb1d7fd25dbf032444e824a4806e221147f2f130975f350047aab2f55ec"
       },
-      "expectedOutputHex": "f21145671db6779a0b22482076d05ef7e4d30d7e7b068b30b6b1a683e1c87ff61895a43128f8037262520acda4ef01"
+      "expectedOutputHex": "0000f21145671db6779a0b22482076d05ef7e4d30d7e7b068b30b6b1a683e1c87ff61895a43128f8037262520acda4ef01"
     },
     {
       "name": "sweep 306: address,address,address (clean, 6 NUL)",
@@ -4156,7 +4156,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000001625dfed8f5af0e34d2c181c64312d59cc566ea1000000000000000000000000f74605726b6c44ded27d034eeb84bb837a8614b8000000000000000000000000ba44bcc93077dbbd0c82d9e547023f9db7255d35"
       },
-      "expectedOutputHex": "1625dfed8f5af0e34d2c181c64312d59cc566ea1f74605726b6c44ded27d034eeb84bb837a8614b8ba44bcc93077dbbd0c82d9e547023f9db7255d35"
+      "expectedOutputHex": "00001625dfed8f5af0e34d2c181c64312d59cc566ea1f74605726b6c44ded27d034eeb84bb837a8614b8ba44bcc93077dbbd0c82d9e547023f9db7255d35"
     },
     {
       "name": "sweep 307: bool,bytes29,bytes1,address,uint256,address (clean, 6 NUL)",
@@ -4166,7 +4166,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000f897aff56361829e338ddee537844e20b2a12c8d02f65cde0caa2326bc00000043000000000000000000000000000000000000000000000000000000000000000000000000000000000000002283a202557075fd06a8af9862c11562abcfa9ad96f87177b34060dff577577384f789bea1de2359e0764679f1e23bf187d841730000000000000000000000005f2c1f2b01b722aacc74c1d58e2934aad978f590"
       },
-      "expectedOutputHex": "00f897aff56361829e338ddee537844e20b2a12c8d02f65cde0caa2326bc432283a202557075fd06a8af9862c11562abcfa9ad7341d887f13be2f1794676e05923dea1be89f784735777f5df6040b37771f8965f2c1f2b01b722aacc74c1d58e2934aad978f590"
+      "expectedOutputHex": "000000f897aff56361829e338ddee537844e20b2a12c8d02f65cde0caa2326bc432283a202557075fd06a8af9862c11562abcfa9ad7341d887f13be2f1794676e05923dea1be89f784735777f5df6040b37771f8965f2c1f2b01b722aacc74c1d58e2934aad978f590"
     },
     {
       "name": "sweep 308: bool,bool (trailing words, 6 NUL)",
@@ -4176,7 +4176,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001309f638cebc25086909bda149ebb9512b5db7e66a2493d0571b5be50a06ce7de7d4ff99d352d9249adf7fd076cda19ec2ede1c5a9cc6acfb4897327a53d5c2fad204a166aa70586d0010bcc444e60e8c6b712f7d132bde1e61f3089712e5391c"
       },
-      "expectedOutputHex": "0001"
+      "expectedOutputHex": "00000001"
     },
     {
       "name": "sweep 309: uint256,bool,uint256,address,bool,bool (clean, 1 NUL)",
@@ -4186,7 +4186,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000ffffffffffffffffffffffffffffffff00000000000000000000000000000000000000000000000000000000000000006a0019ac1409a58936ca5a454cca3f9d9bbf6f77db65a8ed86c14e3dfe8d33ae0000000000000000000000009e3f6bf1e4409d8bd7cca2c63693ef393588570100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffff0000000000000000000000000000000000ae338dfe3d4ec186eda865db776fbf9b9d3fca4c455aca3689a50914ac19006a9e3f6bf1e4409d8bd7cca2c63693ef39358857010000"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffff0000000000000000000000000000000000ae338dfe3d4ec186eda865db776fbf9b9d3fca4c455aca3689a50914ac19006a9e3f6bf1e4409d8bd7cca2c63693ef39358857010000"
     },
     {
       "name": "sweep 310: bytes32,bytes3 (trailing words, 3 NUL)",
@@ -4196,7 +4196,7 @@
         "kind": "Output",
         "returnDataHex": "65546058b225c794a028b04cc7578f940c4717e471ffd688f83d6afa7cc2b5cf9a3ff400000000000000000000000000000000000000000000000000000000000fb96b53531b33cb16efe9e322ada7395a98c9cd219ee9325af0e6c0e9dba0bb"
       },
-      "expectedOutputHex": "65546058b225c794a028b04cc7578f940c4717e471ffd688f83d6afa7cc2b5cf9a3ff4"
+      "expectedOutputHex": "000065546058b225c794a028b04cc7578f940c4717e471ffd688f83d6afa7cc2b5cf9a3ff4"
     },
     {
       "name": "sweep 311: address,bytes21,uint256,uint256 (clean, 3 NUL)",
@@ -4206,7 +4206,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000007299d1991f16b4398fca8749cc7102a6f9750e4e0f11e993645b9eaac3f12693dfc5cc5191e557a1770000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "7299d1991f16b4398fca8749cc7102a6f9750e4e0f11e993645b9eaac3f12693dfc5cc5191e557a177ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "00007299d1991f16b4398fca8749cc7102a6f9750e4e0f11e993645b9eaac3f12693dfc5cc5191e557a177ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 312: uint256,bool,uint256,bool (clean, 3 NUL)",
@@ -4216,7 +4216,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 313: bytes6,uint256,uint256 (empty, 1 NUL)",
@@ -4246,7 +4246,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "00"
+      "expectedOutputHex": "000000"
     },
     {
       "name": "sweep 316: bool,uint256,address,bytes29 (dirty word 0, 8 NUL)",
@@ -4266,7 +4266,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000100000000000000000000000000000000"
       },
-      "expectedOutputHex": "0000000000000000000000000000000001000000000000000000000000000000"
+      "expectedOutputHex": "00000000000000000000000000000000000001000000000000000000000000000000"
     },
     {
       "name": "sweep 318: bool (clean, 5 NUL)",
@@ -4276,7 +4276,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "00"
+      "expectedOutputHex": "000000"
     },
     {
       "name": "sweep 319: uint256,bool,uint256 (empty, 7 NUL)",
@@ -4306,7 +4306,7 @@
         "kind": "Output",
         "returnDataHex": "27d0eb428c8cf736f63f0da2ceddb6bb403475e4e80c87c20f77b6ffc65b8197000000000000000000000000fb98610dbc16b021561066db40e499ee2c46881d1ae2a524892288c7231c86fe97dffde242db86fd97b2529cc28b194f453b5dcb0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000898720a84e51f64f802ca0598eee469ea1adff38"
       },
-      "expectedOutputHex": "97815bc6ffb6770fc2870ce8e4753440bbb6ddcea20d3ff636f78c8c42ebd027fb98610dbc16b021561066db40e499ee2c46881dcb5d3b454f198bc29c52b297fd86db42e2fddf97fe861c23c788228924a5e21a00898720a84e51f64f802ca0598eee469ea1adff38"
+      "expectedOutputHex": "000097815bc6ffb6770fc2870ce8e4753440bbb6ddcea20d3ff636f78c8c42ebd027fb98610dbc16b021561066db40e499ee2c46881dcb5d3b454f198bc29c52b297fd86db42e2fddf97fe861c23c788228924a5e21a00898720a84e51f64f802ca0598eee469ea1adff38"
     },
     {
       "name": "sweep 322: address,address,bytes26 (dirty word 2, 7 NUL)",
@@ -4336,7 +4336,7 @@
         "kind": "Output",
         "returnDataHex": "7dd4088f000000000000000000000000000000000000000000000000000000000000000000000000000000006333de01ee07418deece03aaa01e6a29b89e3958000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000016da0931bf4321c06e929b831ca8a33605d7534cc8224630267e7ad0c5faf69a3"
       },
-      "expectedOutputHex": "7dd4088f6333de01ee07418deece03aaa01e6a29b89e39580001a369af5f0cade76702632482cc34755d60338aca31b829e9061c32f41b93a06d"
+      "expectedOutputHex": "00007dd4088f6333de01ee07418deece03aaa01e6a29b89e39580001a369af5f0cade76702632482cc34755d60338aca31b829e9061c32f41b93a06d"
     },
     {
       "name": "sweep 325: address,bool,bytes31,bool,uint256 (clean, 1 NUL)",
@@ -4346,7 +4346,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000968a7a6941a92bde7eb966645c9eed9f671ad9b80000000000000000000000000000000000000000000000000000000000000000c98df9afe3b949bf0b8ed35929f815195aef59cd68fff2413b739fd38c94520000000000000000000000000000000000000000000000000000000000000000015dd77222a3e8e06efc9a0423d3c43b0ef5582f919cb6cbba9d3dbd6a370701e6"
       },
-      "expectedOutputHex": "968a7a6941a92bde7eb966645c9eed9f671ad9b800c98df9afe3b949bf0b8ed35929f815195aef59cd68fff2413b739fd38c945201e60107376abd3d9dbacbb69c912f58f50e3bc4d323049afc6ee0e8a32272d75d"
+      "expectedOutputHex": "0000968a7a6941a92bde7eb966645c9eed9f671ad9b800c98df9afe3b949bf0b8ed35929f815195aef59cd68fff2413b739fd38c945201e60107376abd3d9dbacbb69c912f58f50e3bc4d323049afc6ee0e8a32272d75d"
     },
     {
       "name": "sweep 326: uint256,uint256 (trailing words, 8 NUL)",
@@ -4356,7 +4356,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff63f2d3f00a71cd1f1a56f57444644e9d72d2ca322d6715fed2e475ff63ec7247"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffff00000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffff00000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     },
     {
       "name": "sweep 327: uint256 (clean, 6 NUL)",
@@ -4366,7 +4366,7 @@
         "kind": "Output",
         "returnDataHex": "4437c6c23d10ff70ac097ad69eb7c2de968eb2427080b019043c020491c1c332"
       },
-      "expectedOutputHex": "32c3c19104023c0419b0807042b28e96dec2b79ed67a09ac70ff103dc2c63744"
+      "expectedOutputHex": "000032c3c19104023c0419b0807042b28e96dec2b79ed67a09ac70ff103dc2c63744"
     },
     {
       "name": "sweep 328: address,bytes19,bytes32,bool (dirty word 1, 2 NUL)",
@@ -4396,7 +4396,7 @@
         "kind": "Output",
         "returnDataHex": "be20a45e8818ede042cc5e644bb35e3961bc2f70c270e318672ff9ebe9801300"
       },
-      "expectedOutputHex": "be20a45e8818ede042cc5e644bb35e3961bc2f70c270e318672ff9ebe98013"
+      "expectedOutputHex": "0000be20a45e8818ede042cc5e644bb35e3961bc2f70c270e318672ff9ebe98013"
     },
     {
       "name": "sweep 331: uint256,uint256,address,address,bool (trailing words, 1 NUL)",
@@ -4406,7 +4406,7 @@
         "kind": "Output",
         "returnDataHex": "4365e17d895ad83a3694382608db5a3a45743d9ee85bac1107931e0adffbe3acffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000000000000000000005fa82fce1f4567a24a8a6dadaebbe91601573ec0000000000000000000000008046b5685ba0d3ec3bac37c4d9fa6daf6352cb3500000000000000000000000000000000000000000000000000000000000000010f3a8701fb8143bf906bc16a28b8a14ae8b8e4fa03e01e07aa9636f0c1050cd8"
       },
-      "expectedOutputHex": "ace3fbdf0a1e930711ac5be89e3d74453a5adb08263894363ad85a897de16543ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff05fa82fce1f4567a24a8a6dadaebbe91601573ec8046b5685ba0d3ec3bac37c4d9fa6daf6352cb3501"
+      "expectedOutputHex": "0000ace3fbdf0a1e930711ac5be89e3d74453a5adb08263894363ad85a897de16543ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff05fa82fce1f4567a24a8a6dadaebbe91601573ec8046b5685ba0d3ec3bac37c4d9fa6daf6352cb3501"
     },
     {
       "name": "sweep 332: bool (dirty word 0, 2 NUL)",
@@ -4426,7 +4426,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000d2380395c200333c0c8552826e8ce076fc8b236e582fe234b8f6877c383d657002dd11cb5e0600000000000000000000000000005b31697b40e030180f28bddbf6170b51ec37d7643102608dab8d830000000000000000000000000000000000e9999bf3dd54d2e5027390823f44fb655ec89f4c872d173826fa813910d664575d828847892a278e000000000000000000000000108ca20f0e8697315ac23ee4259ac585a45a2c833f164c140000000000000000"
       },
-      "expectedOutputHex": "d2380395c200333c0c8552826e8ce076fc8b236e582fe234b8f6877c383d657002dd11cb5e065b31697b40e030180f28bddbf6170b51ec37d7643102608dab8d83e9999bf3dd54d2e5027390823f44fb655ec89f4c872d173826fa813910d664575d828847892a278e108ca20f0e8697315ac23ee4259ac585a45a2c833f164c14"
+      "expectedOutputHex": "0000d2380395c200333c0c8552826e8ce076fc8b236e582fe234b8f6877c383d657002dd11cb5e065b31697b40e030180f28bddbf6170b51ec37d7643102608dab8d83e9999bf3dd54d2e5027390823f44fb655ec89f4c872d173826fa813910d664575d828847892a278e108ca20f0e8697315ac23ee4259ac585a45a2c833f164c14"
     },
     {
       "name": "sweep 334: address,uint256 (trailing words, 7 NUL)",
@@ -4436,7 +4436,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000092292faae515b3113c21f0bb162ec5c0015194a00e8d3247eae97264f24d52715059ce3aa27cbfa86cd397554646797c640f13ba800632d41003f43a3f5e3e889045ad179dc12425b39a0d8e79a149ca634ba8df4b822410e9d4b5abc079739f7552a300f3c8c9ea5964a04ca96d13df6c32ea41ce1c203c714b8d7562803f8d5d3fb31f0ef9fb48b6d955d5b83fab54c55847b2"
       },
-      "expectedOutputHex": "92292faae515b3113c21f0bb162ec5c0015194a0ba130f647c7946465597d36ca8bf7ca23ace595071524df26472e9ea47328d0e"
+      "expectedOutputHex": "000092292faae515b3113c21f0bb162ec5c0015194a0ba130f647c7946465597d36ca8bf7ca23ace595071524df26472e9ea47328d0e"
     },
     {
       "name": "sweep 335: bytes9,bool,bool (trailing bytes, 7 NUL)",
@@ -4456,7 +4456,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001b152af216160919d2f4815625e6cb14bdc3c0881957278000000000000000000"
       },
-      "expectedOutputHex": "010100000000000000000000000000000000000000000000000000000000000000b152af216160919d2f4815625e6cb14bdc3c0881957278"
+      "expectedOutputHex": "0000010100000000000000000000000000000000000000000000000000000000000000b152af216160919d2f4815625e6cb14bdc3c0881957278"
     },
     {
       "name": "sweep 337: uint256,bool,uint256,bytes32,uint256,uint256 (clean, 0 NUL)",
@@ -4466,7 +4466,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000ffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff6ead300d91c3ddead1f7d6003734c1aeb47d1b76123ef8c75ec35f38bb2d985d00000000000000000000000000000000fffffffffffffffffffffffffffffffff6584cf98842230e1007f73c16e8c002973511e55522592307bb22e64971c1f9"
       },
-      "expectedOutputHex": "ffffffffffffffffffffffffffffffff0000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff6ead300d91c3ddead1f7d6003734c1aeb47d1b76123ef8c75ec35f38bb2d985dffffffffffffffffffffffffffffffff00000000000000000000000000000000f9c17149e622bb0723592255e511359702c0e8163cf707100e234288f94c58f6"
+      "expectedOutputHex": "0000ffffffffffffffffffffffffffffffff0000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff6ead300d91c3ddead1f7d6003734c1aeb47d1b76123ef8c75ec35f38bb2d985dffffffffffffffffffffffffffffffff00000000000000000000000000000000f9c17149e622bb0723592255e511359702c0e8163cf707100e234288f94c58f6"
     },
     {
       "name": "sweep 338: uint256,address,bool,address,bool,uint256 (empty, 8 NUL)",
@@ -4486,7 +4486,7 @@
         "kind": "Output",
         "returnDataHex": "fab61adec87ae571524516a70da113bfe280281721000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "fab61adec87ae571524516a70da113bfe280281721ffffffffffffffffffffffffffffffff0000000000000000000000000000000000"
+      "expectedOutputHex": "0000fab61adec87ae571524516a70da113bfe280281721ffffffffffffffffffffffffffffffff0000000000000000000000000000000000"
     },
     {
       "name": "sweep 340: uint256,address (trailing words, 2 NUL)",
@@ -4496,7 +4496,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000001000000000000000000000000000000000000000000000000000000003a77b67cb4498547253b1e523c3102dbffad673c50627ecd8a7163fcb9bcfe63a5358fddb1ff95c6089daf1ceeda904885421a9476f122e7f885e4aef88d7f8113264b80fbe677f75d1027759dc2b65b68d0c31f"
       },
-      "expectedOutputHex": "00000000000000000000000000000000010000000000000000000000000000003a77b67cb4498547253b1e523c3102dbffad673c"
+      "expectedOutputHex": "000000000000000000000000000000000000010000000000000000000000000000003a77b67cb4498547253b1e523c3102dbffad673c"
     },
     {
       "name": "sweep 341: bytes15,uint256 (clean, 8 NUL)",
@@ -4506,7 +4506,7 @@
         "kind": "Output",
         "returnDataHex": "e5c379b7056ee1715e30275ea8469f00000000000000000000000000000000002b5ddf605464f64f73c85f1be5244821499fde3be0279d6186c471c9c93f2669"
       },
-      "expectedOutputHex": "e5c379b7056ee1715e30275ea8469f69263fc9c971c486619d27e03bde9f49214824e51b5fc8734ff6645460df5d2b"
+      "expectedOutputHex": "0000e5c379b7056ee1715e30275ea8469f69263fc9c971c486619d27e03bde9f49214824e51b5fc8734ff6645460df5d2b"
     },
     {
       "name": "sweep 342: uint256,uint256,bytes9,bytes19,address,bytes30 (clean, 1 NUL)",
@@ -4516,7 +4516,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000001000000000000000000000000000000005bf63c9687cea44af9a8f064bc655d3019ffe3f6c4cde71a3eb5c5ebb7f5ab501611654bfcf70950e6000000000000000000000000000000000000000000000007007c5d5537f8d47ce803a46e31b797ba0f2d000000000000000000000000000000000000000000000000004983a890197b0e57e4d32317e0ffcf17d1cd62ce218b9513d0227dd57d5ac946f8186d9d13beb857b7e0c33cb63616fb16710000"
       },
-      "expectedOutputHex": "000000000000000000000000000000000100000000000000000000000000000050abf5b7ebc5b53e1ae7cdc4f6e3ff19305d65bc64f0a8f94aa4ce87963cf65b1611654bfcf70950e607007c5d5537f8d47ce803a46e31b797ba0f2d4983a890197b0e57e4d32317e0ffcf17d1cd62ce218b9513d0227dd57d5ac946f8186d9d13beb857b7e0c33cb63616fb1671"
+      "expectedOutputHex": "0000000000000000000000000000000000000100000000000000000000000000000050abf5b7ebc5b53e1ae7cdc4f6e3ff19305d65bc64f0a8f94aa4ce87963cf65b1611654bfcf70950e607007c5d5537f8d47ce803a46e31b797ba0f2d4983a890197b0e57e4d32317e0ffcf17d1cd62ce218b9513d0227dd57d5ac946f8186d9d13beb857b7e0c33cb63616fb1671"
     },
     {
       "name": "sweep 343: address,bool,uint256,bool,address,address (truncated, 8 NUL)",
@@ -4546,7 +4546,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000e2e9ef1b6fbe7291c7475a365386702696d5f59b2c84ef0709aa2c757600000057ec95846eb9966612ec0299c2437b2a4dd053b3000000000000000000000000"
       },
-      "expectedOutputHex": "0100e2e9ef1b6fbe7291c7475a365386702696d5f59b2c84ef0709aa2c757657ec95846eb9966612ec0299c2437b2a4dd053b3"
+      "expectedOutputHex": "00000100e2e9ef1b6fbe7291c7475a365386702696d5f59b2c84ef0709aa2c757657ec95846eb9966612ec0299c2437b2a4dd053b3"
     },
     {
       "name": "sweep 346: address (truncated, 7 NUL)",
@@ -4576,7 +4576,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000100000000000000000000000000000000"
       },
-      "expectedOutputHex": "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000001000000000000000000000000000000"
+      "expectedOutputHex": "000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000000000000000000001000000000000000000000000000000"
     },
     {
       "name": "sweep 349: bool (trailing words, 7 NUL)",
@@ -4586,7 +4586,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001f6a0b28c07c224c10186091adfd6f9c58db1b7e476f5605831ec41804b63a97898190b5bf9e5cca3611e2eca6533c7e1feafcd9dc0eeef0e24c8da9acca0535c30ccc54d96c51b1a1401712d050582a63ff6cb1bdfe941547778dbdf4ca5f87f"
       },
-      "expectedOutputHex": "01"
+      "expectedOutputHex": "000001"
     },
     {
       "name": "sweep 350: address,bool,bytes2 (truncated, 0 NUL)",
@@ -4606,7 +4606,7 @@
         "kind": "Output",
         "returnDataHex": "17b360e0029028915161d17ad4ef3ed03a50cb7dc669c03562292974e6aa07ee000000000000000000000000a5c7176e040ed5825e6733a2ece7491c3d7ba8d300000000000000000000000000000001000000000000000000000000000000000000000000000000000000002c8a81aa1f95e4a68045e3598b7eca8bcc8090b8"
       },
-      "expectedOutputHex": "ee07aae67429296235c069c67dcb503ad03eefd47ad1615191289002e060b317a5c7176e040ed5825e6733a2ece7491c3d7ba8d300000000000000000000000000000000010000000000000000000000000000002c8a81aa1f95e4a68045e3598b7eca8bcc8090b8"
+      "expectedOutputHex": "0000ee07aae67429296235c069c67dcb503ad03eefd47ad1615191289002e060b317a5c7176e040ed5825e6733a2ece7491c3d7ba8d300000000000000000000000000000000010000000000000000000000000000002c8a81aa1f95e4a68045e3598b7eca8bcc8090b8"
     },
     {
       "name": "sweep 352: bytes24,address,address,uint256,uint256 (clean, 8 NUL)",
@@ -4616,7 +4616,7 @@
         "kind": "Output",
         "returnDataHex": "55e2cae9e07d2ece5bb6de3ec3ca29549daacaa472c52a220000000000000000000000000000000000000000b8bf21120077ee1f4d9fa857c34878314bd76dfe0000000000000000000000004062960b761c9fb986f0374cd4c3ed6602b70efdc10caddeec58e009c9550636e40bc578cb0518d4cf61b791aac7caf297ef6fed00000000000000000000000000000000ffffffffffffffffffffffffffffffff"
       },
-      "expectedOutputHex": "55e2cae9e07d2ece5bb6de3ec3ca29549daacaa472c52a22b8bf21120077ee1f4d9fa857c34878314bd76dfe4062960b761c9fb986f0374cd4c3ed6602b70efded6fef97f2cac7aa91b761cfd41805cb78c50be4360655c909e058ecdead0cc1ffffffffffffffffffffffffffffffff00000000000000000000000000000000"
+      "expectedOutputHex": "000055e2cae9e07d2ece5bb6de3ec3ca29549daacaa472c52a22b8bf21120077ee1f4d9fa857c34878314bd76dfe4062960b761c9fb986f0374cd4c3ed6602b70efded6fef97f2cac7aa91b761cfd41805cb78c50be4360655c909e058ecdead0cc1ffffffffffffffffffffffffffffffff00000000000000000000000000000000"
     },
     {
       "name": "sweep 353: bytes32 (trailing bytes, 7 NUL)",
@@ -4636,7 +4636,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000003fc8721fa454ed0e0b8b3094e0ff0fc6b15a9dee"
       },
-      "expectedOutputHex": "3fc8721fa454ed0e0b8b3094e0ff0fc6b15a9dee"
+      "expectedOutputHex": "00003fc8721fa454ed0e0b8b3094e0ff0fc6b15a9dee"
     },
     {
       "name": "sweep 355: address,bool,bytes24,address,uint256,bool (dirty word 4, 3 NUL)",
@@ -4646,7 +4646,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000c6f5ce0cb6185f35a912da9fc4d93bf2afd5ba3b0000000000000000000000000000000000000000000000000000000000000001d8f89aad9a58da7593284efd33d2abd1121836851ca31d210000000000000000000000000000000000000000b07afacd69129e97eaef47b1200bde819df77f667d8c3b4d6741e9431baac86af6c67ab1597351f9f43d141664a391da9bc8847f0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "c6f5ce0cb6185f35a912da9fc4d93bf2afd5ba3b01d8f89aad9a58da7593284efd33d2abd1121836851ca31d21b07afacd69129e97eaef47b1200bde819df77f667f84c89bda91a36416143df4f9517359b17ac6f66ac8aa1b43e941674d3b8c7d01"
+      "expectedOutputHex": "0000c6f5ce0cb6185f35a912da9fc4d93bf2afd5ba3b01d8f89aad9a58da7593284efd33d2abd1121836851ca31d21b07afacd69129e97eaef47b1200bde819df77f667f84c89bda91a36416143df4f9517359b17ac6f66ac8aa1b43e941674d3b8c7d01"
     },
     {
       "name": "sweep 356: uint256,bytes1,bytes6 (trailing bytes, 0 NUL)",
@@ -4666,7 +4666,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000ffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000179fd1c086077877f8ad1ab7336ae55540de8efe47253cee1fcf25b674221a20d"
       },
-      "expectedOutputHex": "0100000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffff0000000000000000000000000000000001010da22142675bf2fce1ce5372e4efe80d5455ae3673abd18a7f877760081cfd79"
+      "expectedOutputHex": "00000100000000000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffff0000000000000000000000000000000001010da22142675bf2fce1ce5372e4efe80d5455ae3673abd18a7f877760081cfd79"
     },
     {
       "name": "sweep 358: bytes19,uint256 (empty, 6 NUL)",
@@ -4696,7 +4696,7 @@
         "kind": "Output",
         "returnDataHex": "4a09bf0699fa34b65f4f53875b1cf1c98ee411878991494890b93abb56bb96b7"
       },
-      "expectedOutputHex": "b796bb56bb3ab990484991898711e48ec9f11c5b87534f5fb634fa9906bf094a"
+      "expectedOutputHex": "0000b796bb56bb3ab990484991898711e48ec9f11c5b87534f5fb634fa9906bf094a"
     },
     {
       "name": "sweep 361: bool,address,bool,address,bool,bool (clean, 6 NUL)",
@@ -4706,7 +4706,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001000000000000000000000000f28810fc7d84e16c18090f2c2d479209e9587beb0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c538501db0541eb713f4cfce135eeff4b04ec7d400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "01f28810fc7d84e16c18090f2c2d479209e9587beb00c538501db0541eb713f4cfce135eeff4b04ec7d40000"
+      "expectedOutputHex": "000001f28810fc7d84e16c18090f2c2d479209e9587beb00c538501db0541eb713f4cfce135eeff4b04ec7d40000"
     },
     {
       "name": "sweep 362: bool,uint256,uint256 (trailing words, 6 NUL)",
@@ -4716,7 +4716,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff66c062b79e63e5e1f97f93b6b16a804b258250a56c52eed387a177d78806fc99ccf861ed87369154c7bb70cf958c00a1416f4c361e5655269343a75208d67f2d23d37e73a074dcfdb44c69c5380b15bcc06bddfff8de06cf3c600ff8610d220b46b8b9e6bcc5085a0e8f452007ed58d579461ce72f4eeb857b77e4c6e3dd189"
       },
-      "expectedOutputHex": "00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc96f80787d177a38ed2ec5560a2558b204a8166b3bf9971f5e3ee6792b066cf6"
+      "expectedOutputHex": "000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc96f80787d177a38ed2ec5560a2558b204a8166b3bf9971f5e3ee6792b066cf6"
     },
     {
       "name": "sweep 363: bool,bytes17,address (clean, 4 NUL)",
@@ -4726,7 +4726,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000012cd96432a163321e50883c6f41d7c5fc2b000000000000000000000000000000000000000000000000000000516fdb62f58ec4b8b912516f97d04449f544162c"
       },
-      "expectedOutputHex": "012cd96432a163321e50883c6f41d7c5fc2b516fdb62f58ec4b8b912516f97d04449f544162c"
+      "expectedOutputHex": "0000012cd96432a163321e50883c6f41d7c5fc2b516fdb62f58ec4b8b912516f97d04449f544162c"
     },
     {
       "name": "sweep 364: bytes24,bytes27 (empty, 0 NUL)",
@@ -4756,7 +4756,7 @@
         "kind": "Output",
         "returnDataHex": "bc47696daa7cf4a12ef2b73c55841964b37b887c4dd25d733420b28097f900002f7cb0714147e0c8a7cbb1fa42ad8afbfe158ab90c0d068c8b00000000000000"
       },
-      "expectedOutputHex": "bc47696daa7cf4a12ef2b73c55841964b37b887c4dd25d733420b28097f92f7cb0714147e0c8a7cbb1fa42ad8afbfe158ab90c0d068c8b"
+      "expectedOutputHex": "0000bc47696daa7cf4a12ef2b73c55841964b37b887c4dd25d733420b28097f92f7cb0714147e0c8a7cbb1fa42ad8afbfe158ab90c0d068c8b"
     },
     {
       "name": "sweep 367: uint256,bool,uint256,uint256,address,uint256 (trailing bytes, 0 NUL)",
@@ -4786,7 +4786,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000011b7f7fc4eee97005a3f0f5565a20367c8161ae00000000000000000000000000000000000000000000000000000000000000001cbd4237dd030c7d76b27a79e6cf8a12700000000000000000000000000000000"
       },
-      "expectedOutputHex": "11b7f7fc4eee97005a3f0f5565a20367c8161ae001cbd4237dd030c7d76b27a79e6cf8a127"
+      "expectedOutputHex": "000011b7f7fc4eee97005a3f0f5565a20367c8161ae001cbd4237dd030c7d76b27a79e6cf8a127"
     },
     {
       "name": "sweep 370: address,bool (clean, 7 NUL)",
@@ -4796,7 +4796,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000069b41887e3cb83299563a910dee10f42d08d87990000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "69b41887e3cb83299563a910dee10f42d08d879901"
+      "expectedOutputHex": "000069b41887e3cb83299563a910dee10f42d08d879901"
     },
     {
       "name": "sweep 371: address,bool,bytes13,bytes11 (empty, 5 NUL)",
@@ -4816,7 +4816,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000f729b4e60983961b1771f24e7cb6e66498ae86b7000000000000000000000000000000000000000000000000000000000000000000000000000000000000000070e3a577e69c6e6de58f144280280513a0effb810000000000000000000000000000000000000000000000000000000000000000f84054caf2008bf15dd9c2f10a040456e4650000000000000000000000000000"
       },
-      "expectedOutputHex": "f729b4e60983961b1771f24e7cb6e66498ae86b70070e3a577e69c6e6de58f144280280513a0effb8100f84054caf2008bf15dd9c2f10a040456e465"
+      "expectedOutputHex": "0000f729b4e60983961b1771f24e7cb6e66498ae86b70070e3a577e69c6e6de58f144280280513a0effb8100f84054caf2008bf15dd9c2f10a040456e465"
     },
     {
       "name": "sweep 373: bool,bytes8 (trailing bytes, 2 NUL)",
@@ -4846,7 +4846,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000da53bbc0a259a7a9b9d37197185d96def7acb57dc4458e640000000000000000000000000000000000000000fdbf42c7821721e86df944bb0881968976073d67"
       },
-      "expectedOutputHex": "00000000000000000000000000000000000000000000000000000000000000000000da53bbc0a259a7a9b9d37197185d96def7acb57dc4458e64fdbf42c7821721e86df944bb0881968976073d67"
+      "expectedOutputHex": "000000000000000000000000000000000000000000000000000000000000000000000000da53bbc0a259a7a9b9d37197185d96def7acb57dc4458e64fdbf42c7821721e86df944bb0881968976073d67"
     },
     {
       "name": "sweep 376: uint256,uint256,bool (clean, 1 NUL)",
@@ -4856,7 +4856,7 @@
         "kind": "Output",
         "returnDataHex": "2f83da908572086bccb437be2a455ada6eb231e5825f3a40bd5240e4b8ae99c500000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "c599aeb8e44052bd403a5f82e531b26eda5a452abe37b4cc6b08728590da832f000000000000000000000000000000000100000000000000000000000000000001"
+      "expectedOutputHex": "0000c599aeb8e44052bd403a5f82e531b26eda5a452abe37b4cc6b08728590da832f000000000000000000000000000000000100000000000000000000000000000001"
     },
     {
       "name": "sweep 377: bytes1 (dirty word 0, 5 NUL)",
@@ -4876,7 +4876,7 @@
         "kind": "Output",
         "returnDataHex": "8d4249923b3fac503e26561e6c8e415858b5a419188792591a14fc00000000008e90769452f31a6accb5401a02ad0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "8d4249923b3fac503e26561e6c8e415858b5a419188792591a14fc8e90769452f31a6accb5401a02ad0100000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "00008d4249923b3fac503e26561e6c8e415858b5a419188792591a14fc8e90769452f31a6accb5401a02ad0100000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 379: bool,uint256 (truncated, 1 NUL)",
@@ -4906,7 +4906,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000c02e64cfdef38727cb309916e129e4f667d52592862bc512b577ccbd72b1ed6b000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "c02e64cfdef38727cb309916e129e4f667d52592862bc512b577ccbd72b1ed6b0100"
+      "expectedOutputHex": "0000c02e64cfdef38727cb309916e129e4f667d52592862bc512b577ccbd72b1ed6b0100"
     },
     {
       "name": "sweep 382: bool,uint256,address,bool,address,uint256 (trailing words, 4 NUL)",
@@ -4916,7 +4916,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000010662b865f18752bf74bb0ade8992d859b3463d7ddcbe34377bc22014622f5d6a0000000000000000000000005ecb7d4990554357cd57521356f7a8e11c98a5690000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b1f894a32e401ebcfa5197c26ecce28b11e6838e000000000000000000000000000000000000000000000000000000000000000020badaf439e2a19f427a991221b254f4a1e70e782f81110fd80aa0fabd1730000c997d724f86760adf11130770bb9016f12a8b88b4b71e64d82db724ea456aa34c346eac1d909275390215b7e89408e16a968f874de4a80cf09549de4b380fa4"
       },
-      "expectedOutputHex": "016a5d2f621420c27b3734bedc7d3d46b359d89289de0abb74bf5287f165b862065ecb7d4990554357cd57521356f7a8e11c98a56900b1f894a32e401ebcfa5197c26ecce28b11e6838e0000000000000000000000000000000000000000000000000000000000000000"
+      "expectedOutputHex": "0000016a5d2f621420c27b3734bedc7d3d46b359d89289de0abb74bf5287f165b862065ecb7d4990554357cd57521356f7a8e11c98a56900b1f894a32e401ebcfa5197c26ecce28b11e6838e0000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "sweep 383: bool,uint256,bool,bytes11,bool (trailing words, 4 NUL)",
@@ -4926,7 +4926,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000bbb2952d64a32c145802f617205cd103b1abe4bb09f3dd2061b9d08294f85f900000000000000000000000000000000000000000000000000000000000000001f57bc757337161e9d84e640000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001d71d8d4db9cf56fa1f42a81bc5eae31ea293b4119765a4d8017be19c6e58dc38"
       },
-      "expectedOutputHex": "00905ff89482d0b96120ddf309bbe4abb103d15c2017f60258142ca3642d95b2bb01f57bc757337161e9d84e6401"
+      "expectedOutputHex": "000000905ff89482d0b96120ddf309bbe4abb103d15c2017f60258142ca3642d95b2bb01f57bc757337161e9d84e6401"
     },
     {
       "name": "sweep 384: bool,uint256,uint256 (clean, 7 NUL)",
@@ -4936,7 +4936,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000000000000000000000000000000000000012f68c31425ebb2f6af19176dd465ce7b8e400eb29b75dc65c031857fe3c1f1a13cd70c423425819e3f9d9bd6cea698021337b5ead09a692e33e16656954a89dd"
       },
-      "expectedOutputHex": "01a1f1c1e37f8531c065dc759bb20e408e7bce65d46d1719aff6b2eb2514c3682fdd894a955666e1332e699ad0eab537130298a6ced69b9d3f9e812534420cd73c"
+      "expectedOutputHex": "000001a1f1c1e37f8531c065dc759bb20e408e7bce65d46d1719aff6b2eb2514c3682fdd894a955666e1332e699ad0eab537130298a6ced69b9d3f9e812534420cd73c"
     },
     {
       "name": "sweep 385: uint256 (truncated, 5 NUL)",
@@ -4956,7 +4956,7 @@
         "kind": "Output",
         "returnDataHex": "d7b421c403ada1c27884afa562f208b093de978640954e7f0c0c56f15bd9cc00b25ae755d60dd65bcbb0a3b4feb1429fdb694b3442ca3a2c5588fa2505ecd13f000000000000000000000000ba2be70adc2249485755d37df5f98bcc0e561b23b5708d9e507303ff9d5395e10c034ba38af85f1b80cb671d400c331750e0e69559cf84b39b3b47ae3c771717fa1613330020dd5dc1545d0e2599a2c5f467f5dc"
       },
-      "expectedOutputHex": "d7b421c403ada1c27884afa562f208b093de978640954e7f0c0c56f15bd9cc3fd1ec0525fa88552c3aca42344b69db9f42b1feb4a3b0cb5bd60dd655e75ab2ba2be70adc2249485755d37df5f98bcc0e561b23"
+      "expectedOutputHex": "0000d7b421c403ada1c27884afa562f208b093de978640954e7f0c0c56f15bd9cc3fd1ec0525fa88552c3aca42344b69db9f42b1feb4a3b0cb5bd60dd655e75ab2ba2be70adc2249485755d37df5f98bcc0e561b23"
     },
     {
       "name": "sweep 387: bool,bytes13,bool,uint256 (clean, 5 NUL)",
@@ -4966,7 +4966,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000000c9ca4a90ecd03fb0508f451b9000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000130c05d107a260b9ce4694db3a8ca7548c43cd83592a405aa4a651443e0b131e5"
       },
-      "expectedOutputHex": "00c9ca4a90ecd03fb0508f451b9001e531b1e04314654aaa05a49235d83cc44875caa8b34d69e49c0b267a105dc030"
+      "expectedOutputHex": "000000c9ca4a90ecd03fb0508f451b9001e531b1e04314654aaa05a49235d83cc44875caa8b34d69e49c0b267a105dc030"
     },
     {
       "name": "sweep 388: uint256 (trailing bytes, 5 NUL)",
@@ -4976,7 +4976,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000100000000000000000000000000000000a9bd3820a17f7a732a2973e4daf4bfebc30c43138d4ebce33dea67fef71edc7a"
       },
-      "expectedOutputHex": "0000000000000000000000000000000001000000000000000000000000000000"
+      "expectedOutputHex": "00000000000000000000000000000000000001000000000000000000000000000000"
     },
     {
       "name": "sweep 389: address,address (trailing words, 4 NUL)",
@@ -4986,7 +4986,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000e815554e192c579d3d0dc52ca4720ab9418223d40000000000000000000000007937ebd659a0fbebc556200ecdb429c14aac6f7f0d8dd8983958a71e15f0025194344fc87bd0a40ce296fa5f795f4d71821fc9cc"
       },
-      "expectedOutputHex": "e815554e192c579d3d0dc52ca4720ab9418223d47937ebd659a0fbebc556200ecdb429c14aac6f7f"
+      "expectedOutputHex": "0000e815554e192c579d3d0dc52ca4720ab9418223d47937ebd659a0fbebc556200ecdb429c14aac6f7f"
     },
     {
       "name": "sweep 390: address,uint256,uint256,address,uint256,bool (clean, 8 NUL)",
@@ -4996,7 +4996,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000001551de498c77adcd783fc7048267c588c58f8a5900000000000000000000000000000000000000000000000000000000000000009003631585a77f538ff805a0b8b1738399343ad450cca5b7be9d83b515a7c14a000000000000000000000000b8b8487870c83fa2bf07cca608e40a56c7db0f1f00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "1551de498c77adcd783fc7048267c588c58f8a5900000000000000000000000000000000000000000000000000000000000000004ac1a715b5839dbeb7a5cc50d43a34998373b1b8a005f88f537fa78515630390b8b8487870c83fa2bf07cca608e40a56c7db0f1f000000000000000000000000000000000000000000000000000000000000000001"
+      "expectedOutputHex": "00001551de498c77adcd783fc7048267c588c58f8a5900000000000000000000000000000000000000000000000000000000000000004ac1a715b5839dbeb7a5cc50d43a34998373b1b8a005f88f537fa78515630390b8b8487870c83fa2bf07cca608e40a56c7db0f1f000000000000000000000000000000000000000000000000000000000000000001"
     },
     {
       "name": "sweep 391: bool,bytes31,uint256,bool (dirty word 2, 8 NUL)",
@@ -5006,7 +5006,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000000000000000000000000000000000000000000001138fc6608103a1e637bcae430fc4850bd7e1fed33953eda9b27a5e51962d810000000000000000000000000000002600ffffffffffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000001"
       },
-      "expectedOutputHex": "01138fc6608103a1e637bcae430fc4850bd7e1fed33953eda9b27a5e51962d81ffffffffffffffffffffffffffffffff0026000000000000000000000000000001"
+      "expectedOutputHex": "000001138fc6608103a1e637bcae430fc4850bd7e1fed33953eda9b27a5e51962d81ffffffffffffffffffffffffffffffff0026000000000000000000000000000001"
     },
     {
       "name": "sweep 392: uint256,address (truncated, 2 NUL)",
@@ -5026,7 +5026,7 @@
         "kind": "Output",
         "returnDataHex": "00000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ff3358b784dfec7df49ed7a172a0aa76f71c7f970000000000000000000000000000000000000000000000000000000000000001353485b801e22e38c48e83701b9bbc45c483ddcaf337f83f5673a1f9e4fdcfd2"
       },
-      "expectedOutputHex": "000000000000000000000000000000000100000000000000000000000000000000ff3358b784dfec7df49ed7a172a0aa76f71c7f9701d2cffde4f9a173563ff837f3cadd83c445bc9b1b70838ec4382ee201b8853435"
+      "expectedOutputHex": "0000000000000000000000000000000000000100000000000000000000000000000000ff3358b784dfec7df49ed7a172a0aa76f71c7f9701d2cffde4f9a173563ff837f3cadd83c445bc9b1b70838ec4382ee201b8853435"
     },
     {
       "name": "sweep 394: bytes16,bool,bool (empty, 5 NUL)",
@@ -5046,7 +5046,7 @@
         "kind": "Output",
         "returnDataHex": "86974529396507c96d294a21a40fe10000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff000000000000000000000000c25790b21575fd5af6ade968dba376ab81c35bdb2563a5fb970ea27fc88a00000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "86974529396507c96d294a21a40fe1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc25790b21575fd5af6ade968dba376ab81c35bdb2563a5fb970ea27fc88a"
+      "expectedOutputHex": "000086974529396507c96d294a21a40fe1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc25790b21575fd5af6ade968dba376ab81c35bdb2563a5fb970ea27fc88a"
     },
     {
       "name": "sweep 396: bytes31,address,bytes3 (clean, 7 NUL)",
@@ -5056,7 +5056,7 @@
         "kind": "Output",
         "returnDataHex": "c3d07e59aff24302c5ce0cf65291406d6b1b4d7e76d2ee81e2f54f67afc16000000000000000000000000000895fe612c7f1f0cb2dd54507ee0c291b7dd4b6642e79880000000000000000000000000000000000000000000000000000000000"
       },
-      "expectedOutputHex": "c3d07e59aff24302c5ce0cf65291406d6b1b4d7e76d2ee81e2f54f67afc160895fe612c7f1f0cb2dd54507ee0c291b7dd4b6642e7988"
+      "expectedOutputHex": "0000c3d07e59aff24302c5ce0cf65291406d6b1b4d7e76d2ee81e2f54f67afc160895fe612c7f1f0cb2dd54507ee0c291b7dd4b6642e7988"
     },
     {
       "name": "sweep 397: uint256 (truncated, 1 NUL)",
@@ -5076,7 +5076,7 @@
         "kind": "Output",
         "returnDataHex": "0000000000000000000000009d4924dd60528a7250937d8c4056e4a04e049dca"
       },
-      "expectedOutputHex": "9d4924dd60528a7250937d8c4056e4a04e049dca"
+      "expectedOutputHex": "00009d4924dd60528a7250937d8c4056e4a04e049dca"
     },
     {
       "name": "sweep 399: uint256,bytes27,bytes15,address (clean, 8 NUL)",
@@ -5086,7 +5086,7 @@
         "kind": "Output",
         "returnDataHex": "000000000000000000000000000000000000000000000000000000000000000139676306f9e0de95ddda92774b7b25e90d0f57328ef92339c886cf00000000007a33f89852716031aaa359a11b17df00000000000000000000000000000000000000000000000000000000000f30127e2d11e2d6a850b9e3906257817d8b62ac"
       },
-      "expectedOutputHex": "010000000000000000000000000000000000000000000000000000000000000039676306f9e0de95ddda92774b7b25e90d0f57328ef92339c886cf7a33f89852716031aaa359a11b17df0f30127e2d11e2d6a850b9e3906257817d8b62ac"
+      "expectedOutputHex": "0000010000000000000000000000000000000000000000000000000000000000000039676306f9e0de95ddda92774b7b25e90d0f57328ef92339c886cf7a33f89852716031aaa359a11b17df0f30127e2d11e2d6a850b9e3906257817d8b62ac"
     }
   ]
 }

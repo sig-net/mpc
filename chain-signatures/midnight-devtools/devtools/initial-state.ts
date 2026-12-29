@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { createConstructorContext } from "@midnight-ntwrk/compact-runtime";
+import { createConstructorContext } from "@midnightntwrk/compact-runtime-v1";
 import {
   Contract as SignetResponder,
   createSignetResponderPrivateState,
