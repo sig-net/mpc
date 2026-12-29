@@ -218,22 +218,39 @@ pub struct PreviousCheckpointVotes {
     pub votes: HashMap<PreviousCheckpointDigest, HashSet<AccountId>>,
 }
 
-/// Drops the retired chain's checkpoint and votes: its key breaks `IterableMap`
-/// iteration, its votes break the `STATE` parse.
+/// Crosses an `IterableMap` to other key/value types with its key count intact;
+/// `IterableMap::new` would reset it to zero.
+pub(crate) fn remap<K1, V1, K2, V2>(map: &IterableMap<K1, V1>) -> IterableMap<K2, V2>
+where
+    K1: BorshSerialize + Ord,
+    V1: BorshSerialize,
+    K2: BorshSerialize + Ord,
+    V2: BorshSerialize,
+{
+    let bytes = borsh::to_vec(map).expect("a u32 and a byte prefix serialize");
+    IterableMap::try_from_slice(&bytes).expect("deserializes what was just serialized")
+}
+
+/// Removes the retired chain's checkpoint key, which fails `IterableMap` iteration.
 ///
-/// The key is removed only when both map halves hold it, because `remove`
-/// trusts the stored index and a lookup-only entry's index names a live key.
-fn upgrade_checkpoints(
-    mut latest_checkpoints: IterableMap<PreviousChain, PreviousCheckpointDigest>,
-    votes: PreviousCheckpointVotes,
-) -> (IterableMap<Chain, CheckpointDigest>, CheckpointVotes) {
+/// Runs after every parse path: the deployed layout parses as `MpcContract`,
+/// so `Previous*::upgrade` never sees live state.
+pub(crate) fn retire_hydration_checkpoint(
+    latest_checkpoints: &mut IterableMap<Chain, CheckpointDigest>,
+) {
+    let mut legacy: IterableMap<PreviousChain, PreviousCheckpointDigest> =
+        remap(latest_checkpoints);
     let retired = PreviousChain::Hydration;
-    if latest_checkpoints.keys().any(|key| *key == retired)
-        && latest_checkpoints.contains_key(&retired)
-    {
-        latest_checkpoints.remove(&retired);
+    // A lookup-only entry's index names a live key, which `remove` would evict.
+    if legacy.keys().any(|key| *key == retired) && legacy.contains_key(&retired) {
+        legacy.remove(&retired);
     }
-    let votes = CheckpointVotes {
+    *latest_checkpoints = remap(&legacy);
+}
+
+/// Drops the retired chain's votes, which would fail the `STATE` parse.
+fn upgrade_votes(votes: PreviousCheckpointVotes) -> CheckpointVotes {
+    CheckpointVotes {
         votes: votes
             .votes
             .into_iter()
@@ -249,12 +266,7 @@ fn upgrade_checkpoints(
                 ))
             })
             .collect(),
-    };
-    // STATE persists the in-memory key count; a fresh map would reset it to zero.
-    let bytes = borsh::to_vec(&latest_checkpoints).expect("a u32 and a byte prefix serialize");
-    let latest_checkpoints =
-        IterableMap::try_from_slice(&bytes).expect("deserializes what was just serialized");
-    (latest_checkpoints, votes)
+    }
 }
 
 /// The state currently deployed on devnet (`dev.sig-net.testnet`): the current
@@ -265,21 +277,19 @@ pub(crate) struct PreviousDevnet {
     pub pending_requests: IterableMap<SignId, PendingRequest>,
     pub proposed_updates: ProposedUpdates,
     pub config: PreviousConfig,
-    pub latest_checkpoints: IterableMap<PreviousChain, PreviousCheckpointDigest>,
+    pub latest_checkpoints: IterableMap<Chain, CheckpointDigest>,
     pub checkpoint_votes: PreviousCheckpointVotes,
 }
 
 impl PreviousDevnet {
     fn upgrade(self) -> MpcContract {
-        let (latest_checkpoints, checkpoint_votes) =
-            upgrade_checkpoints(self.latest_checkpoints, self.checkpoint_votes);
         MpcContract {
             protocol_state: self.protocol_state,
             pending_requests: self.pending_requests,
             proposed_updates: self.proposed_updates,
             config: self.config.upgrade(),
-            latest_checkpoints,
-            checkpoint_votes,
+            latest_checkpoints: self.latest_checkpoints,
+            checkpoint_votes: upgrade_votes(self.checkpoint_votes),
         }
     }
 }
@@ -291,21 +301,19 @@ pub(crate) struct PreviousTestnet {
     pub pending_requests: IterableMap<SignId, PendingRequest>,
     pub proposed_updates: ProposedUpdates,
     pub config: PreviousConfig,
-    pub latest_checkpoints: IterableMap<PreviousChain, PreviousCheckpointDigest>,
+    pub latest_checkpoints: IterableMap<Chain, CheckpointDigest>,
     pub checkpoint_votes: PreviousCheckpointVotes,
 }
 
 impl PreviousTestnet {
     fn upgrade(self) -> MpcContract {
-        let (latest_checkpoints, checkpoint_votes) =
-            upgrade_checkpoints(self.latest_checkpoints, self.checkpoint_votes);
         MpcContract {
             protocol_state: self.protocol_state.upgrade(),
             pending_requests: self.pending_requests,
             proposed_updates: self.proposed_updates,
             config: self.config.upgrade(),
-            latest_checkpoints,
-            checkpoint_votes,
+            latest_checkpoints: self.latest_checkpoints,
+            checkpoint_votes: upgrade_votes(self.checkpoint_votes),
         }
     }
 }
@@ -317,21 +325,19 @@ pub(crate) struct PreviousMainnet {
     pub pending_requests: IterableMap<SignId, PendingRequest>,
     pub proposed_updates: ProposedUpdates,
     pub config: PreviousConfig,
-    pub latest_checkpoints: IterableMap<PreviousChain, PreviousCheckpointDigest>,
+    pub latest_checkpoints: IterableMap<Chain, CheckpointDigest>,
     pub checkpoint_votes: PreviousCheckpointVotes,
 }
 
 impl PreviousMainnet {
     fn upgrade(self) -> MpcContract {
-        let (latest_checkpoints, checkpoint_votes) =
-            upgrade_checkpoints(self.latest_checkpoints, self.checkpoint_votes);
         MpcContract {
             protocol_state: self.protocol_state.upgrade(),
             pending_requests: self.pending_requests,
             proposed_updates: self.proposed_updates,
             config: self.config.upgrade(),
-            latest_checkpoints,
-            checkpoint_votes,
+            latest_checkpoints: self.latest_checkpoints,
+            checkpoint_votes: upgrade_votes(self.checkpoint_votes),
         }
     }
 }

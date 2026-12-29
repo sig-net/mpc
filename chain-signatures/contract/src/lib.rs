@@ -842,6 +842,7 @@ impl MpcContract {
         let mut contract = migration::migrate(&state_bytes)?;
         // State from before reshares dropped removed nodes' checkpoint votes can still hold some.
         contract.drop_non_member_checkpoint_votes();
+        migration::retire_hydration_checkpoint(&mut contract.latest_checkpoints);
         Ok(contract)
     }
 
@@ -1381,7 +1382,7 @@ mod tests {
                 pending_requests: IterableMap::new(StorageKey::PendingRequests),
                 proposed_updates: ProposedUpdates::default(),
                 config: ProtocolConfig::default().into(),
-                latest_checkpoints,
+                latest_checkpoints: migration::remap(&latest_checkpoints),
                 checkpoint_votes,
             })
             .unwrap(),
@@ -1459,6 +1460,39 @@ mod tests {
             .map(|(digest, voters)| (digest.chain, digest.height, voters.len()))
             .collect();
         assert_eq!(surviving, HashSet::from([(Chain::Midnight, 6_000_000, 1)]));
+    }
+
+    #[test]
+    fn test_migrate_retires_the_hydration_key_on_the_current_layout() {
+        testing_env!(
+            VMContextBuilder::new()
+                .current_account_id("contract.near".parse().unwrap())
+                .build()
+        );
+        let mut deployed = seed_live_checkpoints();
+        deployed.insert(
+            PreviousChain::Hydration,
+            deployed_digest(PreviousChain::Hydration, 120_000),
+        );
+        let latest_checkpoints = migration::remap(&deployed);
+        drop(deployed);
+        let current = MpcContract {
+            protocol_state: ProtocolContractState::NotInitialized,
+            pending_requests: IterableMap::new(StorageKey::PendingRequests),
+            proposed_updates: ProposedUpdates::default(),
+            config: ProtocolConfig::default(),
+            latest_checkpoints,
+            checkpoint_votes: CheckpointVotes::new(),
+        };
+        env::storage_write(b"STATE", &borsh::to_vec(&current).unwrap());
+
+        let migrated = MpcContract::migrate().expect("migration should succeed");
+        assert_live_checkpoints(&migrated);
+        assert_eq!(
+            iterated_chains(&migrated),
+            HashSet::from([Chain::Canton, Chain::Midnight, Chain::Tron]),
+            "iteration must succeed without the retired key"
+        );
     }
 
     // A lookup-only entry's index points at a live key.
