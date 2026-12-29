@@ -575,11 +575,11 @@ mod tests {
         let (seen1, result1) = until_confirmed(&mut run, 1).await;
         let (seen2, result2) = until_confirmed(&mut run, 2).await;
         assert!(
-            matches!(result1, ExecutionOutcome::Success { output } if output.is_empty()),
+            matches!(result1, ExecutionOutcome::Success { output } if output == [0, 0]),
             "seen before seed 1: {seen1:?}"
         );
         assert!(
-            matches!(result2, ExecutionOutcome::Success { output } if output.is_empty()),
+            matches!(result2, ExecutionOutcome::Success { output } if output == [0, 0]),
             "seen before seed 2: {seen2:?}"
         );
 
@@ -626,7 +626,7 @@ mod tests {
         let mut run = spawn_watcher(config, state, NoopChainTelemetry);
         first_is_catchup_completed(&mut run).await;
         let (_, result) = until_confirmed(&mut run, 1).await;
-        assert!(matches!(result, ExecutionOutcome::Success { output } if output.is_empty()));
+        assert!(matches!(result, ExecutionOutcome::Success { output } if output == [0, 0]));
         // Two receipt polls ran; startup configuration is verified exactly once.
         genesis.assert_async().await;
 
@@ -673,9 +673,8 @@ mod tests {
         run.stop().await;
     }
 
-    /// A successful receipt yields the request's output:
-    /// `contractResult[0]` decoded and re-serialized (`OutputSchemaBorsh`
-    /// `bool` → one byte).
+    /// A successful receipt yields the request's output: `contractResult[0]`
+    /// decoded and re-serialized as the version bytes, then one `bool` byte.
     #[tokio::test]
     async fn schema_carrying_success_extracts() {
         let server = mockito::Server::new_async().await;
@@ -694,7 +693,7 @@ mod tests {
         first_is_catchup_completed(&mut run).await;
         let (_, result) = until_confirmed(&mut run, 1).await;
         assert!(matches!(&result,
-            ExecutionOutcome::Success { output } if *output == vec![0]));
+            ExecutionOutcome::Success { output } if *output == [0, 0, 0]));
         assert_eq!(telemetry.terminal_failures(), 0);
         assert_eq!(telemetry.retryable_failures(), 0);
 
@@ -855,7 +854,7 @@ mod tests {
                 .await
                 .expect("seed 1 must confirm while seed 2's poll is still in flight");
         assert!(
-            matches!(result, ExecutionOutcome::Success { output } if output.is_empty()),
+            matches!(result, ExecutionOutcome::Success { output } if output == [0, 0]),
             "seen before seed 1: {seen:?}"
         );
         // Block certifies a completed pass — seed 2 is still retrying.
@@ -888,7 +887,7 @@ mod tests {
         let mut run = spawn_watcher(config, state, telemetry.clone());
         first_is_catchup_completed(&mut run).await;
         let (seen, result) = until_confirmed(&mut run, 2).await;
-        assert!(matches!(result, ExecutionOutcome::Success { output } if output.is_empty()));
+        assert!(matches!(result, ExecutionOutcome::Success { output } if output == [0, 0]));
         assert!(
             !seen.iter().any(|e| matches!(
                 e,
@@ -1466,7 +1465,7 @@ mod tests {
                 ChainEvent::ExecutionConfirmed {
                     tx_id, block_height, result: ExecutionOutcome::Success { output },
                     ..
-                } if *tx_id == id && *block_height == 71896097 && output.is_empty()
+                } if *tx_id == id && *block_height == 71896097 && *output == [0, 0]
             )),
             "events: {tick:?}"
         );

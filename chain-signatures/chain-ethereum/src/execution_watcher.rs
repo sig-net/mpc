@@ -1523,7 +1523,7 @@ mod tests {
                     "decodable success",
                     Some(true),
                     Some("0x"),
-                    Some(ExecutionOutcome::Success { output: vec![] }),
+                    Some(ExecutionOutcome::Success { output: vec![0, 0] }),
                 ),
                 ("nonce consumed", None, Some("0x"), None),
                 ("trace unavailable", Some(true), None, None),

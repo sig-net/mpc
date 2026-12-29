@@ -12,11 +12,12 @@ pub enum RespondEncoding {
     /// Legacy mode: encode against the request's `respond_serialization_schema`
     /// (synthesizing defaults for plain transfers and void calls).
     RespondSchema(SerDeserFormat),
-    /// V1 mode (`doc/bidirectional-wire.md` §1, §3.2.2): Borsh derived from
-    /// `output_deserialization_schema` alone (empty output for plain transfers,
-    /// void calls, and failures), enforcing Compact's canonical single-word ABI
-    /// type subset (`bool`, `uint256`, `address`, `bytes1` to `bytes32`).
-    OutputSchemaBorsh,
+    /// V1 mode (`doc/bidirectional-wire.md` §1, §3.2.2): the Compact serialisation,
+    /// version bytes then Borsh, of a struct derived from
+    /// `output_deserialization_schema` alone (no members for plain transfers and
+    /// void calls, and an empty output for failures), enforcing Compact's canonical
+    /// single-word ABI type subset (`bool`, `uint256`, `address`, `bytes1` to `bytes32`).
+    OutputSchemaMidnight,
 }
 
 /// Node-side per-chain configuration (intervals, finality expectations,
@@ -120,7 +121,7 @@ impl ChainConfig for Chain {
 
     fn respond_encoding(&self) -> RespondEncoding {
         match self {
-            Chain::Midnight => RespondEncoding::OutputSchemaBorsh,
+            Chain::Midnight => RespondEncoding::OutputSchemaMidnight,
             Chain::Canton => RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             // Solana uses Borsh for bidirectional responses; non-bidirectional
             // variants keep the legacy Borsh default.

@@ -296,7 +296,7 @@ impl CompletedTx {
 
     async fn process_failed_tx(&self) -> anyhow::Result<IndexedSignRequest> {
         let serialized_output: Vec<u8> = match self.tx.source_chain.respond_encoding() {
-            RespondEncoding::OutputSchemaBorsh => Vec::new(),
+            RespondEncoding::OutputSchemaMidnight => Vec::new(),
             RespondEncoding::RespondSchema(format) => {
                 let mut output = Vec::from(MAGIC_ERROR_PREFIX);
                 match format {
@@ -540,8 +540,10 @@ mod tests {
         expected.extend_from_slice(&[0u8; 32]);
         *expected.last_mut().unwrap() = 1;
         assert_eq!(respond.output, expected);
+    }
 
-        // Midnight (output-schema Borsh: empty failure output).
+    #[tokio::test]
+    async fn failed_midnight_request_attests_an_empty_output() {
         let midnight = CompletedTx::new(
             sample_bidirectional_tx(Chain::Midnight, [0x22; 32]),
             None,
@@ -900,8 +902,25 @@ mod tests {
         assert_eq!(request.args.path, "");
     }
 
+    #[test]
+    fn unviable_midnight_request_attests_an_empty_output() {
+        let request = CompletedTx::new(
+            sample_bidirectional_tx(Chain::Midnight, [0x2f; 32]),
+            None,
+            Some(100),
+            456,
+            [0; 32],
+        )
+        .create_unviable_sign_request()
+        .unwrap();
+        let SignKind::RespondBidirectional(response) = &request.kind else {
+            panic!("expected a response");
+        };
+        assert!(response.output.is_empty());
+    }
+
     #[tokio::test]
-    async fn midnight_unviable_binds_replacement_height_and_empty_output() {
+    async fn midnight_unviable_binds_replacement_height() {
         let request_id = [0x2f; 32];
         let tx = sample_bidirectional_tx(Chain::Midnight, request_id);
         let completed = CompletedTx::new(tx, None, Some(100), 456, [0; 32]);
@@ -915,7 +934,6 @@ mod tests {
             outcome_kind: AttestationOutcomeKind::Unviable,
         };
         assert_eq!(response.attestation, Some(metadata));
-        assert!(response.output.is_empty());
         assert_eq!(response.origin_indexed_at, Some(100));
         assert_eq!(request.args.path, "");
         assert_eq!(
