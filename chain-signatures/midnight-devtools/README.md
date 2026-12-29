@@ -9,14 +9,15 @@ TypeScript test tooling for the MPC node's Midnight integration. Nothing here sh
 - `devtools/generate-midnight-respond-vectors.ts`: writes the `midnight-respond-codec` test vectors.
 - `devtools/gen-initial-state.ts`: writes `chain-midnight/fixtures/initial-responder-state.mn`, the responder's initial state with the installed package's verifier keys.
 - `devtools/bootstrap-live.ts`: funds a deployer wallet and deploys a fresh responder on a live network.
-- `devtools/real-stack/vault.ts` and `tron-vault.ts`, with their `vault-*.ts` and `tron-*.ts` helpers: drive `erc20-vault.compact` and `tron-vault.compact`, unmodified copies of the example vaults; `provenance.json` records their source commit, compiler, the Signet library they were written against, and each SHA-256. Here they are compiled against the pinned `@sig-net/midnight`, like the caller.
+- `devtools/real-stack/vault.ts` and `tron-vault.ts`, with their `vault-*.ts` and `tron-*.ts` helpers: drive `erc20-vault.compact` and `tron-vault.compact`, unmodified copies of the vaults of sig-net/midnight-examples, with the real MPC. Each request is started and sent (by its start, or by the ERC20 vault's send circuit of that action), executed on the target chain, recorded on the vault with `recordAttestation`, and completed with the output the MPC attested, unchanged. `vault.ts` also drives the ERC20 vault's partially successful deposit (`runVaultPartialSend`).
+- `devtools/real-stack/provenance.json`: the vaults' source commit, `575d83b95e937c718b06906650b1b3f87b4e4f07`, the compiler they are compiled with, `0.38.0`, the Signet library they were written against, `@sig-net/midnight@0.28.0-rc.3`, and each file's SHA-256. Here they are compiled against the pinned `@sig-net/midnight`, like the caller.
 - `devtools/real-stack/fallible.ts` and `adversarial.ts`: build the transactions that place singleton notifications in guaranteed and fallible transcripts, and the partially successful shapes from the partial-success review; `placement.ts` reads where the ledger will run each call.
 
 The installed `@sig-net/midnight-responder` package is also where local runs and the real-stack tests read the responder's proving artifacts from (`node_modules/@sig-net/midnight-responder/dist/managed`).
 
 ## Development
 
-Run commands from this directory with Node.js 22.13 or newer:
+Run commands from this directory with Node.js 22.13 or newer. Every Compact compile here names its compiler, `compact compile +0.38.0`, so it runs compactc 0.38.0 whatever the Compact launcher's default compiler is.
 
 ```sh
 npm ci
