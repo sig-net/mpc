@@ -245,6 +245,15 @@ async fn a_lying_node_is_held_and_costs_no_event() {
                 answer
             })
         }),
+        ("a made-up header", "header-mismatch", |node| {
+            lie_about_block_2(node, |chain, mut answer| {
+                let mut header = chain.blocks[2].header.clone();
+                header.extrinsics_root = chain.blocks[1].header.extrinsics_root;
+                answer["block"]["header"] = json!(header);
+                answer["block"]["extrinsics"] = json!([]);
+                answer
+            })
+        }),
         ("an altered call", "body-mismatch", |node| {
             lie_about_block_2(node, |_, mut answer| {
                 let call = answer["block"]["extrinsics"][4].as_str().unwrap();
