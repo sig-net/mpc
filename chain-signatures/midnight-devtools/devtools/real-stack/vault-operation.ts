@@ -64,8 +64,8 @@ export interface UnprovenVaultCall {
 
 /**
  * The transaction of a vault's `circuitId` call, with its ledger work wholly in the fallible
- * section: midnight-js sections a call before the wallet adds its fee payment, and a heavy
- * guaranteed call plus that payment can exceed the node's time-to-dismiss cap.
+ * section, so a call that fails when applied leaves the guaranteed section of the transaction it
+ * is merged into committed.
  */
 export async function fallibleCallTransaction(
   publicDataProvider: PublicDataProvider,
