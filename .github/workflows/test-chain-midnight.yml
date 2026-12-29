@@ -125,9 +125,11 @@ jobs:
           REAL_STACK_CONTRACTS_RESTORED: ${{ steps.real-stack-contracts.outputs.cache-hit }}
 
       # Catches Compact ⇄ TS SDK drift before Rust tests embed a stale fixture.
+      # `just build midnight` just compiled `api-parity-oracle` via `postcompile:real-stack-caller`,
+      # so `--ignore-scripts` skips repeating `pregen:api-parity-vectors`.
       - name: Check API parity vectors freshness
         run: |
-          npm --prefix chain-signatures/midnight-devtools run gen:api-parity-vectors
+          npm --prefix chain-signatures/midnight-devtools run --ignore-scripts gen:api-parity-vectors
           git diff --exit-code -- chain-signatures/chain-midnight/fixtures/api-parity-vectors.json
 
       # ~210 MB compressed. Merge-queue refs are unique per attempt, so saving there is waste.

@@ -5,7 +5,7 @@
 Run `just setup-check` to verify your system (Linux/macOS) without installing
 anything, or `just setup` to install missing dependencies automatically
 (`just setup-check all` / `just setup "" all` cover extended chain tooling:
-Solana/Anchor, Java/dpm, Compact). Manual install notes follow.
+Solana/Anchor, Java/dpm, Node.js/npm, Compact). Manual install notes follow.
 
 1. Install [cargo-nextest](https://nexte.st) for race-free parallelization:
 
@@ -84,7 +84,7 @@ then build the MPC contract and host node and run the ignored tests:
 ```bash
 just build midnight
 just setup
-just test-midnight                   # all four tests
+just test-midnight                   # all five tests
 just test-midnight <test>            # one test from cases::midnight_stream
 ```
 
