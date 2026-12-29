@@ -25,17 +25,37 @@ pub fn block_may_contain_logs(block: &Block, address: Address) -> bool {
     block.header.logs_bloom.contains_raw_log(address, &[])
 }
 
-/// Build the `eth_getLogs` filter for a single `address` scoped to one block.
-///
-/// - `BlockId::Hash` → pins to the exact block, immune to reorgs.
-/// - `BlockId::Number(tag)` → requests by number/tag.
-pub(crate) fn logs_filter(address: Address, block_id: BlockId) -> alloy::rpc::types::Filter {
-    let mut filter = alloy::rpc::types::Filter::new().address(address);
-    filter = match block_id {
-        BlockId::Hash(hash) => filter.at_block_hash(hash.block_hash),
-        BlockId::Number(tag) => filter.from_block(tag).to_block(tag),
-    };
-    filter
+/// Identifies a specific fetched block `(hash, number)` for EIP-234
+/// hash-pinned `eth_getLogs` queries and response validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BlockLogsTarget {
+    pub block_hash: B256,
+    pub block_number: BlockNumber,
+}
+
+impl BlockLogsTarget {
+    #[cfg(test)]
+    pub const fn new(block_hash: B256, block_number: BlockNumber) -> Self {
+        Self {
+            block_hash,
+            block_number,
+        }
+    }
+
+    pub fn from_block(block: &Block) -> Self {
+        Self {
+            block_hash: block.header.hash,
+            block_number: block.header.number,
+        }
+    }
+}
+
+/// Build the EIP-234 `eth_getLogs` filter for a single `address` pinned to
+/// `block_hash`.
+pub(crate) fn logs_filter(address: Address, block_hash: B256) -> alloy::rpc::types::Filter {
+    alloy::rpc::types::Filter::new()
+        .address(address)
+        .at_block_hash(block_hash)
 }
 
 /// Catchup item yielded by [`EthereumClient::catchup_batch_stream`] and
@@ -92,26 +112,29 @@ async fn fetch_catchup_batch(
         })
         .collect();
 
-    let logs_request_ids: Vec<BlockId> = slots
+    // Pin each `eth_getLogs` call to the fetched block's `(hash, number)`
+    // (EIP-234) so a lagging load-balancer replica answers `-32000 unknown block`
+    // rather than HTTP 200 `[]`. `BlockSlot::PendingLogs` retains `block_id`
+    // (by number) for the `CatchupItem::Missing` fallback when the batch fails.
+    let logs_targets: Vec<BlockLogsTarget> = slots
         .iter()
         .filter_map(|slot| match slot {
-            BlockSlot::PendingLogs(_, id) => Some(*id),
+            BlockSlot::PendingLogs(block, _) => Some(BlockLogsTarget::from_block(block)),
             _ => None,
         })
         .collect();
 
-    // Fetch logs for bloom-positive blocks. On failure, those blocks are
-    // reported as missing so the caller refetches them individually.
-    let (mut logs_iter, logs_failed) = if logs_request_ids.is_empty() {
-        (Vec::new().into_iter(), false)
+    // Fetch logs for bloom-positive blocks. On failure, `logs_iter` is `None`
+    // so every `PendingLogs` slot degrades to `CatchupItem::Missing(block_id)`
+    // and the caller refetches those blocks individually.
+    let mut logs_iter = if logs_targets.is_empty() {
+        None
     } else {
-        match client
-            .get_logs_batch(contract_address, &logs_request_ids)
+        client
+            .get_logs_batch(contract_address, &logs_targets)
             .await
-        {
-            Ok(logs) => (logs.into_iter(), false),
-            Err(_) => (Vec::new().into_iter(), true),
-        }
+            .ok()
+            .map(IntoIterator::into_iter)
     };
 
     let items: Vec<CatchupItem> = slots
@@ -122,13 +145,15 @@ async fn fetch_catchup_batch(
                 block: Box::new(block),
                 logs: Vec::new(),
             },
-            BlockSlot::PendingLogs(_block, block_id) if logs_failed => {
-                CatchupItem::Missing(block_id)
+            BlockSlot::PendingLogs(block, block_id) => {
+                let Some(logs) = logs_iter.as_mut().and_then(Iterator::next) else {
+                    return CatchupItem::Missing(block_id);
+                };
+                CatchupItem::BatchBlock {
+                    block: Box::new(block),
+                    logs,
+                }
             }
-            BlockSlot::PendingLogs(block, _) => CatchupItem::BatchBlock {
-                block: Box::new(block),
-                logs: logs_iter.next().unwrap_or_default(),
-            },
         })
         .collect();
 
@@ -237,32 +262,36 @@ impl EthereumClient {
         )
     }
 
-    /// Fetch all logs emitted by `address` within `block_id` via a single
-    /// server-filtered `eth_getLogs`.
-    pub async fn get_logs(&self, address: Address, block_id: BlockId) -> anyhow::Result<Vec<Log>> {
+    /// Fetch all logs emitted by `address` within `target` via a single
+    /// EIP-234 hash-pinned, server-filtered `eth_getLogs`.
+    pub(crate) async fn get_logs(
+        &self,
+        address: Address,
+        target: BlockLogsTarget,
+    ) -> anyhow::Result<Vec<Log>> {
         retry_rpc!(
             self.rpc.timeout,
             self.rpc.retry,
             self.shared_backoff,
             "get_logs",
-            { self.rpc_client.get_logs(address, block_id).await }
+            { self.rpc_client.get_logs(address, target).await }
         )
     }
 
     /// Fetch `eth_getLogs` for multiple blocks in a single JSON-RPC batch POST,
-    /// returning one `Vec<Log>` per input `block_id`, in input order.
-    /// Each request is address-filtered to the same `address`.
-    pub async fn get_logs_batch(
+    /// returning one `Vec<Log>` per input `target`, in input order.
+    /// Each request is address-filtered to `address` and hash-pinned.
+    pub(crate) async fn get_logs_batch(
         &self,
         address: Address,
-        block_ids: &[BlockId],
+        targets: &[BlockLogsTarget],
     ) -> anyhow::Result<Vec<Vec<Log>>> {
         retry_rpc!(
             self.rpc.batch_timeout,
             self.rpc.retry,
             self.shared_backoff,
             "get_logs_batch",
-            { self.rpc_client.get_logs_batch(address, block_ids).await }
+            { self.rpc_client.get_logs_batch(address, targets).await }
         )
     }
 
@@ -448,8 +477,14 @@ mod tests {
 
         let start = std::time::Instant::now();
         let (r1, r2) = tokio::join!(
-            client.get_logs(Address::ZERO, BlockId::Number(BlockNumberOrTag::Number(1))),
-            client.get_logs(Address::ZERO, BlockId::Number(BlockNumberOrTag::Number(2))),
+            client.get_logs(
+                Address::ZERO,
+                BlockLogsTarget::new(B256::with_last_byte(1), 1)
+            ),
+            client.get_logs(
+                Address::ZERO,
+                BlockLogsTarget::new(B256::with_last_byte(2), 2)
+            ),
         );
 
         // Retries exhausted, the 429 lives under the exhaustion context
@@ -480,7 +515,10 @@ mod tests {
         .await;
 
         let err = client
-            .get_logs(Address::ZERO, BlockId::Number(BlockNumberOrTag::Number(1)))
+            .get_logs(
+                Address::ZERO,
+                BlockLogsTarget::new(B256::with_last_byte(1), 1),
+            )
             .await
             .unwrap_err();
 
@@ -513,7 +551,10 @@ mod tests {
         .await;
 
         let err = client
-            .get_logs(Address::ZERO, BlockId::Number(BlockNumberOrTag::Number(1)))
+            .get_logs(
+                Address::ZERO,
+                BlockLogsTarget::new(B256::with_last_byte(1), 1),
+            )
             .await
             .unwrap_err();
 
@@ -1119,5 +1160,64 @@ mod tests {
         let block = block_with_bloom(Bloom::from([0xffu8; 256]));
 
         assert!(block_may_contain_logs(&block, addr));
+    }
+
+    #[tokio::test]
+    async fn catchup_batch_pins_eth_getlogs_to_block_hash_and_degrades_null_to_missing() {
+        let mut server = mockito::Server::new_async().await;
+        let contract_address = Address::with_last_byte(0x42);
+        let bloom = test_utils::bloom_containing_address(contract_address);
+        let expected_hash = format!("0x{:064x}", 10u64);
+
+        server
+            .mock("POST", "/")
+            .match_body(Matcher::Regex("eth_getBlockByNumber".to_string()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(json!([test_utils::block_response_with_bloom(0, 10, &bloom)]).to_string())
+            .expect(1)
+            .create_async()
+            .await;
+
+        // Require EIP-234 `blockHash` (and forbid numeric `fromBlock`/`toBlock`),
+        // then simulate a broken/lagging replica returning `result: null` across
+        // all batch retry attempts (1 initial + 2 retries = 3).
+        let logs_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::AllOf(vec![
+                Matcher::Regex("eth_getLogs".to_string()),
+                Matcher::Regex(format!(r#""blockHash"\s*:\s*"{expected_hash}""#)),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(|req| {
+                let text = std::str::from_utf8(req.body().expect("request body")).unwrap();
+                assert!(
+                    !text.contains("fromBlock") && !text.contains("toBlock"),
+                    "catchup eth_getLogs must filter by blockHash, got: {text}"
+                );
+                let body: serde_json::Value = serde_json::from_str(text).unwrap();
+                let id = body[0]["id"].as_u64().unwrap();
+                json!([{ "jsonrpc": "2.0", "id": id, "result": null }])
+                    .to_string()
+                    .into_bytes()
+            })
+            .expect(3)
+            .create_async()
+            .await;
+
+        let client = test_utils::create_test_ethereum_client(&server.url()).await;
+        let mut stream = client.catchup_batch_stream(10, 11, contract_address);
+
+        let item = stream.next().await.expect("expected catchup item");
+        assert!(
+            matches!(
+                item,
+                CatchupItem::Missing(BlockId::Number(BlockNumberOrTag::Number(10)))
+            ),
+            "null eth_getLogs batch response must degrade bloom-positive block to Missing, got {item:?}"
+        );
+        assert!(stream.next().await.is_none());
+        logs_mock.assert_async().await;
     }
 }

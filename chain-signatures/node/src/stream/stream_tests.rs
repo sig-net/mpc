@@ -737,3 +737,266 @@ async fn test_stream_does_not_resume_non_proposer_pending_publish_after_catchup(
 
     run_handle.abort();
 }
+
+/// Same-block `SignatureResponded(rid)` followed by a re-issued
+/// `SignatureRequested(rid)` on Ethereum must settle the earlier pending entry
+/// first and leave the new request pending in the node backlog.
+#[tokio::test]
+async fn test_ethereum_same_block_respond_then_rerequest_keeps_new_request_pending() {
+    use alloy::eips::BlockNumberOrTag;
+    use alloy::primitives::{Address, FixedBytes, Log as PrimitiveLog, U256};
+    use alloy::rpc::types::{Block, BlockId, Log};
+    use alloy::sol_types::SolEvent as _;
+    use k256::elliptic_curve::sec1::ToEncodedPoint as _;
+    use mockito::{Matcher, Server};
+    use mpc_chain_ethereum::abi::ChainSignatures;
+    use mpc_chain_ethereum::{
+        CatchupItem, EthConfig, EthNetwork, EthereumIndexer, GasConfig, IndexerConfig,
+        PublisherConfig, RpcConfig,
+    };
+    use mpc_chain_integration_core::NoopChainTelemetry;
+    use mpc_chain_integration_core::utils::stream::chain_event_channel;
+    use serde_json::json;
+
+    fn eth_block_json(number: u64) -> serde_json::Value {
+        json!({
+            "number": format!("0x{number:x}"),
+            "hash": format!("0x{:064x}", number),
+            "parentHash": format!("0x{:064x}", number.saturating_sub(1)),
+            "sha3Uncles": format!("0x{:064x}", 1),
+            "logsBloom": format!("0x{}", "f".repeat(512)),
+            "transactionsRoot": format!("0x{:064x}", 2),
+            "stateRoot": format!("0x{:064x}", 3),
+            "receiptsRoot": format!("0x{:064x}", 4),
+            "miner": format!("0x{:040x}", 5),
+            "difficulty": "0x0",
+            "totalDifficulty": "0x0",
+            "extraData": "0x",
+            "size": "0x1",
+            "gasLimit": "0x1c9c380",
+            "gasUsed": "0x0",
+            "timestamp": "0x1",
+            "uncles": [],
+            "nonce": "0x0000000000000000",
+            "mixHash": format!("0x{:064x}", 9),
+            "baseFeePerGas": "0x1",
+            "transactions": []
+        })
+    }
+
+    fn eth_block(number: u64) -> Block {
+        serde_json::from_value(eth_block_json(number)).expect("valid block json")
+    }
+
+    let contract_address = Address::with_last_byte(0x42);
+    let requested_event = ChainSignatures::SignatureRequested {
+        sender: Address::from([0x11; 20]),
+        payload: FixedBytes::from([0x22; 32]),
+        keyVersion: mpc_primitives::LATEST_MPC_KEY_VERSION,
+        deposit: U256::from(1000u64),
+        chainId: U256::from(31337u64),
+        path: "m/44'/60'/0'/0/0".to_string(),
+        algo: "ecdsa".to_string(),
+        dest: String::new(),
+        params: "{}".to_string(),
+    };
+    let make_requested_log = |block_number: u64, tx_index: u64, log_index: u64| Log {
+        inner: PrimitiveLog::new_unchecked(
+            contract_address,
+            vec![ChainSignatures::SignatureRequested::SIGNATURE_HASH],
+            requested_event.encode_data().into(),
+        ),
+        block_hash: Some(alloy::primitives::B256::from(U256::from(block_number))),
+        block_number: Some(block_number),
+        transaction_index: Some(tx_index),
+        log_index: Some(log_index),
+        ..Default::default()
+    };
+
+    let root_sk = k256::SecretKey::random(&mut rand::thread_rng());
+    let root_pk = root_sk.public_key().to_projective().to_affine();
+    let backlog = Backlog::new();
+    let (sign_tx, mut sign_rx) = mpsc::channel(8);
+    let (mut ctx, _rpc_rx) = crate::stream::test_utils::make_test_stream_context_with_rpc(
+        backlog, sign_tx, true, root_pk,
+    );
+
+    let mut server = Server::new_async().await;
+    let eth_config = EthConfig {
+        account_sk: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            .parse()
+            .unwrap(),
+        execution_rpc_http_url: server.url().parse().unwrap(),
+        contract_address,
+        network: EthNetwork::Sepolia,
+        rpc: RpcConfig::default(),
+        gas: GasConfig::default(),
+        publisher: PublisherConfig::default(),
+        indexer: IndexerConfig::default(),
+    };
+    let ethereum_indexer = EthereumIndexer::new(
+        eth_config,
+        ctx.backlog.clone(),
+        NoopChainTelemetry,
+        SharedBackoff::new(),
+    )
+    .await
+    .expect("construct ethereum indexer");
+
+    let (events_tx, mut events_rx) = chain_event_channel();
+
+    // 1. Index block 100 containing the initial request `rid`.
+    ethereum_indexer
+        .process_catchup_item(
+            &events_tx,
+            &CatchupItem::BatchBlock {
+                block: Box::new(eth_block(100)),
+                logs: vec![make_requested_log(100, 0, 0)],
+            },
+        )
+        .await
+        .expect("block 100 processes");
+    while let Ok(event) = events_rx.try_recv() {
+        super::handle_chain_event(
+            event,
+            &mut ctx,
+            &NoopChainTelemetry,
+            root_pk,
+            Chain::Ethereum,
+        )
+        .await
+        .expect("handle block 100 event");
+    }
+
+    let initial_entry = match timeout(Duration::from_secs(1), sign_rx.recv()).await {
+        Ok(Some(SignCommand::Request(entry))) => entry,
+        other => panic!("expected initial SignCommand::Request, got {other:?}"),
+    };
+    let sign_id = initial_entry.sign_id();
+    let initial_entropy = initial_entry.request().args.entropy;
+
+    // 2. Build block 101 where tx 0 / log 0 responds to block 100's `rid` and
+    //    tx 1 / log 1 re-issues the identical request `rid`. Supply the logs
+    //    in reverse order to exercise intra-block sorting.
+    let mpc_sig = mpc_crypto::generate_signature(&root_sk, &initial_entry.request().args);
+    let encoded_r = mpc_sig.big_r.to_encoded_point(false);
+    let responded_event = ChainSignatures::SignatureResponded {
+        requestId: sign_id.request_id.into(),
+        responder: Address::from([0x33; 20]),
+        signature: ChainSignatures::Signature {
+            bigR: ChainSignatures::AffinePoint {
+                x: U256::from_be_slice(encoded_r.x().unwrap()),
+                y: U256::from_be_slice(encoded_r.y().unwrap()),
+            },
+            s: U256::from_be_bytes(mpc_sig.s.to_bytes().into()),
+            recoveryId: mpc_sig.recovery_id,
+        },
+    };
+    let respond_log_101 = Log {
+        inner: PrimitiveLog::new_unchecked(
+            contract_address,
+            vec![
+                ChainSignatures::SignatureResponded::SIGNATURE_HASH,
+                sign_id.request_id.into(),
+            ],
+            responded_event.encode_data().into(),
+        ),
+        block_hash: Some(alloy::primitives::B256::from(U256::from(101u64))),
+        block_number: Some(101),
+        transaction_index: Some(0),
+        log_index: Some(0),
+        ..Default::default()
+    };
+    let rerequest_log_101 = make_requested_log(101, 1, 1);
+
+    let unordered_logs = json!([rerequest_log_101, respond_log_101]);
+    let block_101_json = eth_block_json(101);
+    let block_mock = server
+        .mock("POST", "/")
+        .match_body(Matcher::PartialJson(json!({
+            "method": "eth_getBlockByNumber",
+            "params": ["0x65", false]
+        })))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(move |req| {
+            let body: serde_json::Value =
+                serde_json::from_slice(req.body().expect("request body")).unwrap();
+            let id = body["id"].as_u64().unwrap();
+            json!({ "jsonrpc": "2.0", "id": id, "result": block_101_json })
+                .to_string()
+                .into_bytes()
+        })
+        .expect(1)
+        .create_async()
+        .await;
+    let logs_mock = server
+        .mock("POST", "/")
+        .match_body(Matcher::AllOf(vec![
+            Matcher::Regex("eth_getLogs".to_string()),
+            Matcher::Regex(format!(r#""blockHash"\s*:\s*"0x{:064x}""#, 101u64)),
+        ]))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body_from_request(move |req| {
+            let body: serde_json::Value =
+                serde_json::from_slice(req.body().expect("request body")).unwrap();
+            let id = body["id"].as_u64().unwrap();
+            json!({ "jsonrpc": "2.0", "id": id, "result": unordered_logs })
+                .to_string()
+                .into_bytes()
+        })
+        .expect(1)
+        .create_async()
+        .await;
+
+    ethereum_indexer
+        .process_catchup_item(
+            &events_tx,
+            &CatchupItem::Missing(BlockId::Number(BlockNumberOrTag::Number(101))),
+        )
+        .await
+        .expect("block 101 processes");
+    block_mock.assert_async().await;
+    logs_mock.assert_async().await;
+    while let Ok(event) = events_rx.try_recv() {
+        super::handle_chain_event(
+            event,
+            &mut ctx,
+            &NoopChainTelemetry,
+            root_pk,
+            Chain::Ethereum,
+        )
+        .await
+        .expect("handle block 101 event");
+    }
+
+    match timeout(Duration::from_secs(1), sign_rx.recv()).await {
+        Ok(Some(SignCommand::Completion(id))) => assert_eq!(id, sign_id),
+        other => panic!("expected Completion for block-100 request first, got {other:?}"),
+    }
+    let reissued_entry = match timeout(Duration::from_secs(1), sign_rx.recv()).await {
+        Ok(Some(SignCommand::Request(entry))) => entry,
+        other => panic!("expected Request for block-101 re-request second, got {other:?}"),
+    };
+    assert_eq!(reissued_entry.sign_id(), sign_id);
+    assert_ne!(
+        reissued_entry.request().args.entropy,
+        initial_entropy,
+        "block-101 re-request must carry block 101 entropy"
+    );
+
+    let pending = ctx
+        .backlog
+        .get(Chain::Ethereum, &sign_id)
+        .await
+        .expect("re-issued request must remain pending in the node backlog");
+    assert_eq!(
+        pending.request().args.entropy,
+        reissued_entry.request().args.entropy
+    );
+    assert_eq!(
+        ctx.backlog.get_processed_block(Chain::Ethereum).await,
+        Some(101)
+    );
+}

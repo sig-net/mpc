@@ -1,4 +1,3 @@
-#[cfg(feature = "bench")]
 use alloy::eips::BlockNumberOrTag;
 use alloy::primitives::hex;
 use alloy::primitives::{Address, B256, Bytes};
@@ -11,7 +10,7 @@ use mpc_chain_integration_core::utils::retry::RpcFailure;
 
 #[cfg(feature = "bench")]
 use crate::bench;
-use crate::client::{MaybeBlock, logs_filter};
+use crate::client::{BlockLogsTarget, MaybeBlock, logs_filter};
 
 // This is more than likely limited by the RPC provider, but alchemy
 // supports archive nodes, so we effectively can go as far back as needed.
@@ -56,7 +55,12 @@ impl RpcEthereumClient {
                     .await
             }
         };
-        result.context(format!("failed to fetch block {block_id:?}"))
+        let block = result.context(format!("failed to fetch block {block_id:?}"))?;
+        if let Some(ref block) = block {
+            validate_fetched_block(block_id, block)
+                .context("eth_getBlock returned mismatched block header")?;
+        }
+        Ok(block)
     }
 
     pub async fn get_blocks(&self, block_ids: &[BlockId]) -> anyhow::Result<Vec<MaybeBlock>> {
@@ -108,6 +112,10 @@ impl RpcEthereumClient {
             let block = waiter
                 .await
                 .context(format!("eth_getBlock batch member for {block_id:?} failed"))?;
+            if let Some(ref block) = block {
+                validate_fetched_block(block_id, block)
+                    .context("eth_getBlock batch member returned mismatched block header")?;
+            }
             blocks.push(match block {
                 Some(block) => MaybeBlock::Block(Box::new(block)),
                 None => MaybeBlock::Missing(block_id),
@@ -132,47 +140,58 @@ impl RpcEthereumClient {
             .context(format!("failed to get receipt for {tx_hash:#x}"))
     }
 
-    /// Fetch all logs emitted by `address` within `block_id` via a single
-    /// `eth_getLogs` call, server-filtered to that address.
+    /// Fetch all logs emitted by `address` within `target` via a single
+    /// EIP-234 hash-pinned `eth_getLogs` call, server-filtered to `address`.
     ///
     /// A block with no logs at `address` returns an empty `Vec`.
-    pub async fn get_logs(&self, address: Address, block_id: BlockId) -> anyhow::Result<Vec<Log>> {
+    pub async fn get_logs(
+        &self,
+        address: Address,
+        target: BlockLogsTarget,
+    ) -> anyhow::Result<Vec<Log>> {
         #[cfg(feature = "bench")]
         bench::rpc_inc("eth_getLogs");
 
-        self.client
-            .request::<_, Vec<Log>>("eth_getLogs", (logs_filter(address, block_id),))
+        let mut logs = self
+            .client
+            .request::<_, Vec<Log>>("eth_getLogs", (logs_filter(address, target.block_hash),))
             .await
             .context(format!(
-                "failed to get logs for {address:#x} at {block_id:?}"
-            ))
+                "failed to get logs for {address:#x} at {:#x}",
+                target.block_hash
+            ))?;
+        validate_and_sort_block_logs(target, address, &mut logs)
+            .context("eth_getLogs returned inconsistent log metadata")?;
+        Ok(logs)
     }
 
     /// Fetch `eth_getLogs` for multiple blocks in a single JSON-RPC batch POST,
-    /// returning one `Vec<Log>` per input `block_id`, in input order.
+    /// returning one `Vec<Log>` per input `target`, in input order.
     ///
-    /// All requests share the same `address`. Each entry corresponds to the
-    /// request at the same index. A server-returned `null` result (or a
-    /// missing response) maps to an empty `Vec` (no logs from `address` in
-    /// that block).
+    /// All requests share the same `address` and pin to `target.block_hash`
+    /// (EIP-234). Every response must be a JSON array whose logs match `target`
+    /// and `address` (`null` results are rejected).
     pub async fn get_logs_batch(
         &self,
         address: Address,
-        block_ids: &[BlockId],
+        targets: &[BlockLogsTarget],
     ) -> anyhow::Result<Vec<Vec<Log>>> {
-        if block_ids.is_empty() {
+        if targets.is_empty() {
             return Ok(Vec::new());
         }
 
         #[cfg(feature = "bench")]
-        bench::rpc_inc_n("eth_getLogs(batch)", block_ids.len() as u64);
+        bench::rpc_inc_n("eth_getLogs(batch)", targets.len() as u64);
 
         let mut batch = self.client.new_batch();
-        let mut waiters = Vec::with_capacity(block_ids.len());
-        for &block_id in block_ids {
+        let mut waiters = Vec::with_capacity(targets.len());
+        for &target in targets {
             let waiter = batch
-                .add_call::<_, Option<Vec<Log>>>("eth_getLogs", &(logs_filter(address, block_id),))
-                .context(format!("failed to queue batch logs fetch for {block_id:?}"))?;
+                .add_call::<_, Vec<Log>>("eth_getLogs", &(logs_filter(address, target.block_hash),))
+                .context(format!(
+                    "failed to queue batch logs fetch for {:#x}",
+                    target.block_hash
+                ))?;
             waiters.push(waiter);
         }
 
@@ -181,12 +200,14 @@ impl RpcEthereumClient {
             .await
             .context("eth_getLogs batch failed".to_string())?;
 
-        let mut results = Vec::with_capacity(block_ids.len());
-        for waiter in waiters {
-            let logs = waiter
+        let mut results = Vec::with_capacity(targets.len());
+        for (waiter, &target) in waiters.into_iter().zip(targets) {
+            let mut logs = waiter
                 .await
                 .context("eth_getLogs batch member failed".to_string())?;
-            results.push(logs.unwrap_or_default());
+            validate_and_sort_block_logs(target, address, &mut logs)
+                .context("eth_getLogs batch member returned inconsistent log metadata")?;
+            results.push(logs);
         }
         Ok(results)
     }
@@ -258,6 +279,95 @@ impl RpcEthereumClient {
 
         trace_output_to_bytes(tx_hash, &call_frame)
     }
+}
+
+fn retryable_validation_err(message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(RpcFailure::retryable(message.into()))
+}
+
+/// Validates that a fetched block header matches an explicit numeric or hash
+/// [`BlockId`]. Tag requests (`Finalized`, `Latest`, etc.) accept any header.
+fn validate_fetched_block(block_id: BlockId, block: &Block) -> anyhow::Result<()> {
+    match block_id {
+        BlockId::Number(BlockNumberOrTag::Number(expected)) => {
+            if block.header.number != expected {
+                return Err(retryable_validation_err(format!(
+                    "eth_getBlockByNumber requested height {expected}, got header height {}",
+                    block.header.number,
+                )));
+            }
+        }
+        BlockId::Hash(expected) => {
+            if block.header.hash != expected.block_hash {
+                return Err(retryable_validation_err(format!(
+                    "eth_getBlockByHash requested {:#x}, got header hash {:#x}",
+                    expected.block_hash, block.header.hash,
+                )));
+            }
+        }
+        BlockId::Number(_) => {}
+    }
+    Ok(())
+}
+
+/// Validates that every log in `logs` belongs to `target` and
+/// `expected_address`, is not reorg-removed, carries mined position fields,
+/// and has strictly consistent `(transaction_index, log_index)` ordering,
+/// sorting `logs` in place in canonical intra-block execution order.
+pub(crate) fn validate_and_sort_block_logs(
+    target: BlockLogsTarget,
+    expected_address: Address,
+    logs: &mut [Log],
+) -> anyhow::Result<()> {
+    for log in &*logs {
+        if log.removed {
+            return Err(retryable_validation_err(format!(
+                "eth_getLogs returned a removed log for {:#x}",
+                target.block_hash,
+            )));
+        }
+        if log.address() != expected_address {
+            return Err(retryable_validation_err(format!(
+                "eth_getLogs returned unexpected contract address {:#x}, expected {expected_address:#x}",
+                log.address(),
+            )));
+        }
+        if log.block_hash != Some(target.block_hash) {
+            return Err(retryable_validation_err(format!(
+                "eth_getLogs returned log for block {:?}, expected {:#x}",
+                log.block_hash, target.block_hash,
+            )));
+        }
+        if log.block_number != Some(target.block_number) {
+            return Err(retryable_validation_err(format!(
+                "eth_getLogs returned log for block number {:?}, expected {}",
+                log.block_number, target.block_number,
+            )));
+        }
+        if log.transaction_index.is_none() || log.log_index.is_none() {
+            return Err(retryable_validation_err(format!(
+                "eth_getLogs returned log missing mined position fields for {:#x}",
+                target.block_hash,
+            )));
+        }
+    }
+
+    logs.sort_by_key(|log| (log.transaction_index, log.log_index));
+    for pair in logs.windows(2) {
+        let prev = &pair[0];
+        let curr = &pair[1];
+        if prev.log_index >= curr.log_index {
+            return Err(retryable_validation_err(format!(
+                "eth_getLogs returned duplicate or contradictory log positions ({:?}, {:?}) and ({:?}, {:?}) in block {:#x}",
+                prev.transaction_index,
+                prev.log_index,
+                curr.transaction_index,
+                curr.log_index,
+                target.block_hash,
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Parse a `callTracer` (`onlyTopCall: true`) call-frame JSON into the
@@ -432,8 +542,24 @@ mod tests {
         ));
     }
 
+    fn target_for(block_number: u64) -> BlockLogsTarget {
+        BlockLogsTarget::new(
+            alloy::primitives::U256::from(block_number).into(),
+            block_number,
+        )
+    }
+
     /// Helper: a fully-populated `eth_getLogs` log entry
     fn log_value(addr: Address, block_number: u64, log_index: u64) -> serde_json::Value {
+        log_value_at(addr, block_number, 0, log_index)
+    }
+
+    fn log_value_at(
+        addr: Address,
+        block_number: u64,
+        tx_index: u64,
+        log_index: u64,
+    ) -> serde_json::Value {
         let block_hash = format!("0x{:064x}", block_number);
         let tx_hash = format!("0x{:064x}", block_number);
         json!({
@@ -441,7 +567,7 @@ mod tests {
             "blockNumber": format!("0x{block_number:x}"),
             "blockHash": block_hash,
             "transactionHash": tx_hash,
-            "transactionIndex": "0x0",
+            "transactionIndex": format!("0x{tx_index:x}"),
             "address": format!("{:#x}", addr),
             "topics": [],
             "data": "0x",
@@ -453,31 +579,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_logs_issues_address_filtered_eth_getlogs_for_number() {
+    async fn get_logs_issues_address_and_block_hash_filtered_eth_getlogs() {
         let mut server = Server::new_async().await;
         let client = RpcEthereumClient::new(server.url().parse().unwrap());
         let addr = Address::with_last_byte(0x42);
+        let target = target_for(7);
 
-        server
+        let mock = server
             .mock("POST", "/")
-            .match_body(Matcher::Regex(r#"eth_getLogs"#.to_string()))
-            .match_body(Matcher::Regex(
-                // "42" appears at the end of the (lowercase-hex) address
-                r#"42"#.to_string(),
-            ))
+            .match_body(Matcher::AllOf(vec![
+                Matcher::Regex(r#"eth_getLogs"#.to_string()),
+                Matcher::Regex(format!(r#""address"\s*:\s*"{addr:#x}""#)),
+                Matcher::Regex(format!(r#""blockHash"\s*:\s*"{:#x}""#, target.block_hash)),
+            ]))
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(filter_response(1, vec![log_value(addr, 7, 0)]).to_string())
+            .expect(1)
             .create_async()
             .await;
 
         let logs = client
-            .get_logs(addr, BlockId::Number(BlockNumberOrTag::Number(7)))
+            .get_logs(addr, target)
             .await
             .expect("get_logs should succeed");
 
         assert_eq!(logs.len(), 1);
         assert_eq!(logs[0].address(), addr);
+        mock.assert_async().await;
     }
 
     #[tokio::test]
@@ -496,7 +625,7 @@ mod tests {
             .await;
 
         let logs = client
-            .get_logs(addr, BlockId::Number(BlockNumberOrTag::Number(11215038)))
+            .get_logs(addr, target_for(11215038))
             .await
             .expect("get_logs should succeed");
 
@@ -508,7 +637,7 @@ mod tests {
         let mut server = Server::new_async().await;
         let client = RpcEthereumClient::new(server.url().parse().unwrap());
         let addr = Address::with_last_byte(0x99);
-        let block_hash = B256::with_last_byte(0xab);
+        let target = target_for(0xab);
 
         server
             .mock("POST", "/")
@@ -523,7 +652,7 @@ mod tests {
             .await;
 
         let logs = client
-            .get_logs(addr, BlockId::Hash(block_hash.into()))
+            .get_logs(addr, target)
             .await
             .expect("get_logs should succeed");
 
@@ -535,14 +664,10 @@ mod tests {
         let mut server = Server::new_async().await;
         let client = RpcEthereumClient::new(server.url().parse().unwrap());
         let addr = Address::with_last_byte(0x42);
-        let block_ids = vec![
-            BlockId::Number(BlockNumberOrTag::Number(10)),
-            BlockId::Number(BlockNumberOrTag::Number(11)),
-            BlockId::Number(BlockNumberOrTag::Number(12)),
-        ];
+        let targets = vec![target_for(10), target_for(11), target_for(12)];
 
         // Match any eth_getLogs batch POST; respond with results in
-        // reversed order: id 2 first, then 0, then 1 (id 1 returns null).
+        // reversed order: id 2 first, then 0, then 1.
         server
             .mock("POST", "/")
             .match_body(Matcher::Regex(r#"eth_getLogs"#.to_string()))
@@ -551,8 +676,8 @@ mod tests {
             .with_body(
                 json!([
                     filter_response(2, vec![log_value(addr, 12, 0)]),
-                    filter_response(0, vec![]),          // empty for block 10
-                    { "jsonrpc": "2.0", "id": 1, "result": null }, // null → empty vec for block 11
+                    filter_response(0, vec![]), // empty for block 10
+                    filter_response(1, vec![log_value(addr, 11, 0), log_value(addr, 11, 1)],),
                 ])
                 .to_string(),
             )
@@ -560,18 +685,197 @@ mod tests {
             .await;
 
         let results = client
-            .get_logs_batch(addr, &block_ids)
+            .get_logs_batch(addr, &targets)
             .await
             .expect("batch fetch should succeed");
 
         assert_eq!(results.len(), 3);
-        // block 10 → id 0 → empty array
+        // block 10 -> id 0 -> empty array
         assert!(results[0].is_empty());
-        // block 11 → id 1 → null → empty vec
-        assert!(results[1].is_empty());
-        // block 12 → id 2 → 1 log
+        // block 11 -> id 1 -> 2 logs
+        assert_eq!(results[1].len(), 2);
+        // block 12 -> id 2 -> 1 log
         assert_eq!(results[2].len(), 1);
         assert_eq!(results[2][0].address(), addr);
+    }
+
+    #[tokio::test]
+    async fn get_logs_batch_rejects_null_result_as_retryable() {
+        let mut server = Server::new_async().await;
+        let client = RpcEthereumClient::new(server.url().parse().unwrap());
+        let addr = Address::with_last_byte(0x42);
+        let targets = vec![target_for(10), target_for(11)];
+
+        server
+            .mock("POST", "/")
+            .match_body(Matcher::Regex(r#"eth_getLogs"#.to_string()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!([
+                    filter_response(0, vec![log_value(addr, 10, 0)]),
+                    { "jsonrpc": "2.0", "id": 1, "result": null },
+                ])
+                .to_string(),
+            )
+            .create_async()
+            .await;
+
+        let err = client
+            .get_logs_batch(addr, &targets)
+            .await
+            .expect_err("null result in eth_getLogs batch must fail");
+        assert!(
+            is_retryable(&err),
+            "null eth_getLogs batch member must stay retryable: {err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_logs_rejects_mismatched_metadata_wrong_address_and_ambiguous_positions() {
+        let mut server = Server::new_async().await;
+        let client = RpcEthereumClient::new(server.url().parse().unwrap());
+        let addr = Address::with_last_byte(0x99);
+        let wrong_addr = Address::with_last_byte(0xde);
+        let target = target_for(0xab);
+
+        let bad_cases = vec![
+            ("mismatched blockHash", vec![log_value(addr, 0xcd, 0)]),
+            ("removed log", {
+                let mut removed = log_value(addr, 0xab, 0);
+                removed["removed"] = json!(true);
+                vec![removed]
+            }),
+            (
+                "wrong contract address",
+                vec![log_value(wrong_addr, 0xab, 0)],
+            ),
+            ("mismatched blockNumber", {
+                let mut bad_num = log_value(addr, 0xab, 0);
+                bad_num["blockNumber"] = json!("0x400");
+                vec![bad_num]
+            }),
+            (
+                "duplicate (transactionIndex, logIndex)",
+                vec![
+                    log_value_at(addr, 0xab, 0, 1),
+                    log_value_at(addr, 0xab, 0, 1),
+                ],
+            ),
+            (
+                "duplicate block logIndex across transactions",
+                vec![
+                    log_value_at(addr, 0xab, 0, 2),
+                    log_value_at(addr, 0xab, 1, 2),
+                ],
+            ),
+            (
+                "contradictory transactionIndex vs logIndex",
+                vec![
+                    log_value_at(addr, 0xab, 0, 5),
+                    log_value_at(addr, 0xab, 1, 2),
+                ],
+            ),
+        ];
+
+        for (case, logs) in bad_cases {
+            let mock = server
+                .mock("POST", "/")
+                .match_body(Matcher::Regex(r#"eth_getLogs"#.to_string()))
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body(filter_response(1, logs).to_string())
+                .expect(1)
+                .create_async()
+                .await;
+
+            let err = client
+                .get_logs(addr, target)
+                .await
+                .expect_err(&format!("{case} must fail validation"));
+            assert!(is_retryable(&err), "{case} must stay retryable: {err:#}");
+            mock.assert_async().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn get_block_and_get_blocks_reject_mismatched_header_height_as_retryable() {
+        let mut server = Server::new_async().await;
+        let client = RpcEthereumClient::new(server.url().parse().unwrap());
+
+        // Test at height 400 specifically to verify typed retryable carrier
+        // never trips the "400".."405" string fallback.
+        let single_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(json!({
+                "method": "eth_getBlockByNumber",
+                "params": ["0x190", false]
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(|req| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(req.body().expect("request body")).unwrap();
+                let id = body["id"].as_u64().unwrap();
+                crate::test_utils::block_response(id, 401)
+                    .to_string()
+                    .into_bytes()
+            })
+            .expect(1)
+            .create_async()
+            .await;
+
+        let err = client
+            .get_block(BlockId::Number(BlockNumberOrTag::Number(400)))
+            .await
+            .expect_err("wrong block header height must fail");
+        assert!(
+            is_retryable(&err),
+            "mismatched header at 400 must stay retryable: {err:#}"
+        );
+        assert!(
+            err.chain()
+                .any(|c| c.downcast_ref::<RpcFailure>().is_some()),
+            "header validation must attach a typed RpcFailure: {err:#}"
+        );
+        assert!(
+            format!("{err:#}").contains("requested height 400, got header height 401"),
+            "{err:#}"
+        );
+        single_mock.assert_async().await;
+
+        let batch_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::Regex(r#"^\[.*eth_getBlockByNumber"#.to_string()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(|req| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(req.body().expect("request body")).unwrap();
+                let id = body[0]["id"].as_u64().unwrap();
+                json!([crate::test_utils::block_response(id, 101)])
+                    .to_string()
+                    .into_bytes()
+            })
+            .expect(1)
+            .create_async()
+            .await;
+
+        let err = client
+            .get_blocks(&[BlockId::Number(BlockNumberOrTag::Number(100))])
+            .await
+            .expect_err("batch member returning wrong block header height must fail");
+        assert!(is_retryable(&err), "{err:#}");
+        assert!(
+            err.chain()
+                .any(|c| c.downcast_ref::<RpcFailure>().is_some()),
+            "batch header validation must attach a typed RpcFailure: {err:#}"
+        );
+        assert!(
+            format!("{err:#}").contains("requested height 100, got header height 101"),
+            "{err:#}"
+        );
+        batch_mock.assert_async().await;
     }
 
     #[tokio::test]

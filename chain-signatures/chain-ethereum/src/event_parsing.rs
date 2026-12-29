@@ -9,12 +9,11 @@ use alloy::sol_types::SolEvent;
 use k256::elliptic_curve::sec1::FromEncodedPoint;
 use k256::{AffinePoint as K256AffinePoint, EncodedPoint, FieldBytes, Scalar};
 use mpc_primitives::{
-    Chain, ChainEvent, IndexedSignRequest, KeyVersion, MAX_SECP256K1_SCALAR, SignArgs, SignId,
+    Chain, IndexedSignRequest, KeyVersion, MAX_SECP256K1_SCALAR, SignArgs, SignId,
     Signature as MpcSignature, SignatureRespondedEvent,
 };
 use mpc_utils::time::current_unix_timestamp;
 use signet_crypto::{KeyPurpose, ScalarExt as _, derive_epsilon};
-use tokio::sync::mpsc;
 
 /// Derives request-specific entropy from the finalized containing block and request ID.
 pub(crate) fn derive_request_entropy(block_hash: [u8; 32], request_id: [u8; 32]) -> [u8; 32] {
@@ -24,11 +23,12 @@ pub(crate) fn derive_request_entropy(block_hash: [u8; 32], request_id: [u8; 32])
     alloy::primitives::keccak256(preimage).into()
 }
 
-pub fn parse_filtered_logs(logs: Vec<Log>, block_hash: [u8; 32]) -> Vec<IndexedSignRequest> {
+#[cfg(any(test, feature = "contract-test"))]
+pub(crate) fn parse_filtered_logs(logs: Vec<Log>, block_hash: [u8; 32]) -> Vec<IndexedSignRequest> {
     let mut indexed_requests = Vec::new();
-    for log in logs {
+    for log in &logs {
         tracing::debug!("Parsing Ethereum log: {:?}", log);
-        match sign_request_from_filtered_log(log.clone(), block_hash) {
+        match sign_request_from_filtered_log(log, block_hash) {
             Some(request) => indexed_requests.push(request),
             None => tracing::warn!("Failed to parse Ethereum log: {:?}", log),
         }
@@ -36,54 +36,48 @@ pub fn parse_filtered_logs(logs: Vec<Log>, block_hash: [u8; 32]) -> Vec<IndexedS
     indexed_requests
 }
 
-pub async fn emit_respond_events(logs: &[Log], events_tx: mpsc::Sender<ChainEvent>) {
-    for log in logs {
-        let Some(sign_id) = sign_id_from_signature_responded_log(log) else {
-            continue;
-        };
+pub(crate) fn parse_respond_log(log: &Log) -> Option<SignatureRespondedEvent> {
+    let sign_id = sign_id_from_signature_responded_log(log)?;
 
-        let event = match ChainSignatures::SignatureResponded::decode_log_data(log.data()) {
-            Ok(event) => event,
-            Err(err) => {
-                tracing::warn!(
-                    ?sign_id,
-                    ?err,
-                    "failed to decode SignatureResponded event data"
-                );
-                continue;
-            }
-        };
-        let signature = event.signature;
-
-        let x_bytes: [u8; 32] = signature.bigR.x.to_be_bytes();
-        let y_bytes: [u8; 32] = signature.bigR.y.to_be_bytes();
-        let encoded_r = EncodedPoint::from_affine_coordinates(
-            FieldBytes::from_slice(&x_bytes),
-            FieldBytes::from_slice(&y_bytes),
-            false,
-        );
-        let Some(big_r) = K256AffinePoint::from_encoded_point(&encoded_r).into_option() else {
-            tracing::warn!(?sign_id, "ethereum respond event, invalid big_r point");
-            continue;
-        };
-
-        let Some(s) = Scalar::from_bytes(signature.s.to_be_bytes()) else {
-            tracing::warn!(?sign_id, "ethereum respond event, invalid s scalar");
-            continue;
-        };
-
-        let signature = MpcSignature::new(big_r, s, signature.recoveryId);
-
-        let respond_event = SignatureRespondedEvent {
-            request_id: sign_id.request_id,
-            signature,
-            chain: Chain::Ethereum,
-        };
-        tracing::info!(?sign_id, "emitting SignatureResponded event");
-        if let Err(err) = events_tx.send(ChainEvent::Respond(respond_event)).await {
-            tracing::error!(?err, "failed to emit Respond event");
+    let event = match ChainSignatures::SignatureResponded::decode_log_data(log.data()) {
+        Ok(event) => event,
+        Err(err) => {
+            tracing::warn!(
+                ?sign_id,
+                ?err,
+                "failed to decode SignatureResponded event data"
+            );
+            return None;
         }
-    }
+    };
+    let signature = event.signature;
+
+    let x_bytes: [u8; 32] = signature.bigR.x.to_be_bytes();
+    let y_bytes: [u8; 32] = signature.bigR.y.to_be_bytes();
+    let encoded_r = EncodedPoint::from_affine_coordinates(
+        FieldBytes::from_slice(&x_bytes),
+        FieldBytes::from_slice(&y_bytes),
+        false,
+    );
+    let Some(big_r) = K256AffinePoint::from_encoded_point(&encoded_r).into_option() else {
+        tracing::warn!(?sign_id, "ethereum respond event, invalid big_r point");
+        return None;
+    };
+
+    let Some(s) = Scalar::from_bytes(signature.s.to_be_bytes()) else {
+        tracing::warn!(?sign_id, "ethereum respond event, invalid s scalar");
+        return None;
+    };
+
+    let signature = MpcSignature::new(big_r, s, signature.recoveryId);
+
+    let respond_event = SignatureRespondedEvent {
+        request_id: sign_id.request_id,
+        signature,
+        chain: Chain::Ethereum,
+    };
+    tracing::info!(?sign_id, "emitting SignatureResponded event");
+    Some(respond_event)
 }
 
 fn sign_id_from_signature_responded_log(log: &Log) -> Option<SignId> {
@@ -99,8 +93,11 @@ fn sign_id_from_signature_responded_log(log: &Log) -> Option<SignId> {
     Some(SignId { request_id })
 }
 
-fn sign_request_from_filtered_log(log: Log, block_hash: [u8; 32]) -> Option<IndexedSignRequest> {
-    let event = parse_event(&log)?;
+pub(crate) fn sign_request_from_filtered_log(
+    log: &Log,
+    block_hash: [u8; 32],
+) -> Option<IndexedSignRequest> {
+    let event = parse_event(log)?;
     tracing::debug!("found eth event: {:?}", event);
     // Create sign request from event
     let Some(payload) = Scalar::from_bytes(event.payload_hash) else {
@@ -401,18 +398,13 @@ mod tests {
         (event, big_r)
     }
 
-    #[tokio::test]
-    async fn emit_respond_events_emits_valid_signature() {
+    #[test]
+    fn parse_respond_log_decodes_valid_signature() {
         let request_id = [0x42u8; 32];
         let (event, big_r) = sample_responded_event(request_id);
         let log = responded_log(request_id, event.encode_data());
 
-        let (tx, mut rx) = mpsc::channel(1);
-        emit_respond_events(&[log], tx).await;
-
-        let Some(ChainEvent::Respond(respond)) = rx.recv().await else {
-            panic!("expected a Respond event");
-        };
+        let respond = parse_respond_log(&log).expect("expected a Respond event");
         assert_eq!(respond.request_id, request_id);
         assert_eq!(respond.chain, Chain::Ethereum);
         assert_eq!(respond.signature.big_r, big_r);
@@ -423,29 +415,26 @@ mod tests {
         assert_eq!(respond.signature.recovery_id, 1);
     }
 
-    #[tokio::test]
-    async fn emit_respond_events_skips_malformed_data() {
-        let logs = vec![
+    #[test]
+    fn parse_respond_log_skips_malformed_data() {
+        for log in [
             responded_log([1u8; 32], vec![]),
             responded_log([2u8; 32], vec![0u8; 100]),
             responded_log([3u8; 32], vec![0u8; 159]),
-        ];
-        let (tx, mut rx) = mpsc::channel(1);
-        emit_respond_events(&logs, tx).await;
-        assert!(rx.try_recv().is_err());
+        ] {
+            assert!(parse_respond_log(&log).is_none());
+        }
     }
 
-    #[tokio::test]
-    async fn emit_respond_events_skips_invalid_signature_values() {
+    #[test]
+    fn parse_respond_log_skips_invalid_signature_values() {
         // decodes fine, but bigR = (0, 0) is not on the curve
         let (mut event, _) = sample_responded_event([4u8; 32]);
         event.signature.bigR.x = U256::ZERO;
         event.signature.bigR.y = U256::ZERO;
         let log = responded_log([4u8; 32], event.encode_data());
 
-        let (tx, mut rx) = mpsc::channel(1);
-        emit_respond_events(&[log], tx).await;
-        assert!(rx.try_recv().is_err());
+        assert!(parse_respond_log(&log).is_none());
     }
 
     #[test]
