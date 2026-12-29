@@ -51,6 +51,7 @@
   },
   "overrides": {
     "@midnightntwrk/ledger-v9": "1.0.2",
-    "@midnightntwrk/onchain-runtime-v4": "4.0.2"
+    "@midnightntwrk/onchain-runtime-v4": "4.0.2",
+    "effect": "3.22.6"
   }
 }

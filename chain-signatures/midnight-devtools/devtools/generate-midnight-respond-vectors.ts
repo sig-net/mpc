@@ -360,17 +360,19 @@ const handwritten: Case[] = [
     output(word(1)),
   ),
 
-  // Empty outputs and schema/return-data mismatches.
-  transfer("plain transfer with an empty schema attests an empty output", "[]"),
-  transfer("plain transfer with no schema bytes attests an empty output", ""),
+  // Outputs of the version bytes alone, and schema/return-data mismatches.
+  transfer("plain transfer with an empty schema attests the version bytes alone", "[]"),
+  transfer("plain transfer with no schema bytes attests the version bytes alone", ""),
   transfer("plain transfer with a non-empty schema is refused", fieldsJson(BOOL)),
   transfer(
     "plain transfer with an unsupported type is refused",
     fieldsJson([{ name: "x", type: "uint8" }]),
   ),
   transfer("plain transfer with a non-canonical schema is refused", " []"),
-  call("void call without return data attests an empty output", "[]", { kind: "NoReturnData" }),
-  call("void call with empty return data attests an empty output", "[]", output("")),
+  call("void call without return data attests the version bytes alone", "[]", {
+    kind: "NoReturnData",
+  }),
+  call("void call with empty return data attests the version bytes alone", "[]", output("")),
   call("contract call without a trace is refused", "[]", { kind: "NotTraced" }),
   call("contract call with a schema but no return data is refused", fieldsJson(BOOL), {
     kind: "NoReturnData",

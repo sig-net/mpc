@@ -830,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn build_serialized_output_midnight_uses_native_widths() {
+    fn build_serialized_output_borsh_uses_native_widths() {
         let bytes4 = alloy::primitives::B256::right_padding_from(&[0xde, 0xad, 0xbe, 0xef]);
         let cases = [
             (
