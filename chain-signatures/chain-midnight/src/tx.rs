@@ -1,4 +1,6 @@
-//! EVM type-2 transaction assembly for an evmType2 record.
+//! Unsigned signing payloads for evmType2, tronTriggerSmartContract and
+//! zcashUnshielded records. Tron and Zcash bind the request key into the
+//! payload, so only evmType2 assembles from the record alone.
 
 use alloy::consensus::{SignableTransaction as _, TxEip1559};
 use alloy::eips::eip2930::{AccessList, AccessListItem};
