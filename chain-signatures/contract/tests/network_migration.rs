@@ -1,8 +1,11 @@
 use anyhow::Context;
-use near_primitives::serialize::from_base64;
+use mpc_contract::primitives::View;
+use mpc_primitives::CheckpointDigest;
+use near_primitives::serialize::{from_base64, to_base64};
 use near_workspaces::AccountId;
 use serde::Deserialize;
 use serde_json::json;
+use signet_primitives::Chain;
 use std::collections::HashMap;
 
 const TESTNET_RPC_URL: &str = "https://rpc.testnet.near.org";
@@ -83,12 +86,89 @@ async fn view_state(
     Ok(state)
 }
 
+/// Parsed as JSON rather than [`View`]: a chain absent from `Chain` must not fail
+/// the parse.
+async fn deployed_checkpoints(
+    rpc_url: &str,
+    contract_id: &AccountId,
+) -> anyhow::Result<serde_json::Value> {
+    let params = json!({
+        "jsonrpc": "2.0",
+        "id": "network-migration-test",
+        "method": "query",
+        "params": {
+            "request_type": "call_function",
+            "finality": "final",
+            "account_id": contract_id,
+            "method_name": "read",
+            "args_base64": to_base64(br#"{"reads":["Checkpoints"]}"#),
+        }
+    });
+    let response: serde_json::Value = reqwest::Client::new()
+        .post(rpc_url)
+        .json(&params)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    if let Some(error) = response.get("error") {
+        anyhow::bail!("read failed for {contract_id}: {error}");
+    }
+    let output: Vec<u8> = serde_json::from_value(response["result"]["result"].clone())?;
+    let views: serde_json::Value = serde_json::from_slice(&output)?;
+    let checkpoints = views[0]["Checkpoints"].clone();
+    anyhow::ensure!(
+        checkpoints.is_object(),
+        "read returned no Checkpoints view for {contract_id}"
+    );
+    Ok(checkpoints)
+}
+
+/// A snapshot taken between two identical reads is internally consistent;
+/// checkpoints only advance.
+async fn stable_snapshot(
+    rpc_url: &str,
+    contract_id: &AccountId,
+) -> anyhow::Result<(HashMap<Vec<u8>, Vec<u8>>, serde_json::Value)> {
+    for _ in 0..3 {
+        let before = deployed_checkpoints(rpc_url, contract_id).await?;
+        let state = view_state(rpc_url, contract_id).await?;
+        if before == deployed_checkpoints(rpc_url, contract_id).await? {
+            return Ok((state, before));
+        }
+    }
+    anyhow::bail!("checkpoints of {contract_id} kept advancing; no stable snapshot")
+}
+
+/// No chain loses its checkpoint or gets another chain's.
+fn assert_checkpoints_survive(
+    deployed: &serde_json::Value,
+    migrated: &HashMap<Chain, CheckpointDigest>,
+    contract_id: &AccountId,
+) {
+    for chain in Chain::iter() {
+        match (deployed.get(chain.as_str()), migrated.get(&chain)) {
+            (Some(deployed), Some(migrated)) => assert_eq!(
+                serde_json::to_value(migrated).expect("checkpoint serializes"),
+                *deployed,
+                "{contract_id}: {chain} checkpoint changed across migration"
+            ),
+            (Some(_), None) => panic!("{contract_id}: {chain} lost its checkpoint"),
+            (None, Some(_)) => {
+                panic!("{contract_id}: migrated {chain} checkpoint has no deployed counterpart")
+            }
+            (None, None) => {}
+        }
+    }
+}
+
 async fn assert_migration(
     rpc_url: &str,
     source_contract_id: AccountId,
     wasm: &[u8],
 ) -> anyhow::Result<()> {
-    let state = view_state(rpc_url, &source_contract_id).await?;
+    let (state, deployed) = stable_snapshot(rpc_url, &source_contract_id).await?;
     assert!(
         state.contains_key(b"STATE".as_slice()),
         "{source_contract_id} has no STATE entry"
@@ -116,6 +196,16 @@ async fn assert_migration(
         migration.is_success(),
         "migration failed for {source_contract_id}: {migration:?}"
     );
+
+    let views: Vec<View> = contract
+        .view("read")
+        .args_json(json!({ "reads": ["Checkpoints"] }))
+        .await?
+        .json()?;
+    let Some(View::Checkpoints(migrated)) = views.into_iter().next() else {
+        anyhow::bail!("migrated {source_contract_id} returned no Checkpoints view");
+    };
+    assert_checkpoints_survive(&deployed, &migrated, &source_contract_id);
 
     Ok(())
 }

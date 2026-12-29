@@ -29,13 +29,12 @@ pub(crate) fn response_policy(source_chain: Chain) -> anyhow::Result<ResponsePol
         Chain::Midnight => Ok(ResponsePolicy::AttestedDigest(
             mpc_chain_midnight::ATTESTATION_HASHER,
         )),
-        Chain::NEAR
-        | Chain::Ethereum
-        | Chain::Solana
-        | Chain::Bitcoin
-        | Chain::Hydration
-        | Chain::Canton => Ok(ResponsePolicy::InlineOutput),
-        Chain::Tron => anyhow::bail!("Tron is not a supported source chain"),
+        Chain::NEAR | Chain::Ethereum | Chain::Solana | Chain::Bitcoin | Chain::Canton => {
+            Ok(ResponsePolicy::InlineOutput)
+        }
+        Chain::Tron | Chain::Zcash => {
+            anyhow::bail!("{source_chain} is not a supported source chain")
+        }
     }
 }
 
