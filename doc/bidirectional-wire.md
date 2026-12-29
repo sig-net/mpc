@@ -194,10 +194,13 @@ return data ([EVM](bidirectional-evm.md#4-output-recovery),
 also serve the output from a public cache
 ([midnight-publisher.md](midnight-publisher.md#output-cache)).
 
-For `failed` and `unviable`, the serialized output is empty. So is a
-Midnight output for an `executed` call without a return value or for a plain
-transfer; both require an empty output schema there. ABI and Borsh sources
-instead encode a default per respond-schema field in both cases (`true` for
+For `failed` and `unviable`, the serialized output is empty. On Midnight, an
+`executed` output is Compact's serialisation of the output schema's values:
+the two version bytes `00 00`, then the Borsh encoding of each
+output-schema field in schema order, so a `bool` is the 3 bytes `000001`.
+A Midnight call without a return value, or a plain transfer, requires an
+empty output schema and attests the version bytes alone. ABI and Borsh
+sources encode a default per respond-schema field in both cases (`true` for
 a `bool` and `"non_function_call_success"` for a `string`) and refuse any
 other field type. Whichever route supplies the bytes, they remain untrusted
 until the application contract's library recomputes the attestation digest

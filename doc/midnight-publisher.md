@@ -96,8 +96,22 @@ A node configured to provide this cache writes the serialized output to `v1/<net
 
 ## Rollout of the versioned output
 
-From the release that carries the versioned output, every executed Midnight output the node attests starts with the two version bytes that compactc 0.38 writes, followed by the values of the request's output schema. This holds on every Midnight network, Mainnet included, and for every Midnight request: the node attests one format, and keeps nothing for contracts compiled before compactc 0.38.
+From the release that carries the versioned output, every executed Midnight output the node attests is what compactc 0.38 writes for the output schema's values: two version bytes, `0000`, then the Borsh values of the output-schema fields in schema order ([bidirectional-wire.md §3.2.2](bidirectional-wire.md#322-output-recovery)). A plain transfer or a call without return data attests the version bytes alone. Failed and unviable outputs are empty.
 
-Failed and unviable outputs are empty in either format, so those requests still settle for every contract. An executed request of a contract compiled before compactc 0.38 no longer completes, because that contract reads its output without the version bytes. Application contracts are redeployed from the `@sig-net/midnight` 0.28 line, which compiles with compactc 0.38, to keep completing executed requests.
+### What the release changes
 
-The [attestation digest](bidirectional-wire.md#321-attestation-digest) covers the serialized output's length and hash, so two nodes that serialize an executed output in different formats sign different digests. While an upgrade to this release is rolling, nodes on the release and nodes before it cannot co-sign an executed Midnight response, and an executed request completes only once enough nodes to sign run the same release. Failed and unviable responses are signed alike by both.
+- The node attests this one format for every Midnight request and every contract, on every Midnight network, Mainnet included.
+- Failed and unviable responses carry no output, so they settle for every contract, whatever compiler built it.
+- An executed request of a contract compiled before compactc 0.38 does not complete: that contract reads its output without the version bytes, so the bytes the node attests do not fit its complete circuit.
+- The output cache stores bytes by request ID once they are attested, and no later signature depends on a stored entry, so no stored data migrates.
+
+### What operators and integrators do
+
+- Integrators redeploy their application contracts from the `@sig-net/midnight` 0.28 line, compiled with compactc 0.38, to complete executed requests. A contract passes the attested output to `deserialize` unchanged.
+- Operators upgrade the nodes of a network in one window. The [attestation digest](bidirectional-wire.md#321-attestation-digest) covers the serialized output's length and hash, so two nodes that serialize an executed output in different formats sign different digests. While an upgrade is rolling, nodes on the release and nodes before it cannot co-sign an executed Midnight response, and an executed request completes only once enough nodes to sign run the same release. Failed and unviable responses are signed alike by both.
+
+### Why it is built this way
+
+- The node writes the whole output, version bytes included, with `serialize` of the crate `signet-midnight-serde` (`=0.28.0-rc.3` in the workspace `Cargo.toml`), whose source is in sig-net/midnight-integration beside the TypeScript serialiser of `@sig-net/midnight`. The version bytes come from that crate alone, so the node cannot drift from the libraries applications compile against.
+- The node's Midnight dependencies, release candidates included, are the versions sig-net/midnight-integration and sig-net/midnight-examples use, so the node attests exactly what the published libraries and the example contracts read.
+- One format holds everywhere. Mainnet runs but is not launched, so no deployed application there depends on the unversioned format, and an application on a test network keeps completing executed requests by being redeployed from the 0.28 line.
