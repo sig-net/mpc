@@ -11,6 +11,7 @@ use midnight_ledger_v9::structure::INITIAL_PARAMETERS;
 use tokio::time::Instant;
 
 use crate::rpc::publisher::PinnedReads;
+use crate::rpc::reader::BlockRef;
 use crate::rpc::submit::{Landing, SubmitChain, SubmitRefusal};
 use crate::types::{BlockHash, LedgerTxHash, MidnightAddress};
 
@@ -18,17 +19,16 @@ pub(crate) const TX_HASH: [u8; 32] = [0x7a; 32];
 
 /// A chain whose finalized head moves `step` blocks (one by default) per ask, from
 /// `head` up to `last`, with blocks six seconds apart from time 1000.
-// TODO: one failure-mode field per read (`failing_time`, `missing_hash_at`, …)
+// TODO: one failure-mode field per read (`failing_time`, `missing_header_at`, …)
 // grows with every test; replace them with a per-read closure hook and retire
 // `native.rs`'s second copy of this mock onto it.
 pub(crate) struct ScriptedChain {
     head: Mutex<u64>,
     last: u64,
     step: u64,
-    /// The blocks each head read asked about, by method.
-    pub(crate) number_reads: Mutex<Vec<u64>>,
+    /// The blocks each header read asked about.
+    pub(crate) header_reads: Mutex<Vec<u64>>,
     pub(crate) time_reads: Mutex<Vec<u64>>,
-    pub(crate) hash_lookups: Mutex<Vec<u64>>,
     /// What each submit answers, in turn; past the last, the node takes it.
     submit: Mutex<VecDeque<SubmitRefusal>>,
     /// When each submit was sent.
@@ -39,8 +39,10 @@ pub(crate) struct ScriptedChain {
     reads: Mutex<VecDeque<(u64, LandingRead)>>,
     /// A block whose first time read fails.
     failing_time: Mutex<Option<u64>>,
-    /// A block `block_hash_at` answers nothing for.
-    missing_hash_at: Mutex<Option<u64>>,
+    /// A block whose first header read fails.
+    failing_header_once: Mutex<Option<u64>>,
+    /// A block `block_ref` permanently fails to find a header for.
+    missing_header_at: Mutex<Option<u64>>,
 }
 
 pub(crate) enum LandingRead {
@@ -58,15 +60,15 @@ impl ScriptedChain {
             head: Mutex::new(head),
             last,
             step: 1,
-            number_reads: Mutex::new(Vec::new()),
+            header_reads: Mutex::new(Vec::new()),
             time_reads: Mutex::new(Vec::new()),
-            hash_lookups: Mutex::new(Vec::new()),
             submit: Mutex::new(VecDeque::new()),
             submitted: Mutex::new(Vec::new()),
             landing_reads: Mutex::new(VecDeque::new()),
             reads: Mutex::new(VecDeque::new()),
             failing_time: Mutex::new(None),
-            missing_hash_at: Mutex::new(None),
+            failing_header_once: Mutex::new(None),
+            missing_header_at: Mutex::new(None),
         }
     }
 
@@ -112,8 +114,13 @@ impl ScriptedChain {
         self
     }
 
-    pub(crate) fn missing_hash_at(self, number: u64) -> Self {
-        *self.missing_hash_at.lock().unwrap() = Some(number);
+    pub(crate) fn missing_header_at(self, number: u64) -> Self {
+        *self.missing_header_at.lock().unwrap() = Some(number);
+        self
+    }
+
+    pub(crate) fn failing_header_once_at(self, number: u64) -> Self {
+        *self.failing_header_once.lock().unwrap() = Some(number);
         self
     }
 
@@ -123,10 +130,18 @@ impl ScriptedChain {
     }
 }
 
-fn block_hash(number: u64) -> BlockHash {
+pub(crate) fn block_hash(number: u64) -> BlockHash {
     let mut bytes = [0u8; 32];
     bytes[24..].copy_from_slice(&number.to_be_bytes());
     BlockHash::from_bytes(bytes)
+}
+
+pub(crate) fn block_ref(number: u64) -> BlockRef {
+    BlockRef {
+        number,
+        hash: block_hash(number),
+        parent_hash: block_hash(number.saturating_sub(1)),
+    }
 }
 
 fn block_number_of(hash: &BlockHash) -> u64 {
@@ -169,18 +184,18 @@ impl PinnedReads for ScriptedChain {
 
 #[async_trait]
 impl SubmitChain for ScriptedChain {
-    async fn block_number(&self, at: &BlockHash) -> anyhow::Result<u64> {
+    async fn block_ref(&self, at: &BlockHash) -> anyhow::Result<BlockRef> {
         let number = block_number_of(at);
-        self.number_reads.lock().unwrap().push(number);
-        Ok(number)
-    }
-
-    async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<BlockHash>> {
-        self.hash_lookups.lock().unwrap().push(number);
-        if *self.missing_hash_at.lock().unwrap() == Some(number) {
-            return Ok(None);
+        self.header_reads.lock().unwrap().push(number);
+        if *self.missing_header_at.lock().unwrap() == Some(number) {
+            anyhow::bail!("midnight node has no header for {at} (block {number})");
         }
-        Ok(Some(block_hash(number)))
+        let mut failing = self.failing_header_once.lock().unwrap();
+        if *failing == Some(number) {
+            *failing = None;
+            anyhow::bail!("the node dropped the header read of block {number}");
+        }
+        Ok(block_ref(number))
     }
 
     async fn block_time(&self, at: &BlockHash) -> anyhow::Result<Timestamp> {

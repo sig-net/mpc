@@ -207,6 +207,13 @@ impl MidnightPublisherRpc {
             .with_context(|| {
                 format!("midnight node has no header for {}", BlockHash::from(hash))
             })?;
+        let actual = crate::proofs::header_hash(&header);
+        anyhow::ensure!(
+            actual == hash,
+            "midnight node served header {} when asked for {}",
+            BlockHash::from(actual),
+            BlockHash::from(hash),
+        );
         remember(&mut self.blocks().headers, hash, header.clone());
         Ok(header)
     }
@@ -306,6 +313,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
+    use crate::rpc::reader::BlockRef;
     use crate::rpc::reads::is_oversized_contract_state;
     use crate::rpc::submit::{Landing, SubmitChain};
     use crate::rpc::support::captured_applied_status_record;
@@ -353,10 +361,7 @@ mod tests {
                 // fails at its first legacy call; subxt's wrappers forward
                 // source() to RawRpcError regardless (subxt 0.44.3
                 // error/mod.rs).
-                SubmitChain::block_number(&rpc, &at_hash)
-                    .await
-                    .expect_err("an HTTP rejection must fail the read"),
-                SubmitChain::block_hash_at(&rpc, 1)
+                SubmitChain::block_ref(&rpc, &at_hash)
                     .await
                     .expect_err("an HTTP rejection must fail the read"),
                 SubmitChain::block_time(&rpc, &at_hash)
@@ -514,46 +519,67 @@ mod tests {
         );
     }
 
-    /// Block `0x0b` is the best block and the first under spec 2, so its parent
-    /// `0x0a` still runs spec 1 and `0x0c`'s parent is `0x0b`. Each runtime's
+    fn make_test_header(number: u32, parent_hash: H256) -> (H256, serde_json::Value) {
+        let header = Header {
+            parent_hash,
+            number,
+            state_root: H256([0x66; 32]),
+            extrinsics_root: H256([0x77; 32]),
+            digest: subxt::config::substrate::Digest { logs: Vec::new() },
+        };
+        let hash = crate::proofs::header_hash(&header);
+        (hash, serde_json::to_value(&header).unwrap())
+    }
+
+    fn captured_block() -> (BlockHash, serde_json::Value) {
+        let (hash, header_json) = make_test_header(0x1b0, H256([0x42; 32]));
+        (BlockHash::from(hash), header_json)
+    }
+
+    /// Block `b` is the best block and the first under spec 2, so its parent
+    /// `0x0a` still runs spec 1 and `c`'s parent is `b`. Each runtime's
     /// metadata must be read at a block of that runtime, once.
     #[tokio::test]
     async fn the_publisher_reads_each_runtime_at_a_block_of_that_runtime() {
         let raw_metadata = include_bytes!("../../fixtures/fallible-block-432-metadata.scale");
         let opaque = format!("0x{}", hex::encode(raw_metadata.to_vec().encode()));
+        let parent_a = H256([0x0a; 32]);
+        let (hash_b, header_b) = make_test_header(0x2a, parent_a);
+        let (hash_c, header_c) = make_test_header(0x2b, hash_b);
+        let hex_a = hash_of_byte(0x0a);
+        let hex_b = BlockHash::from(hash_b).to_string();
+        let hex_c = BlockHash::from(hash_c).to_string();
         let metadata_reads = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let server = ServerBuilder::default().build("127.0.0.1:0").await.unwrap();
         let config = http_config(server.local_addr().unwrap());
         let transport = connect_http(&config).unwrap();
         let mut module = RpcModule::new(());
+        let best_hex = hex_b.clone();
         module
-            .register_method("chain_getBlockHash", |params, _, _| {
+            .register_method("chain_getBlockHash", move |params, _, _| {
                 let asked = params.parse::<Vec<Option<u64>>>().unwrap_or_default();
                 assert!(asked.iter().all(Option::is_none), "{asked:?}");
-                hash_of_byte(0x0b)
+                best_hex.clone()
             })
             .unwrap();
+        let (served_b, served_c) = (hex_b.clone(), hex_c.clone());
         module
-            .register_method("chain_getHeader", |params, _, _| {
+            .register_method("chain_getHeader", move |params, _, _| {
                 let [hash] = params.parse::<[String; 1]>().unwrap();
-                let parent = match hash.as_str() {
-                    hash if hash == hash_of_byte(0x0b) => hash_of_byte(0x0a),
-                    hash if hash == hash_of_byte(0x0c) => hash_of_byte(0x0b),
-                    other => panic!("no header for {other}"),
-                };
-                json!({
-                    "parentHash": parent,
-                    "number": "0x2a",
-                    "stateRoot": hash_of_byte(0x66),
-                    "extrinsicsRoot": hash_of_byte(0x77),
-                    "digest": { "logs": [] }
-                })
+                if hash == served_b {
+                    header_b.clone()
+                } else if hash == served_c {
+                    header_c.clone()
+                } else {
+                    panic!("no header for {hash}")
+                }
             })
             .unwrap();
+        let spec1_hex = hex_a.clone();
         module
-            .register_method("state_getRuntimeVersion", |params, _, _| {
+            .register_method("state_getRuntimeVersion", move |params, _, _| {
                 let [hash] = params.parse::<[String; 1]>().unwrap();
-                let spec = if hash == hash_of_byte(0x0a) { 1 } else { 2 };
+                let spec = if hash == spec1_hex { 1 } else { 2 };
                 json!({
                     "specName": "midnight",
                     "implName": "midnight",
@@ -585,22 +611,22 @@ mod tests {
 
         let submit = rpc.client_at(None).await.unwrap();
         assert_eq!(submit.runtime_version().spec_version, 2);
-        let upgrade_block = rpc.client_for_block(H256([0x0b; 32])).await.unwrap();
+        let upgrade_block = rpc.client_for_block(hash_b).await.unwrap();
         assert_eq!(upgrade_block.runtime_version().spec_version, 1);
-        let after = rpc.client_for_block(H256([0x0c; 32])).await.unwrap();
+        let after = rpc.client_for_block(hash_c).await.unwrap();
         assert_eq!(after.runtime_version().spec_version, 2);
         assert_eq!(after.runtime_version().transaction_version, 2);
 
         assert_eq!(
             *metadata_reads.lock().unwrap(),
-            [hash_of_byte(0x0b), hash_of_byte(0x0a)],
+            [hex_b, hex_a],
             "each runtime's metadata is read once, at a block running it"
         );
     }
 
-    /// Serves the captured block 432 as `0x43`, whose parent `0x42` runs the
-    /// captured runtime, with `events` as its `System::Events` and
-    /// `Timestamp::Now` at `millis`. The log names each node read, in order.
+    /// Serves the captured block 432, whose parent `0x42` runs the captured
+    /// runtime, with `events` as its `System::Events` and `Timestamp::Now` at
+    /// `millis`. The log names each node read, in order.
     async fn captured_landing_node(
         events: Vec<u8>,
         millis: Option<u64>,
@@ -609,6 +635,8 @@ mod tests {
         jsonrpsee::server::ServerHandle,
         Arc<std::sync::Mutex<Vec<&'static str>>>,
     ) {
+        let (block, header_json) = captured_block();
+        let block_hex = block.to_string();
         let log = Arc::new(std::sync::Mutex::new(Vec::new()));
         let raw_metadata = include_bytes!("../../fixtures/fallible-block-432-metadata.scale");
         let metadata = subxt::Metadata::decode_all(&mut &raw_metadata[..]).unwrap();
@@ -640,18 +668,13 @@ mod tests {
         let now_key = storage_key("Timestamp", "Now");
         let mut module = RpcModule::new(());
         let logged = log.clone();
+        let expected_header_hex = block_hex.clone();
         module
             .register_method("chain_getHeader", move |params, _, _| {
                 logged.lock().unwrap().push("chain_getHeader");
                 let [hash] = params.parse::<[String; 1]>().unwrap();
-                assert_eq!(hash, hash_of_byte(0x43));
-                json!({
-                    "parentHash": hash_of_byte(0x42),
-                    "number": "0x1b0",
-                    "stateRoot": hash_of_byte(0x44),
-                    "extrinsicsRoot": hash_of_byte(0x45),
-                    "digest": { "logs": [] }
-                })
+                assert_eq!(hash, expected_header_hex);
+                header_json.clone()
             })
             .unwrap();
         let logged = log.clone();
@@ -662,7 +685,7 @@ mod tests {
                 assert_eq!(
                     hash,
                     hash_of_byte(0x42),
-                    "block 0x43 ran its parent's runtime"
+                    "captured block ran its parent's runtime"
                 );
                 json!({
                     "specName": "midnight",
@@ -690,7 +713,7 @@ mod tests {
         module
             .register_method("state_getStorage", move |params, _, _| {
                 let (key, at) = params.parse::<(String, String)>().unwrap();
-                assert_eq!(at, hash_of_byte(0x43));
+                assert_eq!(at, block_hex);
                 if key == events_key {
                     logged.lock().unwrap().push("System::Events");
                     json!(format!("0x{}", hex::encode(&events)))
@@ -712,14 +735,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_block_time_names_the_block_hash_in_full() {
-        let block = BlockHash::from_0x_hex(&hash_of_byte(0x43)).unwrap();
+        let (block, _) = captured_block();
         let (rpc, _handle, _log) = captured_landing_node(Vec::new(), None).await;
         let err = rpc
             .block_time(&block)
             .await
             .expect_err("a node with no Timestamp::Now has no block time");
         let rendered = format!("{err:#}");
-        assert!(rendered.contains(&hash_of_byte(0x43)), "{rendered}");
+        assert!(rendered.contains(&block.to_string()), "{rendered}");
         assert!(!rendered.contains('\u{2026}'), "{rendered}");
     }
 
@@ -731,7 +754,7 @@ mod tests {
         let mut other = *applied.as_bytes();
         other[0] ^= 1;
         let other = LedgerTxHash::from_bytes(other);
-        let block = BlockHash::from_0x_hex(&hash_of_byte(0x43)).unwrap();
+        let (block, _) = captured_block();
 
         let (rpc, _handle, _log) = captured_landing_node(
             include_bytes!("../../fixtures/fallible-block-432-events.scale").to_vec(),
@@ -772,14 +795,19 @@ mod tests {
         let applied = LedgerTxHash::from_bytes(crate::test_utils::hex_32(
             "ba41ac43f2cfa97e32357877b85210a7f2105f4930b60515e19aa9ec00bb0f5d",
         ));
-        let block = BlockHash::from_0x_hex(&hash_of_byte(0x43)).unwrap();
+        let (block, _) = captured_block();
         let (rpc, _handle, log) = captured_landing_node(
             include_bytes!("../../fixtures/fallible-block-432-events.scale").to_vec(),
             Some(1_761_400_000_999),
         )
         .await;
 
-        assert_eq!(rpc.block_number(&block).await.unwrap(), 0x1b0);
+        let expected_ref = BlockRef {
+            number: 0x1b0,
+            hash: block,
+            parent_hash: BlockHash::from_0x_hex(&hash_of_byte(0x42)).unwrap(),
+        };
+        assert_eq!(rpc.block_ref(&block).await.unwrap(), expected_ref);
         assert_eq!(
             rpc.landing(&block, applied).await.unwrap(),
             Some(Landing::Applied)
@@ -788,7 +816,7 @@ mod tests {
             rpc.block_time(&block).await.unwrap(),
             midnight_base_crypto::time::Timestamp::from_secs(1_761_400_000)
         );
-        assert_eq!(rpc.block_number(&block).await.unwrap(), 0x1b0);
+        assert_eq!(rpc.block_ref(&block).await.unwrap(), expected_ref);
         // The fee's head read and the landing scan's TTL check of the same block.
         assert_eq!(
             rpc.block_time(&block).await.unwrap(),
@@ -806,13 +834,28 @@ mod tests {
         );
     }
 
-    /// A publisher node whose `chain_getHeader` answers any hash `[b; 32]` as block `b`,
-    /// with the hashes it was asked for.
+    /// A publisher node serving a 17-block hash-linked header chain, recording
+    /// every `chain_getHeader` hash it was asked for.
     async fn numbered_header_node() -> (
         MidnightPublisherRpc,
+        Vec<BlockRef>,
         jsonrpsee::server::ServerHandle,
         Arc<std::sync::Mutex<Vec<String>>>,
     ) {
+        let mut refs = Vec::with_capacity(17);
+        let mut headers_by_hash = std::collections::HashMap::with_capacity(17);
+        let mut parent = H256([0; 32]);
+        for number in 1u32..=17 {
+            let (hash, header_json) = make_test_header(number, parent);
+            let block_ref = BlockRef {
+                number: u64::from(number),
+                hash: BlockHash::from(hash),
+                parent_hash: BlockHash::from(parent),
+            };
+            headers_by_hash.insert(block_ref.hash.to_string(), header_json);
+            refs.push(block_ref);
+            parent = hash;
+        }
         let server = ServerBuilder::default().build("127.0.0.1:0").await.unwrap();
         let transport = connect_http(&http_config(server.local_addr().unwrap())).unwrap();
         let reads = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -822,47 +865,91 @@ mod tests {
             .register_method("chain_getHeader", move |params, _, _| {
                 let [hash] = params.parse::<[String; 1]>().unwrap();
                 logged.lock().unwrap().push(hash.clone());
-                let byte = u8::from_str_radix(&hash[2..4], 16).unwrap();
-                json!({
-                    "parentHash": hash_of_byte(byte.wrapping_sub(1)),
-                    "number": format!("0x{byte:x}"),
-                    "stateRoot": hash_of_byte(0x44),
-                    "extrinsicsRoot": hash_of_byte(0x45),
-                    "digest": { "logs": [] }
-                })
+                headers_by_hash
+                    .get(&hash)
+                    .cloned()
+                    .unwrap_or_else(|| panic!("no header for {hash}"))
             })
             .unwrap();
         let handle = server.start(module);
         let rpc = MidnightPublisherRpc::with_transport(transport);
-        (rpc, handle, reads)
+        (rpc, refs, handle, reads)
     }
 
     /// The publisher answers each block from its own header and keeps the last 16: the
     /// 17th evicts the oldest, which is then read again.
     #[tokio::test]
     async fn the_publisher_keeps_the_last_sixteen_headers() {
-        let (rpc, _handle, reads) = numbered_header_node().await;
-        for byte in 1u8..=17 {
-            assert_eq!(
-                rpc.block_number(&BlockHash::from_0x_hex(&hash_of_byte(byte)).unwrap())
-                    .await
-                    .unwrap(),
-                u64::from(byte)
-            );
+        let (rpc, refs, _handle, reads) = numbered_header_node().await;
+        for expected in &refs {
+            assert_eq!(&rpc.block_ref(&expected.hash).await.unwrap(), expected);
         }
         assert_eq!(reads.lock().unwrap().len(), 17);
-        rpc.block_number(&BlockHash::from_0x_hex(&hash_of_byte(2)).unwrap())
-            .await
-            .unwrap();
+        rpc.block_ref(&refs[1].hash).await.unwrap();
         assert_eq!(reads.lock().unwrap().len(), 17, "block 2 is still kept");
-        rpc.block_number(&BlockHash::from_0x_hex(&hash_of_byte(1)).unwrap())
-            .await
-            .unwrap();
+        rpc.block_ref(&refs[0].hash).await.unwrap();
         assert_eq!(
             reads.lock().unwrap().last(),
-            Some(&hash_of_byte(1)),
+            Some(&refs[0].hash.to_string()),
             "block 1 was evicted"
         );
         assert_eq!(reads.lock().unwrap().len(), 18);
+    }
+
+    #[tokio::test]
+    async fn a_mismatched_header_is_rejected_without_poisoning_the_cache() {
+        let (good_h256, good_json) = make_test_header(1000, H256([0x11; 32]));
+        let (wrong_h256, wrong_json) = make_test_header(1000, H256([0x22; 32]));
+        let good_hash = BlockHash::from(good_h256);
+        let wrong_hash = BlockHash::from(wrong_h256);
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server = ServerBuilder::default().build("127.0.0.1:0").await.unwrap();
+        let transport = connect_http(&http_config(server.local_addr().unwrap())).unwrap();
+        let mut module = RpcModule::new(());
+        let seen = calls.clone();
+        let expected_hex = good_hash.to_string();
+        module
+            .register_method("chain_getHeader", move |params, _, _| {
+                let [asked] = params.parse::<[String; 1]>().unwrap();
+                assert_eq!(asked, expected_hex);
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    wrong_json.clone()
+                } else {
+                    good_json.clone()
+                }
+            })
+            .unwrap();
+        let _handle = server.start(module);
+        let rpc = MidnightPublisherRpc::with_transport(transport);
+
+        let err = rpc
+            .block_ref(&good_hash)
+            .await
+            .expect_err("a header hashing to another block must be rejected");
+        let rendered = format!("{err:#}");
+        assert!(rendered.contains(&good_hash.to_string()), "{rendered}");
+        assert!(rendered.contains(&wrong_hash.to_string()), "{rendered}");
+        assert!(!rendered.contains('\u{2026}'), "{rendered}");
+        assert!(is_retryable(&err), "{err:#}");
+        assert!(!is_provider_throttled(&err), "{err:#}");
+
+        let expected_ref = BlockRef {
+            number: 1000,
+            hash: good_hash,
+            parent_hash: BlockHash::from_bytes([0x11; 32]),
+        };
+        assert_eq!(rpc.block_ref(&good_hash).await.unwrap(), expected_ref);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "the rejected header was not cached"
+        );
+        assert_eq!(rpc.block_ref(&good_hash).await.unwrap(), expected_ref);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "the verified header is cached"
+        );
     }
 }
