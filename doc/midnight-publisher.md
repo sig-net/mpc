@@ -93,3 +93,11 @@ Final attestations bind `(requestId, blockHeight, outputKind, serializedOutputLe
 As a convenience, MPC nodes may serve the serialized output they attest in a public cache. This helps dApp developers who lack access to a node that supports the required recovery method ([bidirectional-wire.md §3.2.2](bidirectional-wire.md#322-output-recovery)). For example, EVM RPC providers often make `debug_traceTransaction` available only on paid tiers.
 
 A node configured to provide this cache writes the serialized output to `v1/<networkId>/<signetContractAddress>/<requestId>.bin` before posting the attestation to the source chain. Here `networkId` identifies the Midnight network and `signetContractAddress` the singleton, not the responder. Clients can fetch the bytes by request ID from the endpoint advertised for their deployment and retry while they are not yet available. Providing a cache is optional.
+
+## Rollout of the versioned output
+
+From the release that carries the versioned output, every executed Midnight output the node attests starts with the two version bytes that compactc 0.38 writes, followed by the values of the request's output schema. This holds on every Midnight network, Mainnet included, and for every Midnight request: the node attests one format, and keeps nothing for contracts compiled before compactc 0.38.
+
+Failed and unviable outputs are empty in either format, so those requests still settle for every contract. An executed request of a contract compiled before compactc 0.38 no longer completes, because that contract reads its output without the version bytes. Application contracts are redeployed from the `@sig-net/midnight` 0.28 line, which compiles with compactc 0.38, to keep completing executed requests.
+
+The [attestation digest](bidirectional-wire.md#321-attestation-digest) covers the serialized output's length and hash, so two nodes that serialize an executed output in different formats sign different digests. While an upgrade to this release is rolling, nodes on the release and nodes before it cannot co-sign an executed Midnight response, and an executed request completes only once enough nodes to sign run the same release. Failed and unviable responses are signed alike by both.
