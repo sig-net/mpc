@@ -725,6 +725,31 @@ mod tests {
         );
     }
 
+    /// Only a voter's first two different votes are checked, so a bad third does no harm.
+    #[test]
+    fn a_bad_extra_vote_refuses_nothing() {
+        let chain = chain(1);
+        let target = &chain.blocks[1].header;
+        let forks = [1, 2, 3].map(|byte| {
+            let mut header = target.clone();
+            header.number += 1;
+            header.parent_hash = header_hash(target);
+            header.state_root = H256::repeat_byte(byte);
+            header
+        });
+        let mut votes = vec![(1, target), (2, target)];
+        votes.extend(forks.iter().map(|fork| (3, fork)));
+        let mut commit = sign_commit(target, &votes, 1, 0, forks.to_vec());
+        commit.commit.precommits[4].signature = [0; 64];
+        check(&encode_proof(&commit, &[])).unwrap();
+        commit.commit.precommits[3].signature = [0; 64];
+        refused(
+            check(&encode_proof(&commit, &[])),
+            "finality-proof-invalid",
+            "signature",
+        );
+    }
+
     /// The votes are measured from the lowest block a member voted for, even by a vote that
     /// does not count.
     #[test]
@@ -770,12 +795,15 @@ mod tests {
             }
             encode_proof(&commit, &chain.headers(2..=2))
         };
-        check(&proof(false)).unwrap();
-        refused(
-            check(&proof(true)),
-            "finality-proof-invalid",
-            "do not finalize",
-        );
+        // One run can pass by chance if the votes are taken in a `HashMap`'s order.
+        for _ in 0..20 {
+            check(&proof(false)).unwrap();
+            refused(
+                check(&proof(true)),
+                "finality-proof-invalid",
+                "do not finalize",
+            );
+        }
     }
 
     /// Digest items of other engines are hashed and dropped, however many there are.
@@ -932,6 +960,30 @@ mod tests {
             "finality-proof-invalid",
             "ended at block 9",
         );
+    }
+
+    /// As `sp-consensus-grandpa` encodes them.
+    #[test]
+    fn consensus_messages_have_the_indexes_of_the_nodes() {
+        let change = || ScheduledChange {
+            next_authorities: vec![],
+            delay: 8,
+        };
+        for (log, encoded) in [
+            (
+                ConsensusLog::ScheduledChange(change()),
+                &[1, 0, 8, 0, 0, 0][..],
+            ),
+            (
+                ConsensusLog::ForcedChange(7, change()),
+                &[2, 7, 0, 0, 0, 0, 8, 0, 0, 0],
+            ),
+            (ConsensusLog::OnDisabled(7), &[3, 7, 0, 0, 0, 0, 0, 0, 0]),
+            (ConsensusLog::Pause(7), &[4, 7, 0, 0, 0]),
+            (ConsensusLog::Resume(7), &[5, 7, 0, 0, 0]),
+        ] {
+            assert_eq!(log.encode(), encoded);
+        }
     }
 
     #[test]
