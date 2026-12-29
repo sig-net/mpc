@@ -192,6 +192,9 @@ fn compute_zcash_tx_params_digest(tx: &ZcashTxParams) -> anyhow::Result<[u8; 32]
         tx.input.amount
     );
 
+    // The digest folds `no_outputs` used slots, not `#maxOutputs` capacity;
+    // unlike EVM/Tron, no `Uint<16>` counter traverses unused slots, so
+    // `outputs.len()` needs no `u16::MAX` bound.
     let used_outputs = &tx.outputs[..usize::from(tx.no_outputs)];
 
     for output in used_outputs {
