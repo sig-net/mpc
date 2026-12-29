@@ -725,7 +725,7 @@ mod tests {
         );
     }
 
-    /// Only a voter's first two different votes are checked, so a bad third does no harm.
+    /// A voter's third different vote is only checked if it is the lowest of all votes.
     #[test]
     fn a_bad_extra_vote_refuses_nothing() {
         let chain = chain(1);
