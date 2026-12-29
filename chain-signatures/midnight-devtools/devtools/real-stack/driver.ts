@@ -1,9 +1,9 @@
 import { Transaction, hexlify, recoverAddress } from "ethers";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
-import { findDeployedContract, type FoundContract } from "@midnight-ntwrk/midnight-js/contracts";
-import { ContractState } from "@midnight-ntwrk/compact-runtime";
-import { indexerPublicDataProvider } from "@midnight-ntwrk/midnight-js-indexer-public-data-provider";
+import { findDeployedContract, type FoundContract } from "@midnightntwrk/midnight-js/contracts";
+import { ContractState } from "@midnightntwrk/compact-runtime-v1";
+import { indexerPublicDataProvider } from "@midnightntwrk/midnight-js-indexer-public-data-provider";
 import {
   buildDeployTransaction,
   deploySignetResponder,
@@ -58,7 +58,6 @@ import {
   type CallerContract,
   type CallerProviders,
 } from "./providers.js";
-import { runVault, runVaultPartialSend } from "./vault.js";
 import { walletCacheEnv } from "./wallet-cache.js";
 import { createCallerPrivateState } from "./witnesses.js";
 
@@ -712,6 +711,8 @@ async function dispatch(request: Request): Promise<unknown> {
     return {};
   }
   if (request.op === "runVault" || request.op === "runVaultPartialSend") {
+    // Loaded on demand, so the tests that drive no vault run without the ERC20 vault compiled.
+    const { runVault, runVaultPartialSend } = await import("./vault.js");
     return (request.op === "runVault" ? runVault : runVaultPartialSend)({
       config: active.config,
       artifactDir: active.artifactDir,
@@ -822,15 +823,13 @@ async function dispatch(request: Request): Promise<unknown> {
     const check =
       serializedOutput.length === 0
         ? pureCircuits.checkResponse0
-        : serializedOutput.length === 1
-          ? pureCircuits.checkResponse1
-          : serializedOutput.length === 8
-            ? pureCircuits.checkResponse8
-            : serializedOutput.length === 20
-              ? pureCircuits.checkResponse20
-              : serializedOutput.length === 32
-                ? pureCircuits.checkResponse32
-                : undefined;
+        : serializedOutput.length === 3
+          ? pureCircuits.checkResponse3
+          : serializedOutput.length === 22
+            ? pureCircuits.checkResponse22
+            : serializedOutput.length === 34
+              ? pureCircuits.checkResponse34
+              : undefined;
     if (check === undefined) throw new Error(`unsupported output width ${serializedOutput.length}`);
     const response = await waitFor("a verified respondBidirectional entry", async () => {
       for (const candidate of await active.reader.getRespondBidirectionalEvents(requestId)) {
@@ -866,20 +865,20 @@ async function dispatch(request: Request): Promise<unknown> {
       if (check(circuitInput, flipFirst(serializedOutput), responseKey))
         throw new Error("accepted tampered serialized output");
     }
-    const wrongWidth = new Uint8Array(serializedOutput.length === 32 ? 20 : 32);
+    const wrongWidth = new Uint8Array(serializedOutput.length === 34 ? 22 : 34);
     wrongWidth.set(serializedOutput.subarray(0, wrongWidth.length));
     const checkWrongWidth =
-      wrongWidth.length === 20 ? pureCircuits.checkResponse20 : pureCircuits.checkResponse32;
+      wrongWidth.length === 22 ? pureCircuits.checkResponse22 : pureCircuits.checkResponse34;
     if (checkWrongWidth(circuitInput, wrongWidth, responseKey))
       throw new Error("accepted serialized output at a different width");
     if (request.rejectPaddedReplay === true) {
-      const padded = new Uint8Array(8);
+      const padded = new Uint8Array(3);
       padded.set(serializedOutput);
-      if (pureCircuits.checkResponse8({ ...circuitInput, outputKind: 0 }, padded, responseKey))
+      if (pureCircuits.checkResponse3({ ...circuitInput, outputKind: 0 }, padded, responseKey))
         throw new Error("accepted a padded failure as an executed outcome");
       let rejected = false;
       try {
-        await active.caller.callTx.verifyResponse8({ ...circuitInput, outputKind: 0 }, padded);
+        await active.caller.callTx.verifyResponse({ ...circuitInput, outputKind: 0 }, padded);
       } catch (error) {
         if (!String(error).includes("Invalid attestation signature")) throw error;
         rejected = true;
@@ -891,15 +890,13 @@ async function dispatch(request: Request): Promise<unknown> {
     const verify =
       serializedOutput.length === 0
         ? active.caller.callTx.verifyResponse0
-        : serializedOutput.length === 1
+        : serializedOutput.length === 3
           ? active.caller.callTx.verifyResponse
-          : serializedOutput.length === 8
-            ? active.caller.callTx.verifyResponse8
-            : serializedOutput.length === 20
-              ? active.caller.callTx.verifyResponse20
-              : serializedOutput.length === 32
-                ? active.caller.callTx.verifyResponse32
-                : undefined;
+          : serializedOutput.length === 22
+            ? active.caller.callTx.verifyResponse22
+            : serializedOutput.length === 34
+              ? active.caller.callTx.verifyResponse34
+              : undefined;
     if (verify === undefined)
       throw new Error(`unsupported output width ${serializedOutput.length}`);
     await verify(circuitInput, serializedOutput);
