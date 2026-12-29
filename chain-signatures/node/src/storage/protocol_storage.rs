@@ -898,6 +898,63 @@ impl<A: ProtocolArtifact, Phase> ProtocolStorage<A, Phase> {
         }
     }
 
+    /// Delete this node's shares of artifacts that `owner` has spent, and return the ids
+    /// that need no retry. An id still generating does, since its share may yet be stored.
+    pub async fn remove_spent(
+        &self,
+        owner: Participant,
+        mut ids: Vec<A::Id>,
+    ) -> Result<Vec<A::Id>, StorageError> {
+        const SCRIPT: &str = r#"
+            local artifact_key = KEYS[1]
+            local owner_key = KEYS[2]
+            local removed = 0
+            for _, id in ipairs(ARGV) do
+                if redis.call("SREM", owner_key, id) == 1 then
+                    redis.call("HDEL", artifact_key, id)
+                    redis.call("UNLINK", artifact_key .. ':holders:' .. id)
+                    removed = removed + 1
+                end
+            end
+            return removed
+        "#;
+
+        // Read before the script: a share is stored before its generation ends.
+        {
+            let state = self.reserved.read().await;
+            ids.retain(|id| !state.contains_generating(id));
+        }
+        if ids.is_empty() {
+            return Ok(ids);
+        }
+
+        let start = Instant::now();
+        let Some(mut conn) = self.connect().await else {
+            return Err(StorageError::ConnectionFailed);
+        };
+        let removed: usize = redis::Script::new(SCRIPT)
+            .key(&self.artifact_key)
+            .key(owner_key(&self.owner_keys, owner))
+            .arg(&ids)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(|err| StorageError::RedisFailed(err.to_string()))?;
+
+        let elapsed = start.elapsed();
+        crate::metrics::storage::REDIS_LATENCY
+            .with_label_values(&[A::METRIC_LABEL, "remove_spent"])
+            .observe(elapsed.as_millis() as f64);
+        if removed > 0 {
+            tracing::info!(
+                ?owner,
+                removed,
+                ?elapsed,
+                "deleted shares of spent artifacts"
+            );
+        }
+        Ok(ids)
+    }
+
     /// Insert an artifact into storage under `owner`'s ownership set.
     /// Holders must be set on the artifact before calling this; they are
     /// persisted as a dedicated Redis set for later holder-tracking.

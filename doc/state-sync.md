@@ -42,7 +42,7 @@ The diagram shows one node's view of one artifact. The start dot and the end
 dot both stand for absent: the node holds nothing of the artifact yet, or no
 longer. The owner is the [proposer](glossary.md#proposer) of the artifact's
 generation and of every posit that consumes it; the others are the
-participants it lists in START. "After ACCEPTs" means the posit may start
+participants it lists in START, and for T9 also holders it leaves out. "After ACCEPTs" means the posit may start
 ([posit-state-machine.md](posit-state-machine.md)). The owner opens its slot
 or commits its artifact before it sends START, so the others never act on a
 START the owner could still back out of. One presignature posit moves two
@@ -54,7 +54,7 @@ stateDiagram-v2
     [*] --> Generating: T1 owner after ACCEPTs, others on START
     Generating --> stored: T2 generation completes
     Generating --> [*]: T3 generation fails
-    stored --> [*]: T9 state sync
+    stored --> [*]: T9 state sync, or others after a sign START
     stored --> Using: T7 others on START
     stored --> Pending: T4 owner, for a posit
     Pending --> Using: T6 owner after ACCEPTs
@@ -71,8 +71,9 @@ stateDiagram-v2
 | T4 | owner | it picks a triple pair for a presignature posit, or a presignature for a sign posit | `peek_mine` |
 | T5 | owner | the reservation ends without a commit: fewer than t active holders, rejects, timeout, or a slot or commit that failed with the artifact still in Redis | `ArtifactReservation` dropped, or `commit_reserved` failing to connect |
 | T6 | owner | after ACCEPTs, before it sends START | `ArtifactReservation::commit`, `commit_reserved` |
-| T7 | others | on START. A triple pair still `Generating` there is retried until the presignature generation's timeout. A holder left out of START, such as one whose ACCEPT came late, keeps its share until the owner's next sync request deletes it (SY6) | `take` |
+| T7 | others | on START. A triple pair still `Generating` there is retried until the presignature generation's timeout. A holder left out of a presignature START keeps its share of the triple pair until the owner's next sync request deletes it (SY6) | `take` |
 | T8 | owner, others | the consuming protocol ends, fails or does not start. The artifact never returns to Redis | `ArtifactTakenDropper` dropped |
+| T9 | others | a sign START named it, and the share is still stored when the sweep comes to it ([posit-state-machine.md](posit-state-machine.md)) | `remove_spent` |
 | T9 | others | the owner's sync request does not list it, or lists it and its records here are incomplete (section 3) | `remove_outdated` |
 | T9 | owner | a sync reply leaves it with fewer than t holders, or it has no holder set. Otherwise the reply only removes the replying peer from its holder set | `remove_holder_and_prune` |
 | T10 | owner | as T9 at the owner. The reservation stays until the START commit fails or the posit ends | `remove_holder_and_prune`, then `commit_reserved` fails |

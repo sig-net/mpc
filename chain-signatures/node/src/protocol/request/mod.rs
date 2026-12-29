@@ -29,17 +29,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 mod limiter;
 mod mailbox;
 mod metrics;
 mod organize;
 mod posit;
+mod spent;
 mod state;
 mod task;
 
 use limiter::SignLimiter;
+use spent::SpentShares;
 use task::SignTask;
 
 pub(crate) use mailbox::{PositMailbox, SignPositMessage};
@@ -370,7 +372,7 @@ impl SignatureSpawner {
             mailbox.push(msg);
             return;
         }
-        // Accept, Reject and Start only go to a node that already runs the task.
+        // Accept, Reject and a Start listing this node only go to a node that runs the task.
         if !matches!(msg.action, PositAction::Propose) {
             return;
         }
@@ -620,6 +622,9 @@ impl SignatureSpawner {
     ) -> anyhow::Result<()> {
         let mut posits = self.msg.subscribe_signature_posit().await;
         let signature_timeout = cfg.borrow().timeouts.signature_generation;
+        let spent_shares = SpentShares::default();
+        let mut sweeps = JoinSet::new();
+        sweeps.spawn(spent_shares.clone().run_sweeps(self.presignatures.clone()));
 
         let mut contract_watcher = self.contract.clone();
 
@@ -637,6 +642,15 @@ impl SignatureSpawner {
                     self.handle_sign(&governance, sign, signature_timeout);
                 }
                 Some((sign_id, kind, presignature_id, round, from, action)) = posits.recv() => {
+                    if let PositAction::Start(participants) = &action {
+                        // A listed node takes its share itself, unless START came too late.
+                        let listed = participants.contains(&governance.me);
+                        let delay = if listed { signature_timeout } else { Duration::ZERO };
+                        spent_shares.record(from, presignature_id, delay);
+                        if !listed {
+                            continue;
+                        }
+                    }
                     self.handle_posit(sign_id, kind, SignPositMessage { presignature_id, round, from, action });
                 }
                 Some(result) = self.tasks.join_next(), if !self.tasks.is_empty() => {

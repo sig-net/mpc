@@ -114,7 +114,7 @@ impl PositPhase {
 
                     // Check if the presignature available in storage
                     if !ctx.presignatures.contains(*presignature_id).await {
-                        tracing::warn!(
+                        tracing::info!(
                             ?sign_id,
                             presignature_id,
                             "deliberator does not have access to proposed presignature, rejecting"
@@ -342,6 +342,7 @@ impl PositPhase {
                                 sign_id,
                                 presignature_id,
                                 presignature.take(),
+                                &posit_participants,
                             ).await else {
                                 return state.reorganize("failed to commit presignature reservation");
                             };
@@ -376,6 +377,7 @@ impl PositPhase {
                             sign_id,
                             presignature_id,
                             presignature.take(),
+                            &posit_participants,
                         ).await else {
                             return state.reorganize("failed to commit presignature reservation");
                         };
@@ -394,10 +396,8 @@ impl PositPhase {
         })
     }
 
-    /// Proposer-only: commit the presignature, broadcast Start to the accepters,
-    /// and return that set with the committed presignature. `None` if the commit
-    /// failed, in which case nothing was broadcast. Accepters spend the
-    /// presignature on Start, so commit before announcing, not after.
+    /// Proposer-only: commit the presignature, then send Start, listing the accepters, to
+    /// all of `proposed`. Every receiver spends or drops its share, so commit comes first.
     async fn commit_and_start(
         ctx: &SignTask,
         state: &mut SignState,
@@ -405,6 +405,7 @@ impl PositPhase {
         sign_id: SignId,
         presignature_id: PresignatureId,
         presignature: Option<PresignatureReservation>,
+        proposed: &[Participant],
     ) -> Option<(Vec<Participant>, Option<Box<PresignatureTaken>>)> {
         let committed = match presignature {
             Some(reservation) => Some(Box::new(reservation.commit().await?)),
@@ -417,7 +418,7 @@ impl PositPhase {
         ctx.msg
             .broadcast_posit(
                 ctx.governance.me,
-                &participants,
+                proposed,
                 PositProtocolId::signature(sign_id, ctx.kind, presignature_id, state.round()),
                 PositAction::Start(participants.clone()),
             )

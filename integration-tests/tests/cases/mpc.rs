@@ -6,12 +6,13 @@ use integration_tests::mpc_fixture::message_collector::MessageCounter;
 use integration_tests::mpc_fixture::{MpcFixture, MpcFixtureBuilder};
 use mpc_node::backlog::{Backlog, SignEntry};
 use mpc_node::protocol::ProtocolState;
-use mpc_node::protocol::message::SendMessage;
+use mpc_node::protocol::message::{Message, PositProtocolId, SendMessage};
+use mpc_node::protocol::posit::PositAction;
 use mpc_node::protocol::presignature::Presignature;
 use mpc_node::storage::protocol_storage::{ProtocolArtifact, ProtocolStorage};
 use mpc_node::storage::triple_storage::TriplePair;
 use mpc_node::types::SignCommand;
-use mpc_primitives::Chain;
+use mpc_primitives::{Chain, IndexedSignRequest, RequestKind};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::sync::Arc;
@@ -888,6 +889,145 @@ async fn test_sign_no_presignature_waste() {
         assert_eq!(
             remaining, 0,
             "node {:?} still has {remaining} presignatures remaining",
+            node.me
+        );
+    }
+}
+
+/// A holder that START leaves out drops its share, with or without a task for
+/// the request, and a task that was left out still signs in a later round.
+#[test(tokio::test(flavor = "multi_thread"))]
+async fn test_sign_left_out_holder_drops_share() {
+    let accepted = Arc::new(tokio::sync::Notify::new());
+    let on_accept = Arc::clone(&accepted);
+    let network = MpcFixtureBuilder::default()
+        .only_generate_signatures()
+        // Longer than the test waits, so a node that wrongly joins fails it.
+        .with_timeouts(|t| t.signature_generation = Duration::from_secs(120))
+        .with_outgoing_message_filter(
+            0,
+            Box::new(move |SendMessage { message, .. }| {
+                if matches!(message, Message::Posit(posit) if posit.action == PositAction::Accept) {
+                    on_accept.notify_one();
+                }
+                true
+            }),
+        )
+        .build()
+        .await;
+    network
+        .assert_presignatures(1, Duration::from_millis(500))
+        .await;
+
+    // Round 0 elects node 1 for both requests, so node 0 does not propose in it.
+    let left_out = &network[0];
+    let stocked = left_out.presignature_storage.len_generated().await;
+    let request = Arc::new(super::helpers::sign_request(0, Chain::NEAR));
+    for node in &network.nodes[1..] {
+        request_from(node, &request).await;
+    }
+    network
+        .assert_publish_actions(1, Duration::from_secs(30))
+        .await;
+    wait_for_stock(left_out, stocked - 1).await;
+
+    // Node 1 leaves node 0 out after its Accept. Node 2 never gets this request,
+    // so it takes nodes 0 and 1 to sign it.
+    let request = Arc::new(super::helpers::sign_request(2, Chain::NEAR));
+    let (proposer, absent) = (&network[1], &network[2]);
+    let spent = proposer.owned_presignatures().await[0];
+    let kept = absent.owned_presignatures().await[0];
+    let taken = proposer.presignature_storage.take(spent, proposer.me).await;
+    assert!(taken.is_some());
+    let send = async |presignature_id, action| {
+        let id = PositProtocolId::signature(request.id, RequestKind::Sign, presignature_id, 0);
+        proposer
+            .msg_channel
+            .send_posit(proposer.me, left_out.me, id, action)
+            .await;
+    };
+    request_from(left_out, &request).await;
+    send(spent, PositAction::Propose).await;
+    tokio::time::timeout(Duration::from_secs(10), accepted.notified())
+        .await
+        .expect("node 0 should accept");
+    let start = PositAction::Start(vec![proposer.me, absent.me]);
+    send(kept, start.clone()).await;
+    send(spent, start).await;
+    wait_for_stock(left_out, stocked - 2).await;
+
+    request_from(proposer, &request).await;
+    network
+        .assert_publish_actions(2, Duration::from_secs(60))
+        .await;
+    // Node 1 does not own this one, so its START deleted nothing.
+    assert!(left_out.presignature_storage.contains(kept).await);
+}
+
+/// A listed holder that gets START too late to sign drops its share too, and so does
+/// one that is still generating the share when START arrives.
+#[test(tokio::test(flavor = "multi_thread"))]
+async fn test_sign_start_drops_late_shares() {
+    let network = MpcFixtureBuilder::default()
+        .only_generate_signatures()
+        .with_timeouts(|t| t.signature_generation = Duration::from_secs(3))
+        .build()
+        .await;
+    network
+        .assert_presignatures(1, Duration::from_millis(500))
+        .await;
+
+    let (holder, owner) = (&network[0], &network[1]);
+    let storage = &holder.presignature_storage;
+    let stocked = storage.len_generated().await;
+    let late = owner.owned_presignatures().await[0];
+    let generating = u64::MAX;
+    let mut slot = storage.create_slot(generating, owner.me).await.unwrap();
+
+    // Node 0 has no task for this request, as when it has already ended there.
+    let sign_id = super::helpers::sign_request(0, Chain::NEAR).id;
+    for (presignature_id, listed) in [
+        (late, vec![holder.me, owner.me]),
+        (generating, vec![owner.me]),
+    ] {
+        let id = PositProtocolId::signature(sign_id, RequestKind::Sign, presignature_id, 0);
+        owner
+            .msg_channel
+            .send_posit(owner.me, holder.me, id, PositAction::Start(listed))
+            .await;
+    }
+
+    // Long enough for a deletion to run, but too short for the listed node's.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(storage.contains(late).await);
+    let share =
+        super::helpers::dummy_presignature_with_holders(generating, vec![holder.me, owner.me]);
+    assert!(slot.insert(share, owner.me).await);
+    drop(slot);
+    wait_for_stock(holder, stocked - 1).await;
+    assert!(!storage.contains(late).await);
+    assert!(!storage.contains(generating).await);
+}
+
+/// Send a sign request to one node only.
+async fn request_from(node: &MpcFixtureNode, request: &Arc<IndexedSignRequest>) {
+    let (entry, _) = node.backlog.insert(Arc::clone(request)).await;
+    node.sign_tx
+        .send(SignCommand::Request(entry))
+        .await
+        .unwrap();
+}
+
+async fn wait_for_stock(node: &MpcFixtureNode, expected: usize) {
+    let reached = tokio::time::timeout(Duration::from_secs(10), async {
+        while node.presignature_storage.len_generated().await != expected {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    if reached.await.is_err() {
+        let stocked = node.presignature_storage.len_generated().await;
+        panic!(
+            "node {:?} holds {stocked} presignatures, expected {expected}",
             node.me
         );
     }

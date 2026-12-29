@@ -67,7 +67,7 @@ A **node restart** loses everything: the state lives only in memory and the
 request re-enters from the backlog at 0, so a node that restarts alone is
 behind its peers.
 
-Four things are held per node rather than kept per request: (i) the mesh's active set, used to select presignatures with shares held by reachable and up-to-date nodes, (ii) dead_ids, a bounded record of the `MAX_DEAD_IDS` most recently retired requests, (iii) the proposer permits, `MAX_CONCURRENT_PROPOSERS` per chain, and (iv) the early Proposes, peers' Proposes for requests without a running task yet (untracked, or held for governance), per sender and bounded by `EARLY_PROPOSES_PER_SENDER`. A posit arriving for a dead id is dropped. Without it, a late Propose would be kept as an early Propose that no task will ever read.
+Five things are held per node rather than kept per request: (i) the mesh's active set, used to select presignatures with shares held by reachable and up-to-date nodes, (ii) dead_ids, a bounded record of the `MAX_DEAD_IDS` most recently retired requests, (iii) the proposer permits, `MAX_CONCURRENT_PROPOSERS` per chain, (iv) the early Proposes, peers' Proposes for requests without a running task yet (untracked, or held for governance), per sender and bounded by `EARLY_PROPOSES_PER_SENDER`, and (v) the spent shares (`SpentShares`), the presignatures named in a START, per owner and bounded by `SPENT_SHARES_PER_OWNER`. A posit arriving for a dead id is dropped. Without it, a late Propose would be kept as an early Propose that no task will ever read.
 
 ## 2. Inside Organizing
 
@@ -123,7 +123,7 @@ stateDiagram-v2
     state "<b>PROPOSE sent</b>
     1. tally ACCEPT and REJECT
     2. with t or more ACCEPTs, after all replies or ACCEPT_POSIT_TIMEOUT, commit the presignature
-    3. send START to accepters" as ProposeSent
+    3. send START, listing the accepters, to the whole PROPOSE set" as ProposeSent
     state "Generating" as GenOut
 
     OrgIn --> ProposeSent: proposer, PROPOSE sent
@@ -184,8 +184,17 @@ None of the four messages is a cluster-wide broadcast.
 |---|---|
 | `PROPOSE` | the holders of the reserved presignature intersected with the active set, not all members |
 | `ACCEPT` | the proposer only |
-| `START` | the accepters only, a subset of the `PROPOSE` set |
+| `START` | the whole `PROPOSE` set; it lists the accepters, and only those sign |
 | `REJECT` | whoever sent the message being rejected |
+
+Any `START` from the owner means that the presignature is spent, so no share of
+it may stay in storage. `SignatureSpawner` notes the id before the message is
+routed, whatever state the request is in, and a periodic sweep deletes the share
+if the sender owns it: at once if `START` leaves the node out, after
+`Timeouts::signature_generation` if it lists the node, which has then used its
+share or got `START` too late. An id whose share is still generating, or whose
+deletion failed, stays for the next sweep. The task of a node left out is not
+told: it stays in its round and joins later ones with another presignature.
 
 A member outside the `PROPOSE` set is never told that round `r` is running. It
 sits in `Waiting for PROPOSE` until its timeout expires and bumps to `r+1`,
@@ -290,8 +299,8 @@ round overwrites the first, in arrival order. Two layers do this: the ingress
 one, and the per-round buffer above. The design argument for why one slot
 suffices is that a sender never has two active messages for one round: to a
 proposer a peer sends only ACCEPT or REJECT, and to a deliberator the proposer
-sends PROPOSE and then START, where START is only ever sent to a node whose
-ACCEPT it already received.
+sends PROPOSE and then START, where a START only reaches the mailbox of a node
+it lists, whose ACCEPT the proposer already received.
 
 **That argument assumes per-sender delivery order, which this system does not
 have.** Posit messages travel over HTTP, so two messages from one sender can

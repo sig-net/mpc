@@ -135,8 +135,9 @@ node.
 
 Every consumer but key generation recovers from a lost message by its own
 timeout and retries with fresh state ([protocol-properties.md D4](protocol-properties.md#6-design-invariants)).
-None relies on order between batches: a posit START goes only to nodes that
-accepted the PROPOSE, and cait-sith buffers messages by protocol step. All
+None relies on order between batches: a posit START lists only nodes that
+accepted the PROPOSE, a sign START that leaves a node out only makes it drop its
+share, and cait-sith buffers messages by protocol step. All
 consumers rely on M2 and M3, and on M5 to make progress; those whose messages
 carry secret shares also rely on M1.
 
