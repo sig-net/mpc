@@ -144,7 +144,7 @@ type VaultAction = keyof typeof REQUEST_MAPS;
 /** The actions whose start queues the request under an input index for a separate send. */
 type IndexedAction = Exclude<VaultAction, Action.deposit>;
 
-// A stale call waits for the call that makes it stale and the deposit it rides with to be proven.
+// The stale call's intent must outlive the proving of the transaction it rides in.
 const STALE_CALL_TTL_MS = 30 * 60_000;
 const CHAIN_ID = 31337n;
 const DEPOSIT_GAS: GasParams = {
@@ -751,32 +751,40 @@ class VaultRun {
   async partialSend(): Promise<VaultPartialSendResult> {
     const usdc = hexToBytes(this.targets.usdc);
     const inIndex = newInputIndex();
+    diagnostics("building the stale startApproveRouter");
     const staleCall = await this.buildCall("startApproveRouter", [inIndex, usdc]);
-    const stale = await fallibleCallTransaction(
-      this.providers.publicDataProvider,
-      this.input.config.networkId,
-      this.vaultAddress,
-      "startApproveRouter",
-      staleCall.built,
-      STALE_CALL_TTL_MS,
-    );
     await this.vault.callTx.startApproveRouter(inIndex, usdc);
     const depositArgs = [
       BigInt(await this.evm.provider.getTransactionCount(this.userEvm)),
       DEPOSIT_GAS,
       { erc20Address: usdc, amount: DEPOSIT_AMOUNT },
     ] as const;
-    const staleSegments = [...(stale.intents?.keys() ?? [])];
-    let deposit: { tx: UnprovenTransaction; requestId: Uint8Array } | undefined;
-    for (let attempt = 0; attempt < 32 && deposit === undefined; attempt += 1) {
-      const { built, tx } = await this.buildCall("startDeposit", [...depositArgs]);
-      if ([...(tx.intents?.keys() ?? [])].every((segment) => !staleSegments.includes(segment))) {
-        deposit = { tx, requestId: built.private.result };
+    // The ledger orders two intents' calls to one contract by segment, and refuses a fallible
+    // call ahead of a guaranteed one, so the deposit's segment must be the lower.
+    const segmentsOf = (tx: UnprovenTransaction) => [...(tx.intents?.keys() ?? [])];
+    let parts: { deposit: UnprovenTransaction; stale: UnprovenTransaction } | undefined;
+    let requestId: Uint8Array | undefined;
+    for (let attempt = 0; attempt < 32 && parts === undefined; attempt += 1) {
+      const { built, tx: deposit } = await this.buildCall("startDeposit", [...depositArgs]);
+      requestId = built.private.result;
+      const highest = Math.max(...segmentsOf(deposit));
+      for (let restamp = 0; restamp < 8 && parts === undefined; restamp += 1) {
+        const stale = await fallibleCallTransaction(
+          this.providers.publicDataProvider,
+          this.input.config.networkId,
+          this.vaultAddress,
+          "startApproveRouter",
+          staleCall.built,
+          STALE_CALL_TTL_MS,
+        );
+        if (Math.min(...segmentsOf(stale)) > highest) parts = { deposit, stale };
       }
     }
-    if (deposit === undefined) throw new Error("could not keep the deposit and stale call apart");
-    const { requestId } = deposit;
-    const tx = deposit.tx.merge(stale);
+    if (parts === undefined || requestId === undefined) {
+      throw new Error("could not order the deposit's segment below the stale call's");
+    }
+    diagnostics(`submitting the deposit ${bytesToHex(requestId)} beside the stale call`);
+    const tx = parts.deposit.merge(parts.stale);
     const placement = placementOf(tx);
     const proven = await this.providers.proofProvider.proveTx(
       LedgerTransaction.seal("v9", "Unproven", tx),
