@@ -187,7 +187,16 @@ export pure circuit checkResponse0(response: RespondBidirectionalEventV1, serial
   return verifyRespondBidirectionalEventV1<0>(serializedOutput, response, responseKey);
 }
 
-export circuit verifyResponse(response: RespondBidirectionalEventV1, serializedOutput: Bytes<3>): [] {
+export circuit verifyResponse2(response: RespondBidirectionalEventV1, serializedOutput: Bytes<2>): [] {
+  consumeResponse<2>(response, serializedOutput);
+  assert(response.outputKind == OutputKind.executed, "Expected executed outcome");
+}
+
+export pure circuit checkResponse2(response: RespondBidirectionalEventV1, serializedOutput: Bytes<2>, responseKey: Secp256k1Point): Boolean {
+  return verifyRespondBidirectionalEventV1<2>(serializedOutput, response, responseKey);
+}
+
+export circuit verifyResponse3(response: RespondBidirectionalEventV1, serializedOutput: Bytes<3>): [] {
   consumeResponse<3>(response, serializedOutput);
   assert(response.outputKind == OutputKind.executed, "Expected executed outcome");
   assert(deserialize<BoolResponse, 3>(serializedOutput).success, "Foreign call reported failure");

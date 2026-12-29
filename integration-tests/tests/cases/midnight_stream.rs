@@ -28,6 +28,7 @@ use test_log::test;
 
 const EVENT_TIMEOUT: Duration = Duration::from_secs(8 * 60);
 const RETURN_TRUE_RUNTIME_BYTECODE: &str = "600160005260206000f3";
+const STOP_RUNTIME_BYTECODE: &str = "00";
 
 struct OutputCase {
     name: String,
@@ -50,9 +51,14 @@ struct OutputVector {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OutputTrace {
-    return_data_hex: Option<String>,
+#[serde(tag = "kind")]
+enum OutputTrace {
+    Output {
+        #[serde(rename = "returnDataHex")]
+        return_data_hex: String,
+    },
+    NoReturnData,
+    NotTraced,
 }
 
 fn output_cases() -> anyhow::Result<Vec<OutputCase>> {
@@ -91,25 +97,30 @@ fn output_cases() -> anyhow::Result<Vec<OutputCase>> {
     let oracle: Oracle = serde_json::from_str(include_str!(
         "../../../chain-signatures/midnight-respond-codec/tests/fixtures/midnight_respond_vectors.json"
     ))?;
-    for (name, contract, cache_outage) in [
+    for (name, runtime, cache_outage) in [
         (
             "uint256 340282366920938463463374607431768211456 is little-endian",
-            "MidnightUint256Output",
+            solidity_runtime("MidnightUint256Output")?,
             false,
         ),
         (
             "address keeps wire byte order",
-            "MidnightAddressOutput",
+            solidity_runtime("MidnightAddressOutput")?,
             false,
         ),
         (
             "bytes12 then address keep schema order in a 64-byte schema",
-            "MidnightTagThenAddressOutput",
+            solidity_runtime("MidnightTagThenAddressOutput")?,
+            false,
+        ),
+        (
+            "void call without return data attests the version bytes alone",
+            hex::decode(STOP_RUNTIME_BYTECODE)?,
             false,
         ),
         (
             "trailing words past the last field are ignored",
-            "MidnightTrailingWordOutput",
+            solidity_runtime("MidnightTrailingWordOutput")?,
             true,
         ),
     ] {
@@ -119,17 +130,14 @@ fn output_cases() -> anyhow::Result<Vec<OutputCase>> {
             .find(|vector| vector.name == name)
             .with_context(|| format!("missing SDK oracle case: {name}"))?;
         anyhow::ensure!(vector.is_contract_call, "{name}: not a contract call");
-        let artifact = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("fixtures/evm/{contract}.json"));
-        let artifact: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(&artifact).with_context(|| format!("reading {}", artifact.display()))?,
-        )?;
-        let runtime = artifact["deployedBytecode"]
-            .as_str()
-            .context("Solidity fixture has no deployed bytecode")?;
+        let expected_call_result = match &vector.trace {
+            OutputTrace::Output { return_data_hex } => hex::decode(return_data_hex)?,
+            OutputTrace::NoReturnData => Vec::new(),
+            OutputTrace::NotTraced => anyhow::bail!("{name}: live output case must be traced"),
+        };
         cases.push(OutputCase {
             name: name.into(),
-            runtime: hex::decode(runtime.trim_start_matches("0x"))?.into(),
+            runtime: runtime.into(),
             output_schema: hex::decode(&vector.output_schema_hex)?,
             expected_output: hex::decode(
                 vector
@@ -137,21 +145,24 @@ fn output_cases() -> anyhow::Result<Vec<OutputCase>> {
                     .as_ref()
                     .context("live output case must be accepted by the SDK")?,
             )?,
-            expected_call_result: Some(
-                hex::decode(
-                    vector
-                        .trace
-                        .return_data_hex
-                        .as_ref()
-                        .context("live output case must have return data")?,
-                )?
-                .into(),
-            ),
+            expected_call_result: Some(expected_call_result.into()),
             failed: false,
             cache_outage,
         });
     }
     Ok(cases)
+}
+
+fn solidity_runtime(contract: &str) -> anyhow::Result<Vec<u8>> {
+    let artifact = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("fixtures/evm/{contract}.json"));
+    let artifact: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&artifact).with_context(|| format!("reading {}", artifact.display()))?,
+    )?;
+    let runtime = artifact["deployedBytecode"]
+        .as_str()
+        .context("Solidity fixture has no deployed bytecode")?;
+    Ok(hex::decode(runtime.trim_start_matches("0x"))?)
 }
 
 async fn wait_for_completed_checkpoint(
