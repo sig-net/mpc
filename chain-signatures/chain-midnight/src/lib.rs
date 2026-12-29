@@ -26,6 +26,8 @@ mod intent;
 mod landing_watch;
 mod native;
 mod output_storage;
+#[expect(dead_code, reason = "the indexer does not read through it yet")]
+mod proofs;
 mod publisher;
 mod reader;
 pub mod records;

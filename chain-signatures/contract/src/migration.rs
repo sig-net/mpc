@@ -29,9 +29,9 @@ use crate::update::ProposedUpdates;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use mpc_primitives::{Chain, CheckpointDigest, SignId};
-use near_sdk::PublicKey;
 use near_sdk::store::IterableMap;
-use std::collections::HashMap;
+use near_sdk::{AccountId, PublicKey};
+use std::collections::{HashMap, HashSet};
 
 /// Config as currently deployed on every network: carries the removed timeouts,
 /// network-wide stockpile caps and the dynamic `other` maps (borsh: each value is
@@ -166,6 +166,109 @@ impl PreviousProtocolContractState {
     }
 }
 
+/// `Chain` as deployed through 1.26.0 (`4f6aecfe2`). Borsh indexes variants by
+/// position, so the retired `Hydration` variant is still persisted as tag 4.
+#[expect(
+    clippy::upper_case_acronyms,
+    reason = "mirrors the deployed `Chain::NEAR` variant name"
+)]
+#[derive(
+    BorshDeserialize, BorshSerialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+pub enum PreviousChain {
+    NEAR,
+    Ethereum,
+    Solana,
+    Bitcoin,
+    Hydration,
+    Canton,
+    Midnight,
+    Tron,
+}
+
+impl PreviousChain {
+    /// `None` for a retired chain.
+    fn upgrade(self) -> Option<Chain> {
+        match self {
+            Self::NEAR => Some(Chain::NEAR),
+            Self::Ethereum => Some(Chain::Ethereum),
+            Self::Solana => Some(Chain::Solana),
+            Self::Bitcoin => Some(Chain::Bitcoin),
+            Self::Hydration => None,
+            Self::Canton => Some(Chain::Canton),
+            Self::Midnight => Some(Chain::Midnight),
+            Self::Tron => Some(Chain::Tron),
+        }
+    }
+}
+
+/// `CheckpointDigest` as deployed.
+#[derive(
+    BorshDeserialize, BorshSerialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+pub struct PreviousCheckpointDigest {
+    pub chain: PreviousChain,
+    pub height: u64,
+    pub digest: [u8; 32],
+}
+
+/// `CheckpointVotes` as deployed.
+#[derive(BorshDeserialize, BorshSerialize, Default)]
+pub struct PreviousCheckpointVotes {
+    pub votes: HashMap<PreviousCheckpointDigest, HashSet<AccountId>>,
+}
+
+/// Crosses an `IterableMap` to other key/value types with its key count intact;
+/// `IterableMap::new` would reset it to zero.
+pub(crate) fn remap<K1, V1, K2, V2>(map: &IterableMap<K1, V1>) -> IterableMap<K2, V2>
+where
+    K1: BorshSerialize + Ord,
+    V1: BorshSerialize,
+    K2: BorshSerialize + Ord,
+    V2: BorshSerialize,
+{
+    let bytes = borsh::to_vec(map).expect("a u32 and a byte prefix serialize");
+    IterableMap::try_from_slice(&bytes).expect("deserializes what was just serialized")
+}
+
+/// Removes the retired chain's checkpoint key, which fails `IterableMap` iteration.
+///
+/// Runs after every parse path: the deployed layout parses as `MpcContract`,
+/// so `Previous*::upgrade` never sees live state.
+pub(crate) fn retire_hydration_checkpoint(
+    latest_checkpoints: &mut IterableMap<Chain, CheckpointDigest>,
+) {
+    let mut legacy: IterableMap<PreviousChain, PreviousCheckpointDigest> =
+        remap(latest_checkpoints);
+    let retired = PreviousChain::Hydration;
+    // A lookup-only entry's index names a live key, which `remove` would evict.
+    if legacy.keys().any(|key| *key == retired) && legacy.contains_key(&retired) {
+        legacy.remove(&retired);
+    }
+    *latest_checkpoints = remap(&legacy);
+}
+
+/// Drops the retired chain's votes, which would fail the `STATE` parse.
+fn upgrade_votes(votes: PreviousCheckpointVotes) -> CheckpointVotes {
+    CheckpointVotes {
+        votes: votes
+            .votes
+            .into_iter()
+            .filter_map(|(digest, voters)| {
+                let chain = digest.chain.upgrade()?;
+                Some((
+                    CheckpointDigest {
+                        chain,
+                        height: digest.height,
+                        digest: digest.digest,
+                    },
+                    voters,
+                ))
+            })
+            .collect(),
+    }
+}
+
 /// The state currently deployed on devnet (`dev.sig-net.testnet`): the current
 /// protocol state with the previous config layout.
 #[derive(BorshDeserialize, BorshSerialize)]
@@ -175,7 +278,7 @@ pub(crate) struct PreviousDevnet {
     pub proposed_updates: ProposedUpdates,
     pub config: PreviousConfig,
     pub latest_checkpoints: IterableMap<Chain, CheckpointDigest>,
-    pub checkpoint_votes: CheckpointVotes,
+    pub checkpoint_votes: PreviousCheckpointVotes,
 }
 
 impl PreviousDevnet {
@@ -186,7 +289,7 @@ impl PreviousDevnet {
             proposed_updates: self.proposed_updates,
             config: self.config.upgrade(),
             latest_checkpoints: self.latest_checkpoints,
-            checkpoint_votes: self.checkpoint_votes,
+            checkpoint_votes: upgrade_votes(self.checkpoint_votes),
         }
     }
 }
@@ -199,7 +302,7 @@ pub(crate) struct PreviousTestnet {
     pub proposed_updates: ProposedUpdates,
     pub config: PreviousConfig,
     pub latest_checkpoints: IterableMap<Chain, CheckpointDigest>,
-    pub checkpoint_votes: CheckpointVotes,
+    pub checkpoint_votes: PreviousCheckpointVotes,
 }
 
 impl PreviousTestnet {
@@ -210,7 +313,7 @@ impl PreviousTestnet {
             proposed_updates: self.proposed_updates,
             config: self.config.upgrade(),
             latest_checkpoints: self.latest_checkpoints,
-            checkpoint_votes: self.checkpoint_votes,
+            checkpoint_votes: upgrade_votes(self.checkpoint_votes),
         }
     }
 }
@@ -223,7 +326,7 @@ pub(crate) struct PreviousMainnet {
     pub proposed_updates: ProposedUpdates,
     pub config: PreviousConfig,
     pub latest_checkpoints: IterableMap<Chain, CheckpointDigest>,
-    pub checkpoint_votes: CheckpointVotes,
+    pub checkpoint_votes: PreviousCheckpointVotes,
 }
 
 impl PreviousMainnet {
@@ -234,7 +337,7 @@ impl PreviousMainnet {
             proposed_updates: self.proposed_updates,
             config: self.config.upgrade(),
             latest_checkpoints: self.latest_checkpoints,
-            checkpoint_votes: self.checkpoint_votes,
+            checkpoint_votes: upgrade_votes(self.checkpoint_votes),
         }
     }
 }
@@ -350,7 +453,7 @@ mod tests {
                 other: HashMap::new(),
             },
             latest_checkpoints: IterableMap::new(StorageKey::LatestCheckpointDigests),
-            checkpoint_votes: CheckpointVotes::new(),
+            checkpoint_votes: PreviousCheckpointVotes::default(),
         };
 
         let bytes = borsh::to_vec(&devnet).unwrap();

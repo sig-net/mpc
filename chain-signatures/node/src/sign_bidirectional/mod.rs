@@ -255,6 +255,7 @@ mod tests {
     fn validate_rejects_unsupported_target_chain() {
         assert!(solana_event(Chain::Ethereum).validate().is_ok());
         assert!(solana_event(Chain::Solana).validate().is_err());
+        assert!(solana_event(Chain::Zcash).validate().is_err());
     }
 
     #[test]
@@ -270,17 +271,8 @@ mod tests {
     #[test]
     fn check_request_fields_accepts_only_the_sdk_fields() {
         type Edit = fn(&mut SignBidirectionalEvent);
-        let cases: [(&str, Edit, bool); 11] = [
+        let cases: [(&str, Edit, bool); 9] = [
             ("as the SDKs send it", |_| {}, true),
-            ("from Hydration", |e| e.chain = Chain::Hydration, true),
-            (
-                "from Hydration, algo lowercase",
-                |e| {
-                    e.chain = Chain::Hydration;
-                    e.algo = "ecdsa".to_string();
-                },
-                false,
-            ),
             ("from Canton", |e| e.chain = Chain::Canton, true),
             (
                 "algo secp256k1",

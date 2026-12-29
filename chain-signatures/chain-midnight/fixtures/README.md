@@ -1,6 +1,6 @@
 # Fixtures
 
-The fixtures come from one local `midnight-integration` capture chain at `c171225731f5ca07028fcd6caa6ced853ed139ef`, running `@sig-net/midnight-contract@0.20.0-rc.1`. Its singleton address was `b116cd0482b84922e761278a25d1ee2305fd6d630f0d48954d2af6537f8e214e`, its caller address was `e4ae041a1c3f1538902c6a8f5aedb1e791b66cef7a715114153f3bba44a87eb6`, and all three captured events carry request id `1cd10eb1f4fa5c665084d24a7982b09aa321886dce77d85b5f6feee0687a414b`.
+Except where a section says otherwise, the fixtures come from one local `midnight-integration` capture chain at `c171225731f5ca07028fcd6caa6ced853ed139ef`, running `@sig-net/midnight-contract@0.20.0-rc.1`. Its singleton address was `b116cd0482b84922e761278a25d1ee2305fd6d630f0d48954d2af6537f8e214e`, its caller address was `e4ae041a1c3f1538902c6a8f5aedb1e791b66cef7a715114153f3bba44a87eb6`, and all three captured events carry request id `1cd10eb1f4fa5c665084d24a7982b09aa321886dce77d85b5f6feee0687a414b`.
 
 `caller-post-state-156.mn` is the caller's raw `contract-state[v8]` blob at the notify block, with its request index at ledger field 4. `golden-state-caller-156.json` is this crate's native decode of those bytes. The golden is a regression snapshot of our decoder and pinned ledger crates, not independent evidence that the decode is correct; the raw transaction fixtures are the producer evidence for the event names and payloads.
 
@@ -45,7 +45,19 @@ The checkpoint regression test inserts `Ckpt` markers before, between and after 
 
 Both tests exercise the production reader with modified copies of the captured transaction. They do not reseal the intent, pay changed fees or establish node acceptance. The checked-in capture files remain unchanged.
 
-To recapture, run the real vault integration suite, record the node block hash, block body, metadata and `System.Events` at the selected hash, decode `Midnight.send_mn_transaction` using that metadata, and save the argument bytes without reserialization. Confirm the node event status, ledger transaction hash, singleton address, native call ordinal, physical segment and payload against the same capture. These files contain neither GRANDPA finality proofs nor storage read proofs.
+To recapture, run the real vault integration suite, record the node block hash, block body, metadata and `System.Events` at the selected hash, decode `Midnight.send_mn_transaction` using that metadata, and save the argument bytes without reserialization. Confirm the node event status, ledger transaction hash, singleton address, native call ordinal, physical segment and payload against the same capture. These files contain neither GRANDPA finality proofs nor storage read proofs; the captures below do.
+
+## Finality and state proofs
+
+Three captures of the public Preview node, `https://rpc.preview.midnight.network`, taken on 2026-12-22 and 2026-12-23 at runtime `2001100`. The verifier's tests check them as the indexer does. The JSON files hold the RPC answers unchanged, under names of our own.
+
+| Fixture | Content |
+|---|---|
+| `preview-block-648658.json` | The finalized head `finalizedHead` (`chain_getFinalizedHead`), its `header` and `extrinsics` (`chain_getBlock`), its `finalityProof` (`grandpa_proveFinality`, signed by 5 of the 6 authorities of set 7613), a `stateProof` (`state_getReadProof`) that covers `System.Events` and the `systemEvents` that `state_getStorage` served |
+| `preview-set-change-648492.json` | Block 648491, the last but one of set 7612: its `hash`, `header`, a `stateProof` of `Grandpa.Authorities` and `Grandpa.CurrentSetId`, and its `finalityProof`, which is for block 648492 and carries that block's header with the change to set 7613; `nextStateProof` proves the same two entries at block 648492. Both sets have the same six keys, so a change of members is only covered by the synthetic chains in `src/proofs/testing.rs` |
+| `preview-runtime-2001100-code-proof.scale` | The trie nodes of `state_getReadProof` for `:code` and `:pending_code` at block 669140, `0xe7efa258f2da2f82fd9e215d63ebac72728b5176332f16ec059869ea78aa02fe`, as a SCALE `Vec<Vec<u8>>`. The test compares the metadata this code gives with the SHA-256 of what `state_getMetadata` served at the same block |
+
+To recapture, call the named methods at one finalized block; for the change of set at the last but one block of a set, whose finality proof is for the block after it, and read `nextStateProof` there. Then update what the tests pin: the block numbers, the set ids and size, the state root, the code's length and version, and the SHA-256 of its metadata.
 
 ## Publisher fixtures
 
