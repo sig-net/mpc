@@ -23,7 +23,7 @@ ANCHOR_VERSION="0.31.1"
 NEXTEST_VERSION="0.9.145"
 FOUNDRY_VERSION="v1.10.0"
 CANTON_SDK="3.5.1"
-COMPACTC_VERSION="0.36.0"
+COMPACTC_VERSION="0.38.0"
 CARGO_NEAR_VERSION="$(sed -n 's/^VERSION="\(.*\)"/\1/p' "$(dirname "$0")/install-cargo-near.sh")"
 
 MODE="${1:-}"
@@ -100,7 +100,7 @@ check_node() {
 check_midnight() {
     check_node
     if have npm; then ok "npm $(npm -v 2>/dev/null)"; else miss "npm (ships with node)"; fi
-    if have compact; then ok "compact"; else miss "compact launcher 0.5.3 + compactc ${COMPACTC_VERSION}"; hint "see .github/workflows/test-chain-midnight.yml (Linux pins)"; fi
+    if have compact; then ok "compact"; else miss "compact launcher 0.6.0 + compactc ${COMPACTC_VERSION}"; hint "see .github/workflows/test-chain-midnight.yml (Linux pins)"; fi
 }
 
 check_extended() {
@@ -242,7 +242,7 @@ ensure_extended() {
     fi
     ensure_node
     if [ "$OS" = "Linux" ] && ! have compact; then
-        curl --proto '=https' --tlsv1.2 -LsSf --retry 4 -o /tmp/compact-installer.sh https://github.com/midnightntwrk/compact/releases/download/compact-v0.5.3/compact-installer.sh
+        curl --proto '=https' --tlsv1.2 -LsSf --retry 4 -o /tmp/compact-installer.sh https://github.com/midnightntwrk/compact/releases/download/compact-v0.6.0/compact-installer.sh
         sh /tmp/compact-installer.sh
         COMPACTC_DIR="$HOME/.compact/versions/${COMPACTC_VERSION}/x86_64-unknown-linux-musl"
         mkdir -p "$COMPACTC_DIR"

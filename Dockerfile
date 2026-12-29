@@ -9,8 +9,8 @@ FROM debian:bookworm-20261218-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f0
 RUN apt-get update && apt-get install --assume-yes --no-install-recommends ca-certificates curl
 WORKDIR /tmp/midnight
 RUN curl -fsSL --retry 4 -o responder.tgz \
-      https://registry.npmjs.org/@sig-net/midnight-responder/-/midnight-responder-0.26.0.tgz \
-    && echo "1ac5feea1aea9212cba27e7914a497d66558c4bfd97dedf77241d6fb7dec4038  responder.tgz" | sha256sum -c \
+      https://registry.npmjs.org/@sig-net/midnight-responder/-/midnight-responder-0.28.0-rc.3.tgz \
+    && echo "185cef0b6ee592344e508e1e3af15cf98797706f34de96f1e14ed6e2866198c7  responder.tgz" | sha256sum -c \
     && tar -xzf responder.tgz \
     && mkdir -p /out/signet-responder/keys /out/signet-responder/zkir /out/zk-params/dust/10 \
     && for circuit in respond respondBidirectional; do \
