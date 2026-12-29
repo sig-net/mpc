@@ -124,7 +124,11 @@ impl ChainConfig for Chain {
             Chain::Canton => RespondEncoding::RespondSchema(SerDeserFormat::Abi),
             // Solana uses Borsh for bidirectional responses; non-bidirectional
             // variants keep the legacy Borsh default.
-            Chain::Solana | Chain::NEAR | Chain::Ethereum | Chain::Bitcoin | Chain::Tron
+            Chain::Solana
+            | Chain::NEAR
+            | Chain::Ethereum
+            | Chain::Bitcoin
+            | Chain::Tron
             | Chain::Zcash => RespondEncoding::RespondSchema(SerDeserFormat::Borsh),
         }
     }
