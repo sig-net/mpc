@@ -18,8 +18,8 @@
   },
   "compiler": "0.36.0",
   "runtime": "0.21.0",
-  "reference": "@sig-net/midnight@0.27.0-rc.10/src/Signet.compact",
-  "referenceCommit": "336e65fe4e9cfe80a5e7278059cbc73e9b535089",
+  "reference": "@sig-net/midnight@0.27.0/src/Signet.compact",
+  "referenceCommit": "1a6f3a7a6c46fe901b342583ebe0bcd5c5a003ef",
   "request": {
     "name": "sample",
     "requestId": "133b47df5e21b41b7ed0070c41f21c4a2afab914d4148d16b2c4872545ccdb00",

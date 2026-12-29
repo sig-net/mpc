@@ -26,6 +26,8 @@ mod intent;
 mod landing_watch;
 mod native;
 mod output_storage;
+#[expect(dead_code, reason = "the indexer does not read through it yet")]
+mod proofs;
 mod publisher;
 mod reader;
 pub mod records;
@@ -38,12 +40,12 @@ mod test_utils;
 mod tx;
 pub(crate) mod types;
 
-pub use attestation::validate_attestation_response;
+pub use attestation::{ATTESTATION_HASHER, validate_attestation_response};
 pub use config::{IndexerConfig, MidnightConfig, OutputStorageConfig, PublisherConfig, RpcConfig};
 pub use funding::DustCheckpointStore;
 pub use indexer::MidnightIndexer;
 pub use output_storage::OUTPUT_OBJECT_PREFIX;
-pub use publisher::{RecoveringMidnightPublisher, ResponseAwaiter};
+pub use publisher::RecoveringMidnightPublisher;
 #[cfg(feature = "sandbox")]
 pub use rpc::reads::probe_network_id;
 pub use types::{MidnightAddress, NetworkId, UnsupportedNetwork};

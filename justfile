@@ -6,7 +6,7 @@ default:
     @just --list
 
 # Check system dependencies without installing (Linux/macOS)
-# Usage: just setup-check [scope] (scope="" core, or "all" for Solana/Anchor/Java/dpm/Compact too)
+# Usage: just setup-check [scope] (scope="" core, "midnight" for Midnight build tools, or "all" for Solana/Anchor/Java/dpm/Node.js/npm/Compact too)
 setup-check scope="":
     ./scripts/setup-deps.sh --check {{scope}}
 alias sc := setup-check
@@ -79,9 +79,10 @@ fmt:
 # parallel but skips doctests, so those run separately.
 # Usage: just test-unit [filter]
 test-unit filter="":
-    cargo nextest run --workspace --exclude integration-tests --no-tests=warn {{filter}}
+    cargo nextest run --workspace --exclude integration-tests --exclude mpc-stack --no-tests=warn {{filter}}
+    cargo nextest run -p mpc-stack --no-tests=warn {{filter}}
     cargo nextest run -p mpc-node --lib --features test-feature --no-tests=warn {{filter}}
-    cargo test --workspace --exclude integration-tests --doc {{filter}}
+    cargo test --workspace --exclude integration-tests --exclude mpc-stack --doc {{filter}}
 alias tu := test-unit
 
 # Full CI gate locally: format check + clippy + unit tests
@@ -114,7 +115,7 @@ build target="":
     elif [ "{{target}}" = "test-node" ]; then \
       cargo build -p mpc-node --release --features test-feature,debug-page; \
     elif [ "{{target}}" = "midnight" ]; then \
-      cd chain-signatures/midnight-devtools && npm ci && npm run compile:real-stack-caller && npm run compile:real-stack-vault && npm run typecheck:real-stack; \
+      ./scripts/setup-deps.sh --check midnight && cd chain-signatures/midnight-devtools && npm ci && npm run compile:real-stack-caller && npm run compile:real-stack-vault && npm run compile:real-stack-tron-vault && npm run typecheck:real-stack; \
     elif [ "{{target}}" = "tests" ]; then \
       cargo build -p integration-tests --tests; \
     elif [ "{{target}}" = "compat" ]; then \
@@ -169,16 +170,52 @@ test-tron-tre:
     # deterministic key; concurrent builds share a TRE block window and
     # produce identical bytes (AlreadyKnown), spread builds do not.
     TRON_ENDPOINT=http://127.0.0.1:{{tre-port}} \
+    TRON_NETWORK=tre \
     TRON_PRIVATE_KEY=0000000000000000000000000000000000000000000000000000000000000001 \
     TRON_TOKEN_ARTIFACT=tests/fixtures/tre/gate-token.json \
     TRON_DEADLINE_SECS=60 \
     cargo test -p mpc-chain-tron --test live_gate -- --ignored --nocapture --test-threads 1
 
-# Midnight real-stack tests (ignored by default; each starts a Midnight node/indexer/proof-server,
-# Anvil and an MPC cluster). Runs one named test from cases::midnight_stream, or all of them.
+_check-midnight-fixtures $test="":
+    #!/usr/bin/env sh
+    set -eu
+    out="$(./scripts/setup-deps.sh --check node 2>&1)" || { printf '%s\n' "$out" >&2; exit 1; }
+    pkg="chain-signatures/midnight-devtools"
+    miss=0
+    check_path() {
+        if [ ! -e "$1" ]; then
+            printf 'missing - %s\n' "$1" >&2
+            miss=1
+        fi
+    }
+    check_path "$pkg/node_modules/.bin/tsx"
+    check_path "$pkg/node_modules/@sig-net/midnight-responder/dist/managed/keys/respond.prover"
+    check_path "$pkg/devtools/real-stack/managed/SignetSigner/contract/index.js"
+    contracts="caller erc20-vault"
+    # driver.ts loads tron-vault on demand only for the Tron vault test.
+    if [ -z "$test" ] || [ "$test" = "midnight_vault_tron_withdraw_with_real_mpc" ]; then
+        contracts="$contracts tron-vault"
+    fi
+    for contract in $contracts; do
+        check_path "$pkg/devtools/real-stack/managed/$contract/contract/index.js"
+        check_path "$pkg/devtools/real-stack/managed/$contract/keys"
+    done
+    if [ "$miss" -ne 0 ]; then
+        printf 'Midnight fixtures are missing; run `just build midnight` first.\n' >&2
+        exit 1
+    fi
+
+# Midnight real-stack tests (ignored by default; each starts a Midnight node/indexer/proof-server
+# and an MPC cluster, with Anvil or, for the Tron vault test, a TRE chain). Runs one named test
+# from cases::midnight_stream, or all of them.
 # Usage: just test-midnight [test]
-test-midnight test="": (setup "")
+test-midnight test="": (_check-midnight-fixtures test) (setup "")
     cargo nextest run -p integration-tests --test lib --run-ignored only --no-capture -E '{{ if test == "" { "test(/^cases::midnight_stream::/)" } else { "test(=cases::midnight_stream::" + test + ")" } }}'
+
+# Midnight real-stack test of the Tron vault's deposit and withdraw (ignored by default);
+# the cluster starts a TRE chain (tronbox/tre:2.0.0) in place of Anvil and points every MPC node at it.
+# Usage: just test-midnight-tron
+test-midnight-tron: (test-midnight "midnight_vault_tron_withdraw_with_real_mpc")
 
 # Canton tests (default: stream; e2e via `just test-canton cases::canton`)
 test-canton filter="canton_stream": (setup "")

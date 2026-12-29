@@ -18,7 +18,8 @@ mod tx_params;
 pub use signet_primitives::*;
 
 pub use attestation::{
-    AttestationError, AttestationMetadata, AttestationOutcomeKind, PublishedAttestation,
+    AttestationError, AttestationHasher, AttestationMetadata, AttestationOutcomeKind,
+    PublishedAttestation,
 };
 
 pub use backlog::{
@@ -27,11 +28,12 @@ pub use backlog::{
 pub use bidirectional::{
     BidirectionalTx, RespondBidirectionalEvent, RespondBidirectionalTx, SignBidirectionalEvent,
 };
-pub use chain::{ChainConfig, SerDeserFormat};
+pub use chain::{ChainConfig, RespondEncoding, SerDeserFormat};
 pub use crypto::{SignArgs, cbor_scalar};
 pub use events::{ChainEvent, ExecutionOutcome, SignatureRespondedEvent};
 pub use requests::{IndexedSignRequest, RequestKind, SignKind};
 pub use tx_params::{
     Calldata, CalldataError, CompactMaybe, EvmAccessListEntry, EvmType2TxParams,
-    TronTriggerSmartContractTxParams, TxParamType, TxParamTypeError, TxParams,
+    TronTriggerSmartContractTxParams, TxParamType, TxParamTypeError, TxParams, ZcashTxInput,
+    ZcashTxOutput, ZcashTxParams,
 };

@@ -1,16 +1,19 @@
 //! Test harness shared by the rpc submodules: HTTP stub servers, canned node
 //! errors, fixture codecs, and the addresses every fixture mints.
 
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use anyhow::Context as _;
 use jsonrpsee::core::client::Error as JsonrpseeClientError;
 use mpc_chain_integration_core::utils::retry::RetryConfig;
 use subxt::SubstrateConfig;
 use subxt::backend::rpc::{RawRpcFuture, RawRpcSubscription, RawValue, RpcClient, RpcClientT};
+use subxt::client::OnlineClient;
 use subxt::ext::codec::{DecodeAll as _, Encode as _};
 use subxt::ext::scale_decode::DecodeAsType;
 use subxt::ext::subxt_rpcs::{Error as RawRpcError, UserError};
@@ -29,6 +32,44 @@ pub enum FixtureTimestamp {
     /// Trailing garbage inside the call payload: framing valid, decode not.
     Corrupted,
     Absent,
+}
+
+pub fn fallible_block_body(
+    client: &OnlineClient<SubstrateConfig>,
+    transaction: &[u8],
+    timestamp: FixtureTimestamp,
+) -> anyhow::Result<Vec<String>> {
+    let filler = client.tx().create_unsigned(&subxt::dynamic::tx(
+        "System",
+        "remark",
+        vec![subxt::dynamic::Value::from_bytes([])],
+    ))?;
+    let candidate = client.tx().create_unsigned(&subxt::dynamic::tx(
+        "Midnight",
+        "send_mn_transaction",
+        vec![subxt::dynamic::Value::from_bytes(transaction)],
+    ))?;
+    let set_call = client.tx().create_unsigned(&subxt::dynamic::tx(
+        "Timestamp",
+        "set",
+        vec![subxt::dynamic::Value::from(FIXTURE_BLOCK_TIME_MS)],
+    ))?;
+    let mut body = vec![format!("0x{}", hex::encode(filler.encoded())); 4];
+    body.push(format!("0x{}", hex::encode(candidate.encoded())));
+    match timestamp {
+        FixtureTimestamp::Set => body.push(format!("0x{}", hex::encode(set_call.encoded()))),
+        FixtureTimestamp::Corrupted => {
+            let encoded = set_call.encoded();
+            let (prefix, payload) = encoded.split_first().expect("encoded extrinsic");
+            assert!(payload.len() < 62, "single-byte compact prefix");
+            let mut corrupted = vec![prefix + 4];
+            corrupted.extend_from_slice(payload);
+            corrupted.push(0x00);
+            body.push(format!("0x{}", hex::encode(corrupted)));
+        }
+        FixtureTimestamp::Absent => {}
+    }
+    Ok(body)
 }
 
 #[derive(DecodeAsType)]
@@ -117,6 +158,166 @@ pub async fn http_status_server(
 pub fn hash_of_byte(byte: u8) -> String {
     format!("0x{}", hex::encode([byte; 32]))
 }
+
+/// `Err(status)` returns a bare HTTP refusal and `Ok(result)` a JSON-RPC result.
+pub type ScriptedReply = Result<serde_json::Value, u16>;
+
+/// Per-method JSON-RPC replies over one-connection-per-request raw TCP.
+/// Scripts repeat their last reply when exhausted, and the server aborts on drop.
+pub struct ScriptedRpcNode {
+    pub address: SocketAddr,
+    scripts: Arc<Mutex<HashMap<&'static str, VecDeque<ScriptedReply>>>>,
+    calls: Arc<Mutex<HashMap<String, Arc<AtomicUsize>>>>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ScriptedRpcNode {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl ScriptedRpcNode {
+    pub fn script(&self, method: &'static str, replies: Vec<ScriptedReply>) {
+        self.scripts
+            .lock()
+            .expect("scripted rpc scripts")
+            .insert(method, replies.into());
+    }
+
+    pub fn calls(&self, method: &str) -> usize {
+        self.calls
+            .lock()
+            .expect("scripted rpc calls")
+            .get(method)
+            .map(|count| count.load(Ordering::SeqCst))
+            .unwrap_or(0)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ScriptedRequest {
+    method: String,
+    #[serde(default)]
+    id: serde_json::Value,
+}
+
+/// Wraps a JSON-RPC payload in an HTTP reply sized by its own byte length.
+fn http_json(payload: String) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    )
+}
+
+pub async fn scripted_rpc_node(script: &[(&'static str, Vec<ScriptedReply>)]) -> ScriptedRpcNode {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind scripted rpc server");
+    let address = listener.local_addr().expect("scripted rpc server address");
+    let scripts: Arc<Mutex<HashMap<&'static str, VecDeque<ScriptedReply>>>> = Arc::new(Mutex::new(
+        script
+            .iter()
+            .map(|(method, replies)| (*method, replies.clone().into()))
+            .collect(),
+    ));
+    let calls: Arc<Mutex<HashMap<String, Arc<AtomicUsize>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let server = tokio::spawn({
+        let scripts = scripts.clone();
+        let calls = calls.clone();
+        async move {
+            loop {
+                let (mut stream, _) = match listener.accept().await {
+                    Ok(accepted) => accepted,
+                    Err(_) => return,
+                };
+                let request: ScriptedRequest = serde_json::from_slice(
+                    &read_request_body(&mut stream)
+                        .await
+                        .expect("read rpc request"),
+                )
+                .expect("the rpc request is a JSON-RPC object");
+                let reply = {
+                    let mut scripts = scripts.lock().expect("scripted rpc scripts");
+                    let count = calls
+                        .lock()
+                        .expect("scripted rpc calls")
+                        .entry(request.method.clone())
+                        .or_default()
+                        .clone();
+                    count.fetch_add(1, Ordering::SeqCst);
+                    scripts
+                        .get_mut(request.method.as_str())
+                        .and_then(|replies| {
+                            replies.pop_front().or_else(|| replies.front().cloned())
+                        })
+                };
+                let response = match reply {
+                    Some(Err(status)) => format!(
+                        "HTTP/1.1 {status} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ),
+                    Some(Ok(result)) => http_json(format!(
+                        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{result}}}",
+                        request.id
+                    )),
+                    None => http_json(format!(
+                        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":-32601,\"message\":\"method not found\"}}}}",
+                        request.id
+                    )),
+                };
+                stream
+                    .write_all(response.as_bytes())
+                    .await
+                    .expect("write scripted rpc response");
+            }
+        }
+    });
+    ScriptedRpcNode {
+        address,
+        scripts,
+        calls,
+        server,
+    }
+}
+
+/// Reads one HTTP body, preserving bytes received with the headers.
+async fn read_request_body(stream: &mut tokio::net::TcpStream) -> anyhow::Result<Vec<u8>> {
+    let mut buf = Vec::with_capacity(1024);
+    let head_end = loop {
+        let mut chunk = [0u8; 1024];
+        let read = stream
+            .read(&mut chunk)
+            .await
+            .context("read the rpc request")?;
+        if read == 0 {
+            anyhow::bail!("the connection closed before the request head ended");
+        }
+        buf.extend_from_slice(&chunk[..read]);
+        if let Some(end) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+            break end;
+        }
+    };
+    let head = std::str::from_utf8(&buf[..head_end]).context("the request head is utf-8")?;
+    let len: usize = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length").then_some(value)
+        })
+        .with_context(|| format!("no content-length header in {head:?}"))?
+        .trim()
+        .parse()
+        .context("content-length is a number")?;
+    let mut body = buf[head_end + 4..].to_vec();
+    if body.len() < len {
+        let mut rest = vec![0u8; len - body.len()];
+        stream.read_exact(&mut rest).await?;
+        body.extend_from_slice(&rest);
+    }
+    body.truncate(len);
+    Ok(body)
+}
+
 #[derive(Clone, Copy)]
 pub enum Canned {
     User(i32, &'static str),

@@ -91,6 +91,9 @@ struct RoleSeeds {
 }
 
 impl DeployedNetwork {
+    // The `MPC_MIDNIGHT_E2E_*` switch selects a deployed network to attach
+    // to instead of spawning local containers; harness config by design.
+    #[allow(clippy::disallowed_methods)]
     fn from_env() -> anyhow::Result<Option<Self>> {
         let Ok(node_http_url) = std::env::var(DEPLOYED_NODE_URL_ENV) else {
             return Ok(None);
@@ -230,15 +233,30 @@ pub struct VaultPartialSend {
     pub retry_error: Option<String>,
 }
 
+/// The chain a vault request's transaction executes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TargetChain {
+    Ethereum,
+    Tron,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultOperation {
     pub operation: String,
+    pub chain: TargetChain,
     pub request_id: String,
     pub placement: Vec<CallPlacement>,
-    pub evm_transaction: String,
-    pub evm_block_height: u64,
+    /// The executed transaction's hash (EVM) or id (Tron), hex.
+    pub transaction: String,
+    /// The block height the attestation commits to.
+    pub block_height: u64,
     pub output: String,
+    /// From the notifying send's finalisation to the driver's first read of the signature.
+    pub send_to_signature_ms: u64,
+    /// From the broadcast to the driver's first read of the verified attestation.
+    pub broadcast_to_attestation_ms: u64,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -247,6 +265,23 @@ pub struct VaultRunResult {
     pub vault_address: String,
     pub targets: serde_json::Value,
     pub operations: Vec<VaultOperation>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TronRecipient {
+    pub address: String,
+    pub before: u64,
+    pub after: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultTronRunResult {
+    pub vault_address: String,
+    pub tron_token: String,
+    pub operations: Vec<VaultOperation>,
+    pub recipient: TronRecipient,
 }
 
 #[derive(Deserialize)]
@@ -513,6 +548,34 @@ impl MidnightContext {
         Ok(result)
     }
 
+    /// Deploy the Tron vault and a TRC-20 on `tron_rpc_url`, then run a deposit and a withdraw
+    /// through the MPC and settle each.
+    pub async fn run_vault_tron(
+        &self,
+        mpc_public_key: &str,
+        tron_rpc_url: &str,
+        tron_funder_key: &str,
+    ) -> anyhow::Result<VaultTronRunResult> {
+        let token_artifact = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../chain-signatures/chain-tron/tests/fixtures/tre/gate-token.json");
+        let mut driver = self.driver.lock().await;
+        let result: VaultTronRunResult = driver
+            .request(&serde_json::json!({
+                "op": "runVaultTron",
+                "mpcPublicKey": mpc_public_key,
+                "tronRpcUrl": tron_rpc_url,
+                "tronFunderKey": tron_funder_key,
+                "tronTokenArtifact": token_artifact,
+            }))
+            .await?;
+        std::fs::write(
+            self._stack.artifact_dir.join("vault-tron-result.json"),
+            serde_json::to_vec_pretty(&result)?,
+        )
+        .context("saving the Tron vault run results")?;
+        Ok(result)
+    }
+
     /// Have a second caller contract notify the central Signet contract naming the real
     /// caller's request.
     pub async fn notify_as_caller(&self, request_id: [u8; 32]) -> anyhow::Result<()> {
@@ -646,6 +709,9 @@ fn responder_config(
 
 /// The ledger's own parameter cache, so runs share what earlier ones fetched; looked
 /// up as `MidnightDataProvider::new` does.
+// Cache-directory discovery reads MIDNIGHT_PP/XDG_CACHE_HOME/HOME, again
+// mirroring the ledger provider rather than configuring a node.
+#[allow(clippy::disallowed_methods)]
 fn zk_params_dir() -> anyhow::Result<PathBuf> {
     if let Some(dir) = std::env::var_os("MIDNIGHT_PP") {
         return Ok(PathBuf::from(dir));
@@ -733,7 +799,7 @@ fn devtools_package_dir() -> anyhow::Result<PathBuf> {
     manifest
         .parent()
         .map(|root| root.join("chain-signatures/midnight-devtools"))
-        .context("integration-tests manifest has no repository parent")
+        .context("mpc-stack manifest has no repository parent")
 }
 
 impl MidnightStack {

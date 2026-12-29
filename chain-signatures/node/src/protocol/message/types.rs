@@ -180,7 +180,7 @@ pub enum Message {
 impl Message {
     pub const fn typename(&self) -> &'static str {
         match self {
-            Message::Posit(_) => "Proposal",
+            Message::Posit(_) => "Posit",
             Message::Generating(_) => "Generating",
             Message::Resharing(_) => "Resharing",
             Message::Ready(_) => "Ready",
