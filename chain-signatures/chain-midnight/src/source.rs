@@ -1,11 +1,15 @@
 //! The node reads the indexer consumes: the [`ChainSource`] seam and its subxt implementation.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+
 use crate::config::MidnightConfig;
 use crate::emissions::ContractCallEmissions;
 use crate::reader::Node;
 use crate::rpc::reader::{BlockRef, MidnightRpc};
 use crate::state::decode_contract_state;
 use crate::types::{BlockHash, LedgerTxHash, MidnightAddress};
+use mpc_chain_integration_core::utils::retry::SharedBackoff;
 
 use async_trait::async_trait;
 
@@ -76,9 +80,13 @@ pub(crate) struct LiveSource {
 }
 
 impl LiveSource {
-    pub(crate) async fn connect(config: &MidnightConfig) -> anyhow::Result<Self> {
+    pub(crate) async fn connect(
+        config: &MidnightConfig,
+        gate: SharedBackoff,
+        parked_ms: Arc<AtomicU64>,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
-            rpc: MidnightRpc::connect(config).await?,
+            rpc: MidnightRpc::connect(config, gate, parked_ms).await?,
         })
     }
 }

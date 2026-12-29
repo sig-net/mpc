@@ -8,7 +8,7 @@ use subxt::ext::subxt_rpcs::{Error as RawRpcError, rpc_params};
 use subxt::utils::H256;
 
 use super::publisher::{MidnightPublisherRpc, PinnedReads, recall, remember};
-use super::reads::attach_read_carrier;
+use super::reads::{attach_read_carrier, read_verdict};
 use super::statics::{TxApplied, TxPartialSuccess};
 use crate::types::{BlockHash, LedgerTxHash};
 
@@ -27,12 +27,20 @@ pub enum SubmitRefusal {
     Refused(String),
     /// No answer arrived; the transaction may be in the pool.
     Unanswered(anyhow::Error),
+    /// The transport throttled the call itself, so whether the node took the
+    /// transaction is unknown. The verdict rides as the root carrier `into_publish_error` reads.
+    Throttled(anyhow::Error),
     /// The transaction was never sent: the node's runtime could not be read.
     Unsent(anyhow::Error),
     /// The call is not in the node's runtime metadata: this node cannot carry
     /// the transaction, whatever its state.
     Mismatch(anyhow::Error),
 }
+
+/// The call's error under its verdict carrier: the shape `read_verdict` returns verbatim.
+#[derive(Debug, thiserror::Error)]
+#[error("the node throttled the submit")]
+struct ThrottledSubmit(#[source] anyhow::Error);
 
 /// What the submit path needs from the node, beyond the pinned reads. Read
 /// errors carry a read-partition verdict carrier like [`PinnedReads`]' do,
@@ -60,8 +68,9 @@ pub trait SubmitChain: PinnedReads {
 const ALREADY_IMPORTED: i32 = 1013;
 
 /// A JSON-RPC error is the node's own refusal, so nothing entered its pool; a
-/// transport failure leaves the transaction possibly in it.
-fn classify_submit_reply(
+/// transport failure leaves the transaction possibly in it. A throttle is typed
+/// apart, carrying its verdict for `SharedBackoff::engage_if_throttled`.
+pub(crate) fn classify_submit_reply(
     reply: Result<serde_json::Value, RawRpcError>,
 ) -> Result<(), SubmitRefusal> {
     match reply {
@@ -76,13 +85,16 @@ fn classify_submit_reply(
                 .map(|data| format!(" ({})", data.get()))
                 .unwrap_or_default()
         ))),
-        // TODO: a transport 403 here is the limiter too, but this arm carries
-        // no carrier, so the resend retries unpaced by the gate. Carry the
-        // throttle verdict (status kept).
-        // Tracked in https://github.com/sig-net/mpc/issues/1967.
-        Err(error) => Err(SubmitRefusal::Unanswered(
-            anyhow::Error::new(error).context("author_submitExtrinsic failed"),
-        )),
+        Err(error) => {
+            let error = anyhow::Error::new(error).context("author_submitExtrinsic failed");
+            let verdict = read_verdict(&error);
+            if verdict.is_throttled() {
+                return Err(SubmitRefusal::Throttled(
+                    anyhow::Error::new(verdict).context(ThrottledSubmit(error)),
+                ));
+            }
+            Err(SubmitRefusal::Unanswered(error))
+        }
     }
 }
 
@@ -232,7 +244,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use jsonrpsee::RpcModule;
-    use mpc_chain_integration_core::utils::retry::{is_provider_throttled, is_retryable};
+    use mpc_chain_integration_core::utils::retry::{
+        RpcFailure, is_provider_throttled, is_retryable,
+    };
     use serde_json::json;
 
     use crate::rpc::reads::{read_verdict, rejected_http_status};
@@ -268,6 +282,35 @@ mod tests {
             ))))),
             Err(SubmitRefusal::Unanswered(_))
         ));
+    }
+
+    #[test]
+    fn every_http_status_is_a_throttle_or_an_unanswered_submit() {
+        // Pins the classifier's throttle set against `read_verdict`'s over the whole status domain.
+        for status in 100..=999u16 {
+            let throttle = matches!(status, 402 | 403 | 429);
+            match classify_submit_reply(Err(crate::test_utils::rejected(status))) {
+                Err(SubmitRefusal::Throttled(error)) => {
+                    assert!(throttle, "status {status} must not throttle: {error:#}");
+                    assert_eq!(
+                        error
+                            .root_cause()
+                            .downcast_ref::<RpcFailure>()
+                            .and_then(RpcFailure::status),
+                        StatusCode::from_u16(status).ok(),
+                        "the carrier rides at the root: {error:#}"
+                    );
+                }
+                Err(SubmitRefusal::Unanswered(error)) => {
+                    assert!(!throttle, "status {status} must throttle: {error:#}");
+                    assert!(
+                        RpcFailure::from_read_chain(&error).is_none(),
+                        "non-throttles ride bare: {error:#}"
+                    );
+                }
+                other => panic!("status {status} classified as {other:?}"),
+            }
+        }
     }
 
     #[tokio::test]
@@ -393,6 +436,37 @@ mod tests {
             .into_publish_error();
             assert_eq!(is_retryable(&publish), retryable, "{publish:#}");
             assert_eq!(is_provider_throttled(&publish), throttled, "{publish:#}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_limiter_403_on_the_submit_itself_is_a_throttle() {
+        // Sent at the transport rather than through `submit`: `http_status_server`
+        // refuses every call, so `submit`'s runtime read would fail first.
+        let (address, calls, server) = http_status_server(403, "Forbidden").await;
+        let transport = connect_http(&http_config(address)).unwrap();
+        let reply = transport
+            .request::<serde_json::Value>("author_submitExtrinsic", rpc_params!["0x00"])
+            .await;
+        match classify_submit_reply(reply) {
+            Err(SubmitRefusal::Throttled(error)) => {
+                server.abort();
+                let _ = server.await;
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+                let carrier = error
+                    .root_cause()
+                    .downcast_ref::<RpcFailure>()
+                    .unwrap_or_else(|| {
+                        panic!("the classifier's carrier rides at the root: {error:#}")
+                    });
+                assert_eq!(
+                    carrier.status(),
+                    StatusCode::from_u16(403).ok(),
+                    "{error:#}"
+                );
+                assert!(carrier.is_throttled(), "{error:#}");
+            }
+            reply => panic!("expected a throttled submit, got {reply:?}"),
         }
     }
 

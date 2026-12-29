@@ -90,8 +90,7 @@ impl PublishKind {
     }
 }
 
-/// The backlog as a Midnight publisher's [`ResponseAwaiter`], so a publish queued behind
-/// others re-checks its entry once its turn comes.
+/// Backlog-backed [`mpc_chain_integration_core::ResponseAwaiter`] for queuing publishers.
 pub struct BacklogAwaiter(Backlog);
 
 impl BacklogAwaiter {
@@ -101,7 +100,7 @@ impl BacklogAwaiter {
 }
 
 #[async_trait::async_trait]
-impl mpc_chain_midnight::ResponseAwaiter for BacklogAwaiter {
+impl mpc_chain_integration_core::ResponseAwaiter for BacklogAwaiter {
     async fn still_awaited(&self, action: &PublishAction) -> anyhow::Result<bool> {
         publish_still_awaited(&self.0, action).await
     }
@@ -1455,10 +1454,10 @@ mod tests {
         assert!(publish_still_awaited(&backlog, &second_leg).await.unwrap());
     }
 
-    /// The Midnight publisher's re-check reads the backlog's own answer.
+    /// Queuing publishers' re-check reads the backlog's own answer.
     #[tokio::test]
     async fn backlog_awaiter_answers_from_the_backlog() {
-        use mpc_chain_midnight::ResponseAwaiter as _;
+        use mpc_chain_integration_core::ResponseAwaiter as _;
 
         let backlog = Backlog::new();
         let sign_id = SignId::new([6u8; 32]);
