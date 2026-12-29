@@ -152,20 +152,25 @@ mod derive_tests {
     use alloy::primitives::Address;
     use k256::elliptic_curve::sec1::FromEncodedPoint;
     use k256::{AffinePoint, EncodedPoint};
-    use mpc_primitives::ScalarExt as _;
-    use sha3::{Digest, Sha3_256};
+    use mpc_crypto::{KeyPurpose, derive_epsilon};
+    use mpc_primitives::{Chain, MPC_KEY_VERSION_2};
 
     #[test]
     fn derive_user_address_matches_golden() {
-        let mpc_key = "045b4fa179e005361fd858f8a6f896d7afc23a53d3f95d6566a88cde954e7b2f1cb77c554705c35d4ffced67aeafbcda46d9d89d6f200c3a3d109f92872863b3dc";
+        let mpc_key = "04ff3d22262b4bf9b4d0d293e5e28031f1d5cf0fec44566a1df7d7b04982de3a2a1730629cdd28dd6635775435548e8052d0cdda19b437fe809470b6d44fea8039";
         let mpc_pk = hex::decode(mpc_key).unwrap();
         let mpc_pk = EncodedPoint::from_bytes(mpc_pk).unwrap();
         let mpc_pk = AffinePoint::from_encoded_point(&mpc_pk).unwrap();
-        // The golden predates key version 2, so its key version 0 path is spelled out here.
-        let derivation_path = "sig.network v1.0.0 epsilon derivation,0x18d,dev-20250212213501-93636560094065.test.near,test";
-        let derivation_epsilon =
-            k256::Scalar::from_non_biased(Sha3_256::digest(derivation_path).into());
-        let expected: Address = "0x083c8776b5e447e91bae43b7883a92a9bdb66d1d"
+        let derivation_epsilon = derive_epsilon(
+            MPC_KEY_VERSION_2,
+            Chain::Ethereum,
+            KeyPurpose::Plain {
+                sender: "0x5fbdb2315678afecb367f032d93f642f64180aa3",
+                path: "test",
+            },
+        )
+        .unwrap();
+        let expected: Address = "0x54945a24ec5531fb1ab7d9e08887ea33b4f20b7a"
             .parse()
             .unwrap();
 
