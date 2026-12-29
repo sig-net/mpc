@@ -4,7 +4,14 @@ import {
   ContractState as RuntimeContractState,
   rawTokenType,
 } from "@midnightntwrk/compact-runtime-v1";
-import { findDeployedContract, type FoundContract } from "@midnightntwrk/midnight-js/contracts";
+import {
+  createUnprovenCallTx,
+  findDeployedContract,
+  type CallTxOptionsWithPrivateStateId,
+  type FoundContract,
+} from "@midnightntwrk/midnight-js/contracts";
+import { LedgerTransaction } from "@midnightntwrk/midnight-js/types";
+import { Transaction, type UnprovenTransaction } from "@midnightntwrk/ledger-v9";
 import type { WalletFacade } from "@midnightntwrk/wallet-sdk-facade";
 import {
   deriveAccountKeys,
@@ -40,7 +47,7 @@ import {
   type GasParams,
   type TokenFees,
 } from "./managed/erc20-vault/contract/index.js";
-import type { CallPlacement } from "./placement.js";
+import { placementOf, type CallPlacement } from "./placement.js";
 import {
   buildVaultProviders,
   VAULT_PRIVATE_STATE_ID,
@@ -51,7 +58,13 @@ import {
 } from "./vault-contract.js";
 import { deployVault } from "./vault-deploy.js";
 import { VaultEvm, type VaultTargets } from "./vault-evm.js";
-import { diagnostics, poll, TargetChain, type VaultOperation } from "./vault-operation.js";
+import {
+  diagnostics,
+  fallibleCallTransaction,
+  poll,
+  TargetChain,
+  type VaultOperation,
+} from "./vault-operation.js";
 import { walletCacheEnv } from "./wallet-cache.js";
 
 /** Deploys the vault against local EVM targets and runs every request kind it sends. */
@@ -65,7 +78,7 @@ export async function runVault(input: VaultRunInput): Promise<VaultRunResult> {
   }
 }
 
-/** Deploys the vault, then runs CertiK SNA-07's shape on it, a partial send. */
+/** Deploys the vault, then runs CertiK SNA-07's shape on it, a partially successful deposit. */
 export async function runVaultPartialSend(input: VaultRunInput): Promise<VaultPartialSendResult> {
   const run = new VaultRun(input);
   try {
@@ -101,7 +114,7 @@ export interface VaultPartialSendResult {
   placement: CallPlacement[];
   /** Whether the vault's deposit map holds the request after the transaction. */
   committed: boolean;
-  /** Whether a second send of the same entry fails with "Request already sent". */
+  /** Whether the same `startDeposit` again fails with "Request already sent". */
   retryRejected: boolean;
   retryError?: string;
 }
@@ -113,6 +126,9 @@ export interface VaultRunResult {
 }
 
 type VaultHandle = FoundContract<VaultContract>;
+type VaultCircuitId = keyof VaultContract["provableCircuits"] & string;
+type VaultCircuitArgs<K extends VaultCircuitId> =
+  Parameters<VaultContract["provableCircuits"][K]> extends [unknown, ...infer Args] ? Args : never;
 type VaultLedger = ReturnType<typeof ledger>;
 
 /** Each action's request map: its ledger field and compiled ledger path. */
@@ -128,6 +144,8 @@ type VaultAction = keyof typeof REQUEST_MAPS;
 /** The actions whose start queues the request under an input index for a separate send. */
 type IndexedAction = Exclude<VaultAction, Action.deposit>;
 
+// A stale call waits for the call that makes it stale and the deposit it rides with to be proven.
+const STALE_CALL_TTL_MS = 30 * 60_000;
 const CHAIN_ID = 31337n;
 const DEPOSIT_GAS: GasParams = {
   gasLimit: 100_000n,
@@ -707,9 +725,88 @@ class VaultRun {
     return { vaultAddress: this.vaultAddress, targets: this.targets, operations: this.operations };
   }
 
-  /** CertiK SNA-07's shape on the real vault, which this driver rejects as undriven. */
-  partialSend(): Promise<VaultPartialSendResult> {
-    return Promise.reject(new Error("the partial send is not driven against this vault"));
+  // Builds one call of the user's wallet, unproven, against the vault's current state.
+  private async buildCall<K extends VaultCircuitId>(circuitId: K, args: VaultCircuitArgs<K>) {
+    // The options type's conditional argument member cannot be resolved for a generic circuit id.
+    const options = {
+      compiledContract: vaultCompiledContract,
+      contractAddress: this.vaultAddress,
+      circuitId,
+      privateStateId: VAULT_PRIVATE_STATE_ID,
+      args,
+    } as unknown as CallTxOptionsWithPrivateStateId<VaultContract, K>;
+    const built = await createUnprovenCallTx(this.providers, options);
+    const unproven = built.private.unprovenTx;
+    if (unproven.era !== "v9") throw new Error(`${circuitId} built a ${unproven.era} transaction`);
+    return { built, tx: unproven.deserialize({ v9: Transaction }) };
+  }
+
+  /**
+   * CertiK SNA-07's shape on the real vault: the user's own wallet starts a deposit in one
+   * intent, beside a `startApproveRouter` proven before its index was started, which fails
+   * when applied and notifies nobody.
+   * The deposit commits, so the transaction partially succeeds, and the same `startDeposit`
+   * again is refused.
+   */
+  async partialSend(): Promise<VaultPartialSendResult> {
+    const usdc = hexToBytes(this.targets.usdc);
+    const inIndex = newInputIndex();
+    const staleCall = await this.buildCall("startApproveRouter", [inIndex, usdc]);
+    const stale = await fallibleCallTransaction(
+      this.providers.publicDataProvider,
+      this.input.config.networkId,
+      this.vaultAddress,
+      "startApproveRouter",
+      staleCall.built,
+      STALE_CALL_TTL_MS,
+    );
+    await this.vault.callTx.startApproveRouter(inIndex, usdc);
+    const depositArgs = [
+      BigInt(await this.evm.provider.getTransactionCount(this.userEvm)),
+      DEPOSIT_GAS,
+      { erc20Address: usdc, amount: DEPOSIT_AMOUNT },
+    ] as const;
+    const staleSegments = [...(stale.intents?.keys() ?? [])];
+    let deposit: { tx: UnprovenTransaction; requestId: Uint8Array } | undefined;
+    for (let attempt = 0; attempt < 32 && deposit === undefined; attempt += 1) {
+      const { built, tx } = await this.buildCall("startDeposit", [...depositArgs]);
+      if ([...(tx.intents?.keys() ?? [])].every((segment) => !staleSegments.includes(segment))) {
+        deposit = { tx, requestId: built.private.result };
+      }
+    }
+    if (deposit === undefined) throw new Error("could not keep the deposit and stale call apart");
+    const { requestId } = deposit;
+    const tx = deposit.tx.merge(stale);
+    const placement = placementOf(tx);
+    const proven = await this.providers.proofProvider.proveTx(
+      LedgerTransaction.seal("v9", "Unproven", tx),
+    );
+    const balanced = await this.providers.walletProvider.balanceTx(proven);
+    const txId = await this.providers.midnightProvider.submitTx(balanced);
+    const finalized = await this.providers.publicDataProvider.watchForTxData(txId);
+    const after = await this.readLedger();
+    let retryError: string | undefined;
+    try {
+      await this.vault.callTx.startDeposit(...depositArgs);
+    } catch (error) {
+      retryError = error instanceof Error ? error.message : String(error);
+    }
+    return {
+      vaultAddress: this.vaultAddress,
+      requestId: requestIdHex(requestId),
+      status: String(finalized.status),
+      // A copy of fallible.ts's `segmentsOf`, whose module imports the caller's managed contract:
+      // delete it once `segmentsOf` lives in a module of its own.
+      segments: [...(finalized.segmentStatusMap ?? new Map<number, unknown>())].map(
+        ([segment, status]) => [segment, String(status)] as [number, string],
+      ),
+      blockHeight: finalized.blockHeight,
+      txHash: String(finalized.txHash),
+      placement,
+      committed: after.bidirectionalDepositMap.member(requestId),
+      retryRejected: retryError?.includes("Request already sent") ?? false,
+      retryError,
+    };
   }
 
   close(): void {
