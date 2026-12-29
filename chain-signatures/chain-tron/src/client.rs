@@ -73,44 +73,44 @@ impl TronHttp {
         Ok(response.into_now_block()?.block_id)
     }
 
-    /// `POST /walletsolidity/getnowblock` — the solidified head as a
-    /// [`SolidifiedBlock`] with empty `txids` (the response carries no
-    /// transactions; the head only gates the expiry scan). `Ok(None)`
-    /// when the instance has nothing solidified, as with
+    /// `POST /walletsolidity/getnowblock` — the solidified head;
+    /// `Ok(None)` when the instance has nothing solidified, as with
     /// [`Self::get_block_solidity`].
     pub async fn get_now_block_solidity(&self) -> anyhow::Result<Option<SolidifiedBlock>> {
-        retry_rpc!(
+        let text = retry_rpc!(
             self.request_timeout,
             self.retry,
             self.gate,
             "get_now_block_solidity",
             {
-                let response: SolidBlockResponse = self
-                    .post_json("walletsolidity/getnowblock", &serde_json::json!({}))
-                    .await?;
-                Ok(response.into_block())
+                self.post_text("walletsolidity/getnowblock", &serde_json::json!({}))
+                    .await
             }
-        )
+        )?;
+        decode_optional_json::<SolidBlockResponse>(&text, "walletsolidity/getnowblock")?
+            .map(|response| response.into_block(None))
+            .transpose()
     }
 
     /// `POST /walletsolidity/getblockbynum` — one final block's
     /// header and resident txIDs; `Ok(None)` means not solidified yet.
     pub async fn get_block_solidity(&self, number: u64) -> anyhow::Result<Option<SolidifiedBlock>> {
-        retry_rpc!(
+        let text = retry_rpc!(
             self.request_timeout,
             self.retry,
             self.gate,
             "get_block_solidity",
             {
-                let response: SolidBlockResponse = self
-                    .post_json(
-                        "walletsolidity/getblockbynum",
-                        &serde_json::json!({ "num": number }),
-                    )
-                    .await?;
-                Ok(response.into_block())
+                self.post_text(
+                    "walletsolidity/getblockbynum",
+                    &serde_json::json!({ "num": number }),
+                )
+                .await
             }
-        )
+        )?;
+        decode_optional_json::<SolidBlockResponse>(&text, "walletsolidity/getblockbynum")?
+            .map(|response| response.into_block(Some(number)))
+            .transpose()
     }
 
     /// `POST /wallet/broadcasthex` with the raw (protobuf-serialized)
@@ -148,11 +148,15 @@ impl TronHttp {
         )
         .map_err(ReceiptError::Transport)?;
 
-        let response: TransactionInfoResponse = serde_json::from_str(&text)
-            .with_context(|| format!("decoding tron receipt response: {text}"))
-            .map_err(ReceiptError::Malformed)?;
+        let Some(response) = decode_optional_json::<TransactionInfoResponse>(&text, "receipt")
+            .map_err(ReceiptError::Malformed)?
+        else {
+            return Ok(None);
+        };
 
-        decode_receipt(response).map_err(ReceiptError::Malformed)
+        decode_receipt(response, tx_id)
+            .map(Some)
+            .map_err(ReceiptError::Malformed)
     }
 
     /// `POST /wallet/getaccount`, returning the TRX balance in sun. Zero
@@ -261,13 +265,56 @@ impl From<ReceiptError> for ExtractionFailure {
     }
 }
 
-/// Wire → domain, after transport; `Ok(None)` is the pending receipt.
-fn decode_receipt(response: TransactionInfoResponse) -> anyhow::Result<Option<TronReceipt>> {
-    let Some(id) = response.id else {
+const JSON_WHITESPACE: [char; 4] = [' ', '\t', '\n', '\r'];
+
+fn is_empty_json_object(text: &str) -> bool {
+    text.trim_matches(JSON_WHITESPACE)
+        .strip_prefix('{')
+        .and_then(|inner| inner.strip_suffix('}'))
+        .is_some_and(|inner| inner.trim_matches(JSON_WHITESPACE).is_empty())
+}
+
+/// Decodes a solidity-router JSON response where literally `{}` means
+/// "not solidified yet" (`Ok(None)`), while any non-empty payload is
+/// deserialized directly into `T` via `serde_json::from_str` (preserving
+/// duplicate-field rejection and avoiding `serde_json::Value` allocation).
+fn decode_optional_json<T: for<'de> Deserialize<'de>>(
+    text: &str,
+    what: &str,
+) -> anyhow::Result<Option<T>> {
+    if is_empty_json_object(text) {
         return Ok(None);
-    };
-    Ok(Some(TronReceipt {
-        id: id.parse().context("receipt id")?,
+    }
+    serde_json::from_str(text)
+        .map(Some)
+        .with_context(|| format!("decoding tron {what} response: {text}"))
+}
+
+fn verify_block_id_height(block_id: &B256, number: u64) -> anyhow::Result<()> {
+    let embedded = u64::from_be_bytes(block_id.0[..8].try_into().expect("8 of 32 bytes"));
+    anyhow::ensure!(
+        embedded == number,
+        "tron block {number} carries blockID {block_id} encoding height {embedded}"
+    );
+    Ok(())
+}
+
+/// Wire → domain, after transport and `{}` filtering.
+fn decode_receipt(
+    response: TransactionInfoResponse,
+    expected_id: &B256,
+) -> anyhow::Result<TronReceipt> {
+    let id: B256 = response.id.parse().context("receipt id")?;
+    anyhow::ensure!(
+        id == *expected_id,
+        "tron receipt id {id} does not match requested {expected_id}"
+    );
+    anyhow::ensure!(
+        response.block_number > 0,
+        "tron receipt for {id} carries zero blockNumber"
+    );
+    Ok(TronReceipt {
+        id,
         block_number: response.block_number,
         block_timestamp: response.block_timestamp,
         fee: response.fee,
@@ -280,7 +327,7 @@ fn decode_receipt(response: TransactionInfoResponse) -> anyhow::Result<Option<Tr
             .map(|raw| decode_bytes(raw).context("contractResult element"))
             .collect::<anyhow::Result<_>>()?,
         logs: response.log,
-    }))
+    })
 }
 
 /// Response structure for the `now` block query.
@@ -297,67 +344,133 @@ struct NowBlockHeader {
     raw_data: NowBlockRawData,
 }
 
-/// Response structure for the raw data of the `now` block header.
+/// Response structure for the raw data of a block header.
 #[derive(Deserialize)]
 struct NowBlockRawData {
-    // Genesis (block 0) omits both — proto3 drops zero values.
+    // Genesis (block 0) omits zero-valued fields in proto3 JSON.
     #[serde(default)]
-    number: u64,
+    number: Option<u64>,
     #[serde(default)]
-    timestamp: u64,
+    timestamp: Option<u64>,
+    #[serde(default, rename = "txTrieRoot")]
+    tx_trie_root: Option<String>,
 }
 
-/// Response structure for `getblockbynum`/`getnowblock` on the
-/// solidity router; `{}` (not solidified) reads as an absent header.
+/// Non-empty response structure for `getblockbynum`/`getnowblock` on the
+/// solidity router (`{}` is handled up front by [`decode_optional_json`]).
 #[derive(Deserialize)]
 struct SolidBlockResponse {
-    #[serde(default, rename = "blockID")]
-    block_id: Option<String>,
-    #[serde(default)]
-    block_header: Option<NowBlockHeader>,
+    #[serde(rename = "blockID")]
+    block_id: String,
+    block_header: NowBlockHeader,
     #[serde(default)]
     transactions: Vec<SolidBlockTx>,
 }
 
-/// One resident transaction; only its hex `txID` is read.
+/// One resident transaction; every entry must carry a valid hex `txID`.
 #[derive(Deserialize)]
 struct SolidBlockTx {
-    #[serde(rename = "txID", default)]
-    tx_id: Option<String>,
+    #[serde(rename = "txID")]
+    tx_id: String,
 }
 
 impl SolidBlockResponse {
-    fn into_block(self) -> Option<SolidifiedBlock> {
-        let raw = self.block_header?.raw_data;
-        // A malformed blockID reads as an unmatchable slice — the
-        // reference check defers.
-        let ref_slice = self
-            .block_id
-            .as_deref()
-            .and_then(|id| id.parse::<B256>().ok())
-            .map_or([0; 8], |id| id.0[8..16].try_into().expect("8 of 32 bytes"));
+    fn into_block(self, expected_number: Option<u64>) -> anyhow::Result<SolidifiedBlock> {
+        let block_id: B256 = self.block_id.parse().context("solidity blockID")?;
+        let ref_slice: [u8; 8] = block_id.0[8..16].try_into().expect("8 of 32 bytes");
+        let raw = self.block_header.raw_data;
 
-        Some(SolidifiedBlock {
-            number: raw.number,
-            timestamp: raw.timestamp as i64,
+        let number = match (expected_number, raw.number) {
+            (Some(0), None | Some(0)) => 0,
+            (Some(0), Some(actual)) => {
+                anyhow::bail!("requested solidity block 0, got block {actual}");
+            }
+            (Some(expected), Some(actual)) => {
+                anyhow::ensure!(
+                    actual == expected,
+                    "requested solidity block {expected}, got block {actual}"
+                );
+                expected
+            }
+            (Some(expected), None) => {
+                anyhow::bail!("solidity block {expected} missing header number");
+            }
+            (None, Some(n)) => n,
+            (None, None) if raw.timestamp.unwrap_or(0) == 0 => 0,
+            (None, None) => {
+                anyhow::bail!("solidity head block missing header number");
+            }
+        };
+        verify_block_id_height(&block_id, number)?;
+
+        let raw_ts = match (number, raw.timestamp) {
+            (0, ts) => ts.unwrap_or(0),
+            (n, Some(0)) => anyhow::bail!("solidity block {n} carries zero timestamp"),
+            (_, Some(ts)) => ts,
+            (n, None) => anyhow::bail!("solidity block {n} missing header timestamp"),
+        };
+        let timestamp = i64::try_from(raw_ts)
+            .with_context(|| format!("solidity block {number} timestamp {raw_ts} overflows i64"))?;
+
+        let tx_trie_root = match raw.tx_trie_root {
+            Some(root) => root
+                .parse::<B256>()
+                .with_context(|| format!("solidity block {number} txTrieRoot"))?,
+            None if number == 0 => B256::ZERO,
+            None => anyhow::bail!("solidity block {number} missing txTrieRoot"),
+        };
+        match (self.transactions.is_empty(), tx_trie_root == B256::ZERO) {
+            (true, true) | (false, false) => {}
+            (true, false) => {
+                anyhow::bail!(
+                    "solidity block {number} omits transactions for non-zero txTrieRoot {tx_trie_root}"
+                );
+            }
+            (false, true) => {
+                anyhow::bail!("solidity block {number} carries transactions with zero txTrieRoot");
+            }
+        }
+
+        let txids = self
+            .transactions
+            .into_iter()
+            .enumerate()
+            .map(|(idx, tx)| {
+                tx.tx_id
+                    .parse::<B256>()
+                    .map(|id| id.0)
+                    .with_context(|| format!("solidity block {number} tx[{idx}] txID"))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+
+        Ok(SolidifiedBlock {
+            number,
+            timestamp,
             ref_slice,
-            txids: self
-                .transactions
-                .iter()
-                .filter_map(|tx| tx.tx_id.as_deref())
-                .filter_map(|id| id.parse::<B256>().ok())
-                .map(|id| id.0)
-                .collect(),
+            txids,
         })
     }
 }
 
 impl NowBlockResponse {
     fn into_now_block(self) -> anyhow::Result<NowBlock> {
+        let block_id = self.block_id.parse().context("blockID")?;
+        let raw = self.block_header.raw_data;
+        let (number, timestamp) = match (raw.number, raw.timestamp) {
+            (None, None | Some(0)) => (0, 0),
+            (None, Some(ts)) => {
+                anyhow::bail!("tron block header omits number with non-zero timestamp {ts}");
+            }
+            (Some(0), ts) => (0, ts.unwrap_or(0)),
+            (Some(n), Some(0)) => anyhow::bail!("tron block {n} carries zero timestamp"),
+            (Some(n), Some(ts)) => (n, ts),
+            (Some(n), None) => anyhow::bail!("tron block {n} missing header timestamp"),
+        };
+        verify_block_id_height(&block_id, number)?;
         Ok(NowBlock {
-            block_id: self.block_id.parse().context("blockID")?,
-            number: self.block_header.raw_data.number,
-            timestamp: self.block_header.raw_data.timestamp,
+            block_id,
+            number,
+            timestamp,
         })
     }
 }
@@ -403,12 +516,12 @@ impl BroadcastResponse {
     }
 }
 
-/// Response structure for the transaction info query.
+/// Non-empty response structure for the transaction info query (`{}` is
+/// handled up front by [`decode_optional_json`]).
 #[derive(Deserialize)]
 struct TransactionInfoResponse {
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default, rename = "blockNumber")]
+    id: String,
+    #[serde(rename = "blockNumber")]
     block_number: u64,
     #[serde(default, rename = "blockTimeStamp")]
     block_timestamp: u64,
@@ -529,7 +642,8 @@ mod tests {
     #[tokio::test]
     async fn get_now_block_parses() {
         let (mut server, client) = test_client(fast_retry()).await;
-        let block_hash = test_hash(7);
+        let mut block_hash = test_hash(7);
+        block_hash.0[..8].copy_from_slice(&3_035_019u64.to_be_bytes());
         server
             .mock("POST", "/wallet/getnowblock")
             .with_status(200)
@@ -999,7 +1113,7 @@ mod tests {
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(format!(
-                r#"{{ "id": "{tx_id}", "resMessage": "53554343455353",
+                r#"{{ "id": "{tx_id}", "blockNumber": 1, "resMessage": "53554343455353",
                      "log": [{{ "address": "41eca9bc828a3005b9a3b909f2cc5c2a54794de05f",
                                 "topics": ["ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"],
                                 "data": "" }}] }}"#
@@ -1018,5 +1132,271 @@ mod tests {
             receipt.logs.first().unwrap().address,
             address!("eca9bc828a3005b9a3b909f2cc5c2a54794de05f")
         );
+    }
+
+    #[tokio::test]
+    async fn solidity_block_rejects_incomplete_or_inconsistent_payloads() {
+        let id_for = |n: u64| {
+            let mut id = [0x11u8; 32];
+            id[..8].copy_from_slice(&n.to_be_bytes());
+            hex::encode(id)
+        };
+        let valid_id = id_for(5);
+        let id_6 = id_for(6);
+        let id_404 = id_for(404);
+        let id_429 = id_for(429);
+        let zero_root = hex::encode([0u8; 32]);
+        let nonzero_root = hex::encode([0x22u8; 32]);
+        let valid_tx = hex::encode([0x33u8; 32]);
+        let other_tx = hex::encode([0x44u8; 32]);
+
+        let cases: &[(&str, u64, String)] = &[
+            (
+                "provider error object instead of {}",
+                5,
+                r#"{ "Error": "provider unavailable" }"#.to_string(),
+            ),
+            (
+                "headerless block with transactions",
+                5,
+                format!(r#"{{ "transactions": [{{ "txID": "{valid_tx}" }}] }}"#),
+            ),
+            (
+                "missing blockID",
+                5,
+                format!(
+                    r#"{{ "block_header": {{ "raw_data": {{ "number": 5, "timestamp": 1730000000000, "txTrieRoot": "{zero_root}" }} }}, "transactions": [] }}"#
+                ),
+            ),
+            (
+                "malformed blockID",
+                5,
+                format!(
+                    r#"{{ "blockID": "not-hex", "block_header": {{ "raw_data": {{ "number": 5, "timestamp": 1730000000000, "txTrieRoot": "{zero_root}" }} }}, "transactions": [] }}"#
+                ),
+            ),
+            (
+                "blockID embedded height mismatch",
+                5,
+                format!(
+                    r#"{{ "blockID": "{id_6}", "block_header": {{ "raw_data": {{ "number": 5, "timestamp": 1730000000000, "txTrieRoot": "{zero_root}" }} }}, "transactions": [] }}"#
+                ),
+            ),
+            (
+                "omitted number on non-zero block",
+                5,
+                format!(
+                    r#"{{ "blockID": "{valid_id}", "block_header": {{ "raw_data": {{ "timestamp": 1730000000000, "txTrieRoot": "{zero_root}" }} }}, "transactions": [] }}"#
+                ),
+            ),
+            (
+                "mismatched block number",
+                5,
+                format!(
+                    r#"{{ "blockID": "{valid_id}", "block_header": {{ "raw_data": {{ "number": 4, "timestamp": 1730000000000, "txTrieRoot": "{zero_root}" }} }}, "transactions": [] }}"#
+                ),
+            ),
+            (
+                "duplicate number field in header raw_data",
+                5,
+                format!(
+                    r#"{{ "blockID": "{valid_id}", "block_header": {{ "raw_data": {{ "number": 4, "number": 5, "timestamp": 1730000000000, "txTrieRoot": "{zero_root}" }} }}, "transactions": [] }}"#
+                ),
+            ),
+            (
+                "omitted timestamp on non-zero block",
+                5,
+                format!(
+                    r#"{{ "blockID": "{valid_id}", "block_header": {{ "raw_data": {{ "number": 5, "txTrieRoot": "{zero_root}" }} }}, "transactions": [] }}"#
+                ),
+            ),
+            (
+                "timestamp overflowing i64",
+                5,
+                format!(
+                    r#"{{ "blockID": "{valid_id}", "block_header": {{ "raw_data": {{ "number": 5, "timestamp": {}, "txTrieRoot": "{zero_root}" }} }}, "transactions": [] }}"#,
+                    u64::MAX
+                ),
+            ),
+            (
+                "missing txTrieRoot on numbered block",
+                5,
+                format!(
+                    r#"{{ "blockID": "{valid_id}", "block_header": {{ "raw_data": {{ "number": 5, "timestamp": 1730000000000 }} }}, "transactions": [] }}"#
+                ),
+            ),
+            (
+                "omitted transactions with non-zero txTrieRoot",
+                5,
+                format!(
+                    r#"{{ "blockID": "{valid_id}", "block_header": {{ "raw_data": {{ "number": 5, "timestamp": 1730000000000, "txTrieRoot": "{nonzero_root}" }} }} }}"#
+                ),
+            ),
+            (
+                "present transactions with zero txTrieRoot",
+                5,
+                format!(
+                    r#"{{ "blockID": "{valid_id}", "block_header": {{ "raw_data": {{ "number": 5, "timestamp": 1730000000000, "txTrieRoot": "{zero_root}" }} }}, "transactions": [{{ "txID": "{valid_tx}" }}] }}"#
+                ),
+            ),
+            (
+                "transaction entry missing txID",
+                5,
+                format!(
+                    r#"{{ "blockID": "{valid_id}", "block_header": {{ "raw_data": {{ "number": 5, "timestamp": 1730000000000, "txTrieRoot": "{nonzero_root}" }} }}, "transactions": [{{ "txID": "{valid_tx}" }}, {{}}] }}"#
+                ),
+            ),
+            (
+                "transaction entry with duplicate txID field",
+                5,
+                format!(
+                    r#"{{ "blockID": "{valid_id}", "block_header": {{ "raw_data": {{ "number": 5, "timestamp": 1730000000000, "txTrieRoot": "{nonzero_root}" }} }}, "transactions": [{{ "txID": "{valid_tx}", "txID": "{other_tx}" }}] }}"#
+                ),
+            ),
+            (
+                "transaction entry with truncated txID",
+                5,
+                format!(
+                    r#"{{ "blockID": "{valid_id}", "block_header": {{ "raw_data": {{ "number": 5, "timestamp": 1730000000000, "txTrieRoot": "{nonzero_root}" }} }}, "transactions": [{{ "txID": "abcd" }}] }}"#
+                ),
+            ),
+            (
+                "block number 429 decode failure must not retry or throttle",
+                429,
+                format!(
+                    r#"{{ "blockID": "{id_429}", "block_header": {{ "raw_data": {{ "number": 429, "timestamp": 1730000000000, "txTrieRoot": "{nonzero_root}" }} }}, "transactions": [] }}"#
+                ),
+            ),
+            (
+                "block number 404 decode failure must remain retryable-typed",
+                404,
+                format!(
+                    r#"{{ "blockID": "{id_404}", "block_header": {{ "raw_data": {{ "number": 404, "timestamp": 1730000000000, "txTrieRoot": "{nonzero_root}" }} }}, "transactions": [] }}"#
+                ),
+            ),
+        ];
+
+        for (label, number, body) in cases {
+            let (mut server, client) = test_client(fast_retry()).await;
+            let mock = server
+                .mock("POST", "/walletsolidity/getblockbynum")
+                .match_body(Matcher::Json(serde_json::json!({ "num": *number })))
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body(body)
+                .expect(1)
+                .create_async()
+                .await;
+
+            let err = client.get_block_solidity(*number).await.expect_err(label);
+            assert!(
+                is_retryable_typed(&err),
+                "{label}: malformed block must classify as retryable provider error: {err:#}"
+            );
+            assert!(
+                client.gate.remaining().is_zero(),
+                "{label}: malformed 200 body must not trip the throttle gate"
+            );
+            mock.assert_async().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn solidity_head_rejects_number_stripped_non_genesis_response() {
+        let (mut server, client) = test_client(fast_retry()).await;
+        let mock = server
+            .mock("POST", "/walletsolidity/getnowblock")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                r#"{{ "blockID": "{}", "block_header": {{ "raw_data": {{ "timestamp": 1793335731000, "txTrieRoot": "{}" }} }}, "transactions": [] }}"#,
+                hex::encode([0x11u8; 32]),
+                hex::encode([0u8; 32]),
+            ))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let err = client.get_now_block_solidity().await.unwrap_err();
+        assert!(is_retryable_typed(&err), "{err:#}");
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn solidity_receipt_rejects_incomplete_duplicate_or_mismatched_fields() {
+        let requested = test_hash(9);
+        let other = test_hash(10);
+        let cases: &[(&str, String)] = &[
+            (
+                "provider error object",
+                r#"{ "Error": "provider unavailable" }"#.to_string(),
+            ),
+            (
+                "non-empty receipt missing id",
+                r#"{ "blockNumber": 71896097, "receipt": { "result": "SUCCESS" } }"#.to_string(),
+            ),
+            (
+                "malformed receipt id",
+                r#"{ "id": "not-a-32-byte-hash", "blockNumber": 71896097, "receipt": { "result": "SUCCESS" } }"#.to_string(),
+            ),
+            (
+                "mismatched receipt id",
+                format!(
+                    r#"{{ "id": "{}", "blockNumber": 71896097, "receipt": {{ "result": "SUCCESS" }} }}"#,
+                    hex::encode(other)
+                ),
+            ),
+            (
+                "missing blockNumber",
+                format!(
+                    r#"{{ "id": "{}", "receipt": {{ "result": "SUCCESS" }} }}"#,
+                    hex::encode(requested)
+                ),
+            ),
+            (
+                "zero blockNumber",
+                format!(
+                    r#"{{ "id": "{}", "blockNumber": 0, "receipt": {{ "result": "SUCCESS" }} }}"#,
+                    hex::encode(requested)
+                ),
+            ),
+            (
+                "duplicate id field",
+                format!(
+                    r#"{{ "id": "{}", "id": "{}", "blockNumber": 71896097, "receipt": {{ "result": "SUCCESS" }} }}"#,
+                    hex::encode(other),
+                    hex::encode(requested),
+                ),
+            ),
+            (
+                "duplicate blockNumber field",
+                format!(
+                    r#"{{ "id": "{}", "blockNumber": 1, "blockNumber": 71896097, "receipt": {{ "result": "SUCCESS" }} }}"#,
+                    hex::encode(requested),
+                ),
+            ),
+        ];
+
+        for (label, body) in cases {
+            let (mut server, client) = test_client(fast_retry()).await;
+            let mock = server
+                .mock("POST", "/walletsolidity/gettransactioninfobyid")
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body(body)
+                .expect(1)
+                .create_async()
+                .await;
+
+            let err = client
+                .get_transaction_info_solidity(&requested)
+                .await
+                .expect_err(label);
+            assert!(
+                matches!(err, ReceiptError::Malformed(_)),
+                "{label}: expected Malformed, got {err:#}"
+            );
+            mock.assert_async().await;
+        }
     }
 }

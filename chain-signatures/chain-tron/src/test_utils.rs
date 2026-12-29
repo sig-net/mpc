@@ -151,6 +151,15 @@ pub(crate) fn startup_mocks(server: &mut mockito::ServerGuard) -> mockito::Mock 
     genesis_mock(server)
 }
 
+/// Builds a 32-byte Tron `blockID` encoding `number` in big-endian bytes
+/// `0..8` (matching java-tron's `BlockId`) and `fill` across `8..32` (so
+/// bytes `8..16` preserve the test's `ref_slice`).
+pub(crate) fn synthetic_block_id(number: u64, fill: u8) -> [u8; 32] {
+    let mut id = [fill; 32];
+    id[..8].copy_from_slice(&number.to_be_bytes());
+    id
+}
+
 pub(crate) fn nowblock_mock(server: &mut mockito::ServerGuard) {
     server
         .mock("POST", "/wallet/getnowblock")
@@ -158,7 +167,7 @@ pub(crate) fn nowblock_mock(server: &mut mockito::ServerGuard) {
         .with_body(format!(
             r#"{{ "blockID": "{}",
              "block_header": {{ "raw_data": {{ "number": 42, "timestamp": 1730000000000 }} }} }}"#,
-            hex::encode([0xau8; 32])
+            hex::encode(synthetic_block_id(42, 0x0a))
         ))
         .create();
 }
@@ -278,15 +287,21 @@ pub(crate) fn solid_block_mock_at(
         .iter()
         .map(|id| format!(r#"{{ "txID": "{}" }}"#, hex::encode(id)))
         .collect();
+    let tx_trie_root = if txids.is_empty() {
+        [0u8; 32]
+    } else {
+        [0x11u8; 32]
+    };
     server
         .mock("POST", "/walletsolidity/getblockbynum")
         .match_body(Matcher::Json(serde_json::json!({ "num": number })))
         .with_header("content-type", "application/json")
         .with_body(format!(
             r#"{{ "blockID": "{}",
-             "block_header": {{ "raw_data": {{ "number": {number}, "timestamp": {timestamp} }} }},
+             "block_header": {{ "raw_data": {{ "number": {number}, "timestamp": {timestamp}, "txTrieRoot": "{}" }} }},
              "transactions": [{}] }}"#,
-            hex::encode([number as u8; 32]),
+            hex::encode(synthetic_block_id(number, number as u8)),
+            hex::encode(tx_trie_root),
             transactions.join(",")
         ))
 }
@@ -317,9 +332,10 @@ pub(crate) fn solidity_head_at(server: &mut mockito::ServerGuard, number: u64) {
         .with_header("content-type", "application/json")
         .with_body(format!(
             r#"{{ "blockID": "{}",
-             "block_header": {{ "raw_data": {{ "number": {number}, "timestamp": {} }} }} }}"#,
-            hex::encode([0x9u8; 32]),
-            ladder_ts(number)
+             "block_header": {{ "raw_data": {{ "number": {number}, "timestamp": {}, "txTrieRoot": "{}" }} }} }}"#,
+            hex::encode(synthetic_block_id(number, 0x09)),
+            ladder_ts(number),
+            hex::encode([0u8; 32])
         ))
         .create();
 }

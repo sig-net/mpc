@@ -1967,17 +1967,7 @@ mod tests {
         let (mut server, config, state) = expiry_stack().await;
         // Head 41 floors the prune at 0: this pins membership only — the span memo (SolidityCache::spans) is unexercised.
         solidity_nowblock_mock(&mut server);
-        let boundary_once = server
-            .mock("POST", "/walletsolidity/getblockbynum")
-            .match_body(Matcher::Json(serde_json::json!({ "num": 32 })))
-            .with_header("content-type", "application/json")
-            .with_body(format!(
-                r#"{{ "blockID": "{:0>64}",
-                     "block_header": {{ "raw_data": {{ "number": 32, "timestamp": {} }} }},
-                     "transactions": [] }}"#,
-                format!("{:x}", 32),
-                ladder_ts(32)
-            ))
+        let boundary_once = solid_block_mock_at(&mut server, 32, ladder_ts(32), &[])
             .expect(2)
             .create();
         // The header and membership fetches each read block 32 once
