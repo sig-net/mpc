@@ -2,7 +2,7 @@ import {
   encodeContractKeyLocation,
   hashVerifierKey,
   type PublicDataProvider,
-} from "@midnight-ntwrk/midnight-js/types";
+} from "@midnightntwrk/midnight-js/types";
 import {
   communicationCommitmentRandomness,
   ContractCallPrototype,
@@ -52,8 +52,8 @@ export async function poll<T>(description: string, read: () => Promise<T | undef
 
 type PrototypeParameters = ConstructorParameters<typeof ContractCallPrototype>;
 
-/** What a `flushQueue` call built by `createUnprovenCallTx` gives its transaction. */
-export interface UnprovenFlushCall {
+/** What a call built by `createUnprovenCallTx` gives its transaction. */
+export interface UnprovenVaultCall {
   public: { partitionedTranscript: [PrototypeParameters[4], PrototypeParameters[4]] };
   private: {
     privateTranscriptOutputs: PrototypeParameters[5];
@@ -63,26 +63,26 @@ export interface UnprovenFlushCall {
 }
 
 /**
- * The transaction of a vault's `flushQueue` call, with its ledger work wholly in the fallible
- * section: midnight-js sections a call before the wallet adds its fee payment, and a
- * guaranteed flush plus that payment can exceed the node's time-to-dismiss cap. Mirrors
- * submitFlush in the vault packages.
+ * The transaction of a vault's `circuitId` call, with its ledger work wholly in the fallible
+ * section: midnight-js sections a call before the wallet adds its fee payment, and a heavy
+ * guaranteed call plus that payment can exceed the node's time-to-dismiss cap.
  */
-export async function flushTransaction(
+export async function fallibleCallTransaction(
   publicDataProvider: PublicDataProvider,
   networkId: string,
   vaultAddress: string,
-  call: UnprovenFlushCall,
+  circuitId: string,
+  call: UnprovenVaultCall,
   ttlMs: number,
 ): Promise<UnprovenTransaction> {
   const [guaranteed, fallible] = call.public.partitionedTranscript;
   const raw = await publicDataProvider.queryContractState(vaultAddress);
   // The ledger's ContractCallPrototype takes only its own ContractOperation.
-  const operation = raw?.contractState.deserialize({ v9: ContractState }).operation("flushQueue");
-  if (!operation?.verifierKey) throw new Error("flushQueue has no verifier key on chain");
+  const operation = raw?.contractState.deserialize({ v9: ContractState }).operation(circuitId);
+  if (!operation?.verifierKey) throw new Error(`${circuitId} has no verifier key on chain`);
   const prototype = new ContractCallPrototype(
     vaultAddress,
-    "flushQueue",
+    circuitId,
     operation,
     undefined,
     guaranteed ?? fallible,
@@ -92,7 +92,7 @@ export async function flushTransaction(
     communicationCommitmentRandomness(),
     encodeContractKeyLocation({
       contractAddress: vaultAddress,
-      circuitId: "flushQueue",
+      circuitId,
       verifierKeyHash: hashVerifierKey(operation.verifierKey),
     }),
   );

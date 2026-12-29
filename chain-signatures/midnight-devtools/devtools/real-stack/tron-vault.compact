@@ -5,19 +5,20 @@
 // Tron Vault: a Signet client contract that moves TRC-20 value between Tron and shielded
 // tokens on Midnight, with the Signet Distributed MPC network executing the Tron side.
 //
-// Contention: apart from initialise, flushQueue is the ONLY circuit that reads or writes
-// lastSeen. Every user circuit writes only entries keyed by its own request id and reads
-// configuration only the deployer changes, so user calls never conflict with each other or
-// with a flush.
+// Contention: every user circuit reads only entries keyed by its own request id and
+// configuration only the deployer changes, and changes lastSeen's counter only through
+// operations its proof does not commit to, so no call reads a counter another changes. The
+// second of two transactions built against one ledger state can still be refused for its
+// declared gas.
 //
 // Layout: configuration, the admin circuits (initialisation, fee limits, allowed tokens and
-// fees, the lend pair, the swap router and the approvals), the request queue every action
+// fees, the lend pair, the swap router and the approvals), the request machinery every action
 // shares, then the application's actions. Each action's section holds its request types, its
 // ledger fields and its circuits, because the order of ledger declarations fixes their paths:
 // the lend pair's fields sit in the Lend section, the swap router's in the Swap section, and
 // the approvals' event map, which serves both, in the Approvals sub-section.
 
-pragma language_version >= 0.25;
+pragma language_version >= 0.30;
 
 import CompactStandardLibrary;
 
@@ -26,7 +27,7 @@ import "@sig-net/midnight/src/Signet";
 
 // ==== Configuration ==================================================================
 
-// The Signet signer the send circuits cross-contract call to notify the MPC.
+// The Signet signer the start circuits cross-contract call to notify the MPC.
 sealed ledger signetSigner: SignetSigner;
 
 // Identity commitment of the deployer. Only they may call initialise() and configure.
@@ -49,10 +50,6 @@ export ledger vaultAddressWord: Bytes<32>;
 // The one token whose executed transfer transferSucceeded reads as a success, whatever it
 // returned.
 export ledger usdtAddress: Bytes<20>;
-
-// The Tron height initialise() set, raised to the highest block height of any attestation
-// the flush has folded.
-export ledger lastSeen: Uint<64>;
 
 // The flat fee, in the token's coin units, a start circuit takes on top of the surrendered
 // principal for each action the vault's own account pays for. Zero disables charging for
@@ -118,7 +115,7 @@ export pure circuit transferSelector(): Bytes<4> {
 }
 
 // The ABI output schema of a TRC-20 transfer or approve, its bool return. The MPC attests
-// the decoded bool Borsh-serialised: one byte, which VaultResponse mirrors.
+// VaultResponse Midnight-serialised: the two version bytes, then the bool's one byte.
 export pure circuit vaultOutputSchema(): Bytes<34> {
   return "[{\"name\":\"success\",\"type\":\"bool\"}]" as Bytes<34>;
 }
@@ -213,7 +210,7 @@ export circuit initialise(
   vaultAddressWord = disclose(evmAddressAbiWord(vaultAddress));
   mpcResponseKey = disclose(responseKey);
   mpcKeyVersion = disclose(responseKeyVersion);
-  lastSeen = disclose(tronHeight);
+  lastSeen.raiseTo(disclose(tronHeight));
   usdtAddress = disclose(usdt);
   feeRecipientCoinPublicKey = disclose(feeRecipientCoinKey);
   feeRecipientEncryptionPublicKey = disclose(feeRecipientEncryptionKey);
@@ -336,7 +333,9 @@ export pure circuit unlimitedAllowance(): Uint<128> {
 }
 
 // lendShareToken may spend lendUnderlying, which a supply needs, and swapRouter any listed
-// token, which a swap selling it needs. Keep both variants (see FlushChannel).
+// token, which a swap selling it needs. Keep at least two variants: a one-variant enum
+// compiles to a field element the ledger parses as zero bytes, and proofs then fail the proof
+// server's alignment check.
 export enum ApproveSpender { lendShareToken, swapRouter }
 
 export ledger bidirectionalApproveMap: SignBidirectionalEventMapV1<TronTriggerSmartContractTxParams<2>, 34>;
@@ -373,30 +372,16 @@ export circuit startApprove(window: TxWindow, tokenAddress: Bytes<20>, spender: 
   assert(!bidirectionalApproveMap.member(requestId), "Identical request in flight");
 
   bidirectionalApproveMap.insert(requestId, signEvent);
-  queueRequest(requestId);
-  return requestId;
-}
-
-// Permissionless: notifies the MPC of the event startApprove stored, at any block time.
-export circuit sendApprove(requestId: RequestId): [] {
-  requireInitialised();
-  const disclosedId = disclose(requestId);
-  assert(bidirectionalApproveMap.member(disclosedId), "Wrong action");
-  markSent(disclosedId);
   // The path of bidirectionalApproveMap in compiler/contract-info.json, which
   // VAULT_APPROVE_REQUESTS_PATH and tests/ledger-paths.test.ts pin.
-  signetSigner.signBidirectional(
-    disclosedId,
-    constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [1, 10, 0, 0] as Vector<4, Uint<8>>,
-    ),
-  );
+  recordRequest(requestId, [1, 11, 0, 0] as Vector<4, Uint<8>>);
+  return requestId;
 }
 
 // Settles an approval on any verdict: it surrendered nothing, so every verdict only closes
 // the request. Requester-gated (the deployer who started it).
 // Refuses, as the wrong action, a request id that is not a pending approve.
-export circuit completeApprove(requestId: RequestId, serializedOutput: Bytes<1>): [] {
+export circuit completeApprove(requestId: RequestId, serializedOutput: Bytes<3>): [] {
   requireInitialised();
   const disclosedId = disclose(requestId);
   assert(bidirectionalApproveMap.member(disclosedId), "Wrong action");
@@ -405,7 +390,7 @@ export circuit completeApprove(requestId: RequestId, serializedOutput: Bytes<1>)
 
   if (record.outputKind == OutputKind.executed) {
     assert(
-      verifyAttestedOutputV1<1>(
+      verifyAttestedOutputV1<3>(
         disclose(serializedOutput), record.serializedOutputLength, record.outputHash
       ),
       "Output does not match the attestation"
@@ -413,20 +398,10 @@ export circuit completeApprove(requestId: RequestId, serializedOutput: Bytes<1>)
   }
 }
 
-// ==== Request queue ==================================================================
-// Every action runs the same six steps: start, flush the request, send, queue the
-// attestation, flush the attestation, complete. Each request is keyed by the request id its
-// start circuit computes. This section holds the machinery the steps share. Each action's
-// own section holds its start, send and complete circuits.
-
-export struct OutputRequestEntry {
-  // ownershipCommitment(requestId, callerSecretKey()), proven at complete.
-  commitment: Bytes<32>;
-  // lastSeen when the flush moved the request: an attestation from a block at or below it
-  // is stale (see queueAttestation).
-  lastSeen: Uint<64>;
-  sent: Boolean;
-}
+// ==== Requests =======================================================================
+// Every action runs three transactions: its start, recordAttestation and its complete. Each
+// request is keyed by the request id its start circuit computes. This section holds the
+// machinery the three share. Each action's own section holds its start and complete circuits.
 
 // A verified attestation, stored under its request id. The signature covers the output's
 // width and hash, so the record keeps those and no output: on an executed verdict the
@@ -439,22 +414,17 @@ export struct AttestationRecord {
   outputHash: Bytes<32>;
 }
 
-// Keep at least two variants: a one-variant enum in a hashed struct compiles to a field
-// element the ledger parses as zero bytes, and proofs then fail the proof server's alignment
-// check.
-export enum FlushChannel { empty, request, attestation }
+// Each open request's ownershipCommitment(requestId, callerSecretKey()), proven at complete.
+export ledger requests: Map<RequestId, Bytes<32>>;
 
-export struct FlushSlot {
-  channel: FlushChannel;
-  requestId: RequestId;
-}
+// Each open request's id, numbered with the counter when its start landed. The counter is
+// the highest Tron height initialise() or any recorded attestation carried.
+export ledger lastSeen: NumberedSet<RequestId>;
 
-export ledger inputRequestBuffer: Map<RequestId, Bytes<32>>;
-export ledger outputRequestBuffer: Map<RequestId, OutputRequestEntry>;
-export ledger inputAttestationBuffer: Map<RequestId, AttestationRecord>;
-export ledger outputAttestationBuffer: Map<RequestId, AttestationRecord>;
+// Each open request's verified attestation, until its complete.
+export ledger attestations: Map<RequestId, AttestationRecord>;
 
-// Pinned into every queued request and proven at complete. Deliberately NOT userCommitment:
+// Pinned into every recorded request and proven at complete. Deliberately NOT userCommitment:
 // reuse would link a request's ownership to its depositor identity. Before a fork that
 // changes transientHash, every open request must be settled.
 export pure circuit ownershipCommitment(requestId: RequestId, sk: Bytes<32>): Bytes<32> {
@@ -465,62 +435,23 @@ export pure circuit ownershipCommitment(requestId: RequestId, sk: Bytes<32>): By
   ]));
 }
 
-// Permissionless. Slots run in order: a request slot sees the heights of the attestation
-// slots before it.
-export circuit flushQueue(slots: Vector<10, FlushSlot>): [] {
-  requireInitialised();
-  for (const slot of slots) {
-    const disclosedSlot = disclose(slot);
-    if (disclosedSlot.channel == FlushChannel.request) {
-      flushRequest(disclosedSlot.requestId);
-    } else if (disclosedSlot.channel == FlushChannel.attestation) {
-      flushAttestation(disclosedSlot.requestId);
-    }
-  }
-}
-
-// A slot naming a request id that is not queued fails the flush.
-circuit flushRequest(requestId: RequestId): [] {
-  assert(inputRequestBuffer.member(requestId), "Request not queued");
-  const commitment = inputRequestBuffer.lookup(requestId);
-  inputRequestBuffer.remove(requestId);
-  outputRequestBuffer.insert(requestId, OutputRequestEntry {
-    commitment: commitment,
-    lastSeen: lastSeen,
-    sent: false,
-  });
-}
-
-// A slot naming a request id with no queued attestation fails the flush.
-circuit flushAttestation(requestId: RequestId): [] {
-  assert(inputAttestationBuffer.member(requestId), "Attestation not queued");
-  const record = inputAttestationBuffer.lookup(requestId);
-  inputAttestationBuffer.remove(requestId);
-  lastSeen = record.blockHeight > lastSeen ? record.blockHeight : lastSeen;
-  outputAttestationBuffer.insert(requestId, record);
-}
-
-// Marks a flushed request sent, once: a send circuit notifies the MPC only after this.
-circuit markSent(requestId: RequestId): [] {
-  assert(outputRequestBuffer.member(requestId), "Request not flushed");
-  const out = outputRequestBuffer.lookup(requestId);
-  assert(!out.sent, "Request already sent");
-  outputRequestBuffer.insert(requestId, OutputRequestEntry { ...out, sent: true });
-}
-
-// Queues a started request for the flush under the caller's ownership commitment.
-circuit queueRequest(requestId: RequestId): [] {
-  inputRequestBuffer.insert(
+// Records a started request under the caller's ownership commitment, numbers it with the
+// highest attested height without advancing the counter, and notifies the MPC of the event
+// stored at eventMapPath.
+circuit recordRequest(requestId: RequestId, eventMapPath: Vector<4, Uint<8>>): [] {
+  requests.insert(requestId, disclose(ownershipCommitment(requestId, callerSecretKey())));
+  lastSeen.insertWithoutAdvancing(requestId);
+  signetSigner.signBidirectional(
     requestId,
-    disclose(ownershipCommitment(requestId, callerSecretKey()))
+    constructSignBidirectionalEventNotificationV1(kernel.self(), 2 as Uint<8>, eventMapPath),
   );
 }
 
-// Queues an attestation for the flush once its signature verifies against the MPC response
-// key. The signed digest covers the request id, the height the flush folds, the output kind
-// and the output's width and hash, so the output itself is not needed here and one circuit
-// serves every output width. Anyone may submit one.
-export circuit queueAttestation(respondBidirectionalEvent: RespondBidirectionalEventV1): [] {
+// Records an attestation once its signature verifies against the MPC response key, and raises
+// the highest attested height to its block height. The signed digest covers the request id,
+// the height, the output kind and the output's width and hash, so the output itself is not
+// needed here and one circuit serves every output width. Anyone may submit one.
+export circuit recordAttestation(respondBidirectionalEvent: RespondBidirectionalEventV1): [] {
   requireInitialised();
   const attestation = disclose(respondBidirectionalEvent);
   assert(
@@ -528,39 +459,41 @@ export circuit queueAttestation(respondBidirectionalEvent: RespondBidirectionalE
     "Invalid attestation signature"
   );
   const requestId = attestation.requestId;
-  assert(outputRequestBuffer.member(requestId), "Request not sent");
-  const out = outputRequestBuffer.lookup(requestId);
-  assert(out.sent, "Request not sent");
-  assert(!inputAttestationBuffer.member(requestId), "Attestation already queued");
-  assert(!outputAttestationBuffer.member(requestId), "Attestation already flushed");
-  // A stale attestation, at or below the lastSeen the flush recorded, is recorded unviable
-  // whatever kind it was signed with. A request's transaction is signed only after its send,
-  // so it lands above that lastSeen, and a stale answer can only be an unviable boundary from
-  // a send after the window closed or a transaction an earlier identical request already
-  // settled: either way this request moved nothing.
-  inputAttestationBuffer.insert(requestId, AttestationRecord {
-    blockHeight: attestation.blockHeight,
-    outputKind: attestation.blockHeight > out.lastSeen
-      ? attestation.outputKind
-      : OutputKind.unviable,
-    serializedOutputLength: attestation.serializedOutputLength,
-    outputHash: attestation.outputHash,
-  });
+  assert(lastSeen.member(requestId), "Request not started");
+  assert(!attestations.member(requestId), "Attestation already recorded");
+  // An attestation at or below the request's number cannot be of this request's transaction,
+  // which is signed only after its start lands, so it is recorded unviable with the empty output.
+  const stale = attestation.blockHeight <= lastSeen.lookup(requestId);
+  attestations.insert(requestId, stale
+    ? AttestationRecord {
+        blockHeight: attestation.blockHeight,
+        outputKind: OutputKind.unviable,
+        serializedOutputLength: 0,
+        outputHash: calculateAttestedOutputHashV1<0>(default<Bytes<0>>),
+      }
+    : AttestationRecord {
+        blockHeight: attestation.blockHeight,
+        outputKind: attestation.outputKind,
+        serializedOutputLength: attestation.serializedOutputLength,
+        outputHash: attestation.outputHash,
+      });
+  lastSeen.raiseTo(attestation.blockHeight);
 }
 
-// Consumes the sent request and the flushed attestation that settles it, for the action's
-// complete circuit, which removes the action's own event and settle view.
+// Removes the request's keys from requests, attestations and lastSeen once its caller proves
+// ownership, and returns its attestation, for the action's complete circuit, which removes the
+// action's own event and settle view.
 circuit settleRequest(requestId: RequestId): AttestationRecord {
-  assert(outputRequestBuffer.member(requestId), "Request not sent");
-  const out = outputRequestBuffer.lookup(requestId);
-  assert(outputAttestationBuffer.member(requestId), "Attestation not flushed");
-  const record = outputAttestationBuffer.lookup(requestId);
+  assert(requests.member(requestId), "Request not started");
+  assert(attestations.member(requestId), "Attestation not recorded");
+  const record = attestations.lookup(requestId);
   assert(
-    out.commitment == ownershipCommitment(requestId, callerSecretKey()),
+    requests.lookup(requestId) == ownershipCommitment(requestId, callerSecretKey()),
     "Not the requester"
   );
-  outputAttestationBuffer.remove(requestId);
-  outputRequestBuffer.remove(requestId);
+  requests.remove(requestId);
+  attestations.remove(requestId);
+  lastSeen.remove(requestId);
   return record;
 }
 
@@ -575,16 +508,16 @@ pure circuit outcomeRefunds(outputKind: OutputKind): Boolean {
 // matches the attestation, and it returned true or the token is usdtAddress.
 circuit transferSucceeded(
   record: AttestationRecord,
-  serializedOutput: Bytes<1>,
+  serializedOutput: Bytes<3>,
   tokenAddress: Bytes<20>,
 ): Boolean {
   const executed = record.outputKind == OutputKind.executed;
-  const returned = deserialize<VaultResponse, 1>(
-    executed ? serializedOutput : default<Bytes<1>>
+  const returned = deserialize<VaultResponse, 3>(
+    executed ? serializedOutput : default<Bytes<3>>
   ).success;
   if (executed) {
     assert(
-      verifyAttestedOutputV1<1>(
+      verifyAttestedOutputV1<3>(
         serializedOutput, record.serializedOutputLength, record.outputHash
       ),
       "Output does not match the attestation"
@@ -627,8 +560,9 @@ export struct DepositSettleView {
 
 export ledger depositSettleViews: Map<RequestId, DepositSettleView>;
 
-// Builds the deposit's event and stores it under its request id, which is a function of
-// the event alone. An identical request (same token, amount, transaction fields and caller) is
+// Builds the deposit's event, stores it under its request id, which is a function of the
+// event alone, and notifies the MPC. A start after the window closed is attested unviable. An
+// identical request (same token, amount, transaction fields and caller) is
 // refused while the first is in flight, and the client retries with a fresh timestamp.
 export circuit startDeposit(tronTx: TxFields, depositRequest: DepositRequest): RequestId {
   requireInitialised();
@@ -676,25 +610,10 @@ export circuit startDeposit(tronTx: TxFields, depositRequest: DepositRequest): R
     tokenAddress: request.tokenAddress,
     amount: request.amount,
   });
-  queueRequest(requestId);
-  return requestId;
-}
-
-// Permissionless: notifies the MPC of the event startDeposit stored, at any block time. A
-// send after the window closed is attested unviable.
-export circuit sendDeposit(requestId: RequestId): [] {
-  requireInitialised();
-  const disclosedId = disclose(requestId);
-  assert(bidirectionalDepositMap.member(disclosedId), "Wrong action");
-  markSent(disclosedId);
   // The path of bidirectionalDepositMap in compiler/contract-info.json, which
   // VAULT_DEPOSIT_REQUESTS_PATH and tests/ledger-paths.test.ts pin.
-  signetSigner.signBidirectional(
-    disclosedId,
-    constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [2, 0, 0, 0] as Vector<4, Uint<8>>,
-    ),
-  );
+  recordRequest(requestId, [2, 0, 0, 0] as Vector<4, Uint<8>>);
+  return requestId;
 }
 
 // Mints the deposit's coins when transferSucceeded holds, to `recipient` or, when none is
@@ -702,7 +621,7 @@ export circuit sendDeposit(requestId: RequestId): [] {
 // Refuses, as the wrong action, a request id that is not a pending deposit.
 export circuit completeDeposit(
   requestId: RequestId,
-  serializedOutput: Bytes<1>,
+  serializedOutput: Bytes<3>,
   mintNonce: Bytes<32>,
   recipient: Maybe<Either<ZswapCoinPublicKey, ContractAddress>>,
 ): [] {
@@ -731,8 +650,8 @@ export circuit completeDeposit(
 // What every request the vault's own Tron account signs shares (path "vault"). Tron has no
 // nonce: the requester names the reference block and the validity window, and a transaction
 // that never lands expires, which the MPC attests unviable, so the request is refunded. The
-// vault never compares the window with the block time: a request can be sent at any time,
-// and the action's complete circuit settles it on whatever the MPC attests. The vault's Tron
+// vault never compares the window with the block time: a start can land at any time, and
+// the action's complete circuit settles it on whatever the MPC attests. The vault's Tron
 // account pays the energy and bandwidth, in staked resources or burned TRX up to the
 // action's fee limit.
 
@@ -872,25 +791,10 @@ export circuit startWithdraw(
     tokenAddress: request.tokenAddress,
     amount: request.amount,
   });
-  queueRequest(requestId);
-  return requestId;
-}
-
-// Permissionless: notifies the MPC of the event startWithdraw stored, at any block time. A
-// send after the window closed is attested unviable and refunded.
-export circuit sendWithdraw(requestId: RequestId): [] {
-  requireInitialised();
-  const disclosedId = disclose(requestId);
-  assert(bidirectionalWithdrawMap.member(disclosedId), "Wrong action");
-  markSent(disclosedId);
   // The path of bidirectionalWithdrawMap in compiler/contract-info.json, which
   // VAULT_WITHDRAW_REQUESTS_PATH and tests/ledger-paths.test.ts pin.
-  signetSigner.signBidirectional(
-    disclosedId,
-    constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [2, 2, 0, 0] as Vector<4, Uint<8>>,
-    ),
-  );
+  recordRequest(requestId, [2, 2, 0, 0] as Vector<4, Uint<8>>);
+  return requestId;
 }
 
 // Settles a withdraw on any verdict: the burn stands when transferSucceeded, and otherwise
@@ -899,7 +803,7 @@ export circuit sendWithdraw(requestId: RequestId): [] {
 // Refuses, as the wrong action, a request id that is not a pending withdraw.
 export circuit completeWithdraw(
   requestId: RequestId,
-  serializedOutput: Bytes<1>,
+  serializedOutput: Bytes<3>,
   mintNonce: Bytes<32>,
 ): [] {
   requireInitialised();
@@ -943,7 +847,7 @@ export pure circuit exactOutputSingleSelector(): Bytes<4> {
 }
 
 // exactOutputSingle returns the input amount it spent as a uint256, which the MPC attests
-// whole, as 32 little-endian bytes.
+// whole: the two version bytes, then 32 little-endian bytes.
 export pure circuit swapOutputSchema(): Bytes<38> {
   return "[{\"name\":\"amountIn\",\"type\":\"uint256\"}]" as Bytes<38>;
 }
@@ -1037,24 +941,10 @@ export circuit startSwap(
     amountOut: request.amountOut,
     amountInMaximum: request.amountInMaximum,
   });
-  queueRequest(requestId);
-  return requestId;
-}
-
-// Permissionless: notifies the MPC of the event startSwap stored, at any block time.
-export circuit sendSwap(requestId: RequestId): [] {
-  requireInitialised();
-  const disclosedId = disclose(requestId);
-  assert(bidirectionalSwapMap.member(disclosedId), "Wrong action");
-  markSent(disclosedId);
   // The path of bidirectionalSwapMap in compiler/contract-info.json, which
   // VAULT_SWAP_REQUESTS_PATH and tests/ledger-paths.test.ts pin.
-  signetSigner.signBidirectional(
-    disclosedId,
-    constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [2, 6, 0, 0] as Vector<4, Uint<8>>,
-    ),
-  );
+  recordRequest(requestId, [2, 6, 0, 0] as Vector<4, Uint<8>>);
+  return requestId;
 }
 
 // Settles a swap on any verdict. Executed: mints amountOut of tokenOut under mintNonce, and
@@ -1066,7 +956,7 @@ export circuit sendSwap(requestId: RequestId): [] {
 // Refuses, as the wrong action, a request id that is not a pending swap.
 export circuit completeSwap(
   requestId: RequestId,
-  serializedOutput: Bytes<32>,
+  serializedOutput: Bytes<34>,
   mintNonce: Bytes<32>,
   changeNonce: Bytes<32>,
 ): [] {
@@ -1083,7 +973,7 @@ export circuit completeSwap(
   if (record.outputKind == OutputKind.executed) {
     const output = disclose(serializedOutput);
     assert(
-      verifyAttestedOutputV1<32>(output, record.serializedOutputLength, record.outputHash),
+      verifyAttestedOutputV1<34>(output, record.serializedOutputLength, record.outputHash),
       "Output does not match the attestation"
     );
     assert(disclose(changeNonce) != disclose(mintNonce), "changeNonce must differ from mintNonce");
@@ -1093,7 +983,7 @@ export circuit completeSwap(
       disclose(mintNonce),
       caller
     );
-    const spent = checkedTruncationU128(output);
+    const spent = checkedTruncationU128(deserialize<Bytes<32>, 34>(output));
     const maximum = baseOfUnits(view.amountInMaximum as Uint<64>, configIn.factor);
     assert(spent <= maximum, "Amount spent exceeds amountInMaximum");
     const unspent = (maximum - spent) as Uint<128>;
@@ -1143,7 +1033,7 @@ export pure circuit depositSelector(): Bytes<4> {
 }
 
 // The share token's deposit returns the shares it minted as a uint256, which the MPC
-// attests whole, as 32 little-endian bytes.
+// attests whole: the two version bytes, then 32 little-endian bytes.
 export pure circuit supplyOutputSchema(): Bytes<36> {
   return "[{\"name\":\"shares\",\"type\":\"uint256\"}]" as Bytes<36>;
 }
@@ -1209,24 +1099,10 @@ export circuit startSupply(
 
   bidirectionalSupplyMap.insert(requestId, signEvent);
   supplySettleViews.insert(requestId, SupplySettleView { amount: request.amount });
-  queueRequest(requestId);
-  return requestId;
-}
-
-// Permissionless: notifies the MPC of the event startSupply stored, at any block time.
-export circuit sendSupply(requestId: RequestId): [] {
-  requireInitialised();
-  const disclosedId = disclose(requestId);
-  assert(bidirectionalSupplyMap.member(disclosedId), "Wrong action");
-  markSent(disclosedId);
   // The path of bidirectionalSupplyMap in compiler/contract-info.json, which
   // VAULT_SUPPLY_REQUESTS_PATH and tests/ledger-paths.test.ts pin.
-  signetSigner.signBidirectional(
-    disclosedId,
-    constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [2, 11, 0, 0] as Vector<4, Uint<8>>,
-    ),
-  );
+  recordRequest(requestId, [2, 11, 0, 0] as Vector<4, Uint<8>>);
+  return requestId;
 }
 
 // Settles a supply on any verdict. Executed: mints the attested shares floored to share
@@ -1237,7 +1113,7 @@ export circuit sendSupply(requestId: RequestId): [] {
 // Refuses, as the wrong action, a request id that is not a pending supply.
 export circuit completeSupply(
   requestId: RequestId,
-  serializedOutput: Bytes<32>,
+  serializedOutput: Bytes<34>,
   mintNonce: Bytes<32>,
 ): [] {
   requireInitialised();
@@ -1252,11 +1128,11 @@ export circuit completeSupply(
   if (record.outputKind == OutputKind.executed) {
     const output = disclose(serializedOutput);
     assert(
-      verifyAttestedOutputV1<32>(output, record.serializedOutputLength, record.outputHash),
+      verifyAttestedOutputV1<34>(output, record.serializedOutputLength, record.outputHash),
       "Output does not match the attestation"
     );
     const share = tokenConfig(lendShareToken);
-    const shares = checkedTruncationU128(output);
+    const shares = checkedTruncationU128(deserialize<Bytes<32>, 34>(output));
     mintShieldedToken(
       share.colour,
       unitsOfBaseFloor(shares, share.factor, disclose(unitsOfBase(shares, share.factor))),
@@ -1285,7 +1161,7 @@ export pure circuit redeemSelector(): Bytes<4> {
 }
 
 // The share token's redeem returns the underlying assets it paid out as a uint256, which
-// the MPC attests whole, as 32 little-endian bytes.
+// the MPC attests whole: the two version bytes, then 32 little-endian bytes.
 export pure circuit redeemOutputSchema(): Bytes<36> {
   return "[{\"name\":\"assets\",\"type\":\"uint256\"}]" as Bytes<36>;
 }
@@ -1351,24 +1227,10 @@ export circuit startRedeem(
 
   bidirectionalRedeemMap.insert(requestId, signEvent);
   redeemSettleViews.insert(requestId, RedeemSettleView { shares: request.shares });
-  queueRequest(requestId);
-  return requestId;
-}
-
-// Permissionless: notifies the MPC of the event startRedeem stored, at any block time.
-export circuit sendRedeem(requestId: RequestId): [] {
-  requireInitialised();
-  const disclosedId = disclose(requestId);
-  assert(bidirectionalRedeemMap.member(disclosedId), "Wrong action");
-  markSent(disclosedId);
   // The path of bidirectionalRedeemMap in compiler/contract-info.json, which
   // VAULT_REDEEM_REQUESTS_PATH and tests/ledger-paths.test.ts pin.
-  signetSigner.signBidirectional(
-    disclosedId,
-    constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [2, 13, 0, 0] as Vector<4, Uint<8>>,
-    ),
-  );
+  recordRequest(requestId, [2, 13, 0, 0] as Vector<4, Uint<8>>);
+  return requestId;
 }
 
 // Settles a redeem on any verdict. Executed: mints the attested assets floored to
@@ -1379,7 +1241,7 @@ export circuit sendRedeem(requestId: RequestId): [] {
 // Refuses, as the wrong action, a request id that is not a pending redeem.
 export circuit completeRedeem(
   requestId: RequestId,
-  serializedOutput: Bytes<32>,
+  serializedOutput: Bytes<34>,
   mintNonce: Bytes<32>,
 ): [] {
   requireInitialised();
@@ -1394,11 +1256,11 @@ export circuit completeRedeem(
   if (record.outputKind == OutputKind.executed) {
     const output = disclose(serializedOutput);
     assert(
-      verifyAttestedOutputV1<32>(output, record.serializedOutputLength, record.outputHash),
+      verifyAttestedOutputV1<34>(output, record.serializedOutputLength, record.outputHash),
       "Output does not match the attestation"
     );
     const underlying = tokenConfig(lendUnderlying);
-    const assets = checkedTruncationU128(output);
+    const assets = checkedTruncationU128(deserialize<Bytes<32>, 34>(output));
     mintShieldedToken(
       underlying.colour,
       unitsOfBaseFloor(assets, underlying.factor, disclose(unitsOfBase(assets, underlying.factor))),

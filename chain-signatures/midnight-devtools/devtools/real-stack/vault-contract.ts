@@ -1,9 +1,9 @@
 import { fileURLToPath } from "node:url";
-import { indexerPublicDataProvider } from "@midnight-ntwrk/midnight-js-indexer-public-data-provider";
-import { levelPrivateStateProvider } from "@midnight-ntwrk/midnight-js-level-private-state-provider";
-import { NodeZkConfigProvider } from "@midnight-ntwrk/midnight-js-node-zk-config-provider";
-import { ZKConfigRegistry, type MidnightProviders } from "@midnight-ntwrk/midnight-js/types";
-import { httpClientProofProvider } from "@midnight-ntwrk/midnight-js-http-client-proof-provider";
+import { indexerPublicDataProvider } from "@midnightntwrk/midnight-js-indexer-public-data-provider";
+import { levelPrivateStateProvider } from "@midnightntwrk/midnight-js-level-private-state-provider";
+import { NodeZkConfigProvider } from "@midnightntwrk/midnight-js-node-zk-config-provider";
+import { ZKConfigRegistry, type MidnightProviders } from "@midnightntwrk/midnight-js/types";
+import { httpClientProofProvider } from "@midnightntwrk/midnight-js-http-client-proof-provider";
 import type { WalletFacade } from "@midnightntwrk/wallet-sdk-facade";
 import {
   makeCompiledContract,
@@ -72,8 +72,8 @@ export function buildVaultProviders<CircuitId extends string, PrivateStateId ext
       subscriptionURL: config.indexerWsUrl,
     }),
     zkConfigProvider: vaultZk,
-    // The send circuits call the Signet singleton; the registry binds each call to its
-    // contract's key bundle. The settlement circuits' ECDSA proofs take minutes.
+    // The registry binds each call to its contract's key bundle, the Signet singleton's
+    // included. The settlement circuits' ECDSA proofs take minutes.
     proofProvider: recordingProofProvider(
       httpClientProofProvider({
         url: config.proofServerUrl,
