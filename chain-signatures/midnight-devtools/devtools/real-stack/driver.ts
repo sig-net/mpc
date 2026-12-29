@@ -823,13 +823,15 @@ async function dispatch(request: Request): Promise<unknown> {
     const check =
       serializedOutput.length === 0
         ? pureCircuits.checkResponse0
-        : serializedOutput.length === 3
-          ? pureCircuits.checkResponse3
-          : serializedOutput.length === 22
-            ? pureCircuits.checkResponse22
-            : serializedOutput.length === 34
-              ? pureCircuits.checkResponse34
-              : undefined;
+        : serializedOutput.length === 2
+          ? pureCircuits.checkResponse2
+          : serializedOutput.length === 3
+            ? pureCircuits.checkResponse3
+            : serializedOutput.length === 22
+              ? pureCircuits.checkResponse22
+              : serializedOutput.length === 34
+                ? pureCircuits.checkResponse34
+                : undefined;
     if (check === undefined) throw new Error(`unsupported output width ${serializedOutput.length}`);
     const response = await waitFor("a verified respondBidirectional entry", async () => {
       for (const candidate of await active.reader.getRespondBidirectionalEvents(requestId)) {
@@ -878,7 +880,7 @@ async function dispatch(request: Request): Promise<unknown> {
         throw new Error("accepted a padded failure as an executed outcome");
       let rejected = false;
       try {
-        await active.caller.callTx.verifyResponse({ ...circuitInput, outputKind: 0 }, padded);
+        await active.caller.callTx.verifyResponse3({ ...circuitInput, outputKind: 0 }, padded);
       } catch (error) {
         if (!String(error).includes("Invalid attestation signature")) throw error;
         rejected = true;
@@ -890,13 +892,15 @@ async function dispatch(request: Request): Promise<unknown> {
     const verify =
       serializedOutput.length === 0
         ? active.caller.callTx.verifyResponse0
-        : serializedOutput.length === 3
-          ? active.caller.callTx.verifyResponse
-          : serializedOutput.length === 22
-            ? active.caller.callTx.verifyResponse22
-            : serializedOutput.length === 34
-              ? active.caller.callTx.verifyResponse34
-              : undefined;
+        : serializedOutput.length === 2
+          ? active.caller.callTx.verifyResponse2
+          : serializedOutput.length === 3
+            ? active.caller.callTx.verifyResponse3
+            : serializedOutput.length === 22
+              ? active.caller.callTx.verifyResponse22
+              : serializedOutput.length === 34
+                ? active.caller.callTx.verifyResponse34
+                : undefined;
     if (verify === undefined)
       throw new Error(`unsupported output width ${serializedOutput.length}`);
     await verify(circuitInput, serializedOutput);
