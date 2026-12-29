@@ -58,27 +58,15 @@ jobs:
       - name: Install pkg-config
         run: sudo apt-get update && sudo apt-get install -y pkg-config
 
-      - name: Detect dependency changes vs develop
-        id: depchange
-        if: github.event_name == 'pull_request'
-        run: |
-          git fetch --quiet --depth=1 origin develop
-          # Two trees, no merge base: the shallow checkout has no common history.
-          files=$(git diff --name-only FETCH_HEAD HEAD)
-          if grep -qE '(^|/)(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?)$|^\.cargo/|^\.github/workflows/' <<< "$files"; then
-            echo changed=true >> "$GITHUB_OUTPUT"
-          fi
-
       # Cache policy: doc/ci-caching.md
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           shared-key: workspace-full
           cache-targets: true
+          cache-bin: false
           cache-on-failure: false
-          # Only save the cache if there are dependency changes or it's not a merge group
-          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || steps.depchange.outputs.changed == 'true') }}
+          save-if: false
 
-      # After the cache restore, which also restores ~/.cargo/bin over earlier installs.
       - name: Install just and cargo-nextest
         uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with:
@@ -141,27 +129,15 @@ jobs:
           solana-cli-version: '4.2.2'
           anchor-version: '0.31.1'
 
-      - name: Detect dependency changes vs develop
-        id: depchange
-        if: github.event_name == 'pull_request'
-        run: |
-          git fetch --quiet --depth=1 origin develop
-          # Two trees, no merge base: the shallow checkout has no common history.
-          files=$(git diff --name-only FETCH_HEAD HEAD)
-          if grep -qE '(^|/)(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?)$|^\.cargo/|^\.github/workflows/' <<< "$files"; then
-            echo changed=true >> "$GITHUB_OUTPUT"
-          fi
-
       # Cache policy: doc/ci-caching.md
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           shared-key: workspace-full
           cache-targets: true
+          cache-bin: false
           cache-on-failure: false
-          # Only save the cache if there are dependency changes or it's not a merge group
-          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || steps.depchange.outputs.changed == 'true') }}
+          save-if: false
 
-      # After the cache restore, which also restores ~/.cargo/bin over earlier installs.
       - name: Install just and cargo-nextest
         uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with:
@@ -205,23 +181,12 @@ jobs:
           components: clippy
 
       # Cache policy: doc/ci-caching.md
-      - name: Detect dependency changes vs develop
-        id: depchange
-        if: github.event_name == 'pull_request'
-        run: |
-          git fetch --quiet --depth=1 origin develop
-          # Two trees, no merge base: the shallow checkout has no common history.
-          files=$(git diff --name-only FETCH_HEAD HEAD)
-          if grep -qE '(^|/)(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?)$|^\.cargo/|^\.github/workflows/' <<< "$files"; then
-            echo changed=true >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           shared-key: workspace-dev
           cache-targets: true
-          # Only save the cache if there are dependency changes or it's not a merge group
-          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || steps.depchange.outputs.changed == 'true') }}
+          cache-bin: false
+          save-if: false
 
       - name: Install Foundry (anvil)
         uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1
@@ -250,12 +215,12 @@ jobs:
       - name: Install Rust (1.100.0)
         uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
 
-      # Cache policy: doc/ci-caching.md — restore only; unit/anvil jobs
-      # maintain the shared workspace-dev key.
+      # Cache policy: doc/ci-caching.md
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           shared-key: workspace-dev
           cache-targets: true
+          cache-bin: false
           save-if: false
 
       - name: Test
