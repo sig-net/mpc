@@ -135,6 +135,7 @@ mpc-chain-near = { path = "./chain-signatures/chain-near" }
 mpc-chain-midnight = { path = "./chain-signatures/chain-midnight" }
 mpc-chain-tron = { path = "./chain-signatures/chain-tron" }
 mpc-tron-wire = { path = "./chain-signatures/tron-wire" }
+mpc-zcash-wire = { path = "./chain-signatures/zcash-wire" }
 mpc-compact-hashing = { path = "./chain-signatures/compact-hashing" }
 mpc-midnight-respond-codec = { path = "./chain-signatures/midnight-respond-codec" }
 mpc-evm-common = { path = "./chain-signatures/evm-common" }
