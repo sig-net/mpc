@@ -17,6 +17,7 @@ enum-map.workspace = true
 thiserror.workspace = true
 k256.workspace = true
 mpc-primitives.workspace = true
+mpc-zcash-wire.workspace = true
 signet-crypto.workspace = true
 rand.workspace = true
 tracing.workspace = true
@@ -26,6 +27,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 reqwest.workspace = true
 
 [dev-dependencies]
+hex.workspace = true
 mockito.workspace = true
 
 [lints]

@@ -32,7 +32,9 @@ pub(crate) fn response_policy(source_chain: Chain) -> anyhow::Result<ResponsePol
         Chain::NEAR | Chain::Ethereum | Chain::Solana | Chain::Bitcoin | Chain::Canton => {
             Ok(ResponsePolicy::InlineOutput)
         }
-        Chain::Tron => anyhow::bail!("Tron is not a supported source chain"),
+        Chain::Tron | Chain::Zcash => {
+            anyhow::bail!("{source_chain} is not a supported source chain")
+        }
     }
 }
 
