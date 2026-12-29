@@ -133,7 +133,7 @@ Happy path:
   `expiry_block(req.tx)` for an expired req.tx.
 * *Attestation key*: the key the MPC derives for a contract at a key
   version, used for nothing but attestations to that contract: under the
-  attestation [purpose](glossary.md#purpose-of-the-key), from key version 2
+  attestation [purpose](glossary.md#purpose-of-the-key)
   (account-derivation.md).
 * *Response*: an attestation delivered to the contract that made rid's
   request.
