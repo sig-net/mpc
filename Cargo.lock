@@ -7371,6 +7371,7 @@ dependencies = [
  "secrecy 0.10.3",
  "serde",
  "serde_json",
+ "sha3 0.10.9",
  "solana-commitment-config",
  "solana-pubsub-client",
  "solana-rpc-client",

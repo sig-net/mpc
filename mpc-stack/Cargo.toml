@@ -70,6 +70,7 @@ mpc-node = { workspace = true, features = ["test-feature", "debug-page"] }
 mpc-primitives.workspace = true
 
 [dev-dependencies]
+sha3.workspace = true
 tempfile.workspace = true
 
 [[bin]]
