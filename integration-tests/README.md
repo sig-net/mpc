@@ -76,7 +76,7 @@ In addition to the prerequisites above, it requires:
 - Docker
 - [Node.js](https://nodejs.org/) 22.13 or newer
 - [cargo-near](https://github.com/near/cargo-near)
-- Compact launcher 0.6.0 with `compactc` 0.38.0 available as `compact`; see the [Midnight CI workflow](../.github/workflows/test-chain-midnight.yml) for the pinned Linux installation
+- Compact launcher 0.6.0 with `compactc` 0.38.0 available as `compact` (the [Midnight CI workflow](../.github/workflows/test-chain-midnight.yml) holds the pinned Linux installation)
 
 From the repository root, prepare the Midnight devtools and the test caller and vault contracts,
 then build the MPC contract and host node and run the ignored tests:
