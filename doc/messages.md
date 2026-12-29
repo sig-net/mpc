@@ -12,11 +12,9 @@ view, drops repeated batches, and routes each message to the consumer and
 instance it names. Delivery is best effort: consumers recover from loss by
 their own timeouts.
 
-Sections: 1 the path of a message today, 2 properties, 3 how the code
-enforces them today, 4 what consumers rely on. The other peer
-endpoints have their own docs: `/sync` in [state-sync.md](state-sync.md),
-`/status` in [mesh.md](mesh.md). What posit messages mean is in
-[posit-state-machine.md](posit-state-machine.md).
+The other peer endpoints have their own docs: `/sync` in
+[state-sync.md](state-sync.md), `/status` in [mesh.md](mesh.md). What posit
+messages mean is in [posit-state-machine.md](posit-state-machine.md).
 
 ## 1. The path of a message today
 
