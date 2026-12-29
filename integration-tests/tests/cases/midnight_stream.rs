@@ -962,6 +962,9 @@ async fn midnight_indexes_notifications_by_transcript_placement() -> anyhow::Res
     Ok(())
 }
 
+/// The ERC20 vault's seven operations with the real MPC and Anvil: each request is sent (by
+/// its start for the deposit, by its send circuit otherwise), executed, recorded on the vault
+/// with its attestation and settled by its complete over the output the MPC attested.
 #[ignore = "starts a real Midnight node, indexer, proof server, Anvil, and MPC cluster"]
 #[serial]
 #[test(tokio::test)]
