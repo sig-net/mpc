@@ -15,6 +15,7 @@ rustflags = [
 ]
 
 [alias]
+xtask = "run --quiet -p xtask --"
 build-node = "build -p mpc-node --release"
 build-test = "build -p integration-tests --tests"
 test-i = "test -p integration-tests -- --test-threads 4 --show-output"

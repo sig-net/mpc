@@ -1,25 +1,124 @@
 # MPC integration test runner
 # Install just: https://just.systems/man/en/packages.html
 
+_home := env_var_or_default('HOME', '')
+_caller_path := env_var_or_default('XTASK_CALLER_PATH', env_var_or_default('PATH', ''))
+_has_rustup := if _home != "" { path_exists(_home + "/.cargo/bin/rustup") } else { "false" }
+_rustup_prefix := if _has_rustup == "true" { _home + "/.cargo/bin:" } else { "" }
+_cargo_fallback := if _home != "" { if _has_rustup == "true" { "" } else { ":" + _home + "/.cargo/bin" } } else { "" }
+_user_tool_bins := if _home != "" { _cargo_fallback + ":" + _home + "/.foundry/bin:" + _home + "/.local/bin:" + _home + "/.compact/bin:" + _home + "/.dpm/bin:" + _home + "/.local/share/solana/install/active_release/bin" } else { "" }
+export XTASK_CALLER_PATH := _caller_path
+export PATH := _rustup_prefix + _caller_path + _user_tool_bins
+
 # List available recipes
 default:
     @just --list
 
+# Bootstrap native C linker + rustup/cargo on bare machines (install only), then run `cargo xtask`.
+# `xtask` is a root workspace member, so a cold Cargo cache resolves workspace manifests on first run.
+_xtask $action $scope="" $extra_scope="":
+    #!/usr/bin/env sh
+    set -eu
+    has_cc=0
+    if command -v cc >/dev/null 2>&1; then has_cc=1; fi
+    has_clang=0
+    if command -v clang >/dev/null 2>&1; then has_clang=1; fi
+    has_linker=0
+    if [ "$has_cc" = 1 ] || [ "$has_clang" = 1 ]; then has_linker=1; fi
+    has_cargo=0
+    if command -v cargo >/dev/null 2>&1; then has_cargo=1; fi
+    if [ "$has_linker" = 0 ] || [ "$has_cargo" = 0 ]; then
+        for s in "$scope" "$extra_scope"; do
+            case "$s" in
+                ""|core|node|midnight|solana|canton|act|all|extended|--extended) ;;
+                *) printf 'unknown scope: %s\n' "$s" >&2; exit 2 ;;
+            esac
+        done
+        if [ "$action" = "check" ]; then
+            if [ "$has_linker" = 0 ]; then
+                printf 'missing - C compiler/linker (cc / clang, needed to build xtask)\n' >&2
+                printf '  fix: sudo apt-get install -y build-essential clang (Linux) or xcode-select --install (macOS)\n' >&2
+            fi
+            if [ "$has_cargo" = 0 ]; then
+                printf 'missing - cargo / rustup (needed to run xtask tool checks)\n' >&2
+                printf '  fix: run `just setup` or curl --proto '\''=https'\'' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal\n' >&2
+            fi
+            exit 1
+        fi
+        if [ "${SETUP_DEPS_SKIP:-0}" = "1" ]; then
+            printf 'skipping dependency install (SETUP_DEPS_SKIP=1)\n'
+            exit 0
+        fi
+        if [ "${SETUP_DEPS_FORCE:-0}" != "1" ] && { [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-}" = "true" ]; }; then
+            printf 'skipping dependency install (CI detected; SETUP_DEPS_FORCE=1 to override)\n'
+            exit 0
+        fi
+        os="$(uname -s)"
+        if [ "$os" = "Linux" ]; then
+            pkgs=""
+            [ "$has_cc" = 0 ] && pkgs="$pkgs build-essential clang"
+            if [ "$has_cargo" = 0 ] && ! command -v curl >/dev/null 2>&1; then pkgs="$pkgs curl"; fi
+            if [ -n "$pkgs" ]; then
+                # shellcheck disable=SC2086
+                sudo apt-get update && sudo apt-get install -y $pkgs
+            fi
+        elif [ "$has_linker" = 0 ]; then
+            printf 'missing - C compiler/linker (cc / clang, needed to build xtask)\n' >&2
+            printf '  fix: xcode-select --install\n' >&2
+            exit 1
+        fi
+        if [ "$has_cargo" = 0 ]; then
+            toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$toolchain"
+        fi
+    fi
+    set -- xtask "$action"
+    [ -n "$scope" ] && set -- "$@" "$scope"
+    [ -n "$extra_scope" ] && set -- "$@" "$extra_scope"
+    if ! command -v cc >/dev/null 2>&1 && command -v clang >/dev/null 2>&1; then
+        exec cargo --config 'target."cfg(all())".linker="clang"' "$@"
+    fi
+    exec cargo "$@"
+
 # Check system dependencies without installing (Linux/macOS)
-# Usage: just setup-check [scope] (scope="" core, "midnight" for Midnight build tools, or "all" for Solana/Anchor/Java/dpm/Node.js/npm/Compact too)
-setup-check scope="":
-    ./scripts/setup-deps.sh --check {{scope}}
+# Usage: just setup-check [scope] (core | node | midnight | solana | canton | act | all)
+setup-check scope="core": (_xtask "check" scope)
 alias sc := setup-check
 
+# Install missing system tools for a scope without building workspace artifacts
+tools-core: (_xtask "install" "core")
+tools-node: (_xtask "install" "node")
+tools-midnight: (_xtask "install" "midnight")
+tools-solana: (_xtask "install" "solana")
+tools-canton: (_xtask "install" "canton")
+tools-act: (_xtask "install" "act")
+tools-all: (_xtask "install" "all")
+
 # Install missing system deps (if needed), then build WASM contract + local mpc-node binary
-# Pass scope="all" to also install extended chain tooling; install auto-skips on CI (SETUP_DEPS_FORCE=1 to override) and with SETUP_DEPS_SKIP=1
-# just setup act installs the act CI runner only (no dep check, no artifact build)
-setup mode="" scope="":
-    @if [ "{{mode}}" = "act" ]; then \
-      ./scripts/setup-deps.sh --install-act; \
-    else \
-      ./scripts/setup-deps.sh --install {{scope}} && just build contract && just build test-node; \
+# Usage: just setup [scope] (core | midnight | solana | canton | all | act)
+# `just setup act` installs the act CI runner only (no artifact build); `just setup "" <scope>` is kept for compatibility.
+# Auto-skips tool install on CI (SETUP_DEPS_FORCE=1 to override) and with SETUP_DEPS_SKIP=1.
+setup $scope="core" $_legacy_scope="":
+    #!/usr/bin/env sh
+    set -eu
+    effective="$scope"
+    if [ -z "$effective" ] && [ -n "$_legacy_scope" ]; then
+        effective="$_legacy_scope"
+    elif [ -n "$_legacy_scope" ]; then
+        printf 'unexpected second argument to `just setup`: %s\n' "$_legacy_scope" >&2
+        exit 2
     fi
+    if [ "$effective" = "act" ]; then
+        just _xtask install act
+        exit 0
+    fi
+    if [ -z "$effective" ] || [ "$effective" = "core" ] || [ "$effective" = "all" ] || [ "$effective" = "extended" ] || [ "$effective" = "--extended" ]; then
+        just _xtask install "$effective"
+    else
+        just _xtask install core "$effective"
+    fi
+    just build contract
+    just build test-node
 alias s := setup
 
 # Run GitHub workflows locally via act (needs Docker; pulls runner images on first run)
@@ -115,7 +214,7 @@ build target="":
     elif [ "{{target}}" = "test-node" ]; then \
       cargo build -p mpc-node --release --features test-feature,debug-page; \
     elif [ "{{target}}" = "midnight" ]; then \
-      ./scripts/setup-deps.sh --check midnight && cd chain-signatures/midnight-devtools && npm ci && npm run compile:real-stack-caller && npm run compile:real-stack-vault && npm run compile:real-stack-tron-vault && npm run typecheck:real-stack; \
+      ([ "${SETUP_DEPS_SKIP:-0}" = "1" ] || just setup-check midnight) && cd chain-signatures/midnight-devtools && npm ci && npm run compile:real-stack-caller && npm run compile:real-stack-vault && npm run compile:real-stack-tron-vault && npm run typecheck:real-stack; \
     elif [ "{{target}}" = "tests" ]; then \
       cargo build -p integration-tests --tests; \
     elif [ "{{target}}" = "compat" ]; then \
@@ -179,7 +278,7 @@ test-tron-tre:
 _check-midnight-fixtures $test="":
     #!/usr/bin/env sh
     set -eu
-    out="$(./scripts/setup-deps.sh --check node 2>&1)" || { printf '%s\n' "$out" >&2; exit 1; }
+    out="$(just setup-check node 2>&1)" || { printf '%s\n' "$out" >&2; exit 1; }
     pkg="chain-signatures/midnight-devtools"
     miss=0
     check_path() {
