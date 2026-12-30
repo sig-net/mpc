@@ -680,9 +680,7 @@ impl Backlog {
         // Caveat: this does not checkpoint every sparse request immediately. If
         // the last processed height and the new height are in the same interval
         // bucket, the request waits until the next observed height crosses a
-        // boundary. On restart/recovery, the node still resumes from the latest
-        // confirmed checkpoint and replays only the post-checkpoint same-bucket
-        // tail.
+        // boundary. A process start re-indexes everything above the base.
         if height / interval <= prev / interval {
             return None;
         }
@@ -699,7 +697,7 @@ impl Backlog {
         Checkpoints::snapshot(&requests, chain)
     }
 
-    /// Stores the current backlog state as a checkpoint the node voted for.
+    /// Stores the current backlog state as a checkpoint the node built.
     #[cfg(any(test, feature = "test-feature"))]
     pub async fn checkpoint(&self, chain: Chain) -> anyhow::Result<Checkpoint> {
         let checkpoint = self.snapshot(chain).await;
@@ -707,15 +705,15 @@ impl Backlog {
         Ok(checkpoint)
     }
 
-    /// Loads the chain's checkpoints and re-indexes from the base, as on every process start.
+    /// For every process start: loads the checkpoint to start from and re-indexes from it.
     pub async fn hydrate(&self, chain: Chain, root_pk: PublicKey) {
         if let Some(base) = self.checkpoints.load(chain).await {
             self.re_index(base, root_pk).await;
         }
     }
 
-    /// Starts over from the base. A body from an earlier version may be one adopted as sent, so
-    /// its progress is rebuilt.
+    /// Restarts the backlog from `base`. One in an earlier version's format can carry the progress
+    /// of the peer that sent it, so progress is rebuilt from the requests.
     async fn re_index(&self, mut base: Checkpoint, root_pk: PublicKey) {
         self.checkpoints.start_over(base.chain);
         if base.legacy_digest.is_some() {
@@ -724,8 +722,8 @@ impl Backlog {
         self.recover_by_checkpoint(&base).await;
     }
 
-    /// Rebases onto a settled checkpoint the backlog does not descend from, and re-indexes. The
-    /// digest leaves out progress, so it is rebuilt, except where an earlier version's covers it.
+    /// Stores a settled checkpoint as the base and re-indexes from it, with progress rebuilt.
+    /// Storage keeps the old progress only where an earlier version's digest covers it.
     pub async fn rebase(&self, resets: u64, checkpoint: &Checkpoint, root_pk: PublicKey) {
         let rebuilt = checkpoint.without_progress(root_pk);
         let covered = rebuilt.digest() != checkpoint.digest();

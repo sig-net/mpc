@@ -10,11 +10,11 @@ use rand::thread_rng;
 use std::time::Duration;
 use tokio::sync::watch;
 
-/// How long to wait before asking the peers again.
+/// How long to wait before asking the peers again when none had the checkpoint.
 const PEER_RETRY_DELAY: Duration = Duration::from_secs(3);
 
-/// Obtains a settled checkpoint: an empty one is known, any other is in storage or at a peer.
-/// Asks until one has it.
+/// Returns the settled checkpoint `wanted`: an empty one is built here, any other comes from
+/// storage or a peer. Retries until one of them has it.
 pub async fn fetch_settled(
     wanted: CheckpointDigest,
     backlog: &Backlog,
@@ -23,7 +23,7 @@ pub async fn fetch_settled(
     my_account_id: &AccountId,
 ) -> Checkpoint {
     let CheckpointDigest { chain, digest, .. } = wanted;
-    // After a reset no peer holds it.
+    // After a reset, possibly no peer holds the empty checkpoint, but every node can build it.
     let empty = Checkpoint::reset(chain, wanted.height);
     if empty.digest() == digest {
         return empty;
@@ -48,7 +48,7 @@ pub async fn fetch_settled(
                 }
             }
         }
-        tracing::warn!(%chain, "no peer has the settled checkpoint; retrying");
+        tracing::warn!(%chain, "no peer returned the settled checkpoint; retrying");
         tokio::time::sleep(PEER_RETRY_DELAY).await;
     }
 }
@@ -79,11 +79,11 @@ mod tests {
     async fn a_missing_checkpoint_comes_from_a_peer() {
         let chain = Chain::Ethereum;
         let peer = Backlog::new();
-        let other = peer.checkpoint(chain).await.unwrap();
+        let other = peer.snapshot(chain).await;
         peer.insert_mock_sign(SignId::new([1; 32]), chain).await;
-        let checkpoint = peer.checkpoint(chain).await.unwrap();
+        let checkpoint = peer.snapshot(chain).await;
 
-        // Asked in any order: a newer version, another checkpoint and the wanted one.
+        // One peer runs a newer version, one serves another checkpoint and one the wanted one.
         let version = crate::CHECKPOINT_VERSION;
         let mut servers = Vec::new();
         let mut mesh = MeshState::default();
@@ -118,7 +118,7 @@ mod tests {
         storage.fail_next(1);
         let backlog = Backlog::persisted(storage);
         let digest = checkpoint.digest();
-        // The order is random, so repeat until every peer has surely been asked first.
+        // Peers are asked in random order: repeat until each was almost surely asked first once.
         for _ in 0..20 {
             let fetched = fetch_settled(
                 CheckpointDigest::new(chain, checkpoint.block_height, digest),

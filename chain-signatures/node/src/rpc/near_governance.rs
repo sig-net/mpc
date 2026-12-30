@@ -95,8 +95,8 @@ impl NearGovernanceClient {
         )
     }
 
-    /// Submits a checkpoint vote once; `execute_vote_checkpoint` retries it. Returns whether
-    /// it settled the checkpoint.
+    /// Submits a checkpoint vote once; `execute_vote_checkpoint` retries it. Returns whether the
+    /// checkpoint is settled.
     pub async fn vote_checkpoint(&self, checkpoint: &SettledCheckpoint) -> anyhow::Result<bool> {
         let call = self
             .client

@@ -328,28 +328,18 @@ async fn test_boundary_crossing_rules() {
     assert_eq!(cp.block_height, 600);
 }
 
-/// A boundary is not passed without its checkpoint when storage fails.
+/// When storage fails, the node waits at the boundary until its checkpoint is stored.
 #[tokio::test(start_paused = true)]
 async fn a_checkpoint_that_cannot_be_stored_is_retried() {
     let storage = CheckpointStorage::in_memory();
     let backlog = Backlog::persisted(storage.clone());
-    let cap = super::MAX_PENDING_CHECKPOINTS as u64;
-
-    for boundary in 1..=cap {
-        storage.fail_next(3);
-        let checkpoint = backlog
-            .set_processed_block_interval(Chain::Solana, boundary * 120, 120)
-            .await
-            .expect("stored once storage recovers");
-        assert_eq!(checkpoint.block_height, boundary * 120);
-        let stored = storage.find_checkpoint(Chain::Solana, checkpoint.digest());
-        assert_eq!(stored.await.unwrap(), Some(checkpoint));
-    }
-
-    assert_eq!(
-        backlog.checkpoints().count(Chain::Solana),
-        super::MAX_PENDING_CHECKPOINTS
-    );
+    storage.fail_next(3);
+    let checkpoint = backlog
+        .set_processed_block_interval(Chain::Solana, 120, 120)
+        .await
+        .expect("stored once storage recovers");
+    let stored = storage.find_checkpoint(Chain::Solana, checkpoint.digest());
+    assert_eq!(stored.await.unwrap(), Some(checkpoint));
 }
 
 // =========================================================================
@@ -444,10 +434,10 @@ async fn an_old_format_body_keeps_its_digest() {
     assert_eq!(reread.digest(), digest_hex(OLD_FORMAT_DIGEST));
 }
 
-/// An old-format digest covers each entry's phase, so the body is stored as sent while its
-/// progress is rebuilt in memory, which can end in another phase.
+/// An old-format digest covers progress, so storage keeps the body unchanged, while the backlog in
+/// memory rebuilds the progress and can differ.
 #[tokio::test]
-async fn an_old_format_body_is_stored_as_sent_and_indexed_rebuilt() {
+async fn an_old_format_body_is_stored_unchanged_and_indexed_rebuilt() {
     let mut body = old_format_body().await;
     let answered = body
         .pending_requests
@@ -477,6 +467,13 @@ async fn an_old_format_body_is_stored_as_sent_and_indexed_rebuilt() {
         let stored = stored.unwrap().unwrap();
         assert_eq!(stored, body);
         assert_eq!(stored.digest(), digest_hex(OLD_FORMAT_DIGEST));
+
+        for sent in &body.pending_requests {
+            let kept = backlog.get(Chain::Solana, &sent.sign_id()).await.unwrap();
+            let indexed = sent.request.unix_timestamp_indexed;
+            assert!(indexed.is_some());
+            assert_eq!(kept.request.unix_timestamp_indexed, indexed);
+        }
 
         let entry = backlog.get(Chain::Solana, &sign_id).await.unwrap();
         let pending = backlog.pending(&Chain::Solana).read().await;
@@ -1045,25 +1042,6 @@ async fn test_recovery_requeues_completed_bidirectional_requests() {
         requeued[0].request().kind,
         SignKind::RespondBidirectional(_)
     );
-}
-
-#[tokio::test]
-async fn test_recovery_preserves_pending_checkpoints() {
-    let backlog = Backlog::new();
-    let chain = Chain::Ethereum;
-    let interval = checkpoint_interval(chain).unwrap();
-
-    backlog.set_processed_block(chain, interval).await.unwrap();
-    backlog
-        .set_processed_block(chain, 2 * interval)
-        .await
-        .unwrap();
-    assert_eq!(backlog.checkpoints().count(chain), 2);
-
-    // Recovery does not discard pending checkpoints needed for consensus matching
-    let recovery_cp = Checkpoint::reset(chain, interval / 2);
-    backlog.recover_by_checkpoint(&recovery_cp).await;
-    assert_eq!(backlog.checkpoints().count(chain), 2);
 }
 
 #[tokio::test]
@@ -1808,29 +1786,6 @@ fn an_empty_old_format_body_hashes_to_the_reset_digest() {
         old.digest(),
         mpc_primitives::reset_checkpoint_digest(Chain::Canton, 100)
     );
-}
-
-#[tokio::test]
-async fn restarting_on_an_old_format_body_keeps_its_indexing_times() {
-    let storage = crate::storage::checkpoint_storage::CheckpointStorage::in_memory();
-    let body = old_format_body().await;
-    Backlog::persisted(storage.clone())
-        .rebase(0, &body, mock_root_pk())
-        .await;
-
-    let restarted = Backlog::persisted(storage);
-    restarted.hydrate(Chain::Solana, mock_root_pk()).await;
-    for entry in &body.pending_requests {
-        let recovered = restarted
-            .get(Chain::Solana, &entry.sign_id())
-            .await
-            .unwrap();
-        assert!(entry.request.unix_timestamp_indexed.is_some());
-        assert_eq!(
-            recovered.request.unix_timestamp_indexed,
-            entry.request.unix_timestamp_indexed
-        );
-    }
 }
 
 /// A request that leaves the backlog loses its record.

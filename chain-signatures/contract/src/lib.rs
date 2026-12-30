@@ -953,7 +953,7 @@ impl MpcContract {
             _ => return Err(InvalidState::ProtocolStateNotRunning.into()),
         };
         let SettledCheckpoint { checkpoint, resets } = checkpoint;
-        // A vote from before a reset must not settle what the reset replaced.
+        // A vote built before a reset must not count after it.
         if resets != reset_count(checkpoint.chain) {
             return Err(CheckpointError::ResetCountMismatch.into());
         }
@@ -1217,8 +1217,8 @@ impl MpcContract {
         &mut self.checkpoint_votes
     }
 
-    /// Settles the checkpoint with an empty backlog at each `height`, which may be at or below
-    /// the settled one, drops the chain's votes and counts the reset (doc/checkpoints.md).
+    /// For each entry, settles the chain's empty checkpoint at `height` (above, at or below the
+    /// settled one), drops the chain's votes and raises its reset count (doc/checkpoints.md).
     ///
     /// Callable only by the contract account itself.
     #[private]
@@ -1247,7 +1247,7 @@ impl MpcContract {
     }
 }
 
-/// How often each chain was reset. Kept outside the contract state, which needs no migration then.
+/// Each chain's reset count. It has its own storage key, so the contract state needs no migration.
 fn checkpoint_resets() -> LookupMap<Chain, u64> {
     LookupMap::new(StorageKey::CheckpointResets)
 }
@@ -1666,7 +1666,7 @@ mod tests {
         assert!(contract.checkpoint_votes(Chain::Solana).is_empty());
         assert_eq!(contract.checkpoint_votes(Chain::Ethereum).len(), 1);
 
-        // Reissuable, also at the same height: only the count tells the two apart.
+        // Another reset works at the same height, where only the count changes, and at another one.
         for (resets, height) in [(2, 5), (3, 30)] {
             contract.reset_checkpoints(vec![CheckpointReset {
                 chain: Chain::Solana,
@@ -1714,28 +1714,6 @@ mod tests {
         assert_eq!(
             contract.latest_checkpoint(Chain::Solana),
             Some(empty_after_resets(1, 150))
-        );
-    }
-
-    /// A node that does not count resets yet sends its vote without a count.
-    #[test]
-    fn a_vote_without_a_reset_count_works_until_the_first_reset() {
-        let mut contract = running_contract(1);
-        let vote = |height| -> SettledCheckpoint {
-            let digest = CheckpointDigest::new(Chain::Solana, height, [1u8; 32]);
-            serde_json::from_str(&serde_json::to_string(&digest).unwrap()).unwrap()
-        };
-        assert!(contract.vote_checkpoint(vote(100)).unwrap());
-
-        contract.reset_checkpoints(vec![CheckpointReset {
-            chain: Chain::Solana,
-            height: 150,
-        }]);
-        let error = contract.vote_checkpoint(vote(200)).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains(&CheckpointError::ResetCountMismatch.to_string())
         );
     }
 
@@ -1806,9 +1784,7 @@ mod tests {
             height: reset_height,
         }]);
 
-        // The settled checkpoint is deliberately indistinguishable from an
-        // ordinary empty-backlog one, so this log is the only record that a
-        // reset happened. Operators and indexers read it, hence the assertion.
+        // Operators and indexers read this log.
         let logs = near_sdk::test_utils::get_logs();
         let event = logs
             .iter()

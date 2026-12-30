@@ -369,8 +369,8 @@ async fn test_checkpoint_persistence() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The bodies an earlier version stored by height are kept across the upgrade, but a rollback
-/// after a rebase does not find them.
+/// Checkpoints that an earlier version stored are carried over. A rebase deletes that version's
+/// `pending` keys, so that it does not resume from them after a rollback.
 #[test(tokio::test)]
 async fn test_checkpoints_of_an_earlier_version_are_read() -> anyhow::Result<()> {
     use deadpool_redis::redis::AsyncCommands;
@@ -411,6 +411,42 @@ async fn test_checkpoints_of_an_earlier_version_are_read() -> anyhow::Result<()>
     for kind in ["pending", "pending_digest"] {
         assert!(!conn.exists::<_, bool>(key(kind)).await?, "{kind}");
     }
+    Ok(())
+}
+
+/// An unreadable checkpoint counts as missing, because a peer can replace it. The one to start
+/// from must be readable.
+#[test(tokio::test)]
+async fn test_only_an_unreadable_start_is_an_error() -> anyhow::Result<()> {
+    use deadpool_redis::redis::AsyncCommands;
+
+    let redis = containers::Redis::start().await?;
+    let pool = redis.pool();
+    let storage = CheckpointStorage::Redis(pool.clone(), "party0.near".parse()?);
+    let chain = Chain::Solana;
+    let [base, above] = [10, 20].map(|height| Checkpoint::reset(chain, height));
+    let key = |kind: &str| format!("party0.near:checkpoint:{kind}:v14:{chain}");
+    let mut conn = pool.get().await?;
+
+    conn.hset::<_, _, _, ()>(key("pending"), "20", "not cbor")
+        .await?;
+    assert!(storage.load_start(chain).await.is_err());
+
+    storage.rebase_checkpoints(0, &base).await?;
+    let field = format!("20:{}", hex::encode(above.digest()));
+    for (kind, field) in [("pending", "20"), ("voted", field.as_str())] {
+        conn.hset::<_, _, _, ()>(key(kind), field, "not cbor")
+            .await?;
+    }
+    assert_eq!(storage.load_start(chain).await?, Some((Some(0), base)));
+    assert_eq!(storage.find_checkpoint(chain, above.digest()).await?, None);
+
+    storage.rebase_checkpoints(0, &above).await?;
+    let found = storage.find_checkpoint(chain, above.digest()).await?;
+    assert_eq!(found, Some(above));
+
+    conn.set::<_, _, ()>(key("latest"), "not cbor").await?;
+    assert!(storage.load_start(chain).await.is_err());
     Ok(())
 }
 

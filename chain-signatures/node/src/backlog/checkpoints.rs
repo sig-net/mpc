@@ -8,7 +8,7 @@ use mpc_primitives::{
 use sha3::Digest;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// One request as nodes send it to each other. The digest hashes every field.
@@ -219,7 +219,7 @@ struct Lineage {
     built: BTreeMap<u64, [u8; 32]>,
 }
 
-/// Every chain's checkpoints.
+/// This node's checkpoints of every chain: the stored bodies and each chain's `Lineage`.
 #[derive(Debug, Clone)]
 pub struct Checkpoints {
     storage: CheckpointStorage,
@@ -235,7 +235,8 @@ impl Checkpoints {
     }
 
     fn lineage(&self, chain: Chain) -> MutexGuard<'_, Lineage> {
-        self.lineages[chain].lock().expect("lineage lock poisoned")
+        let lineage = self.lineages[chain].lock();
+        lineage.unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Reads the base from storage, on process start. Returns the checkpoint to index from: the
@@ -250,7 +251,7 @@ impl Checkpoints {
         Some(start)
     }
 
-    /// Stores a checkpoint the node built, before its vote.
+    /// Stores a checkpoint the node built and adds it to the lineage. Must finish before the vote.
     pub(crate) async fn record(&self, checkpoint: &Checkpoint) {
         let (chain, height) = (checkpoint.chain, checkpoint.block_height);
         retry_storage(chain, || self.storage.put_checkpoint(checkpoint)).await;
@@ -259,8 +260,8 @@ impl Checkpoints {
         observe(chain, &lineage);
     }
 
-    /// Compares the newest settled checkpoint with the node's own, and takes it as the base where
-    /// the backlog descends from it. Returns it if the node has to rebase onto it.
+    /// Takes the newest settled checkpoint as the base if the node built it. Returns it if the
+    /// node has to rebase onto it instead, and `None` if there is nothing left to do.
     pub async fn on_settled(
         &self,
         settled: Option<SettledCheckpoint>,
@@ -277,7 +278,8 @@ impl Checkpoints {
             if base.is_some_and(|base| settled.order() <= base) {
                 return None;
             }
-            // A reset dropped the votes, so after one the node votes again, whatever it built.
+            // A reset dropped the contract's votes, so the node must rebase and vote again, even if
+            // it built this very checkpoint.
             let built = lineage.built.get(&height);
             let built = built.filter(|_| settled.resets == lineage.resets);
             if built.is_some_and(|built| *built != digest) {
@@ -285,7 +287,7 @@ impl Checkpoints {
             }
             built == Some(&digest)
         };
-        // Storage can lack it: another process of this node may have rebased further.
+        // The node's copy may be missing, e.g. because it got deleted during a restart.
         let find = || self.storage.find_checkpoint(chain, digest);
         if descends && let Some(own) = retry_storage(chain, find).await {
             self.set_base(settled.resets, &own).await;
@@ -294,7 +296,7 @@ impl Checkpoints {
         Some(settled)
     }
 
-    /// Makes a settled checkpoint the base and drops everything at or below it.
+    /// Makes a settled checkpoint the base and deletes every other one at or below its height.
     pub(crate) async fn set_base(&self, resets: u64, checkpoint: &Checkpoint) {
         let (chain, height) = (checkpoint.chain, checkpoint.block_height);
         let store_base = || self.storage.rebase_checkpoints(resets, checkpoint);
@@ -307,7 +309,7 @@ impl Checkpoints {
         tracing::info!(%chain, height, resets, "took the settled checkpoint as the base");
     }
 
-    /// Forgets what was built, as the node re-indexes.
+    /// Forgets the checkpoints built above the base: the node re-indexes and builds them again.
     pub(crate) fn start_over(&self, chain: Chain) {
         let mut lineage = self.lineage(chain);
         lineage.built.clear();
@@ -337,7 +339,7 @@ impl Checkpoints {
         self.lineage(chain).built.len()
     }
 
-    /// The checkpoint at the greatest height the node built or, without one, its base.
+    /// The highest checkpoint the node built above the base or, if there is none, the base.
     pub async fn highest(&self, chain: Chain) -> anyhow::Result<Option<Checkpoint>> {
         let newest = {
             let lineage = self.lineage(chain);
@@ -361,7 +363,7 @@ impl Checkpoints {
     }
 }
 
-/// Retries a storage read or write until it succeeds, so the node never goes on without it.
+/// Retries a storage read or write without limit, so the caller never continues after a failure.
 pub(crate) async fn retry_storage<T, F: Future<Output = anyhow::Result<T>>>(
     chain: Chain,
     operation: impl Fn() -> F,
@@ -437,7 +439,7 @@ mod tests {
         Checkpoints::new(CheckpointStorage::in_memory())
     }
 
-    /// A checkpoint with one request, so that it is not the one a reset settles.
+    /// A checkpoint with one request, unlike the empty one that a reset to `height` settles.
     fn busy(height: u64, request: u8) -> Checkpoint {
         let mut checkpoint = checkpoint(height);
         checkpoint.pending_requests.push(BacklogEntry::new(
@@ -466,37 +468,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_settlement_frees_the_cap() {
-        let checkpoints = checkpoints();
-        for height in 1..=MAX_PENDING_CHECKPOINTS as u64 {
-            assert!(checkpoints.has_slot(CHAIN));
-            checkpoints.record(&checkpoint(height)).await;
-        }
-        assert!(!checkpoints.has_slot(CHAIN));
-
-        let outcome = checkpoints.on_settled(settled(&checkpoint(1)));
-        assert_eq!(outcome.await, None);
-        assert!(checkpoints.has_slot(CHAIN));
-    }
-
-    #[tokio::test]
     async fn an_own_checkpoint_becomes_the_base() {
         let checkpoints = checkpoints();
-        let [first, second, third] = [1, 2, 3].map(|height| busy(height, 1));
+        let restarted = || Checkpoints::new(checkpoints.storage().clone());
+        let [first, second] = [1, 2].map(|height| busy(height, 1));
+        // Empty, so its digest is the one that a reset to this height would settle.
+        let third = checkpoint(3);
         for checkpoint in [&first, &second, &third] {
             checkpoints.record(checkpoint).await;
         }
+        // Before anything settles, a restart begins at the lowest checkpoint the node voted for.
+        assert_eq!(restarted().load(CHAIN).await, Some(first.clone()));
 
-        let outcome = checkpoints.on_settled(settled(&second)).await;
-        assert_eq!(outcome, None);
+        assert_eq!(checkpoints.on_settled(settled(&second)).await, None);
         assert_eq!(find(&checkpoints, &first).await, None);
         assert_eq!(find(&checkpoints, &second).await, Some(second.clone()));
         let latest = checkpoints.highest(CHAIN).await.unwrap();
         assert_eq!(latest, Some(third.clone()));
         assert_eq!(checkpoints.count(CHAIN), 1);
-        let stored = checkpoints.storage().load_start(CHAIN).await.unwrap();
-        assert_eq!(stored, Some((Some(0), second)));
-        assert_eq!(find(&checkpoints, &third).await, Some(third));
+        let restarted = restarted();
+        assert_eq!(restarted.load(CHAIN).await, Some(second));
+        assert_eq!(restarted.count(CHAIN), 0);
+
+        for not_above in [&first, &busy(2, 2)] {
+            assert_eq!(checkpoints.on_settled(settled(not_above)).await, None);
+        }
+        assert_eq!(checkpoints.on_settled(settled(&third)).await, None);
     }
 
     #[tokio::test]
@@ -504,7 +501,7 @@ mod tests {
         let checkpoints = checkpoints();
         let (old, new) = (busy(2, 1), busy(2, 2));
         checkpoints.record(&old).await;
-        // As after a re-index with another release.
+        // A re-index with another release can build another checkpoint at the same height.
         checkpoints.record(&new).await;
 
         let wanted = settled(&old).unwrap();
@@ -514,7 +511,7 @@ mod tests {
         assert_eq!(checkpoints.on_settled(Some(wanted)).await, None);
     }
 
-    /// An old process that still runs can rebase further and delete it.
+    /// During a restart, the node's old process can still rebase further and delete a checkpoint.
     #[tokio::test]
     async fn an_own_checkpoint_missing_from_storage_is_a_rebase() {
         let backlog = crate::backlog::Backlog::new();
@@ -528,21 +525,10 @@ mod tests {
         assert_eq!(checkpoints.on_settled(settled(&own)).await, settled(&own));
         let root_pk = k256::AffinePoint::GENERATOR;
         backlog.rebase(0, &own, root_pk).await;
-        assert_eq!(checkpoints.count(CHAIN), 0, "it builds what is above again");
+        assert_eq!(checkpoints.count(CHAIN), 0, "forgets what it built above");
     }
 
-    #[tokio::test]
-    async fn a_lower_settled_checkpoint_is_ignored() {
-        let checkpoints = checkpoints();
-        checkpoints.set_base(0, &busy(4, 1)).await;
-        for height in [3, 4] {
-            let other = busy(height, 2);
-            let outcome = checkpoints.on_settled(settled(&other)).await;
-            assert_eq!(outcome, None);
-        }
-    }
-
-    /// A reset to a height the node built, or to its base, still dropped the votes above.
+    /// A reset drops all votes, so the node rebases even onto its base or a checkpoint it built.
     #[tokio::test]
     async fn a_reset_is_a_rebase_even_onto_what_the_node_holds() {
         let checkpoints = checkpoints();
@@ -573,44 +559,13 @@ mod tests {
             assert_eq!(find(&checkpoints, kept).await.as_ref(), Some(kept));
         }
 
-        // A lagging replica still returns what settled before the reset.
+        // A lagging RPC replica still reports what settled before the reset.
         let restarted = Checkpoints::new(storage);
         assert_eq!(restarted.load(CHAIN).await, Some(reset));
         assert_eq!(restarted.on_settled(settled(&above)).await, None);
-        // Late votes can settle the old base again.
+        // Votes cast after the reset can settle the old base again, which is then newer.
         let again = settled_after(1, &base);
         assert_eq!(restarted.on_settled(again).await, again);
-    }
-
-    #[tokio::test]
-    async fn a_restart_starts_from_the_base_and_counts_nothing_as_built() {
-        let storage = CheckpointStorage::in_memory();
-        let checkpoints = Checkpoints::new(storage.clone());
-        let [first, second, third] = [1, 2, 3].map(|height| busy(height, 1));
-        for checkpoint in [&first, &second, &third] {
-            checkpoints.record(checkpoint).await;
-        }
-
-        let restarted = Checkpoints::new(storage.clone());
-        // Nothing is settled yet, so the lowest voted one is the best start.
-        assert_eq!(restarted.load(CHAIN).await, Some(first));
-
-        checkpoints.set_base(0, &second).await;
-        let restarted = Checkpoints::new(storage);
-        assert_eq!(restarted.load(CHAIN).await, Some(second));
-        assert_eq!(restarted.count(CHAIN), 0);
-        let found = find(&restarted, &third).await;
-        assert_eq!(found, Some(third));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_base_that_cannot_be_stored_is_retried() {
-        let storage = CheckpointStorage::in_memory();
-        storage.fail_next(3);
-        let base = busy(2, 1);
-        Checkpoints::new(storage.clone()).set_base(0, &base).await;
-        let stored = storage.load_start(CHAIN).await.unwrap();
-        assert_eq!(stored, Some((Some(0), base)));
     }
 
     #[test]

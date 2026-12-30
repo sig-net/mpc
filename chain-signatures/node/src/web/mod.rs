@@ -43,7 +43,8 @@ pub const MSG_TIMEOUT: Duration = Duration::from_secs(1);
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(1);
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
 pub const CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Longer than the server's limit, which does not cover the transfer of a large checkpoint.
+/// How long a caller waits for a whole checkpoint. Longer than `CHECKPOINT_TIMEOUT`, the server's
+/// limit, which does not cover the transfer.
 pub const CHECKPOINT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Cap for the endpoints no node calls: the health check, metrics and the debug page.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);

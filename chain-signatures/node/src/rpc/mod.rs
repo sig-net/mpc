@@ -133,7 +133,7 @@ async fn publish_still_awaited(backlog: &Backlog, action: &PublishAction) -> any
 pub enum RpcAction {
     Publish(PublishAction),
     VoteCheckpoint {
-        /// What the vote would settle: the checkpoint, under the reset count of the node's base.
+        /// The checkpoint to vote for, with the reset count of the node's base.
         checkpoint: SettledCheckpoint,
     },
 }
@@ -435,7 +435,7 @@ impl RpcExecutor {
         config: watch::Sender<Config>,
         checkpoints: EnumMap<Chain, watch::Sender<Option<SettledCheckpoint>>>,
     ) -> anyhow::Result<()> {
-        // Checkpoint votes stop once the contract's consensus checkpoint reaches them.
+        // Checkpoint votes stop once their height settles or the chain is reset.
         let consensus = EnumMap::from_fn(|chain| checkpoints[chain].subscribe());
 
         // Spin up update task for updating contract state, config and checkpoints
@@ -551,8 +551,8 @@ async fn update_contract_data(
         }
     }
 
-    // Before the state: a stream waits for the state, and must find the settled checkpoints
-    // of the same read when it starts (doc/checkpoints.md, Section 4).
+    // Publish these before the protocol state: a stream starts once it sees the state, and must
+    // then find the settled checkpoints of the same read (doc/checkpoints.md, Section 4).
     for (chain, tx) in checkpoints {
         if let Some(settled) = checkpoints_view.as_ref().and_then(|view| view.get(&chain)) {
             raise_settled(tx, *settled);
@@ -578,8 +578,8 @@ async fn update_contract_data(
     }
 }
 
-/// Reports a settled checkpoint only if it is newer than the last one: any other read comes from
-/// a replica that lags.
+/// Publishes a settled checkpoint only if it is newer than the last one. An older one comes from a
+/// lagging RPC replica.
 fn raise_settled(tx: &watch::Sender<Option<SettledCheckpoint>>, settled: SettledCheckpoint) {
     tx.send_if_modified(|last| {
         let newer = last.is_none_or(|last| settled.order() > last.order());
@@ -670,8 +670,8 @@ pub async fn execute_publish(
     }
 }
 
-/// Runs one checkpoint vote until the contract records it, a checkpoint at or above its height
-/// settles, or the chain is reset. A closed consensus feed does not end it.
+/// Runs one checkpoint vote until the contract records it, or `consensus` reports a reset or a
+/// settlement at or above its height. If `consensus` closes, the vote goes on.
 async fn run_checkpoint_vote<Fut>(
     checkpoint: SettledCheckpoint,
     mut consensus: CheckpointWatcher,
@@ -683,7 +683,7 @@ async fn run_checkpoint_vote<Fut>(
         latest.is_some_and(|latest| latest.order() >= checkpoint.order())
     };
     tokio::select! {
-        // A vote that is already pointless must not be sent.
+        // Checks `consensus` first, so that a vote that is already pointless is never sent.
         biased;
         Ok(_) = consensus.wait_for(passed) => {
             tracing::info!(?checkpoint, "settled up to the checkpoint or reset; dropping vote");
@@ -734,7 +734,7 @@ where
             );
         },
         {
-            // A vote lost to a refused call is only cast again after a re-index, so retry it too.
+            // Retry a refused call too: the node casts this vote again only after a re-index.
             vote().await.map_err(|err| {
                 if is_retryable(&err) {
                     err
@@ -745,7 +745,7 @@ where
         }
     );
 
-    // Without a limit on retries this is always the case.
+    // Always `Ok` in production, where retries have no limit.
     if let Ok(threshold_reached) = &result {
         tracing::info!(?checkpoint, threshold_reached, "checkpoint vote submitted");
     }
@@ -772,16 +772,16 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
+    /// A refused call is retried too, since the node casts the vote again only after a re-index.
     #[tokio::test]
-    async fn vote_checkpoint_with_retry_terminates_when_rpc_hangs() {
+    async fn a_vote_is_retried_after_a_timeout_or_a_refusal() {
         let checkpoint = settled(0, 1, 0);
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let counter = attempts.clone();
-        let vote = move || {
-            let counter = counter.clone();
-            async move {
-                counter.fetch_add(1, Ordering::SeqCst);
-                std::future::pending::<anyhow::Result<bool>>().await
+        let attempts = AtomicUsize::new(0);
+        let vote = || async {
+            match attempts.fetch_add(1, Ordering::SeqCst) {
+                0 => std::future::pending().await,
+                1 => Err(RpcFailure::terminal("refused".to_string()).into()),
+                _ => Ok(true),
             }
         };
 
@@ -796,9 +796,7 @@ mod tests {
         let result =
             vote_checkpoint_with_retry(&checkpoint, timeout, retry, &SharedBackoff::new(), vote)
                 .await;
-        assert!(result.is_err());
-
-        // 1 initial attempt + 2 retries, each cut off by the per-attempt timeout.
+        assert!(result.unwrap());
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
     }
 
@@ -957,36 +955,6 @@ mod tests {
         mock.assert_async().await;
     }
 
-    /// The NEAR endpoint can refuse calls for a while; only a re-index would vote again.
-    #[tokio::test]
-    async fn a_vote_the_endpoint_refuses_is_retried() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("POST", "/")
-            .with_status(403)
-            .expect(3)
-            .create_async()
-            .await;
-        let near = test_governance_client(&server.url());
-        let checkpoint = settled(0, 10, 1);
-        let two_retries = RetryConfig {
-            min_delay: Duration::from_millis(1),
-            max_delay: Duration::from_millis(1),
-            max_times: 2,
-            jitter: false,
-        };
-        let result = vote_checkpoint_with_retry(
-            &checkpoint,
-            Duration::from_secs(5),
-            two_retries,
-            near.provider_gate(),
-            || near.vote_checkpoint(&checkpoint),
-        )
-        .await;
-        assert!(result.is_err());
-        mock.assert_async().await;
-    }
-
     #[test]
     fn a_vote_in_flight_ends_at_its_height_or_a_reset() {
         use futures_util::FutureExt as _;
@@ -997,7 +965,7 @@ mod tests {
             let mut run = Box::pin(run_checkpoint_vote(settled(1, 10, 1), consensus_rx, vote));
             assert!((&mut run).now_or_never().is_none());
 
-            // Neither a lower height nor a lagging read from before the reset ends it.
+            // Neither a lower height nor an outdated read from before the reset ends the vote.
             for pending in [settled(1, 9, 9), settled(0, 20, 9)] {
                 consensus_tx.send_replace(Some(pending));
                 assert!((&mut run).now_or_never().is_none());

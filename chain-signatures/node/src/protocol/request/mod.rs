@@ -264,7 +264,7 @@ impl SignatureSpawner {
         let sign_id = entry.sign_id();
         let kind = entry.request().request_kind();
         // Ensure we don't retain the dead tag from a prior incarnation of this
-        // sign ID (e.g. after regression recovery re-queues a completed request).
+        // sign ID (e.g. after a rebase re-queues a completed request).
         self.unmark_dead(sign_id, kind);
         let request = Arc::clone(entry.request());
         self.requests.insert(
@@ -508,7 +508,7 @@ impl SignatureSpawner {
         aborted
     }
 
-    /// Complete teardown when a sign request completes, is refused, or aborts on chain regression:
+    /// Complete teardown when a sign request completes, is refused, or aborts on a rebase:
     /// abort tasks and drop mailboxes for all kinds, mark all kinds dead and forget the
     /// request. Returns whether any task was aborted.
     fn retire_all(&mut self, sign_id: SignId, reason: &'static str) -> bool {

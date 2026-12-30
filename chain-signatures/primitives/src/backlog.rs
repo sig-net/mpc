@@ -44,7 +44,7 @@ impl CheckpointDigest {
 pub struct SettledCheckpoint {
     #[serde(flatten)]
     pub checkpoint: CheckpointDigest,
-    /// Missing from a contract or a node that does not count resets yet.
+    /// Reads as 0 if missing, as from a contract or a node that does not count resets yet.
     #[serde(default)]
     pub resets: u64,
 }
@@ -100,12 +100,13 @@ pub fn reset_checkpoint_digest(chain: Chain, height: u64) -> [u8; 32] {
 mod tests {
     use super::*;
 
-    /// Nodes and the contract upgrade at different times.
+    /// Nodes and the contract upgrade at different times, so each must read the other's format.
     #[test]
     fn a_settled_checkpoint_reads_with_and_without_the_reset_count() {
         let checkpoint = CheckpointDigest::new(Chain::Solana, 7, [9; 32]);
         let counted = SettledCheckpoint::new(3, checkpoint);
         let json = serde_json::to_string(&counted).unwrap();
+        assert!(json.contains(r#""resets":3"#), "{json}");
         assert_eq!(
             serde_json::from_str::<SettledCheckpoint>(&json).unwrap(),
             counted

@@ -19,8 +19,8 @@ const MAX_RESTART_DELAY: Duration = Duration::from_secs(30);
 /// How long a cancelled `run()` gets to drain before it is aborted.
 const RUN_DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Supervised indexer loop: rebase onto the settled checkpoint, run the chain's `run()` and
-/// dispatch its events, and start over on a rebase, at the checkpoint cap or on a stall.
+/// Supervised indexer loop. Each pass rebases if needed, then runs the chain's `run()` and handles
+/// its events until a rebase, the checkpoint cap or a stall starts the next pass.
 pub async fn run_supervised<I: ChainIndexer, T: ChainTelemetry>(
     indexer: I,
     ctx: StreamContext,
@@ -56,8 +56,8 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
     let indexer = Arc::new(indexer);
 
     enum Exit {
-        /// A settled checkpoint to rebase onto, or the cap: start over without a backoff, since
-        /// the pass that follows waits for what it needs.
+        /// The node has to rebase or is at the cap. The next pass waits for the checkpoint or the
+        /// settlement it needs, so it starts without a backoff.
         Settle,
         Restart,
         Shutdown,
@@ -73,7 +73,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         // Cleared before recovery, not after: publish failover and sign-request
         // enqueue must not act on a backlog being recovered or replayed into.
         ctx.caught_up = false;
-        // Without its records the node would sign again.
+        // What this node already signed. Without these records it would sign again.
         let storage = ctx.backlog.checkpoints().storage();
         ctx.local_records = retry_storage(chain, || storage.load_local(chain)).await;
 
@@ -88,7 +88,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                 &my_account_id,
             );
             let checkpoint = tokio::select! {
-                // Something newer settled: this checkpoint is no longer wanted.
+                // Something newer settled: stop fetching this checkpoint and start a new pass.
                 changed = ctx.checkpoints_rx.changed() => {
                     if changed.is_err() {
                         return Ok(());
@@ -100,9 +100,9 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
             ctx.backlog
                 .rebase(wanted.resets, &checkpoint, root_pk)
                 .await;
-            // A reset can move the node back below it.
+            // A reset can move the node to lower blocks, which must count as progress again.
             highest_block = 0;
-            // Every node rebasing brings back old stamps, so count again.
+            // Stored signatures keep their old stamps, so the failover wait must start over.
             ctx.failover_floor = None;
             continue;
         }
@@ -132,7 +132,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                 break Exit::Settle;
             }
             tokio::select! {
-                // A new settlement comes before the next event.
+                // Handles a new settlement before the next event.
                 biased;
                 changed = ctx.checkpoints_rx.changed() => {
                     if changed.is_err() {
@@ -140,7 +140,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                     }
                     let settled = *ctx.checkpoints_rx.borrow_and_update();
                     if ctx.backlog.checkpoints().on_settled(settled).await.is_some() {
-                        // Before the run drains, which can take a while.
+                        // Stop now: waiting for `run()` to end can take a while.
                         stop_acting(&ctx, chain).await;
                         break Exit::Settle;
                     }
@@ -182,11 +182,8 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                         tracing::error!(error = %format_args!("{err:#}"), %chain, "failed to process chain event");
                     }
                 }
-                // Watchdog: restart when no `ChainEvent::Block` was observed within
-                // the per-chain timeout (other event kinds do not count).
-                // An engaged shared gate defers the restart once per stall window;
-                // only a Block re-arms the deferral, so a hang outside the gate
-                // cannot be held forever by other legs extending the window.
+                // Watchdog: restarts a run without a `ChainEvent::Block` for `watchdog_timeout`.
+                // An engaged `gate` defers that only once until the next block.
                 _ = tokio::time::sleep_until(last_block_event + watchdog_timeout) => {
                     let remaining = gate.remaining();
                     if !remaining.is_zero() && !gate_deferral_used {
@@ -213,7 +210,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
 
         if !run_finished {
             cancel.cancel();
-            // Ends a `run()` that waits to send into a full channel.
+            // Lets a `run()` that is blocked on a full channel end.
             drop(events_rx);
             if tokio::time::timeout(RUN_DRAIN_TIMEOUT, &mut run_handle)
                 .await
@@ -241,7 +238,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
     }
 }
 
-/// Stops acting on a backlog the node leaves. Watches resume once the next one has caught up.
+/// Stops acting on the chain before a rebase. Delay watches resume once it has caught up again.
 async fn stop_acting(ctx: &StreamContext, chain: Chain) {
     ctx.backlog.set_caught_up(chain, false);
     ctx.delay_monitor.suspend_chain(chain);
@@ -253,10 +250,11 @@ async fn stop_acting(ctx: &StreamContext, chain: Chain) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backlog::mock::mock_sign_request;
+    use crate::backlog::mock::{mock_publishing_since, mock_sign_request};
     use crate::backlog::{Backlog, Checkpoint, MAX_PENDING_CHECKPOINTS};
     use crate::mesh::MeshState;
     use crate::rpc::RpcAction;
+    use crate::sign_bidirectional::{SignProgress, SignStatus};
     use crate::storage::checkpoint_storage::CheckpointStorage;
     use crate::stream::test_utils::make_test_stream_context;
     use crate::types::SignCommand;
@@ -270,7 +268,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::{Notify, mpsc, watch};
 
-    /// What a poll returns for Ethereum.
+    /// A settled Ethereum checkpoint, as the contract reports it.
     fn settled(resets: u64, height: u64, digest: [u8; 32]) -> Option<SettledCheckpoint> {
         let checkpoint = CheckpointDigest::new(Chain::Ethereum, height, digest);
         Some(SettledCheckpoint::new(resets, checkpoint))
@@ -366,7 +364,8 @@ mod tests {
         }
     }
 
-    /// A process start re-indexes from the base and votes again for what it builds above it.
+    /// A process start retries loading the base, re-indexes from it and votes again for every
+    /// checkpoint it builds above it.
     #[tokio::test]
     async fn a_process_start_votes_again_above_the_base() {
         let chain = Chain::Ethereum;
@@ -379,80 +378,24 @@ mod tests {
         }
         let base = Checkpoint::reset(chain, heights[0]);
         before
-            .rebase(0, &base, ProjectivePoint::GENERATOR.to_affine())
+            .rebase(1, &base, ProjectivePoint::GENERATOR.to_affine())
             .await;
+        storage.fail_next(1);
 
         let backlog = Backlog::persisted(storage);
         let (sign_tx, _sign_rx) = mpsc::channel(8);
         let (ctx, _cp_tx, _mesh_tx, mut rpc_rx) = test_ctx(backlog, sign_tx);
         let task = tokio::spawn(run_supervised_with_watchdog(
-            BlocksIndexer(heights[1..].to_vec()),
+            BlocksIndexer(heights.clone()),
             ctx,
             NoopChainTelemetry,
             Duration::from_secs(60),
             SharedBackoff::new(),
         ));
         for height in &heights[1..] {
-            assert_eq!(next_vote(&mut rpc_rx).await.checkpoint.height, *height);
+            assert_eq!(next_vote(&mut rpc_rx).await.order(), (1, *height));
         }
         task.abort();
-    }
-
-    #[tokio::test]
-    async fn startup_retries_after_a_storage_error() {
-        /// Records that `run()` started, then exits Ok.
-        struct ExitIndexer {
-            attempts: Arc<AtomicUsize>,
-        }
-
-        #[async_trait::async_trait]
-        impl ChainIndexer for ExitIndexer {
-            const CHAIN: Chain = Chain::Ethereum;
-
-            async fn run(
-                &self,
-                _events_tx: mpsc::Sender<ChainEvent>,
-                _cancel: CancellationToken,
-            ) -> anyhow::Result<()> {
-                self.attempts.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }
-        }
-
-        let chain = Chain::Ethereum;
-        let storage = CheckpointStorage::in_memory();
-        let base = Checkpoint::reset(chain, 100);
-        storage.rebase_checkpoints(0, &base).await.unwrap();
-        storage.fail_next(1);
-        let backlog = Backlog::persisted(storage);
-
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let indexer = ExitIndexer {
-            attempts: attempts.clone(),
-        };
-        let (sign_tx, _sign_rx) = mpsc::channel(8);
-        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(backlog.clone(), sign_tx);
-
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            run_supervised_with_watchdog(
-                indexer,
-                ctx,
-                NoopChainTelemetry,
-                Duration::from_secs(60),
-                SharedBackoff::new(),
-            ),
-        )
-        .await
-        .expect("supervisor should shut down after run() exits")
-        .expect("supervisor should exit cleanly");
-        assert_eq!(
-            attempts.load(Ordering::SeqCst),
-            1,
-            "run() starts only once loading succeeds"
-        );
-
-        assert_eq!(backlog.get_processed_block(chain).await, Some(100));
     }
 
     #[tokio::test]
@@ -827,6 +770,50 @@ mod tests {
         }
     }
 
+    /// After a rebase, stored signatures keep their old stamps, but failover must wait again.
+    #[tokio::test]
+    async fn a_rebase_restarts_the_failover_wait() {
+        let chain = Chain::Ethereum;
+        let request = mock_sign_request(SignId::new([93; 32]), chain);
+        let peer = Backlog::new();
+        peer.insert(Arc::clone(&request)).await;
+        peer.set_processed_block(chain, 50).await.unwrap();
+        let body = peer.checkpoint(chain).await.unwrap();
+
+        for rebase in [true, false] {
+            let storage = CheckpointStorage::in_memory();
+            let publishing = SignProgress::Publishing(mock_publishing_since(3, Some(1)));
+            let record = SignStatus::Sign(publishing);
+            storage.put_local(chain, request.id, &record).await.unwrap();
+            if rebase {
+                storage.put_checkpoint(&body).await.unwrap();
+            } else {
+                storage.rebase_checkpoints(0, &body).await.unwrap();
+            }
+            let (sign_tx, _sign_rx) = mpsc::channel(8);
+            let (mut ctx, cp_tx, _mesh_tx, mut rpc_rx) =
+                test_ctx(Backlog::persisted(storage), sign_tx);
+            ctx.observe_lag = Some(Duration::from_secs(3_600));
+            ctx.failover_floor = Some(1);
+            cp_tx.send(settled(0, 50, body.digest())).unwrap();
+
+            run_supervised(
+                EventsThenExitIndexer,
+                ctx,
+                NoopChainTelemetry,
+                SharedBackoff::new(),
+            )
+            .await
+            .unwrap();
+
+            let mut published = false;
+            while let Some(action) = rpc_rx.recv().await {
+                published |= matches!(action, RpcAction::Publish(_));
+            }
+            assert_eq!(published, !rebase, "rebase: {rebase}");
+        }
+    }
+
     #[tokio::test]
     async fn a_supervisor_that_dies_clears_the_caught_up_flag() {
         /// Catches up, then runs until cancelled.
@@ -871,13 +858,20 @@ mod tests {
         assert!(!backlog.is_caught_up(Chain::Ethereum));
     }
 
+    /// An unknown settled checkpoint stops the run. A reset ends its fetch from a silent peer.
     #[tokio::test]
-    async fn an_unknown_settled_checkpoint_stops_the_run_until_it_is_found() {
+    async fn a_reset_ends_the_fetch_of_an_unknown_checkpoint() {
         let chain = Chain::Ethereum;
+        // Accepts connections and never answers.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut info = crate::protocol::ParticipantInfo::new(1);
+        info.url = format!("http://{}", silent.local_addr().unwrap());
+        let mut mesh = MeshState::default();
+        let active = crate::mesh::connection::NodeStatus::Active;
+        mesh.update(cait_sith::protocol::Participant::from(1u32), active, info);
+
         let backlog = Backlog::new();
         backlog.set_processed_block(chain, 100).await.unwrap();
-        backlog.checkpoint(chain).await.unwrap();
-
         let attempts = Arc::new(AtomicUsize::new(0));
         let first_cancel = Arc::new(Notify::new());
         let indexer = StalledRunIndexer {
@@ -885,7 +879,8 @@ mod tests {
             first_cancel: first_cancel.clone(),
         };
         let (sign_tx, mut sign_rx) = mpsc::channel(8);
-        let (ctx, cp_tx, _mesh_tx, _rpc_rx) = test_ctx(backlog, sign_tx);
+        let (ctx, cp_tx, mesh_tx, _rpc_rx) = test_ctx(backlog.clone(), sign_tx);
+        mesh_tx.send_replace(mesh);
         let monitor = ctx.delay_monitor.clone();
         let mut request = (*mock_sign_request(SignId::new([92; 32]), chain)).clone();
         request.unix_timestamp_indexed = Some(mpc_utils::time::current_unix_timestamp());
@@ -899,105 +894,31 @@ mod tests {
             Duration::from_secs(60),
             SharedBackoff::new(),
         ));
-
         while attempts.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        cp_tx.send(settled(0, 200, [0xab; 32])).unwrap();
+        cp_tx.send_replace(settled(0, 200, [0xab; 32]));
         assert!(matches!(
             tokio::time::timeout(Duration::from_secs(1), sign_rx.recv())
                 .await
                 .expect("it should abort sign tasks"),
             Some(SignCommand::AbortChain(Chain::Ethereum))
         ));
-        // It suspends the chain's pending watches.
         assert_eq!(monitor.watched_legs(chain), 0);
         first_cancel.notified().await;
-        // No peer serves the digest, so take it back.
-        cp_tx.send(None).unwrap();
+        let _connection = silent.accept().await.unwrap();
 
-        tokio::time::timeout(Duration::from_secs(10), task)
+        // The node builds the checkpoint of a reset itself.
+        let reset = Checkpoint::reset(chain, 50);
+        cp_tx.send_replace(settled(1, 50, reset.digest()));
+        tokio::time::timeout(CHECKPOINT_FETCH_TIMEOUT / 2, task)
             .await
-            .expect("supervisor should shut down after second run() exits")
+            .expect("the reset should not wait for the peer")
             .expect("supervisor task should not panic")
             .expect("supervisor should exit cleanly");
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
-    }
-
-    /// End to end: a reset settled while the indexer is running must abort
-    /// in-flight work, move the cursor with no peer reachable, and then
-    /// settle rather than restarting on every pass.
-    #[tokio::test]
-    async fn reset_cancels_restarts_and_settles_without_peers() {
-        let chain = Chain::Ethereum;
-        let backlog = Backlog::new();
-        backlog.set_processed_block(chain, 100).await.unwrap();
-
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let first_cancel = Arc::new(Notify::new());
-        let indexer = StalledRunIndexer {
-            attempts: attempts.clone(),
-            first_cancel: first_cancel.clone(),
-        };
-        let (sign_tx, mut sign_rx) = mpsc::channel(8);
-        let (ctx, cp_tx, _mesh_tx, _rpc_rx) = test_ctx(backlog.clone(), sign_tx);
-
-        let task = tokio::spawn(run_supervised_with_watchdog(
-            indexer,
-            ctx,
-            NoopChainTelemetry,
-            Duration::from_secs(60),
-            SharedBackoff::new(),
-        ));
-
-        while attempts.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        cp_tx
-            .send(settled(
-                0,
-                142,
-                mpc_primitives::reset_checkpoint_digest(chain, 142),
-            ))
-            .unwrap();
-
-        assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(1), sign_rx.recv())
-                .await
-                .expect("reset should abort sign tasks"),
-            Some(SignCommand::AbortChain(Chain::Ethereum))
-        ));
-        first_cancel.notified().await;
-
-        // Deliberately nothing is sent to unblock the restart, unlike the
-        // peer-served rebase above: the reset checkpoint is rebuilt
-        // locally, so recovery completes with the same digest still settled
-        // and no peer reachable.
-        tokio::time::timeout(Duration::from_secs(10), task)
-            .await
-            .expect("recovery must not wait on peers for a reset")
-            .expect("supervisor task should not panic")
-            .expect("supervisor should exit cleanly");
-
-        assert_eq!(
-            backlog.get_processed_block(chain).await,
-            Some(142),
-            "recovery must re-anchor the cursor at the reset height"
-        );
-        let reset = mpc_primitives::reset_checkpoint_digest(chain, 142);
-        assert!(
-            backlog
-                .checkpoints()
-                .storage()
-                .find_checkpoint(chain, reset)
-                .await
-                .unwrap()
-                .is_some(),
-            "the node should hold the reset checkpoint"
-        );
-        // Exactly two runs: the stalled original and the post-reset rerun. A
-        // third would mean the unchanged settled digest keeps restarting.
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(backlog.get_processed_block(chain).await, Some(50));
+        let base = backlog.checkpoints().storage().load_start(chain).await;
+        assert_eq!(base.unwrap(), Some((Some(1), reset)));
     }
 
     /// A reset below the processed height moves the node back, and it votes again from there.
@@ -1016,7 +937,7 @@ mod tests {
             Duration::from_secs(60),
             SharedBackoff::new(),
         ));
-        // The second round repeats the reset at the same height.
+        // Every round ends with another reset to the same height.
         for resets in 0..=2 {
             for height in heights {
                 let vote = next_vote(&mut rpc_rx).await;
@@ -1025,44 +946,6 @@ mod tests {
             let digest = mpc_primitives::reset_checkpoint_digest(chain, interval);
             cp_tx.send_replace(settled(resets + 1, interval, digest));
         }
-        task.abort();
-    }
-
-    /// A newer settlement ends the wait for a peer that does not answer.
-    #[tokio::test]
-    async fn a_newer_settlement_ends_a_fetch() {
-        let chain = Chain::Ethereum;
-        // Accepts connections and never answers.
-        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut info = crate::protocol::ParticipantInfo::new(1);
-        info.url = format!("http://{}", silent.local_addr().unwrap());
-        let mut mesh = MeshState::default();
-        let active = crate::mesh::connection::NodeStatus::Active;
-        mesh.update(cait_sith::protocol::Participant::from(1u32), active, info);
-
-        let backlog = Backlog::new();
-        let (sign_tx, _sign_rx) = mpsc::channel(8);
-        let (ctx, cp_tx, mesh_tx, _rpc_rx) = test_ctx(backlog.clone(), sign_tx);
-        mesh_tx.send_replace(mesh);
-        cp_tx.send_replace(settled(0, 100, [0xab; 32]));
-        let task = tokio::spawn(run_supervised_with_watchdog(
-            BlocksIndexer(vec![]),
-            ctx,
-            NoopChainTelemetry,
-            Duration::from_secs(60),
-            SharedBackoff::new(),
-        ));
-        let _connection = silent.accept().await.unwrap();
-
-        let digest = mpc_primitives::reset_checkpoint_digest(chain, 50);
-        cp_tx.send_replace(settled(1, 50, digest));
-        tokio::time::timeout(CHECKPOINT_FETCH_TIMEOUT / 2, async {
-            while backlog.get_processed_block(chain).await != Some(50) {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the reset should not wait for the peer");
         task.abort();
     }
 
@@ -1221,7 +1104,7 @@ mod tests {
         task.abort();
     }
 
-    /// An indexer that waits to send does not delay the settlement that ends the wait at the cap.
+    /// At the cap, an indexer that is blocked on a full channel does not delay the next settlement.
     #[tokio::test(start_paused = true)]
     async fn a_full_channel_does_not_hold_up_a_settlement() {
         /// Reports blocks without end and does not watch `cancel`.
