@@ -37,6 +37,8 @@ ok() { printf 'ok - %s\n' "$1"; }
 miss() { FAIL=$((FAIL + 1)); printf 'missing - %s\n' "$1"; }
 hint() { printf '  fix: %s\n' "$1"; }
 have() { command -v "$1" >/dev/null 2>&1; }
+# The launcher runs only compilers it already holds: it fetches no missing version.
+have_compactc() { "$1" compile "+${COMPACTC_VERSION}" --version >/dev/null 2>&1; }
 
 on_path() {
     case ":$PATH:" in
@@ -100,7 +102,13 @@ check_node() {
 check_midnight() {
     check_node
     if have npm; then ok "npm $(npm -v 2>/dev/null)"; else miss "npm (ships with node)"; fi
-    if have compact; then ok "compact"; else miss "compact launcher 0.6.0 + compactc ${COMPACTC_VERSION}"; hint "see .github/workflows/test-chain-midnight.yml (Linux pins)"; fi
+    if ! have compact; then
+        miss "compact launcher 0.6.0 + compactc ${COMPACTC_VERSION}"; hint "see .github/workflows/test-chain-midnight.yml (Linux pins)"
+    elif ! have_compactc compact; then
+        miss "compactc ${COMPACTC_VERSION} (compact launcher found)"; hint "see .github/workflows/test-chain-midnight.yml (Linux pins)"
+    else
+        ok "compact + compactc ${COMPACTC_VERSION}"
+    fi
 }
 
 check_extended() {
@@ -241,17 +249,22 @@ ensure_extended() {
         note_path_dir "$HOME/.dpm/bin"
     fi
     ensure_node
-    if [ "$OS" = "Linux" ] && ! have compact; then
-        curl --proto '=https' --tlsv1.2 -LsSf --retry 4 -o /tmp/compact-installer.sh https://github.com/midnightntwrk/compact/releases/download/compact-v0.6.0/compact-installer.sh
-        sh /tmp/compact-installer.sh
-        COMPACTC_DIR="$HOME/.compact/versions/${COMPACTC_VERSION}/x86_64-unknown-linux-musl"
-        mkdir -p "$COMPACTC_DIR"
-        curl -fsSL --retry 4 -o /tmp/compactc.zip "https://github.com/LFDT-Minokawa/compact/releases/download/compactc-v${COMPACTC_VERSION}/compactc_v${COMPACTC_VERSION}_x86_64-unknown-linux-musl.zip"
-        unzip -qo /tmp/compactc.zip -d "$COMPACTC_DIR"
-        chmod +x "$COMPACTC_DIR"/*
-        compact update "$COMPACTC_VERSION" || ln -sfn "$COMPACTC_DIR"/* "$HOME/.compact/bin/"
-        note_path_dir "$HOME/.local/bin"
-        note_path_dir "$HOME/.compact/bin"
+    if [ "$OS" = "Linux" ]; then
+        if ! have compact; then
+            curl --proto '=https' --tlsv1.2 -LsSf --retry 4 -o /tmp/compact-installer.sh https://github.com/midnightntwrk/compact/releases/download/compact-v0.6.0/compact-installer.sh
+            sh /tmp/compact-installer.sh
+            note_path_dir "$HOME/.local/bin"
+        fi
+        COMPACT="$(command -v compact || echo "$HOME/.local/bin/compact")"
+        if ! have_compactc "$COMPACT"; then
+            COMPACTC_DIR="$HOME/.compact/versions/${COMPACTC_VERSION}/x86_64-unknown-linux-musl"
+            mkdir -p "$COMPACTC_DIR"
+            curl -fsSL --retry 4 -o /tmp/compactc.zip "https://github.com/LFDT-Minokawa/compact/releases/download/compactc-v${COMPACTC_VERSION}/compactc_v${COMPACTC_VERSION}_x86_64-unknown-linux-musl.zip"
+            unzip -qo /tmp/compactc.zip -d "$COMPACTC_DIR"
+            chmod +x "$COMPACTC_DIR"/*
+            "$COMPACT" update "$COMPACTC_VERSION" || ln -sfn "$COMPACTC_DIR"/* "$HOME/.compact/bin/"
+            note_path_dir "$HOME/.compact/bin"
+        fi
     fi
 }
 
