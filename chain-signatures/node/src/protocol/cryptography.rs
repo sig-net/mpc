@@ -277,11 +277,12 @@ impl CryptographicProtocol for ResharingState {
                             }
                         };
 
-                        if msg.epoch != self.contract.old_epoch {
+                        if !is_expected(&self.contract, msg.epoch, msg.from) {
                             tracing::debug!(
                                 expected = self.contract.old_epoch,
                                 actual = msg.epoch,
-                                "resharing: ignoring message for other epoch",
+                                participant = ?msg.from,
+                                "resharing: ignoring message for other epoch or from a non-participant",
                             );
                             continue;
                         }
@@ -407,7 +408,7 @@ impl ResharingState {
 
 impl ReshareAwaiting {
     fn startable(&self, contract: &ResharingContractState) -> bool {
-        let ready = self.ready_count(contract);
+        let ready = self.ready_tokens.len();
         let total = contract.new_participants.len();
         let threshold = contract.new_threshold;
 
@@ -451,13 +452,6 @@ impl ReshareAwaiting {
         nonce.wrapping_add(1)
     }
 
-    fn ready_count(&self, contract: &ResharingContractState) -> usize {
-        self.ready_tokens
-            .keys()
-            .filter(|participant| contract.new_participants.contains_key(participant))
-            .count()
-    }
-
     /// Combines all received readiness attempt identifiers into a single identifier
     /// that will be used to identify the current resharing attempt. This is guaranteed
     /// to be the same for all honest participants starting the protocol. If the ID differs
@@ -477,6 +471,11 @@ impl ReshareAwaiting {
     }
 }
 
+/// Whether a message is for this resharing and from one of its new participants.
+fn is_expected(contract: &ResharingContractState, epoch: u64, from: Participant) -> bool {
+    epoch == contract.old_epoch && contract.new_participants.contains_key(&from)
+}
+
 /// Tokens of the queued Ready messages for this resharing; messages from
 /// another epoch or from outside the new participants are skipped.
 fn drain_ready(
@@ -486,10 +485,7 @@ fn drain_ready(
     let mut tokens = Vec::new();
     loop {
         match ready.try_recv() {
-            Ok(msg)
-                if msg.epoch == contract.old_epoch
-                    && contract.new_participants.contains_key(&msg.from) =>
-            {
+            Ok(msg) if is_expected(contract, msg.epoch, msg.from) => {
                 tokens.push((msg.from, msg.token));
             }
             Ok(msg) => {
