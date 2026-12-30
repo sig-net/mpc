@@ -42,11 +42,14 @@ act (`expose_secret()`), never an accidental `#[derive(Debug)]` or `{:?}`.
    leak, not a redaction. To correlate keys in logs, use the public
    counterpart or a fingerprint.
 5. **Serialization only for secret storage.** `Serialize` on a secret-bearing
-   type exists solely for its dedicated storage path (`SecretNodeStorage`).
-   Secrets never go to Redis, general configs, or any other store.
-6. **At rest.** Production: cloud secret manager only — secrets are never
-   written to plain files. No secrets in git — test keys are generated at
-   runtime, never hard-coded.
+   type exists solely for its storage path: `Keystore` for the root keyshare,
+   and the node's own Redis (`TripleStorage`, `PresignatureStorage`) for
+   triple and presignature shares. Secrets never go to general configs or any
+   other store.
+6. **At rest.** Production: cloud secret manager only, except triple and
+   presignature shares, which the node keeps in its own Redis (rule 5).
+   Secrets are never written to plain files. No secrets in git: test keys are
+   generated at runtime, never hard-coded.
 7. **Process boundaries.** Secrets enter via env vars or files, never argv, in
    production — argv is world-readable. The test harness's argv spawning is
    local-only and never used with real keys.
@@ -57,6 +60,7 @@ act (`expose_secret()`), never an accidental `#[derive(Debug)]` or `{:?}`.
 ## Planned enforcement automation
 
 Each rule gets a mechanical check; discipline is the fallback, not the plan.
+Gaps are tracked in [#1269](https://github.com/sig-net/mpc/issues/1269).
 
 ### Compile-time
 
@@ -65,14 +69,15 @@ Each rule gets a mechanical check; discipline is the fallback, not the plan.
   carries a visible `#[allow]`; workspace lints deny `dbg_macro` and
   `print_stdout` (rules 1–4).
 - **Static trait assertions**: our secret types must implement neither
-  `Display` nor `Serialize` — asserted at compile time
-  (`assert_not_impl_any!`) so the impl can never be added back (rules 2, 5).
+  `Display` nor `Serialize` (outside rule 5's storage paths), asserted at
+  compile time (`assert_not_impl_any!`) so the impl can never be added back
+  (rules 2, 5).
 
 ### Test-time
 
 - **Redaction unit tests**: for every secret-bearing type, construct it with a
   known key and assert `{:?}` prints its redaction marker (`[REDACTED]`) and never the key
-  material — in raw, hex, or base58 form (rules 2, 4).
+  material, in raw, hex, or base58 form (rules 2, 4).
 - **CLI help redaction tests**: assert that `arg.is_hide_env_values_set()` is true
   for all secret, credential, and authenticated URL arguments in the Clap command
   graph so that `--help` never exposes exported environment values (rule 7).

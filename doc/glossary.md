@@ -203,7 +203,7 @@ key version it supports up to the latest (`MIN_MPC_KEY_VERSION` and
 
 ## Mesh
 
-A node's connections to its peers, each `Offline` (no answer), `Inactive`
+A node's connections to its peers, each `Offline` (no answer, or a different protocol version), `Inactive`
 (answers but does not take part), `Syncing` (takes part, [state
 sync](#state-sync) not done) or `Active` (`mesh/connection.rs`). Only `Active`
 peers are eligible for a [participant](#participant) list. See
