@@ -6,7 +6,25 @@
 
 use mpc_chain_integration_core::utils::retry::RpcFailure;
 
+use crate::native::PaidConflict;
 use crate::rpc::reads::read_verdict;
+
+/// How a completed submit updates the [`FeePayer`](crate::funding::FeePayer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WalletReport {
+    /// Clears strikes on a restored snapshot.
+    Landed,
+    /// Counts one post-payment `state_conflict` against a restored snapshot and
+    /// restarts replay (from the first event once strikes reach `RESTORE_STRIKES`).
+    Strike,
+    /// Restarts replay from the latest checkpoint without implicating it.
+    RestartReplay,
+    /// Counts toward the stuck-checkpoint timeout on a restored snapshot and
+    /// restarts replay from the latest checkpoint meanwhile.
+    Stuck,
+    /// Leaves replay, strikes, and active reservations untouched.
+    None,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SubmitError {
@@ -45,8 +63,10 @@ pub(crate) enum SubmitError {
     #[error("[proving_timeout] {0}")]
     ProvingTimeout(String),
     /// The node refused the transaction, or the posted one expired unlanded.
-    #[error("[state_conflict] {0}")]
-    StateConflict(String),
+    /// Carries [`PaidConflict`] so only [`NativeIntentClient::post`](crate::native::NativeIntentClient)
+    /// can construct it after planning and reserving a fee.
+    #[error("[state_conflict] {1}")]
+    StateConflict(PaidConflict, String),
     /// The transaction may still land.
     #[error("[ambiguous_submit] {0}")]
     Ambiguous(String),
@@ -80,7 +100,7 @@ impl SubmitError {
             Self::WalletBusy(_) => "wallet_busy",
             Self::WalletUnfunded(_) => "wallet_unfunded",
             Self::ProvingTimeout(_) => "proving_timeout",
-            Self::StateConflict(_) => "state_conflict",
+            Self::StateConflict(..) => "state_conflict",
             Self::Ambiguous(_) => "ambiguous_submit",
             Self::Internal(_) | Self::Node { .. } => "internal",
             Self::ReadRefused { .. } => "read_refused",
@@ -98,26 +118,36 @@ impl SubmitError {
         )
     }
 
-    /// Whether sustained failures of this class implicate a restored wallet's
-    /// snapshot.
-    // Why these two: a checkpoint missing tree paths fails `internal` in
-    // `fee_transaction`; one emptied by a bad indexer event stays `unfunded` —
-    // neither produces a refusal to strike. Node errors stay out, so a standing
-    // throttle cannot drop a healthy checkpoint.
-    pub(crate) fn stuck_restored_state(&self) -> bool {
+    /// How this failure reports to the funding wallet; closed over every
+    /// [`SubmitError`] variant so adding a class forces an explicit reload and
+    /// checkpoint decision rather than defaulting to `wallet.failed()`.
+    pub(crate) fn wallet_report(&self) -> WalletReport {
         match self {
-            Self::WalletUnfunded(_) | Self::Internal(_) => true,
+            Self::StateConflict(..) => WalletReport::Strike,
+            // Why these two: a checkpoint missing tree paths fails `internal` in
+            // `fee_transaction`; one emptied by a bad indexer event stays
+            // `unfunded` — neither produces a refusal to strike. Node errors stay
+            // out, so a standing throttle cannot drop a healthy checkpoint.
+            Self::WalletUnfunded(_) | Self::Internal(_) => WalletReport::Stuck,
+            // Replay is still catching up, or spendable UTXOs are reserved by an
+            // in-flight submit that reloading from a checkpoint cannot release.
+            Self::WalletUnsynced(_) | Self::WalletBusy(_) => WalletReport::None,
+            // Uses the same typed verdict `into_publish_error` attaches for the
+            // shared gate.
+            Self::Node { source } => {
+                if read_verdict(source).is_throttled() {
+                    WalletReport::None
+                } else {
+                    WalletReport::RestartReplay
+                }
+            }
             Self::BadRequest(_)
             | Self::ContractMismatch(_)
             | Self::DeployMismatch(_)
             | Self::GateRefusal { .. }
-            | Self::WalletUnsynced(_)
-            | Self::WalletBusy(_)
             | Self::ProvingTimeout(_)
-            | Self::StateConflict(_)
             | Self::Ambiguous(_)
-            | Self::Node { .. }
-            | Self::ReadRefused { .. } => false,
+            | Self::ReadRefused { .. } => WalletReport::RestartReplay,
         }
     }
 
@@ -163,73 +193,81 @@ mod tests {
 
     #[test]
     fn every_class_is_counted_with_its_code_and_verdicts() {
-        type Class = (fn() -> SubmitError, bool, bool);
+        type Class = (fn() -> SubmitError, bool, WalletReport);
         let classes: [Class; 13] = [
             (
                 || SubmitError::BadRequest("reason".to_string()),
                 false,
-                false,
+                WalletReport::RestartReplay,
             ),
             (
                 || SubmitError::ContractMismatch("reason".to_string()),
                 false,
-                false,
+                WalletReport::RestartReplay,
             ),
             (
                 || SubmitError::DeployMismatch("reason".to_string()),
                 true,
-                false,
+                WalletReport::RestartReplay,
             ),
             (
                 || SubmitError::GateRefusal {
                     source: anyhow::anyhow!("reason"),
                 },
                 false,
-                false,
+                WalletReport::RestartReplay,
             ),
             (
                 || SubmitError::WalletUnsynced("reason".to_string()),
                 true,
-                false,
+                WalletReport::None,
             ),
             (
                 || SubmitError::WalletBusy("reason".to_string()),
                 true,
-                false,
+                WalletReport::None,
             ),
             (
                 || SubmitError::WalletUnfunded("reason".to_string()),
                 true,
-                true,
+                WalletReport::Stuck,
             ),
             (
                 || SubmitError::ProvingTimeout("reason".to_string()),
                 true,
-                false,
+                WalletReport::RestartReplay,
             ),
             (
-                || SubmitError::StateConflict("reason".to_string()),
+                || SubmitError::StateConflict(PaidConflict::for_test(), "reason".to_string()),
                 true,
-                false,
+                WalletReport::Strike,
             ),
-            (|| SubmitError::Ambiguous("reason".to_string()), true, false),
-            (|| SubmitError::Internal("reason".to_string()), true, true),
+            (
+                || SubmitError::Ambiguous("reason".to_string()),
+                true,
+                WalletReport::RestartReplay,
+            ),
+            (
+                || SubmitError::Internal("reason".to_string()),
+                true,
+                WalletReport::Stuck,
+            ),
             (
                 || SubmitError::Node {
                     source: anyhow::anyhow!("reason"),
                 },
                 true,
-                false,
+                WalletReport::RestartReplay,
             ),
             (
                 || SubmitError::ReadRefused {
                     source: anyhow::anyhow!("reason"),
                 },
                 true,
-                false,
+                WalletReport::RestartReplay,
             ),
         ];
-        for (class, retryable, stuck) in classes {
+        for (class, retryable, expected_report) in classes {
             let error = class();
             let code = error.code();
             assert!(
@@ -238,9 +276,9 @@ mod tests {
                 error
             );
             assert_eq!(
-                error.stuck_restored_state(),
-                stuck,
-                "{code}'s stuck verdict"
+                error.wallet_report(),
+                expected_report,
+                "{code}'s wallet report"
             );
             let error = error.into_publish_error().context("publishing");
             assert_eq!(refusal_code(&error), Some(code));
@@ -251,11 +289,13 @@ mod tests {
 
     #[test]
     fn a_classified_failure_is_retried_and_never_read_as_throttling() {
-        let error = SubmitError::WalletUnsynced(
+        let submit_error = SubmitError::WalletUnsynced(
             "DUST replay is at event Some(429) of 403 (subscription live)".to_string(),
-        )
-        .into_publish_error()
-        .context("submitting failed after 1200ms");
+        );
+        assert_eq!(submit_error.wallet_report(), WalletReport::None);
+        let error = submit_error
+            .into_publish_error()
+            .context("submitting failed after 1200ms");
         assert!(!is_provider_throttled(&error), "{error:#}");
         assert!(is_retryable(&error), "{error:#}");
         assert_eq!(refusal_code(&error), Some("wallet_unsynced"));
@@ -268,11 +308,13 @@ mod tests {
     #[test]
     fn a_statusless_node_failure_is_never_read_as_throttling() {
         // However status-like the render, no typed status means no gate.
-        let error = SubmitError::Node {
+        let submit_error = SubmitError::Node {
             source: anyhow::anyhow!("the node answered 429 Too Many Requests"),
-        }
-        .into_publish_error()
-        .context("submitting failed after 1200ms");
+        };
+        assert_eq!(submit_error.wallet_report(), WalletReport::RestartReplay);
+        let error = submit_error
+            .into_publish_error()
+            .context("submitting failed after 1200ms");
         assert!(!is_provider_throttled(&error), "{error:#}");
         assert!(is_retryable(&error), "{error:#}");
         assert_eq!(refusal_code(&error), Some("internal"));
@@ -348,14 +390,21 @@ mod tests {
         // (`SubmitRefusal::Unsent`) and carrier-carrying (`scan_read_rejected`,
         // the shape `landing_watch`'s scan reads return).
         for code in 100..=599u16 {
-            let bare = SubmitError::Node {
+            let bare_error = SubmitError::Node {
                 source: rejected_http(code),
-            }
-            .into_publish_error();
-            let carried = SubmitError::Node {
+            };
+            let carried_error = SubmitError::Node {
                 source: crate::chain_mock::scan_read_rejected(code),
-            }
-            .into_publish_error();
+            };
+            let bare_report = bare_error.wallet_report();
+            let carried_report = carried_error.wallet_report();
+            assert_eq!(
+                bare_report, carried_report,
+                "status {code}: {bare_error:#} vs {carried_error:#}"
+            );
+
+            let bare = bare_error.into_publish_error();
+            let carried = carried_error.into_publish_error();
             assert_eq!(
                 is_retryable(&bare),
                 is_retryable(&carried),
@@ -365,6 +414,15 @@ mod tests {
                 is_provider_throttled(&bare),
                 is_provider_throttled(&carried),
                 "status {code}: {bare:#} vs {carried:#}"
+            );
+            let expected_report = if is_provider_throttled(&bare) {
+                WalletReport::None
+            } else {
+                WalletReport::RestartReplay
+            };
+            assert_eq!(
+                bare_report, expected_report,
+                "status {code}: wallet report diverges from throttle gate: {bare:#}"
             );
         }
     }

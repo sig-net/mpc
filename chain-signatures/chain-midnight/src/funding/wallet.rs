@@ -115,6 +115,11 @@ pub(crate) struct FundingWallet {
 }
 
 impl FundingWallet {
+    #[cfg(test)]
+    pub(crate) fn reservation_count(&self) -> usize {
+        self.shared.state().reservations.len()
+    }
+
     /// Starts replaying at once, from the checkpoint in `checkpoints` when it has one
     /// for this key, so the first publish does not pay for the catch-up; `telemetry`
     /// hears of each replay the wallet later restarts from the first event.

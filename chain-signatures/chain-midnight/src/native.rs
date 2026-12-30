@@ -34,7 +34,7 @@ use crate::intent::{IntentRequest, RespondCircuit, Submitted};
 use crate::landing_watch::{WatchEnd, watch_landing};
 use crate::publisher::IntentClient;
 use crate::rpc::submit::{SubmitChain, SubmitRefusal};
-use crate::submit_error::SubmitError;
+use crate::submit_error::{SubmitError, WalletReport};
 use crate::types::{BlockHash, LedgerTxHash, NetworkId};
 
 /// The respond intent's segment; the fee intent takes the next free one.
@@ -335,124 +335,149 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
         .await?;
         Ok(proven.seal(StdRng::from_entropy()))
     }
+}
 
-    /// Posts a paid transaction and waits for it: the UTXOs it spends stay
-    /// reserved until it lands, the node refuses the first submit, its runtime
-    /// cannot carry the call, it could not be sent, a finalized block past its
-    /// TTL does not hold it, or the budget ends the wait, never before a minute
-    /// past its TTL.
-    /// The deadline's ambiguous exit finds that reservation expired — the fee's
-    /// TTL leaves the budget that slack — so the retry may plan the same UTXOs,
-    /// and if this transaction landed after all, the node refuses that spend.
-    /// A read verdict or a throttle ending `post` earlier holds the reservation:
-    /// the retry plans other UTXOs, or stops at a busy wallet until they expire.
-    /// Only here does a failure strike the restored wallet: `post` runs once
-    /// the fee was planned, so a conflict raised before paying can never strike.
-    async fn post(
-        &self,
-        bytes: &[u8],
-        tx_hash: LedgerTxHash,
-        spent: &[DustNullifier],
-        after: u64,
-        ttl: Timestamp,
-        deadline: Instant,
-    ) -> Result<LedgerTxHash, SubmitError> {
-        self.wallet.reserve(
-            spent,
-            Timestamp::from_secs(ttl.to_secs() + FINALITY_SLACK.as_secs()),
-        );
-        let started = Instant::now();
-        let unanswered = match self.chain.submit(bytes).await {
-            Ok(()) => false,
-            Err(SubmitRefusal::Refused(reason)) => {
-                // TODO: exonerate refusals of the wallet's own just-reserved
-                // nullifiers (a late landing, not a stale snapshot); ship a
-                // cycle regression test with it (safe to defer: a drop takes
-                // three of these in a row, and only costs a replay).
-                self.wallet.release(spent);
-                self.wallet.struck();
-                return Err(SubmitError::StateConflict(format!(
-                    "the node refused the transaction: {reason}; nothing was posted"
-                )));
-            }
-            Err(SubmitRefusal::Unsent(error)) => {
-                self.wallet.release(spent);
-                return Err(SubmitError::Node {
-                    source: error.context("the transaction could not be sent; nothing was posted"),
-                });
-            }
-            Err(SubmitRefusal::Mismatch(error)) => {
-                self.wallet.release(spent);
-                return Err(SubmitError::ContractMismatch(error.to_string()));
-            }
-            // A throttle status proves only that the client got a refusal, not that the node
-            // never ran the call, so the reservation stays held as for `WatchEnd::ThrottledScan`.
-            Err(SubmitRefusal::Throttled(source)) => {
-                return Err(throttled_submit(tx_hash, source));
-            }
-            Err(SubmitRefusal::Unanswered(error)) => {
-                tracing::warn!(
-                    error = %format_args!("{error:#}"),
-                    tx_hash = %tx_hash,
-                    "midnight: submit unanswered; sending it again while watching for the \
-                     transaction"
-                );
-                true
-            }
-        };
-        let submitted = started.elapsed();
-        // Ends with the wait, so a resend held up by the node never delays the scan.
-        // TODO: abort-and-await the resend before returning if an exit must also
-        // quiesce the task; an RPC already in flight cannot be recalled, and the
-        // same-intent resend is idempotent either way.
-        let _resending = unanswered.then(|| {
-            AbortOnDropHandle::new(tokio::spawn(resend(
-                self.chain.clone(),
-                bytes.to_vec(),
-                tx_hash,
-            )))
-        });
-        let end = watch_landing(self.chain.as_ref(), tx_hash, after, ttl, deadline).await;
+pub(crate) use post::PaidConflict;
 
-        let landed = match &end {
-            WatchEnd::Landed(landing) => Some(landing),
-            WatchEnd::Expired
-            | WatchEnd::Budget
-            | WatchEnd::TerminalRead(_)
-            | WatchEnd::ThrottledScan(_) => None,
-        };
-        tracing::info!(
-            tx_hash = %tx_hash,
-            ?submitted,
-            settled = ?started.elapsed(),
-            ?landed,
-            outcome = %end,
-            "midnight: respond settled"
-        );
-        match end {
-            // The respond's only transcript and the DUST spends are guaranteed, which
-            // a partial success commits and readers read; the reservation ends when
-            // the replay sees the spends.
-            WatchEnd::Landed(_) => Ok(tx_hash),
-            WatchEnd::Expired => {
-                self.wallet.release(spent);
-                // Expiry strikes with the refusal: after an unanswered first
-                // submit, `resend` only logs the node's refusal, so a stale spend
-                // surfaces here as `WatchEnd::Expired`.
-                self.wallet.struck();
-                Err(SubmitError::StateConflict(format!(
-                    "transaction {tx_hash} expired without landing"
+mod post {
+    use super::*;
+
+    /// Proof token whose private field is constructible only in this module
+    /// ([`NativeIntentClient::post`]), after a fee was planned and reserved,
+    /// so no pre-payment failure can produce [`SubmitError::StateConflict`]
+    /// (and therefore [`WalletReport::Strike`]).
+    #[derive(Debug)]
+    pub(crate) struct PaidConflict {
+        _private: (),
+    }
+
+    impl PaidConflict {
+        #[cfg(test)]
+        pub(crate) const fn for_test() -> Self {
+            Self { _private: () }
+        }
+    }
+
+    impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
+        /// Posts a paid transaction and waits for it: the UTXOs it spends stay
+        /// reserved until it lands, the node refuses the first submit, its runtime
+        /// cannot carry the call, it could not be sent, a finalized block past its
+        /// TTL does not hold it, or the budget ends the wait, never before a minute
+        /// past its TTL.
+        /// The deadline's ambiguous exit finds that reservation expired — the fee's
+        /// TTL leaves the budget that slack — so the retry may plan the same UTXOs,
+        /// and if this transaction landed after all, the node refuses that spend.
+        /// A read verdict or a throttle ending `post` earlier holds the reservation:
+        /// the retry plans other UTXOs, or stops at a busy wallet until they expire.
+        /// Only here can [`SubmitError::StateConflict`] be constructed, so
+        /// [`report_submit`] strikes the restored wallet solely after payment.
+        pub(super) async fn post(
+            &self,
+            bytes: &[u8],
+            tx_hash: LedgerTxHash,
+            spent: &[DustNullifier],
+            after: u64,
+            ttl: Timestamp,
+            deadline: Instant,
+        ) -> Result<LedgerTxHash, SubmitError> {
+            self.wallet.reserve(
+                spent,
+                Timestamp::from_secs(ttl.to_secs() + FINALITY_SLACK.as_secs()),
+            );
+            let started = Instant::now();
+            let unanswered = match self.chain.submit(bytes).await {
+                Ok(()) => false,
+                Err(SubmitRefusal::Refused(reason)) => {
+                    // TODO: exonerate refusals of the wallet's own just-reserved
+                    // nullifiers (a late landing, not a stale snapshot); ship a
+                    // cycle regression test with it (safe to defer: a drop takes
+                    // three of these in a row, and only costs a replay).
+                    self.wallet.release(spent);
+                    return Err(SubmitError::StateConflict(
+                        PaidConflict { _private: () },
+                        format!("the node refused the transaction: {reason}; nothing was posted"),
+                    ));
+                }
+                Err(SubmitRefusal::Unsent(error)) => {
+                    self.wallet.release(spent);
+                    return Err(SubmitError::Node {
+                        source: error
+                            .context("the transaction could not be sent; nothing was posted"),
+                    });
+                }
+                Err(SubmitRefusal::Mismatch(error)) => {
+                    self.wallet.release(spent);
+                    return Err(SubmitError::ContractMismatch(error.to_string()));
+                }
+                // A throttle status proves only that the client got a refusal, not that the node
+                // never ran the call, so the reservation stays held as for `WatchEnd::ThrottledScan`.
+                Err(SubmitRefusal::Throttled(source)) => {
+                    return Err(throttled_submit(tx_hash, source));
+                }
+                Err(SubmitRefusal::Unanswered(error)) => {
+                    tracing::warn!(
+                        error = %format_args!("{error:#}"),
+                        tx_hash = %tx_hash,
+                        "midnight: submit unanswered; sending it again while watching for the \
+                         transaction"
+                    );
+                    true
+                }
+            };
+            let submitted = started.elapsed();
+            // Ends with the wait, so a resend held up by the node never delays the scan.
+            // TODO: abort-and-await the resend before returning if an exit must also
+            // quiesce the task; an RPC already in flight cannot be recalled, and the
+            // same-intent resend is idempotent either way.
+            let _resending = unanswered.then(|| {
+                AbortOnDropHandle::new(tokio::spawn(resend(
+                    self.chain.clone(),
+                    bytes.to_vec(),
+                    tx_hash,
                 )))
+            });
+            let end = watch_landing(self.chain.as_ref(), tx_hash, after, ttl, deadline).await;
+
+            let landed = match &end {
+                WatchEnd::Landed(landing) => Some(landing),
+                WatchEnd::Expired
+                | WatchEnd::Budget
+                | WatchEnd::TerminalRead(_)
+                | WatchEnd::ThrottledScan(_) => None,
+            };
+            tracing::info!(
+                tx_hash = %tx_hash,
+                ?submitted,
+                settled = ?started.elapsed(),
+                ?landed,
+                outcome = %end,
+                "midnight: respond settled"
+            );
+            match end {
+                // The respond's only transcript and the DUST spends are guaranteed, which
+                // a partial success commits and readers read; the reservation ends when
+                // the replay sees the spends.
+                WatchEnd::Landed(_) => Ok(tx_hash),
+                WatchEnd::Expired => {
+                    self.wallet.release(spent);
+                    // Expiry strikes with the refusal: after an unanswered first
+                    // submit, `resend` only logs the node's refusal, so a stale spend
+                    // surfaces here as `WatchEnd::Expired`.
+                    Err(SubmitError::StateConflict(
+                        PaidConflict { _private: () },
+                        format!("transaction {tx_hash} expired without landing"),
+                    ))
+                }
+                WatchEnd::Budget => Err(SubmitError::Ambiguous(format!(
+                    "transaction {tx_hash} was not seen finalized within the submit budget; it may \
+                     still land, and a later publisher retry may post the response again"
+                ))),
+                WatchEnd::TerminalRead(error) => Err(SubmitError::ReadRefused { source: error }),
+                // TODO: the escape lands before the first resend rung, so an
+                // unanswered submit is never resent, the retry should scan for
+                // the unobserved submit before paying again.
+                WatchEnd::ThrottledScan(error) => Err(SubmitError::Node { source: error }),
             }
-            WatchEnd::Budget => Err(SubmitError::Ambiguous(format!(
-                "transaction {tx_hash} was not seen finalized within the submit budget; it may \
-                 still land, and a later publisher retry may post the response again"
-            ))),
-            WatchEnd::TerminalRead(error) => Err(SubmitError::ReadRefused { source: error }),
-            // TODO: the escape lands before the first resend rung, so an
-            // unanswered submit is never resent, the retry should scan for
-            // the unobserved submit before paying again.
-            WatchEnd::ThrottledScan(error) => Err(SubmitError::Node { source: error }),
         }
     }
 }
@@ -468,11 +493,12 @@ where
             .map_err(SubmitError::into_publish_error)
     }
 
-    /// Tells the wallet how the submit ended, as the intent builder's parent did: a
-    /// landing clears the strikes, and any failure but an unsynced wallet starts the
-    /// replay over from the latest checkpoint; `post` strikes the restored state
-    /// itself on a state conflict, and unfunded/internal failures sustained with
-    /// none landing drop its checkpoint once.
+    /// Tells the wallet how the submit ended via [`WalletReport`]: a landing
+    /// clears strikes, an unsynced/busy wallet or throttled node exit leaves
+    /// replay untouched, a post-payment `state_conflict` strikes the restored
+    /// state, sustained `wallet_unfunded`/`internal` failures drop a stuck
+    /// checkpoint once, and remaining failures restart replay from the latest
+    /// checkpoint.
     async fn submit(&self, intent: &[u8]) -> anyhow::Result<Submitted> {
         let submitted = self.submit_intent(intent).await;
         report_submit(&self.wallet, &submitted);
@@ -482,16 +508,16 @@ where
 
 /// Reports the result of a submit to the wallet, updating its state accordingly.
 fn report_submit<W: FeePayer>(wallet: &W, submitted: &Result<Submitted, SubmitError>) {
-    match submitted {
-        Ok(_) => wallet.landed(),
-        // `post` reported the strike itself; a conflict before paying strikes nothing.
-        Err(SubmitError::WalletUnsynced(_) | SubmitError::StateConflict(_)) => {}
-        Err(error) if error.stuck_restored_state() => wallet.stuck(),
-        // TODO: a throttled exit implicates neither wallet nor chain; give it
-        // a no-report arm instead of `failed`, which restarts the replay for
-        // nothing.
-        // Tracked in https://github.com/sig-net/mpc/issues/1968.
-        Err(_) => wallet.failed(),
+    let report = match submitted {
+        Ok(_) => WalletReport::Landed,
+        Err(error) => error.wallet_report(),
+    };
+    match report {
+        WalletReport::Landed => wallet.landed(),
+        WalletReport::Strike => wallet.struck(),
+        WalletReport::RestartReplay => wallet.failed(),
+        WalletReport::Stuck => wallet.stuck(),
+        WalletReport::None => {}
     }
 }
 
@@ -768,6 +794,10 @@ mod tests {
         failing_read: Mutex<Option<(u64, anyhow::Error)>>,
         /// When set, every landing read fails with this HTTP status.
         throttling: Mutex<Option<u16>>,
+        /// When set, `finalized_head` fails once with this error.
+        failing_head: Mutex<Option<anyhow::Error>>,
+        /// When set, `ledger_parameters` fails once with this error.
+        failing_parameters: Mutex<Option<anyhow::Error>>,
         /// A block whose first time read fails.
         failing_time: Mutex<Option<u64>>,
     }
@@ -787,6 +817,8 @@ mod tests {
                 landing_reads: Mutex::new(VecDeque::new()),
                 failing_read: Mutex::new(None),
                 throttling: Mutex::new(None),
+                failing_head: Mutex::new(None),
+                failing_parameters: Mutex::new(None),
                 failing_time: Mutex::new(None),
             }
         }
@@ -810,6 +842,16 @@ mod tests {
 
         fn throttling_every_read(self, status: u16) -> Self {
             *self.throttling.lock().unwrap() = Some(status);
+            self
+        }
+
+        fn failing_head_with(self, error: anyhow::Error) -> Self {
+            *self.failing_head.lock().unwrap() = Some(error);
+            self
+        }
+
+        fn failing_parameters_with(self, error: anyhow::Error) -> Self {
+            *self.failing_parameters.lock().unwrap() = Some(error);
             self
         }
 
@@ -841,6 +883,9 @@ mod tests {
     #[async_trait]
     impl PinnedReads for ScriptedChain {
         async fn finalized_head(&self) -> anyhow::Result<BlockHash> {
+            if let Some(error) = self.failing_head.lock().unwrap().take() {
+                return Err(error);
+            }
             let mut head = self.head.lock().unwrap();
             *head = (*head + self.step).min(self.last);
             Ok(block_hash(*head))
@@ -855,6 +900,9 @@ mod tests {
         }
 
         async fn ledger_parameters(&self, _: &BlockHash) -> anyhow::Result<Vec<u8>> {
+            if let Some(error) = self.failing_parameters.lock().unwrap().take() {
+                return Err(error);
+            }
             Ok(ledger_parameters())
         }
     }
@@ -1194,15 +1242,36 @@ mod tests {
         });
         report_submit(&wallet, &landed);
         report_submit(&wallet, &Err(SubmitError::WalletUnsynced("syncing".into())));
-        report_submit(&wallet, &Err(SubmitError::StateConflict("refused".into())));
+        report_submit(
+            &wallet,
+            &Err(SubmitError::StateConflict(
+                PaidConflict::for_test(),
+                "refused".into(),
+            )),
+        );
         report_submit(&wallet, &Err(SubmitError::WalletBusy("held".into())));
         report_submit(&wallet, &Err(SubmitError::WalletUnfunded("empty".into())));
         report_submit(&wallet, &Err(SubmitError::Internal("spending DUST".into())));
-        // A throttled read fails like any other, but implicates nothing.
+        // Throttled node exits leave the wallet's replay untouched; non-throttled
+        // node failures still restart it from the checkpoint.
+        for status in [402u16, 403, 429] {
+            report_submit(
+                &wallet,
+                &Err(SubmitError::Node {
+                    source: rejected_http(status),
+                }),
+            );
+            report_submit(
+                &wallet,
+                &Err(SubmitError::Node {
+                    source: scan_read_rejected(status),
+                }),
+            );
+        }
         report_submit(
             &wallet,
             &Err(SubmitError::Node {
-                source: rejected_http(429),
+                source: rejected_http(500),
             }),
         );
         // A submit that outlived its proving or landing budget implicates nothing.
@@ -1212,14 +1281,14 @@ mod tests {
         assert_eq!(
             *wallet.reports.lock().unwrap(),
             vec![
-                Report::Failed,
+                Report::Struck,
                 Report::Stuck,
                 Report::Stuck,
                 Report::Failed,
                 Report::Failed,
                 Report::Failed,
             ],
-            "every failure but an unsynced wallet, with how it implicates the restored state"
+            "every failure other than unsynced, busy, or throttled reports its exact wallet action"
         );
     }
 
@@ -1241,17 +1310,16 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(error, SubmitError::StateConflict(_)), "{error}");
-        assert_eq!(
-            *client.wallet.reports.lock().unwrap(),
-            [Report::Struck],
-            "post strikes the refusal itself"
+        assert!(matches!(error, SubmitError::StateConflict(..)), "{error}");
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "post defers wallet reporting to report_submit"
         );
         report_submit(&client.wallet, &Err(error));
         assert_eq!(
             *client.wallet.reports.lock().unwrap(),
             [Report::Struck],
-            "submit does not report the strike twice"
+            "report_submit strikes the refusal once"
         );
 
         let client = client_over(
@@ -1270,17 +1338,16 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(error, SubmitError::StateConflict(_)), "{error}");
-        assert_eq!(
-            *client.wallet.reports.lock().unwrap(),
-            [Report::Struck],
-            "post strikes the expiry unlanded itself"
+        assert!(matches!(error, SubmitError::StateConflict(..)), "{error}");
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "post defers wallet reporting to report_submit"
         );
         report_submit(&client.wallet, &Err(error));
         assert_eq!(
             *client.wallet.reports.lock().unwrap(),
             [Report::Struck],
-            "submit does not report the strike twice"
+            "report_submit strikes the unlanded expiry once"
         );
     }
 
@@ -1402,7 +1469,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(error, SubmitError::StateConflict(_)), "{error}");
+        assert!(matches!(error, SubmitError::StateConflict(..)), "{error}");
         assert_eq!(*client.wallet.released.lock().unwrap(), vec![spent()]);
         assert!(client.chain.landing_reads.lock().unwrap().is_empty());
     }
@@ -1516,19 +1583,31 @@ mod tests {
         gate.engage_if_throttled(published).is_some() && gate.remaining() > Duration::ZERO
     }
 
-    /// The throttled exit end to end: `Node` holding its reservation and striking nothing,
-    /// retryable as `internal`, its carrier keeping `status` and engaging the gate.
+    /// Reports a failed `post` to `wallet` and converts it to the publish error,
+    /// avoiding repeated `Result<Submitted, SubmitError>` wrapping at call sites.
+    fn report_post_error<W: FeePayer>(wallet: &W, error: SubmitError) -> anyhow::Error {
+        let submitted = Err(error);
+        report_submit(wallet, &submitted);
+        let Err(error) = submitted else {
+            unreachable!("the post failed");
+        };
+        error.into_publish_error()
+    }
+
+    /// The throttled exit end to end: `Node` holding its reservation and reporting nothing
+    /// to the wallet, retryable as `internal`, its carrier keeping `status` and engaging
+    /// the gate.
     fn assert_throttled_exit(wallet: &RecordingWallet, error: SubmitError, status: u16) {
         assert!(matches!(error, SubmitError::Node { .. }), "{error:#}");
         assert!(
             wallet.released.lock().unwrap().is_empty(),
             "the reservation is held: {error:#}"
         );
+        let published = report_post_error(wallet, error);
         assert!(
             wallet.reports.lock().unwrap().is_empty(),
-            "a throttle strikes nothing: {error:#}"
+            "a throttle neither strikes nor reloads the wallet"
         );
-        let published = SubmitError::into_publish_error(error);
         assert!(is_retryable(&published), "{published:#}");
         assert!(
             engages_the_gate(&published),
@@ -1761,7 +1840,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(error, SubmitError::StateConflict(_)), "{error}");
+        assert!(matches!(error, SubmitError::StateConflict(..)), "{error}");
         assert_eq!(*client.wallet.released.lock().unwrap(), vec![spent()]);
         let submits = client.chain.submits();
         assert_eq!(
@@ -1968,7 +2047,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(matches!(error, SubmitError::StateConflict(_)), "{error}");
+        assert!(matches!(error, SubmitError::StateConflict(..)), "{error}");
 
         let client = client_over(
             managed_dir(|_, bytes| bytes),
@@ -2136,18 +2215,11 @@ mod tests {
             client.wallet.released.lock().unwrap().is_empty(),
             "the reservation is held"
         );
-        let submitted = Err(error);
-        report_submit(&client.wallet, &submitted);
-        assert_eq!(
-            *client.wallet.reports.lock().unwrap(),
-            [Report::Failed],
-            "post strikes nothing; submit reports failed"
+        let published = report_post_error(&client.wallet, error);
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "neither post nor submit reports a throttle to the wallet"
         );
-        let error = match submitted {
-            Err(error) => error,
-            Ok(_) => unreachable!("the post failed"),
-        };
-        let published = SubmitError::into_publish_error(error);
         assert!(is_retryable(&published), "{published:#}");
         assert!(
             SharedBackoff::new()
@@ -2174,7 +2246,11 @@ mod tests {
             )
             .await
             .unwrap_err();
-        let published = SubmitError::into_publish_error(error);
+        let published = report_post_error(&client.wallet, error);
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "a second throttled attempt also leaves the wallet untouched"
+        );
         assert!(
             SharedBackoff::new()
                 .engage_if_throttled(&published)
@@ -2195,24 +2271,26 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_limiter_403_scan_is_a_throttle_not_a_read_refusal() {
-        // A limiter 403 escapes the scan as a throttle,
-        // never as `ReadRefused`.
-        let client = client_over(
-            managed_dir(|_, bytes| bytes),
-            ScriptedChain::new(10, 30, None).throttling_every_read(403),
-        );
-        let error = client
-            .post(
-                b"tx",
-                LedgerTxHash::from_bytes(TX_HASH),
-                &spent(),
-                10,
-                Timestamp::from_secs(5000),
-                deadline(),
-            )
-            .await
-            .unwrap_err();
-        assert_throttled_exit(&client.wallet, error, 403);
+        // Every throttle status (402, 429, and Midnight's limiter 403) escapes the scan
+        // as a throttle, never as `ReadRefused`.
+        for status in [402u16, 403, 429] {
+            let client = client_over(
+                managed_dir(|_, bytes| bytes),
+                ScriptedChain::new(10, 30, None).throttling_every_read(status),
+            );
+            let error = client
+                .post(
+                    b"tx",
+                    LedgerTxHash::from_bytes(TX_HASH),
+                    &spent(),
+                    10,
+                    Timestamp::from_secs(5000),
+                    deadline(),
+                )
+                .await
+                .unwrap_err();
+            assert_throttled_exit(&client.wallet, error, status);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -2244,6 +2322,238 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(20)).await;
             assert_eq!(client.chain.submits().len(), 1, "no resend ran");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_throttled_presend_read_submits_nothing_reserves_nothing_and_reports_nothing() {
+        let mut rng = StdRng::seed_from_u64(11);
+        let base = base(&mut rng, Timestamp::from_secs(5000));
+        for (chain, status) in [
+            (
+                ScriptedChain::new(10, 20, None).failing_head_with(scan_read_rejected(403)),
+                403u16,
+            ),
+            (
+                ScriptedChain::new(10, 20, None).failing_parameters_with(scan_read_rejected(429)),
+                429u16,
+            ),
+        ] {
+            let client = client_over(managed_dir(|_, bytes| bytes), chain);
+            let timings = SubmitTimings {
+                started: Instant::now(),
+                wallet_wait: Duration::ZERO,
+                prove_respond: Duration::ZERO,
+            };
+            let submitted = client.pay_for(&base, deadline(), timings).await;
+            report_submit(&client.wallet, &submitted);
+            assert!(client.chain.submits().is_empty(), "nothing was submitted");
+            assert!(
+                client.wallet.reserved.lock().unwrap().is_empty(),
+                "nothing was reserved"
+            );
+            assert!(
+                client.wallet.reports.lock().unwrap().is_empty(),
+                "no wallet report was emitted"
+            );
+            let published = submitted.unwrap_err().into_publish_error();
+            assert!(is_retryable(&published), "{published:#}");
+            assert!(engages_the_gate(&published), "{published:#}");
+            let carrier = published
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<RpcFailure>())
+                .expect("the carrier survives");
+            assert_eq!(carrier.status(), StatusCode::from_u16(status).ok());
+        }
+
+        // A throttled runtime read inside `submit()` (`Unsent`) releases the
+        // reservation before returning and likewise leaves the wallet replay alone.
+        let client = client_over(
+            managed_dir(|_, bytes| bytes),
+            ScriptedChain::new(10, 20, None)
+                .refusing(SubmitRefusal::Unsent(rejected_http(403).context("runtime"))),
+        );
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &spent(),
+                10,
+                Timestamp::from_secs(5000),
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(*client.wallet.released.lock().unwrap(), vec![spent()]);
+        let published = report_post_error(&client.wallet, error);
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "a throttled unsent submit does not reload the wallet"
+        );
+        assert!(is_retryable(&published), "{published:#}");
+        assert!(engages_the_gate(&published), "{published:#}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_throttled_exit_preserves_a_real_wallets_replay_progress_and_readiness() {
+        let (wallet, _store, source, resumed_at) = crate::funding::tests::restored_wallet().await;
+        let sync_before = wallet.sync_time();
+        let dir = managed_dir(|_, bytes| bytes);
+        let client = NativeIntentClient::new(
+            Arc::new(ScriptedChain::new(10, 30, None).throttling_every_read(403)),
+            wallet,
+            Arc::new(Provers::new(dir.path(), dir.path()).unwrap()),
+            NetworkId::Undeployed,
+            Duration::from_secs(420),
+        );
+
+        let future_ttl = Timestamp::from_secs(mpc_utils::time::current_unix_timestamp() + 180);
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &spent(),
+                10,
+                future_ttl,
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        let _ = report_post_error(&client.wallet, error);
+
+        // Unlike `wallet.failed()`, the wallet stays ready at once with its replay
+        // past the restored checkpoint and can plan the next fee without recovery.
+        client
+            .wallet
+            .ready_by(Instant::now() + Duration::from_millis(1))
+            .await
+            .expect("a throttled exit leaves the wallet ready");
+        assert_eq!(client.wallet.sync_time(), sync_before);
+        let mut rng = StdRng::seed_from_u64(19);
+        let base = base(&mut rng, future_ttl);
+        let planned = client
+            .wallet
+            .plan(
+                &base,
+                &INITIAL_PARAMETERS,
+                sync_before,
+                future_ttl,
+                "undeployed",
+                &mut rng,
+            )
+            .expect("a subsequent fee plan succeeds without waiting for replay recovery");
+
+        // Reserve every spendable UTXO across throttled attempts until `plan`
+        // deterministically hits `WalletBusy`, then pass `WalletBusy` through
+        // `report_submit` repeatedly and verify replay never restarts and
+        // reservations stay intact until released.
+        let mut held = vec![planned.spent.clone()];
+        let error = client
+            .post(
+                b"tx",
+                LedgerTxHash::from_bytes(TX_HASH),
+                &planned.spent,
+                13,
+                future_ttl,
+                deadline(),
+            )
+            .await
+            .unwrap_err();
+        let _ = report_post_error(&client.wallet, error);
+
+        loop {
+            match client.wallet.plan(
+                &base,
+                &INITIAL_PARAMETERS,
+                sync_before,
+                future_ttl,
+                "undeployed",
+                &mut rng,
+            ) {
+                Ok(next) => {
+                    assert!(
+                        !next.spent.is_empty(),
+                        "each fee plan reserves at least one UTXO"
+                    );
+                    assert!(next.available < planned.available);
+                    assert!(
+                        held.iter()
+                            .flat_map(|s| s.iter())
+                            .all(|n| !next.spent.contains(n)),
+                        "reserved UTXOs are excluded from subsequent plans"
+                    );
+                    let error = client
+                        .post(
+                            b"tx",
+                            LedgerTxHash::from_bytes(TX_HASH),
+                            &next.spent,
+                            16,
+                            future_ttl,
+                            deadline(),
+                        )
+                        .await
+                        .unwrap_err();
+                    let _ = report_post_error(&client.wallet, error);
+                    held.push(next.spent);
+                }
+                Err(busy @ SubmitError::WalletBusy(_)) => {
+                    let _ = report_post_error(&client.wallet, busy);
+                    break;
+                }
+                Err(other) => panic!("expected WalletBusy once UTXOs are reserved, got {other}"),
+            }
+        }
+
+        for _ in 0..3 {
+            let busy = client
+                .wallet
+                .plan(
+                    &base,
+                    &INITIAL_PARAMETERS,
+                    sync_before,
+                    future_ttl,
+                    "undeployed",
+                    &mut rng,
+                )
+                .err()
+                .expect("held reservations keep the wallet busy");
+            assert!(matches!(busy, SubmitError::WalletBusy(_)), "{busy}");
+            let published = report_post_error(&client.wallet, busy);
+            assert!(is_retryable(&published), "{published:#}");
+            client
+                .wallet
+                .ready_by(Instant::now() + Duration::from_millis(1))
+                .await
+                .expect("WalletBusy leaves the wallet ready without reloading replay");
+            assert_eq!(client.wallet.sync_time(), sync_before);
+            assert_eq!(
+                client.wallet.reservation_count(),
+                held.len(),
+                "reporting WalletBusy keeps active reservations intact"
+            );
+        }
+
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(
+            source.froms(),
+            vec![Some(resumed_at)],
+            "neither throttled exits nor WalletBusy retries restarted the DUST subscription"
+        );
+
+        for reserved in &held {
+            client.wallet.release(reserved);
+        }
+        assert_eq!(client.wallet.reservation_count(), 0);
+        client
+            .wallet
+            .plan(
+                &base,
+                &INITIAL_PARAMETERS,
+                sync_before,
+                future_ttl,
+                "undeployed",
+                &mut rng,
+            )
+            .expect("releasing the held reservations lets fee planning succeed again");
     }
 
     #[tokio::test(start_paused = true)]
@@ -2521,7 +2831,7 @@ mod tests {
                 )
                 .await
                 .unwrap_err();
-            assert!(matches!(error, SubmitError::StateConflict(_)), "{error}");
+            assert!(matches!(error, SubmitError::StateConflict(..)), "{error}");
             assert_eq!(*client.wallet.released.lock().unwrap(), vec![spent()]);
             let reads: Vec<u64> = client
                 .chain
@@ -2593,7 +2903,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(error, SubmitError::StateConflict(_)), "{error}");
+        assert!(matches!(error, SubmitError::StateConflict(..)), "{error}");
         assert_eq!(*client.wallet.released.lock().unwrap(), vec![spent()]);
         assert_eq!(*client.chain.time_reads.lock().unwrap(), [12, 12]);
     }
