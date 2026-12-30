@@ -328,7 +328,7 @@ Where no node can produce a checkpoint at all there is no recovery here (Section
 * Settlement stalls when fewer than t nodes reach a boundary and vote.
   At t = n - f one correct node down is enough.
 * Signing stalls while more than n - t nodes are faulty or not acting: catching up, at the cap, or missing a settled checkpoint.
-* A node whose every fetch takes longer than the time between two settlements never holds the newest one and does not resume indexing.
+* A node whose every fetch takes longer than `CHECKPOINT_FETCH_TIMEOUT` or the time between two settlements never holds the newest one and does not resume indexing.
 * Nothing bounds the size of a checkpoint.
   A flood of requests makes checkpoints large to store, vote on and serve.
 * Nothing bounds the contract's vote store.

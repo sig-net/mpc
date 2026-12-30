@@ -15,6 +15,7 @@ use crate::sign_bidirectional::{
     transaction_nonce,
 };
 use crate::storage::checkpoint_storage::CheckpointStorage;
+pub(crate) use checkpoints::retry_storage;
 pub use checkpoints::{Checkpoint, CheckpointError, CheckpointFacts, Checkpoints, EntryFacts};
 
 use enum_map::EnumMap;
@@ -762,6 +763,26 @@ impl Backlog {
     ) -> Result<Option<Checkpoint>, CheckpointError> {
         self.checkpoints.hydrate(chain).await?;
         self.recover_local(chain, root_pk).await
+    }
+
+    /// Restarts the backlog from `start`. One in an earlier version's format can carry the progress
+    /// of the peer that sent it, so progress is rebuilt from the requests.
+    async fn re_index(&self, mut start: Checkpoint, root_pk: PublicKey) {
+        self.checkpoints.clear_built(start.chain);
+        if start.legacy_digest.is_some() {
+            start = start.without_progress(root_pk);
+        }
+        self.recover_by_checkpoint(&start).await;
+    }
+
+    /// Stores a settled checkpoint as the base and re-indexes from it, with progress rebuilt.
+    /// Storage keeps the old progress only where an earlier version's digest covers it.
+    pub async fn rebase(&self, resets: u64, checkpoint: &Checkpoint, root_pk: PublicKey) {
+        let rebuilt = checkpoint.without_progress(root_pk);
+        let covered = rebuilt.digest() != checkpoint.digest();
+        let base = if covered { checkpoint.clone() } else { rebuilt };
+        self.checkpoints.set_base(resets, &base).await;
+        self.re_index(base, root_pk).await;
     }
 
     /// Give each entry its stored records, once replay has rebuilt the backlog.

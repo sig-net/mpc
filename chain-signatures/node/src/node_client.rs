@@ -2,8 +2,8 @@ use crate::backlog::Checkpoint;
 use crate::protocol::Chain;
 use crate::protocol::message::cbor_to_bytes;
 use crate::web::{
-    CHECKPOINT_TIMEOUT, CheckpointResponse, MSG_TIMEOUT, STATUS_TIMEOUT, SYNC_TIMEOUT,
-    StatusResponse,
+    CHECKPOINT_FETCH_TIMEOUT, CHECKPOINT_TIMEOUT, CheckpointResponse, MSG_TIMEOUT, STATUS_TIMEOUT,
+    SYNC_TIMEOUT, StatusResponse,
 };
 
 use mpc_keys::hpke::Ciphered;
@@ -13,9 +13,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 
-use std::collections::HashMap;
 use std::str::Utf8Error;
 use std::time::Duration;
+
+/// The most a node reads of a checkpoint answer: Redis cannot store a larger value by default.
+const MAX_CHECKPOINT_ANSWER_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError {
@@ -31,6 +33,10 @@ pub enum RequestError {
     Conversion(String),
     #[error("peer returned checkpoint version {0}")]
     MismatchCheckpointVersion(u64),
+    #[error("peer stopped answering")]
+    NoAnswer(#[from] tokio::time::error::Elapsed),
+    #[error("peer sent more than {0} bytes")]
+    TooLarge(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -161,44 +167,6 @@ impl NodeClient {
         self.post_cbor_response(&url, update, SYNC_TIMEOUT).await
     }
 
-    pub async fn checkpoint(
-        &self,
-        base: impl IntoUrl,
-        chains: &[Chain],
-    ) -> Result<HashMap<Chain, Checkpoint>, RequestError> {
-        let mut url = base.into_url()?;
-        url.set_path("checkpoint");
-        if !chains.is_empty() {
-            url.set_query(Some(&format!(
-                "query={}",
-                chains
-                    .iter()
-                    .map(|c| c.as_str())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )));
-        };
-
-        let resp = self
-            .http
-            .get(url)
-            .timeout(CHECKPOINT_TIMEOUT)
-            .send()
-            .await?;
-
-        let status = resp.status();
-        let request_id = Self::extract_request_id(&resp);
-        let body = resp.bytes().await.map_err(RequestError::MalformedBody)?;
-
-        if status.is_success() {
-            let response = decode_checkpoint_response(body.as_ref())?;
-            Ok(response.checkpoints)
-        } else {
-            let resp = std::str::from_utf8(&body).map_err(RequestError::MalformedResponse)?;
-            Err(RequestError::Unsuccessful(status, resp.into(), request_id))
-        }
-    }
-
     pub async fn fetch_checkpoint_by_digest(
         &self,
         base: impl IntoUrl,
@@ -213,16 +181,15 @@ impl NodeClient {
             hex::encode(digest)
         )));
 
-        let resp = self
-            .http
-            .get(url)
-            .timeout(CHECKPOINT_TIMEOUT)
-            .send()
-            .await?;
+        let request = self.http.get(url).timeout(CHECKPOINT_FETCH_TIMEOUT);
+        // For each part of the answer: the server's own limit plus time for the network. A transfer
+        // that keeps going has until `CHECKPOINT_FETCH_TIMEOUT`.
+        let answer_timeout = MSG_TIMEOUT + CHECKPOINT_TIMEOUT;
+        let resp = tokio::time::timeout(answer_timeout, request.send()).await??;
 
         let status = resp.status();
         let request_id = Self::extract_request_id(&resp);
-        let body = resp.bytes().await.map_err(RequestError::MalformedBody)?;
+        let body = read_body(resp, answer_timeout, MAX_CHECKPOINT_ANSWER_BYTES).await?;
 
         if status.is_success() {
             let response = decode_checkpoint_response(body.as_ref())?;
@@ -234,9 +201,45 @@ impl NodeClient {
     }
 }
 
+/// Reads a body of at most `max_bytes`, waiting up to `chunk_timeout` for each part of it.
+async fn read_body(
+    mut resp: reqwest::Response,
+    chunk_timeout: Duration,
+    max_bytes: usize,
+) -> Result<Vec<u8>, RequestError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(chunk_timeout, resp.chunk())
+        .await?
+        .map_err(RequestError::MalformedBody)?
+    {
+        if body.len() + chunk.len() > max_bytes {
+            return Err(RequestError::TooLarge(max_bytes));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    #[tokio::test]
+    async fn a_body_above_the_limit_is_refused() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/")
+            .with_body("12345")
+            .expect(2)
+            .create_async()
+            .await;
+        for (limit, accepted) in [(5, true), (4, false)] {
+            let resp = reqwest::get(server.url()).await.unwrap();
+            let body = read_body(resp, MSG_TIMEOUT, limit).await;
+            assert_eq!(body.is_ok(), accepted, "limit {limit}: {body:?}");
+        }
+    }
 
     #[test]
     fn test_versioned_checkpoint_responses_decode() {
@@ -273,6 +276,33 @@ mod tests {
         let mut legacy_body = Vec::new();
         ciborium::into_writer(&HashMap::<Chain, Checkpoint>::new(), &mut legacy_body).unwrap();
         assert!(decode_checkpoint_response(&legacy_body).is_err());
+    }
+
+    /// A peer that goes silent, before or during its answer, fails well before the fetch timeout.
+    #[tokio::test]
+    async fn a_silent_peer_ends_a_fetch_early() {
+        use tokio::io::AsyncWriteExt as _;
+
+        for sent in ["", "HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\nabc"] {
+            let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", silent.local_addr().unwrap());
+            let fetch = tokio::spawn(async move {
+                NodeClient::new()
+                    .fetch_checkpoint_by_digest(url, Chain::Ethereum, [0u8; 32])
+                    .await
+            });
+            let (mut peer, _) = silent.accept().await.unwrap();
+            peer.readable().await.unwrap();
+            peer.write_all(sent.as_bytes()).await.unwrap();
+            // Lets the client read what was sent, so that only its wait for more is timed below.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            tokio::time::pause();
+            let asked = tokio::time::Instant::now();
+            assert!(fetch.await.unwrap().is_err());
+            assert!(asked.elapsed() < CHECKPOINT_FETCH_TIMEOUT / 2, "{sent:?}");
+            tokio::time::resume();
+        }
     }
 
     #[tokio::test]
