@@ -17,8 +17,8 @@ use mpc_chain_canton::CantonChainCtx;
 use mpc_chain_integration_core::utils::retry::SharedBackoff;
 use mpc_chain_integration_core::{ChainIndexer, NoopChainTelemetry};
 use mpc_primitives::{
-    BidirectionalTx, BidirectionalTxId, Chain, IndexedSignRequest, RespondBidirectionalEvent,
-    SettledCheckpoint, SignArgs, SignBidirectionalEvent, SignId, Signature,
+    BidirectionalTx, BidirectionalTxId, Chain, CheckpointWithResets, IndexedSignRequest,
+    RespondBidirectionalEvent, SignArgs, SignBidirectionalEvent, SignId, Signature,
     SignatureRespondedEvent,
 };
 use mpc_utils::time::current_unix_timestamp;
@@ -137,7 +137,7 @@ pub fn make_test_stream_context(
     threshold: usize,
 ) -> (
     StreamContext,
-    watch::Sender<Option<SettledCheckpoint>>,
+    watch::Sender<Option<CheckpointWithResets>>,
     watch::Sender<MeshState>,
     mpsc::Receiver<RpcAction>,
 ) {

@@ -10,7 +10,7 @@ use mpc_node::mesh::connection::NodeStatus;
 use mpc_node::node_client::NodeClient;
 use mpc_node::protocol::ParticipantInfo;
 use mpc_node::storage::CheckpointStorage;
-use mpc_primitives::{Chain, CheckpointDigest, SettledCheckpoint, SignId};
+use mpc_primitives::{Chain, CheckpointDigest, CheckpointWithResets, SignId};
 use near_sdk::AccountId;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -21,7 +21,7 @@ async fn follow(backlog: &Backlog, settled: CheckpointDigest, mesh_state: MeshSt
     let (_mesh_tx, mesh_rx) = tokio::sync::watch::channel(mesh_state);
     let client = NodeClient::new();
     let me = "following.near".parse().unwrap();
-    let settled = SettledCheckpoint::new(0, settled);
+    let settled = CheckpointWithResets::new(0, settled);
     let wanted = backlog.checkpoints().on_settled(Some(settled)).await;
     let wanted = wanted.expect("the node should rebase");
     let checkpoint = fetch_settled(wanted.checkpoint, backlog, &mesh_rx, &client, &me).await;

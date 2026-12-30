@@ -262,15 +262,15 @@ mod tests {
 
     use k256::ProjectivePoint;
     use mpc_chain_integration_core::{NoopChainTelemetry, StateManager};
-    use mpc_primitives::{CheckpointDigest, SettledCheckpoint};
+    use mpc_primitives::{CheckpointDigest, CheckpointWithResets};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::{Notify, mpsc, watch};
 
     /// A settled Ethereum checkpoint, as the contract reports it.
-    fn settled(resets: u64, height: u64, digest: [u8; 32]) -> Option<SettledCheckpoint> {
+    fn settled(resets: u64, height: u64, digest: [u8; 32]) -> Option<CheckpointWithResets> {
         let checkpoint = CheckpointDigest::new(Chain::Ethereum, height, digest);
-        Some(SettledCheckpoint::new(resets, checkpoint))
+        Some(CheckpointWithResets::new(resets, checkpoint))
     }
 
     /// Creates a test `StreamContext` along with channels for checkpoint and mesh state updates.
@@ -279,7 +279,7 @@ mod tests {
         sign_tx: mpsc::Sender<SignCommand>,
     ) -> (
         StreamContext,
-        watch::Sender<Option<SettledCheckpoint>>,
+        watch::Sender<Option<CheckpointWithResets>>,
         watch::Sender<MeshState>,
         mpsc::Receiver<RpcAction>,
     ) {
@@ -354,7 +354,7 @@ mod tests {
         }
     }
 
-    async fn next_vote(rpc_rx: &mut mpsc::Receiver<RpcAction>) -> SettledCheckpoint {
+    async fn next_vote(rpc_rx: &mut mpsc::Receiver<RpcAction>) -> CheckpointWithResets {
         loop {
             let action = tokio::time::timeout(Duration::from_secs(5), rpc_rx.recv()).await;
             if let RpcAction::VoteCheckpoint { checkpoint, .. } = action.unwrap().unwrap() {
@@ -787,7 +787,7 @@ mod tests {
             if rebase {
                 storage.put_checkpoint(&body).await.unwrap();
             } else {
-                storage.rebase_checkpoints(0, &body).await.unwrap();
+                storage.store_base(0, &body).await.unwrap();
             }
             let (sign_tx, _sign_rx) = mpsc::channel(8);
             let (mut ctx, cp_tx, _mesh_tx, mut rpc_rx) =

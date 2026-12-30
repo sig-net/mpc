@@ -1886,7 +1886,7 @@ async fn a_stored_attestation_is_published_after_a_restart() {
     let chain = Chain::Ethereum; // `single_entry_checkpoint`'s
     let executing = mock_execution_entry(&tx, chain, pending_execution_status(&tx));
     let checkpoint = single_entry_checkpoint(executing.clone());
-    storage.rebase_checkpoints(0, &checkpoint).await.unwrap();
+    storage.store_base(0, &checkpoint).await.unwrap();
     let record = SignStatus::Bidirectional(BidirectionalProgress::Final {
         respond_request: mock_bidi_response(&tx),
         progress: SignProgress::Publishing(mock_publishing()),

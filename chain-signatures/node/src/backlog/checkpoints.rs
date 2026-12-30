@@ -3,7 +3,7 @@ use crate::storage::checkpoint_storage::CheckpointStorage;
 
 use enum_map::EnumMap;
 use mpc_primitives::{
-    BidirectionalTxId, Chain, CheckpointDigest, SettledCheckpoint, SignArgs, SignId, SignKind,
+    BidirectionalTxId, Chain, CheckpointDigest, CheckpointWithResets, SignArgs, SignId, SignKind,
 };
 use sha3::Digest;
 use std::collections::BTreeMap;
@@ -264,8 +264,8 @@ impl Checkpoints {
     /// came in between. Otherwise returns it, for a rebase. `None` means nothing is left to do.
     pub async fn on_settled(
         &self,
-        settled: Option<SettledCheckpoint>,
-    ) -> Option<SettledCheckpoint> {
+        settled: Option<CheckpointWithResets>,
+    ) -> Option<CheckpointWithResets> {
         let settled = settled?;
         let CheckpointDigest {
             chain,
@@ -299,8 +299,8 @@ impl Checkpoints {
     /// Makes a settled checkpoint the base and deletes every other one at or below its height.
     pub(crate) async fn set_base(&self, resets: u64, checkpoint: &Checkpoint) {
         let (chain, height) = (checkpoint.chain, checkpoint.block_height);
-        let store_base = || self.storage.rebase_checkpoints(resets, checkpoint);
-        retry_storage(chain, store_base).await;
+        let store = || self.storage.store_base(resets, checkpoint);
+        retry_storage(chain, store).await;
         let mut lineage = self.lineage(chain);
         lineage.resets = resets;
         lineage.base = Some((height, checkpoint.digest()));
@@ -310,7 +310,7 @@ impl Checkpoints {
     }
 
     /// Forgets the checkpoints built above the base: the node re-indexes and builds them again.
-    pub(crate) fn start_over(&self, chain: Chain) {
+    pub(crate) fn clear_built(&self, chain: Chain) {
         let mut lineage = self.lineage(chain);
         lineage.built.clear();
         observe(chain, &lineage);
@@ -451,12 +451,12 @@ mod tests {
         checkpoint
     }
 
-    fn settled(checkpoint: &Checkpoint) -> Option<SettledCheckpoint> {
+    fn settled(checkpoint: &Checkpoint) -> Option<CheckpointWithResets> {
         settled_after(0, checkpoint)
     }
 
-    fn settled_after(resets: u64, checkpoint: &Checkpoint) -> Option<SettledCheckpoint> {
-        Some(SettledCheckpoint::new(resets, checkpoint.into()))
+    fn settled_after(resets: u64, checkpoint: &Checkpoint) -> Option<CheckpointWithResets> {
+        Some(CheckpointWithResets::new(resets, checkpoint.into()))
     }
 
     async fn find(checkpoints: &Checkpoints, checkpoint: &Checkpoint) -> Option<Checkpoint> {
@@ -539,7 +539,7 @@ mod tests {
             }
             let reset = settled_after(resets, &checkpoint(height));
             assert_eq!(checkpoints.on_settled(reset).await, reset);
-            checkpoints.start_over(CHAIN);
+            checkpoints.clear_built(CHAIN);
             checkpoints.set_base(resets, &checkpoint(height)).await;
         }
     }

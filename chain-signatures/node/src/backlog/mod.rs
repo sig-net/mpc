@@ -707,19 +707,19 @@ impl Backlog {
 
     /// For every process start: loads the checkpoint to start from and re-indexes from it.
     pub async fn hydrate(&self, chain: Chain, root_pk: PublicKey) {
-        if let Some(base) = self.checkpoints.load(chain).await {
-            self.re_index(base, root_pk).await;
+        if let Some(start) = self.checkpoints.load(chain).await {
+            self.re_index(start, root_pk).await;
         }
     }
 
-    /// Restarts the backlog from `base`. One in an earlier version's format can carry the progress
+    /// Restarts the backlog from `start`. One in an earlier version's format can carry the progress
     /// of the peer that sent it, so progress is rebuilt from the requests.
-    async fn re_index(&self, mut base: Checkpoint, root_pk: PublicKey) {
-        self.checkpoints.start_over(base.chain);
-        if base.legacy_digest.is_some() {
-            base = base.without_progress(root_pk);
+    async fn re_index(&self, mut start: Checkpoint, root_pk: PublicKey) {
+        self.checkpoints.clear_built(start.chain);
+        if start.legacy_digest.is_some() {
+            start = start.without_progress(root_pk);
         }
-        self.recover_by_checkpoint(&base).await;
+        self.recover_by_checkpoint(&start).await;
     }
 
     /// Stores a settled checkpoint as the base and re-indexes from it, with progress rebuilt.

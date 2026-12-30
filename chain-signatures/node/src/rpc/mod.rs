@@ -22,7 +22,7 @@ use mpc_chain_integration_core::{
     utils::retry::{RetryConfig, RpcFailure, SharedBackoff, is_retryable, retry_op, retry_rpc},
 };
 pub use mpc_contract::primitives::{Read, View};
-use mpc_primitives::{RequestKind, SettledCheckpoint, SignId, SignKind, Signature};
+use mpc_primitives::{CheckpointWithResets, RequestKind, SignId, SignKind, Signature};
 
 use near_account_id::AccountId;
 use std::collections::HashMap;
@@ -134,7 +134,7 @@ pub enum RpcAction {
     Publish(PublishAction),
     VoteCheckpoint {
         /// The checkpoint to vote for, with the reset count of the node's base.
-        checkpoint: SettledCheckpoint,
+        checkpoint: CheckpointWithResets,
     },
 }
 
@@ -155,7 +155,7 @@ pub struct RpcChannel {
 
 impl RpcChannel {
     /// Enqueues a vote for `checkpoint`. Fails only if the dispatcher is gone.
-    pub async fn vote_checkpoint(&self, checkpoint: SettledCheckpoint) -> anyhow::Result<()> {
+    pub async fn vote_checkpoint(&self, checkpoint: CheckpointWithResets) -> anyhow::Result<()> {
         self.tx
             .send(RpcAction::VoteCheckpoint { checkpoint })
             .await
@@ -433,7 +433,7 @@ impl RpcExecutor {
         backlog: Backlog,
         contract: watch::Sender<Option<ProtocolState>>,
         config: watch::Sender<Config>,
-        checkpoints: EnumMap<Chain, watch::Sender<Option<SettledCheckpoint>>>,
+        checkpoints: EnumMap<Chain, watch::Sender<Option<CheckpointWithResets>>>,
     ) -> anyhow::Result<()> {
         // Checkpoint votes stop once their height settles or the chain is reset.
         let consensus = EnumMap::from_fn(|chain| checkpoints[chain].subscribe());
@@ -528,7 +528,7 @@ async fn update_contract_data(
     near: &NearGovernanceClient,
     contract: &watch::Sender<Option<ProtocolState>>,
     config: &watch::Sender<Config>,
-    checkpoints: &EnumMap<Chain, watch::Sender<Option<SettledCheckpoint>>>,
+    checkpoints: &EnumMap<Chain, watch::Sender<Option<CheckpointWithResets>>>,
 ) {
     let reads = vec![Read::State, Read::Config, Read::Checkpoints];
     let views = match near.read(reads).await {
@@ -580,7 +580,7 @@ async fn update_contract_data(
 
 /// Publishes a settled checkpoint only if it is newer than the last one. An older one comes from a
 /// lagging RPC replica.
-fn raise_settled(tx: &watch::Sender<Option<SettledCheckpoint>>, settled: SettledCheckpoint) {
+fn raise_settled(tx: &watch::Sender<Option<CheckpointWithResets>>, settled: CheckpointWithResets) {
     tx.send_if_modified(|last| {
         let newer = last.is_none_or(|last| settled.order() > last.order());
         if newer {
@@ -673,13 +673,13 @@ pub async fn execute_publish(
 /// Runs one checkpoint vote until the contract records it, or `consensus` reports a reset or a
 /// settlement at or above its height. If `consensus` closes, the vote goes on.
 async fn run_checkpoint_vote<Fut>(
-    checkpoint: SettledCheckpoint,
+    checkpoint: CheckpointWithResets,
     mut consensus: CheckpointWatcher,
     vote: Fut,
 ) where
     Fut: std::future::Future<Output = anyhow::Result<bool>>,
 {
-    let passed = |latest: &Option<SettledCheckpoint>| {
+    let passed = |latest: &Option<CheckpointWithResets>| {
         latest.is_some_and(|latest| latest.order() >= checkpoint.order())
     };
     tokio::select! {
@@ -694,7 +694,7 @@ async fn run_checkpoint_vote<Fut>(
 
 async fn execute_vote_checkpoint(
     near: NearGovernanceClient,
-    checkpoint: SettledCheckpoint,
+    checkpoint: CheckpointWithResets,
 ) -> anyhow::Result<bool> {
     vote_checkpoint_with_retry(
         &checkpoint,
@@ -709,7 +709,7 @@ async fn execute_vote_checkpoint(
 /// Submit a checkpoint vote and retry it after any error, waiting out the NEAR
 /// endpoint's shared cooldown before each attempt.
 async fn vote_checkpoint_with_retry<F, Fut>(
-    checkpoint: &SettledCheckpoint,
+    checkpoint: &CheckpointWithResets,
     timeout: Duration,
     retry_config: RetryConfig,
     gate: &SharedBackoff,
@@ -805,8 +805,8 @@ mod tests {
         EnumMap::from_fn(|_| watch::channel(None).1)
     }
 
-    fn settled(resets: u64, height: u64, digest: u8) -> SettledCheckpoint {
-        SettledCheckpoint::new(resets, checkpoint_digest(Chain::Ethereum, height, digest))
+    fn settled(resets: u64, height: u64, digest: u8) -> CheckpointWithResets {
+        CheckpointWithResets::new(resets, checkpoint_digest(Chain::Ethereum, height, digest))
     }
 
     fn checkpoint_digest(chain: Chain, height: u64, digest: u8) -> CheckpointDigest {

@@ -12,7 +12,7 @@ use mpc_node::mesh::MeshState;
 use mpc_node::protocol::message::{MessageOutbox, SendMessage, SignedMessage};
 use mpc_node::rpc::RpcAction;
 use mpc_node::stream::{StreamContext, supervisor::run_supervised};
-use mpc_primitives::SettledCheckpoint;
+use mpc_primitives::CheckpointWithResets;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -27,7 +27,7 @@ pub type MessageFilter = Box<dyn FnMut(&SendMessage) -> bool + Send>;
     reason = "fixture wiring takes each channel explicitly."
 )]
 pub(super) fn test_mock_network(
-    checkpoint_tx: watch::Sender<Option<SettledCheckpoint>>,
+    checkpoint_tx: watch::Sender<Option<CheckpointWithResets>>,
     routing_table: HashMap<Participant, Sender<Ciphered>>,
     shared_output: &SharedOutput,
     mut outbox: MessageOutbox,

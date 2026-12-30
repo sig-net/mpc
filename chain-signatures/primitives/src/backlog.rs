@@ -37,12 +37,11 @@ impl CheckpointDigest {
     }
 }
 
-/// A checkpoint with its chain's reset count: the settled one as the contract reports it, or one
-/// a node votes for, with the count it was built under.
+/// A checkpoint and how often its chain had been reset when it was built or settled.
 #[derive(
     BorshDeserialize, BorshSerialize, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq,
 )]
-pub struct SettledCheckpoint {
+pub struct CheckpointWithResets {
     #[serde(flatten)]
     pub checkpoint: CheckpointDigest,
     /// Reads as 0 if missing, as from a contract or a node that does not count resets yet.
@@ -50,7 +49,7 @@ pub struct SettledCheckpoint {
     pub resets: u64,
 }
 
-impl SettledCheckpoint {
+impl CheckpointWithResets {
     pub fn new(resets: u64, checkpoint: CheckpointDigest) -> Self {
         Self { checkpoint, resets }
     }
@@ -105,11 +104,11 @@ mod tests {
     #[test]
     fn a_settled_checkpoint_reads_with_and_without_the_reset_count() {
         let checkpoint = CheckpointDigest::new(Chain::Solana, 7, [9; 32]);
-        let counted = SettledCheckpoint::new(3, checkpoint);
+        let counted = CheckpointWithResets::new(3, checkpoint);
         let json = serde_json::to_string(&counted).unwrap();
         assert!(json.contains(r#""resets":3"#), "{json}");
         assert_eq!(
-            serde_json::from_str::<SettledCheckpoint>(&json).unwrap(),
+            serde_json::from_str::<CheckpointWithResets>(&json).unwrap(),
             counted
         );
         assert_eq!(
@@ -118,9 +117,9 @@ mod tests {
         );
 
         let json = serde_json::to_string(&checkpoint).unwrap();
-        let uncounted = SettledCheckpoint::new(0, checkpoint);
+        let uncounted = CheckpointWithResets::new(0, checkpoint);
         assert_eq!(
-            serde_json::from_str::<SettledCheckpoint>(&json).unwrap(),
+            serde_json::from_str::<CheckpointWithResets>(&json).unwrap(),
             uncounted
         );
     }

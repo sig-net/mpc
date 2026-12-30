@@ -1,6 +1,6 @@
 use anyhow::Context;
 use mpc_contract::primitives::View;
-use mpc_primitives::SettledCheckpoint;
+use mpc_primitives::CheckpointWithResets;
 use near_primitives::serialize::{from_base64, to_base64};
 use near_workspaces::AccountId;
 use serde::Deserialize;
@@ -144,7 +144,7 @@ async fn stable_snapshot(
 /// No chain loses its checkpoint or gets another chain's.
 fn assert_checkpoints_survive(
     deployed: &serde_json::Value,
-    migrated: &HashMap<Chain, SettledCheckpoint>,
+    migrated: &HashMap<Chain, CheckpointWithResets>,
     contract_id: &AccountId,
 ) {
     for chain in Chain::iter() {

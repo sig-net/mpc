@@ -23,7 +23,7 @@ pub use attestation::{
 };
 
 pub use backlog::{
-    CheckpointDigest, SettledCheckpoint, checkpoint_digest, empty_cumulative_digest,
+    CheckpointDigest, CheckpointWithResets, checkpoint_digest, empty_cumulative_digest,
     reset_checkpoint_digest,
 };
 pub use bidirectional::{

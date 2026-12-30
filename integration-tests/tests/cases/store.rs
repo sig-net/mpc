@@ -354,7 +354,7 @@ async fn test_checkpoint_persistence() -> anyhow::Result<()> {
     }
     assert_eq!(storage.find_checkpoint(chain, [0; 32]).await?, None);
 
-    storage.rebase_checkpoints(3, &second).await?;
+    storage.store_base(3, &second).await?;
     let base = storage.load_start(chain).await?;
     assert_eq!(base, Some((Some(3), second.clone())));
     for (checkpoint, kept) in [
@@ -404,7 +404,7 @@ async fn test_checkpoints_of_an_earlier_version_are_read() -> anyhow::Result<()>
         assert_eq!(found, Some(stored));
     }
 
-    storage.rebase_checkpoints(0, &first).await?;
+    storage.store_base(0, &first).await?;
     assert_eq!(storage.load_start(chain).await?, Some((Some(0), first)));
     let found = storage.find_checkpoint(chain, second.digest()).await?;
     assert_eq!(found, Some(second.clone()));
@@ -432,16 +432,16 @@ async fn test_only_an_unreadable_start_is_an_error() -> anyhow::Result<()> {
         .await?;
     assert!(storage.load_start(chain).await.is_err());
 
-    storage.rebase_checkpoints(0, &base).await?;
+    storage.store_base(0, &base).await?;
     let field = format!("20:{}", hex::encode(above.digest()));
-    for (kind, field) in [("pending", "20"), ("voted", field.as_str())] {
+    for (kind, field) in [("pending", "20"), ("stored", field.as_str())] {
         conn.hset::<_, _, _, ()>(key(kind), field, "not cbor")
             .await?;
     }
     assert_eq!(storage.load_start(chain).await?, Some((Some(0), base)));
     assert_eq!(storage.find_checkpoint(chain, above.digest()).await?, None);
 
-    storage.rebase_checkpoints(0, &above).await?;
+    storage.store_base(0, &above).await?;
     let found = storage.find_checkpoint(chain, above.digest()).await?;
     assert_eq!(found, Some(above));
 
@@ -477,7 +477,7 @@ async fn test_legacy_checkpoint_keeps_its_digest() -> anyhow::Result<()> {
     let start = storage.load_start(Chain::Solana).await?;
     assert_eq!(start, Some((None, legacy.clone())));
 
-    storage.rebase_checkpoints(0, &legacy).await?;
+    storage.store_base(0, &legacy).await?;
     let (_, base) = storage.load_start(Chain::Solana).await?.unwrap();
     assert_eq!(base, legacy);
     assert_eq!(base.digest(), legacy.digest());
