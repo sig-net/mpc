@@ -370,12 +370,10 @@ Each closes one of the limits above, at a price.
 
 ## 7. Implementation status
 
-The code differs from the design as listed below, grouped by component.
+The code differs from the design as listed below.
 
 Code under `chain-signatures/`: the contract in `contract/src/lib.rs`; the node in `node/src/`, mainly `backlog/checkpoints.rs`, `backlog/consensus.rs`, `storage/checkpoint_storage.rs`, `rpc/mod.rs` and `stream/supervisor.rs`.
 `MAX_PENDING` is `MAX_PENDING_CHECKPOINTS` there and the poll period is `UPDATE_INTERVAL`.
-
-### Contract
 
 1. Start height (§1 Genesis checkpoint).
    Now: the contract holds no start height, and a node with nothing stored starts indexing at the first block it reads (Canton at the start of the ledger).
@@ -384,9 +382,3 @@ Code under `chain-signatures/`: the contract in `contract/src/lib.rs`; the node 
 2. Resetting checkpoints (§2).
    Now: the contract account can call `reset_checkpoints`.
    Design: no reset option on mainnet.
-
-### Node: votes
-
-10. Vote retry (§4).
-    Now: a vote is retried without limit, but an RPC error classed as terminal ends it, and only a process start or a rebase below its height votes for that checkpoint again. Votes carry no reset count, so after a chain's first reset they are rejected.
-    Design: a vote is retried until the contract has recorded it or has settled that height or a later one, or the node reads a higher reset count.
