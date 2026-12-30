@@ -30,7 +30,7 @@ A task enters `Organizing` when `SignatureSpawner` spawns it for a request, at
 round 0. That is usually a newly indexed request, but not always: on restart or
 after catchup, `requeue_pending_sign_requests` re-sends every backlog entry
 for which `signs_at_catchup` holds (no signature yet, source-chain response still
-outstanding), and each is spawned the same way. A restored `RespondBidirectional` request that fails validation is skipped and stays pending. If governance is
+outstanding), and each is spawned the same way. A restored `SignBidirectional` or `RespondBidirectional` request that fails validation is not spawned and stays pending. If governance is
 not `Running`, the request is retained and `spawn_tasks` starts it once
 governance is; a respawn on a governance change re-enters `Organizing` at the
 round carried in `SignEntry.round`, not 0.
