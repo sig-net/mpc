@@ -192,14 +192,14 @@ enum FieldValue {
 }
 
 impl BorshSerialize for OutputRecord {
-    /// Writes the members back to back, as a struct does: no length prefix.
+    /// Writes the members back to back, as a struct does.
     fn serialize<W: Write>(&self, writer: &mut W) -> io::Result<()> {
         self.0.iter().try_for_each(|value| value.serialize(writer))
     }
 }
 
 impl BorshSerialize for FieldValue {
-    /// Writes the member's value alone, as a struct member is: no variant tag.
+    /// Writes the member's value alone, as a struct member is.
     fn serialize<W: Write>(&self, writer: &mut W) -> io::Result<()> {
         match self {
             Self::Bool(value) => value.serialize(writer),

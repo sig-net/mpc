@@ -361,8 +361,7 @@ class VaultRun {
 
   // Reads the placement of the transaction just proven, which must be the one that notified
   // the request.
-  private notified(request: PlannedRequest, requestId: RequestIdHex): SentRequest {
-    const sentAt = Date.now();
+  private notified(request: PlannedRequest, requestId: RequestIdHex, sentAt: number): SentRequest {
     const placement = this.lastPlacement;
     const phase = placement.some((call) => call.fallibleNotifications.includes(requestId))
       ? "fallible"
@@ -395,6 +394,7 @@ class VaultRun {
     const sent: SentRequest[] = [];
     for (const request of started) {
       await this.sendCircuit(request.action)(request.inIndex);
+      const sentAt = Date.now();
       const state = await this.readLedger();
       const ids = [...state.sentRequests]
         .filter(([, entry]) => entry.inIndex.is_some && entry.inIndex.value === request.inIndex)
@@ -406,7 +406,7 @@ class VaultRun {
       if (!state[REQUEST_MAPS[request.action].field].member(requestId)) {
         throw new Error(`${request.operation} recorded no request event`);
       }
-      sent.push(this.notified(request, requestIdHex(requestId)));
+      sent.push(this.notified(request, requestIdHex(requestId), sentAt));
     }
     return sent;
   }
@@ -546,7 +546,12 @@ class VaultRun {
       DEPOSIT_GAS,
       { erc20Address: hexToBytes(usdc), amount: DEPOSIT_AMOUNT },
     );
-    const depositSent = this.notified(depositPlan, requestIdHex(started.private.result));
+    const depositSentAt = Date.now();
+    const depositSent = this.notified(
+      depositPlan,
+      requestIdHex(started.private.result),
+      depositSentAt,
+    );
     const approvals: IndexedRequest[] = [
       {
         operation: "approveRouter",
