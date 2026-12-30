@@ -6,7 +6,7 @@ tests deploy to a local `solana-test-validator`.
 - **Source repository:** [`sig-net/solana-signet-program`](https://github.com/sig-net/solana-signet-program)
 - **Source package:** `signet-program/programs/signet`
 - **Built with:** `anchor build`, with `declare_id!` set to the public key of
-  `Solana::program_keypair()` (see `integration-tests/src/containers.rs`).
+  `Solana::program_keypair()` (see `mpc-stack/src/containers.rs`).
   Anchor rejects calls to a program deployed at any other address.
 
 The exact source commit of the current binary was not recorded. It includes

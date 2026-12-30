@@ -30,20 +30,10 @@ A one-shot input generated ahead of time and consumed by at most one
 `storage/protocol_storage.rs`). Each artifact has a single [owner](#owner) and
 a set of [holders](#holder).
 
-Its states are `Generating` (the [generation](#generation) protocol that
-produces it is still running), `Available` (stored and ready to use) and
-`Using` (taken by a running generation), with implicit `init` and `done`. The
-explicit states are stored and ideally persisted, and the change to `Using`
-must be persisted as soon as the artifact leaves storage. See
-[node-specification.md](node-specification.md) and
-[state-sync.md](state-sync.md).
-
-*Code today:* artifacts are stored in Redis, and their marks `Generating`,
-`Pending` (a [reservation](#reservation)) and `Using` live only in memory
-(`ReservedKind`, `storage/protocol_storage.rs`). There is no `Available`
-mark: an artifact in Redis with no mark plays that role. A crash loses an
-artifact in `Using`, and `Using` clears whenever the consuming generation
-ends, even when it fails.
+Its states at a node are stored, `Generating`, `Pending`,
+`Using` and absent; the three in code font live only in memory
+(`ReservedKind`, `storage/protocol_storage.rs`). See
+[state-sync.md](state-sync.md#1-artifacts-and-their-states).
 
 ## Attestation
 
@@ -207,8 +197,9 @@ id](#request-id), the same 32 bytes.
 
 Which MPC root key and derivation format a key uses. See
 [account-derivation.md](account-derivation.md#derivation-path-structure).
-Every request names its key version. The network signs only up to the latest
-key version (`LATEST_MPC_KEY_VERSION`, `signet-primitives/src/lib.rs`).
+Every request names its key version. The network signs only from the lowest
+key version it supports up to the latest (`MIN_MPC_KEY_VERSION` and
+`LATEST_MPC_KEY_VERSION`, `signet-primitives/src/lib.rs`).
 
 ## Mesh
 
@@ -312,8 +303,8 @@ What a key signs: [plain sign requests](#plain-sign-request),
 [bidirectional requests](#bidirectional-request),
 [attestations](#attestation) or a [system account](#system-account)'s
 transactions. The signing API a request comes on sets it, never the
-request's fields. From [key version](#key-version) 2 the derivation path
-names the purpose, so keys of different purposes differ. See
+request's fields. The derivation path names the purpose, so keys of
+different purposes differ. See
 [account-derivation.md](account-derivation.md#derivation-path-structure).
 
 ## Request
@@ -339,8 +330,8 @@ same one (`SignId`, `signet-primitives/src/crypto.rs`). See
 A [proposer](#proposer)'s claim on one of its own stored
 [artifacts](#artifact) for a [posit](#posit), so that its other posits
 running at the same time do not pick the same artifact. The artifact stays
-stored and, in the spec's terms, `Available`. The START commit removes it and
-makes it `Using`; a posit that ends before START releases it. A reservation
+stored. The START commit removes it from storage and makes it `Using`; a posit
+that ends before START releases it. A reservation
 is local to the proposer and kept only in memory, so a restart drops it
 (`ArtifactReservation`, `ReservedKind::Pending`,
 `storage/protocol_storage.rs`). See
@@ -386,7 +377,7 @@ The chain a [request](#request) is made on and answered on.
 ## State sync
 
 The exchange in which an [artifact](#artifact)'s [owner](#owner) and its
-[holders](#holder) repair the holder directory after one of them lost data.
+[holders](#holder) repair their records after one of them lost data.
 It runs whenever a node connects or reconnects to a peer, and when a sign
 [posit](#posit) fails on REJECTs: the peers that rejected its
 [presignature](#presignature) as missing (`MissingArtifact`) are synced again
@@ -396,8 +387,7 @@ It runs whenever a node connects or reconnects to a peer, and when a sign
 ## System account
 
 An account the MPC network itself controls on a chain, rather than one a
-[request](#request)'s sender controls: the admin of the Ethereum contract
-(`ChainSignatures.sol`), for instance. See
+[request](#request)'s sender controls. See
 [account-derivation.md](account-derivation.md#derivation-path-structure).
 
 ## Take

@@ -280,7 +280,7 @@ impl<'a, S: StateManager, T: ChainTelemetry> ExecutionWatcher<'a, S, T> {
             inputs.is_contract_call,
             &tx.output_deserialization_schema,
             inputs.trace_output,
-            tx.source_chain.respond_serialization_format(),
+            tx.source_chain.respond_encoding(),
             &tx.respond_serialization_schema,
         )
         .map_err(ExtractionFailure::Terminal)

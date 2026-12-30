@@ -17,6 +17,8 @@ pub enum HashDomain {
     AttestedOutput = 6,
     TronTriggerSmartContractTxHeader = 7,
     TronTriggerSmartContractTxWord = 8,
+    ZcashUnshieldedTxHeader = 9,
+    ZcashUnshieldedTxOutput = 10,
 }
 
 /// Matches the SDK's `calculateAttestedOutputHashV1` tuple:
@@ -51,6 +53,13 @@ pub fn compute_attestation_digest(
     upgrade_from_transient(transient_hash(&preimage)).0
 }
 
+/// Midnight's Compact `(H, E)` attestation hash binding (`doc/bidirectional-wire.md` §3.2.1).
+pub const ATTESTATION_HASHER: mpc_primitives::AttestationHasher =
+    mpc_primitives::AttestationHasher::new(
+        compute_attested_output_hash,
+        compute_attestation_digest,
+    );
+
 /// The attestation digest of an output in hand: [`compute_attestation_digest`]
 /// over its length and hash, after checking that only Executed carries output.
 pub fn compute_attestation_hash(
@@ -58,13 +67,7 @@ pub fn compute_attestation_hash(
     metadata: &mpc_primitives::AttestationMetadata,
     output: &[u8],
 ) -> Result<[u8; 32], mpc_primitives::AttestationError> {
-    metadata.validate_output(output)?;
-    Ok(compute_attestation_digest(
-        request_id,
-        metadata,
-        output.len() as u64,
-        &compute_attested_output_hash(output),
-    ))
+    ATTESTATION_HASHER.compute_hash(request_id, metadata, output)
 }
 
 #[cfg(test)]
@@ -244,5 +247,25 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn hash_domain_indices_match_the_wire_table() {
+        use HashDomain::*;
+        let indices = [
+            RequestId,
+            AttestationDigest,
+            EvmType2TxHeader,
+            EvmType2TxWord,
+            EvmType2TxAccessEntry,
+            EvmType2TxStorageKey,
+            AttestedOutput,
+            TronTriggerSmartContractTxHeader,
+            TronTriggerSmartContractTxWord,
+            ZcashUnshieldedTxHeader,
+            ZcashUnshieldedTxOutput,
+        ]
+        .map(|domain| domain as u8);
+        assert_eq!(indices, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     }
 }

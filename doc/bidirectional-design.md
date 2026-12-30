@@ -153,12 +153,11 @@ authentic(rid, req): bool
 processable(req): bool
     req.target parses to a chain this MPC can watch
     key derivation is valid: parameters canonical, key derivable for the
-      source chain, a key version the MPC supports and at least 2, the
-      first whose derivation paths name the purpose (M1)
+      source chain, a key version the MPC supports (M1)
     req.tx is non-empty, parses as an unsigned transaction in target's
       format, commits to the network this MPC watches for target (EVM:
-      carries that network's chain id; not required on Tron, which has
-      none), has replay protection (bidirectional-calls.md §3.3), and attaching any
+      carries that network's chain id; not required on Tron or Zcash,
+      which have none), has replay protection (bidirectional-calls.md §3.3), and attaching any
       signature yields a well-formed signed transaction
     req.schema is well formed: it is empty, or it parses and names only
       types the MPC can decode from target and encode for the source chain
@@ -182,8 +181,9 @@ on target chain head at height h finalized on chain target:
             ours = e.tx_ids
         if some id in ours has receipt r in a final block at height h':  // M3
             for (rid', e') in backlog for target, other than rid, with e's
-              account and e.req.tx's replay protection, unsigned bytes
-              other than e.req.tx, and no local[rid'].outcome:
+              account and e.req.tx's replay protection,
+              e'.req.tx different from e.req.tx under target's conflict rule,
+              and no local[rid'].outcome:
                 attest(rid', (h', Unviable, empty))             // M4
             if decode(r, e.req.schema) gives (kind, data):
                 attest(rid, (h', kind, data))
@@ -211,7 +211,7 @@ on Response { rid, att, sig } finalized on the source chain:
         if att.kind is Executed or Failed:        // e.req.tx was included
             for (rid', e') in backlog for e.req.target, other than rid,
               with e's account and e.req.tx's replay protection, and
-              unsigned bytes other than e.req.tx:
+              e'.req.tx different from e.req.tx under target's conflict rule:
                 e'.unviable_at = att.height                     // M4
                 if no local[rid'].outcome:
                     attest(rid', (att.height, Unviable, empty))
@@ -260,7 +260,7 @@ Properties:
 
 * M1 The MPC signs a request only if it provably comes from the contract it
   names, with a key derived from that contract under the bidirectional
-  [purpose](glossary.md#purpose-of-the-key), at key version 2 or later
+  [purpose](glossary.md#purpose-of-the-key)
   (Distinct keys, Section 2). It picks a key's purpose from the signing API
   a request comes on, never from its fields. So no request is signed with an
   attestation key; otherwise a contract could have its attestation key sign
@@ -273,16 +273,22 @@ Properties:
   watched, so nothing is lost.
 * M3 The MPC attests Executed or Failed only from the receipt of a
   transaction in a final block that was sent by the request's own account
-  and whose unsigned bytes are req.tx. Only the network can send from
-  that account. If the transaction succeeded but its return data does not
-  decode, the MPC attests nothing, and the entry stays in the backlog,
-  parked and unwatched.
+  and whose unsigned transaction matches the one in req.tx. A
+  signature-independent transaction ID only locates a candidate; the
+  target's authorization rule must bind it to the request
+  ([transparent Zcash](bidirectional-zcash.md#5-authorizing-an-execution-m3)).
+  Only the network can send from that account. If the transaction succeeded
+  but its return data does not decode, the MPC attests nothing, and the entry
+  stays in the backlog, parked and unwatched.
 * M4 The MPC attests Unviable for a replay-protection conflict only when
-  another request's transaction, from the same account, on the same
-  target chain, with the same replay protection and other unsigned bytes,
-  was included in a final block: a node finds that execution itself, or
-  reads a `Response` saying Executed or Failed. It attests at that block's
-  height.
+  another request's transaction, from the same account, on the same target
+  chain, with the same replay protection and a different req.tx under the
+  target's conflict rule, was included in a final block: a node finds that
+  execution itself, or reads a `Response` saying Executed or Failed. It
+  attests at that block's height. Transparent Zcash's
+  [conflict rule](bidirectional-zcash.md#4-replay-protection) compares the
+  whole `req.tx`, so a same-txid retry with a different `input.amount`
+  still conflicts.
 * M5 An attestation binds rid, height, kind and data, with data's length
   in the hash, and describes only target chain state final at that height.
 * M6 Where the transaction ID does not depend on the signature, the MPC
@@ -318,9 +324,8 @@ correct, with a signing threshold t, under the bounds of [system-model.md](syste
   §3.3](bidirectional-calls.md#33-assumptions)), so within it the key still
   names one contract. So an executed transaction's account tells the MPC
   which contract and key parameters asked for it. Assumed here: two signing
-  schemes never share a key. Two key versions differ in their derivation
-  paths or root keys, and `processable` refuses a key version without its
-  root key.
+  schemes never share a key. Every key version after 2 has a root key of its
+  own, and `processable` refuses a key version without its root key.
 
 * G1: an accepted response to req describes a target chain block at height h
   (M5) with h > e.known (C3c). Suppose that block happens-before the making
@@ -431,8 +436,8 @@ a path from B48 through A15; the first at A12 has none.
   nodes it takes part in. The remedy needs nothing new: the executed
   transaction carries its signature, and anyone may publish it, after
   which every node finds the execution. Where the transaction ID ignores
-  the signature (Tron, for instance), a node needs no signature and the
-  exception does not arise.
+  the signature (Tron and transparent Zcash, for instance), a node needs no
+  signature and the exception does not arise.
 * Finding an execution without its signature. EVM offers a way around lost
   signatures that this design does not use ([bidirectional-evm.md
   §5](bidirectional-evm.md#5-finding-an-execution-without-its-signature)).
@@ -450,9 +455,10 @@ a path from B48 through A15; the first at A12 has none.
 * A key version can be retired only once no entry that recorded it is
   outstanding, and an unanswered request is outstanding forever. Until then
   a compromised key can forge responses to the requests made under it (C3b).
-  Key versions 0, 1 and 2 share a root key, so retiring one of them does not
-  take a compromised root key out of the others. A forged response with a
-  large height also raises `last_seen` for its target, so the library then
+  Key version 2 shares its root key with the retired key versions 0 and 1,
+  so retiring those did not take a compromised root key out of key version
+  2. A forged response with a large height also raises `last_seen` for its
+  target, so the library then
   drops genuine responses on that target for requests of every key version
   (C3c, C3d).
 * The MPC's backlog and the library's `outstanding` can grow without bound.
@@ -467,3 +473,5 @@ a path from B48 through A15; the first at A12 has none.
   ([bidirectional-tron.md §6](bidirectional-tron.md#6-notes)).
 * Tron-specific notes are in
   [bidirectional-tron.md](bidirectional-tron.md#6-notes).
+* Zcash-specific notes are in
+  [bidirectional-zcash.md](bidirectional-zcash.md#7-notes).

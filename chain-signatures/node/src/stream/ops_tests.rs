@@ -169,12 +169,9 @@ async fn recovered_midnight_requests_require_current_attestation_semantics_befor
     };
     response.attestation = Some(metadata);
     current.args.payload = <Scalar as mpc_primitives::ScalarExt>::from_bytes(
-        mpc_compact_hashing::compute_attestation_hash(
-            &current.id.request_id,
-            &metadata,
-            &response.output,
-        )
-        .unwrap(),
+        mpc_chain_midnight::ATTESTATION_HASHER
+            .compute_hash(&current.id.request_id, &metadata, &response.output)
+            .unwrap(),
     )
     .unwrap();
     let mut mixed_final = current_final.as_ref().clone();
@@ -609,7 +606,8 @@ fn midnight_response(
     kind: AttestationOutcomeKind,
     height: u64,
 ) -> RespondBidirectionalEvent {
-    let output_hash = mpc_compact_hashing::compute_attested_output_hash(&[]);
+    let hasher = mpc_chain_midnight::ATTESTATION_HASHER;
+    let output_hash = hasher.compute_output_hash(&[]);
     let metadata = mpc_primitives::AttestationMetadata {
         key_version: mpc_primitives::LATEST_MPC_KEY_VERSION,
         block_height: height,
@@ -620,18 +618,14 @@ fn midnight_response(
         outcome_kind: kind,
         serialized_output_length: 0,
         output_hash,
-        digest: mpc_compact_hashing::compute_attestation_digest(
-            &request.id.request_id,
-            &metadata,
-            0,
-            &output_hash,
-        ),
+        digest: hasher.compute_digest(&request.id.request_id, &metadata, 0, &output_hash),
     };
     let tx = crate::backlog::BacklogEntry::new(Arc::new(request.clone()))
         .named_tx(test_root_pk())
         .unwrap();
     let (epsilon, payload) =
-        crate::respond_bidirectional::published_midnight_signing_args(&tx, &attestation).unwrap();
+        crate::respond_bidirectional::published_attested_signing_args(hasher, &tx, &attestation)
+            .unwrap();
     let root_sk = k256::SecretKey::from_slice(&[1; 32]).unwrap();
     RespondBidirectionalEvent {
         request_id: request.id.request_id,
@@ -1527,35 +1521,35 @@ async fn process_sign_request_rejects_respond_bidirectional_kind() {
 }
 
 #[tokio::test]
-async fn process_sign_request_rejects_a_legacy_bidirectional_key_version() {
+async fn process_sign_request_rejects_an_unsupported_bidirectional_key_version() {
     let backlog = Backlog::new();
     let sign_id = SignId::new([13u8; 32]);
     let request = mock_bidi_request_at_key_version(
         sign_id,
         Chain::Solana,
-        mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+        mpc_primitives::MIN_MPC_KEY_VERSION - 1,
     );
 
     let (sign_tx, _sign_rx) = mpsc::channel(4);
     let ctx = make_test_stream_context_with_generator_pk(backlog.clone(), sign_tx, true);
     let err = process_sign_request(request, &ctx, test_root_pk())
         .await
-        .expect_err("a key version 1 bidirectional request must be rejected");
-    assert!(format!("{err:#}").contains("has no bidirectional keys"));
+        .expect_err("a bidirectional request below the minimum key version must be rejected");
+    assert!(format!("{err:#}").contains("is not supported"));
     assert!(backlog.get(Chain::Solana, &sign_id).await.is_none());
 }
 
-/// A first leg below the bidirectional floor that comes back through checkpoint recovery
+/// A first leg below the minimum key version that comes back through checkpoint recovery
 /// skipped admission. The spawner refuses it, so no stream watches it.
 #[tokio::test]
-async fn a_recovered_legacy_bidirectional_first_leg_is_not_watched() {
+async fn a_recovered_unsupported_bidirectional_first_leg_is_not_watched() {
     let chain = Chain::Solana;
     let backlog = Backlog::new();
     let sign_id = SignId::new([14u8; 32]);
     let mut request = (*mock_bidi_request_at_key_version(
         sign_id,
         chain,
-        mpc_primitives::LEGACY_MPC_KEY_VERSION_1,
+        mpc_primitives::MIN_MPC_KEY_VERSION - 1,
     ))
     .clone();
     request.unix_timestamp_indexed = Some(current_unix_timestamp());
@@ -2974,13 +2968,11 @@ async fn midnight_completion_requires_the_published_metadata_to_match_the_signat
         let SignKind::RespondBidirectional(response) = &entry.request().kind else {
             unreachable!()
         };
+        let hasher = mpc_chain_midnight::ATTESTATION_HASHER;
         let metadata = response.attestation.unwrap();
-        let digest = mpc_compact_hashing::compute_attestation_hash(
-            &tx.request_id,
-            &metadata,
-            &response.output,
-        )
-        .unwrap();
+        let digest = hasher
+            .compute_hash(&tx.request_id, &metadata, &response.output)
+            .unwrap();
         let root_sk = k256::SecretKey::from_slice(&[1; 32]).unwrap();
         let signature = mpc_crypto::generate_signature(&root_sk, &entry.request().args);
         let mut event = RespondBidirectionalEvent {
@@ -2992,7 +2984,7 @@ async fn midnight_completion_requires_the_published_metadata_to_match_the_signat
                 block_height: metadata.block_height,
                 outcome_kind: metadata.outcome_kind,
                 serialized_output_length: response.output.len() as u64,
-                output_hash: mpc_compact_hashing::compute_attested_output_hash(&response.output),
+                output_hash: hasher.compute_output_hash(&response.output),
                 digest,
             }),
         };
@@ -3014,7 +3006,7 @@ async fn midnight_completion_requires_the_published_metadata_to_match_the_signat
                     block_height: published.block_height,
                     ..metadata
                 };
-                published.digest = mpc_compact_hashing::compute_attestation_digest(
+                published.digest = hasher.compute_digest(
                     &tx.request_id,
                     &signed,
                     published.serialized_output_length,
