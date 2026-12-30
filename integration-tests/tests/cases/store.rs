@@ -12,7 +12,7 @@ use test_log::test;
 use super::helpers::{
     dummy_backlog_entry, dummy_indexed_sign_request, dummy_pair, dummy_presignature,
 };
-use mpc_primitives::{Chain, SignId};
+use mpc_primitives::Chain;
 
 #[test(tokio::test)]
 async fn test_triple_persistence() -> anyhow::Result<()> {
@@ -328,41 +328,125 @@ async fn test_checkpoint_persistence() -> anyhow::Result<()> {
 
     let storage = CheckpointStorage::Redis(pool.clone(), account_id);
 
-    // 1. Clean storage returns None
-    assert!(storage.load_latest(Chain::Solana).await?.is_none());
+    let chain = Chain::Solana;
+    assert_eq!(storage.load_start(chain).await?, None);
 
-    // 2. Persist first checkpoint (simulates consensus confirmation)
-    let tx1 = dummy_backlog_entry(1, Chain::Solana);
-    let cp1 = Checkpoint {
-        chain: Chain::Solana,
-        block_height: 10,
-        pending_requests: vec![tx1],
+    let checkpoint = |block_height, request| Checkpoint {
+        chain,
+        block_height,
+        pending_requests: vec![dummy_backlog_entry(request, chain)],
         legacy_digest: None,
     };
-    storage.persist(&cp1).await?;
+    let first = checkpoint(9, 1);
+    let second = checkpoint(10, 1);
+    let same_height = checkpoint(10, 2);
+    let third = checkpoint(20, 1);
+    for checkpoint in [&first, &second, &same_height, &third] {
+        storage.put_checkpoint(checkpoint).await?;
+    }
+    assert_eq!(
+        storage.load_start(chain).await?,
+        Some((None, first.clone()))
+    );
+    for stored in [&second, &same_height] {
+        let found = storage.find_checkpoint(chain, stored.digest()).await?;
+        assert_eq!(found.as_ref(), Some(stored));
+    }
+    assert_eq!(storage.find_checkpoint(chain, [0; 32]).await?, None);
 
-    // 3. Verify latest
-    let latest = storage.load_latest(Chain::Solana).await?.unwrap();
-    assert_eq!(latest.block_height, 10);
-    assert_eq!(latest.pending_requests.len(), 1);
-    assert_eq!(latest.pending_requests[0].sign_id(), SignId::new([1u8; 32]));
+    storage.store_base(3, &second).await?;
+    let base = storage.load_start(chain).await?;
+    assert_eq!(base, Some((Some(3), second.clone())));
+    for (checkpoint, kept) in [
+        (first, false),
+        (second, true),
+        (same_height, false),
+        (third, true),
+    ] {
+        let found = storage.find_checkpoint(chain, checkpoint.digest()).await?;
+        assert_eq!(found, kept.then_some(checkpoint));
+    }
+    Ok(())
+}
 
-    // 4. Persist second checkpoint at higher height (newer consensus checkpoint)
-    let tx2 = dummy_backlog_entry(2, Chain::Solana);
-    let cp2 = Checkpoint {
-        chain: Chain::Solana,
-        block_height: 20,
-        pending_requests: vec![tx2],
-        legacy_digest: None,
-    };
-    storage.persist(&cp2).await?;
+/// Checkpoints that an earlier version stored are carried over. A rebase deletes that version's
+/// `pending` keys, so that it does not resume from them after a rollback.
+#[test(tokio::test)]
+async fn test_checkpoints_of_an_earlier_version_are_read() -> anyhow::Result<()> {
+    use deadpool_redis::redis::AsyncCommands;
 
-    // 5. Verify latest is updated
-    let latest = storage.load_latest(Chain::Solana).await?.unwrap();
-    assert_eq!(latest.block_height, 20);
-    assert_eq!(latest.pending_requests.len(), 1);
-    assert_eq!(latest.pending_requests[0].sign_id(), SignId::new([2u8; 32]));
+    let redis = containers::Redis::start().await?;
+    let pool = redis.pool();
+    let storage = CheckpointStorage::Redis(pool.clone(), "party0.near".parse()?);
+    let chain = Chain::Solana;
+    let [old_base, first, second] = [5, 10, 20].map(|height| Checkpoint::reset(chain, height));
 
+    let key = |kind: &str| format!("party0.near:checkpoint:{kind}:v14:{chain}");
+    let mut conn = pool.get().await?;
+    let mut body = Vec::new();
+    ciborium::into_writer(&old_base, &mut body)?;
+    conn.set::<_, _, ()>(key("latest"), body).await?;
+    for checkpoint in [&first, &second] {
+        let mut body = Vec::new();
+        ciborium::into_writer(checkpoint, &mut body)?;
+        let height = checkpoint.block_height.to_string();
+        conn.hset::<_, _, _, ()>(key("pending"), &height, body)
+            .await?;
+        let digest = hex::encode(checkpoint.digest());
+        conn.hset::<_, _, _, ()>(key("pending_digest"), digest, &height)
+            .await?;
+    }
+
+    let base = storage.load_start(chain).await?;
+    assert_eq!(base, Some((Some(0), old_base.clone())));
+    for stored in [old_base, first.clone(), second.clone()] {
+        let found = storage.find_checkpoint(chain, stored.digest()).await?;
+        assert_eq!(found, Some(stored));
+    }
+
+    storage.store_base(0, &first).await?;
+    assert_eq!(storage.load_start(chain).await?, Some((Some(0), first)));
+    let found = storage.find_checkpoint(chain, second.digest()).await?;
+    assert_eq!(found, Some(second.clone()));
+    for kind in ["pending", "pending_digest"] {
+        assert!(!conn.exists::<_, bool>(key(kind)).await?, "{kind}");
+    }
+    Ok(())
+}
+
+/// An unreadable checkpoint counts as missing, because a peer can replace it. The one to start
+/// from must be readable.
+#[test(tokio::test)]
+async fn test_only_an_unreadable_start_is_an_error() -> anyhow::Result<()> {
+    use deadpool_redis::redis::AsyncCommands;
+
+    let redis = containers::Redis::start().await?;
+    let pool = redis.pool();
+    let storage = CheckpointStorage::Redis(pool.clone(), "party0.near".parse()?);
+    let chain = Chain::Solana;
+    let [base, above] = [10, 20].map(|height| Checkpoint::reset(chain, height));
+    let key = |kind: &str| format!("party0.near:checkpoint:{kind}:v14:{chain}");
+    let mut conn = pool.get().await?;
+
+    conn.hset::<_, _, _, ()>(key("pending"), "20", "not cbor")
+        .await?;
+    assert!(storage.load_start(chain).await.is_err());
+
+    storage.store_base(0, &base).await?;
+    let field = format!("20:{}", hex::encode(above.digest()));
+    for (kind, field) in [("pending", "20"), ("stored", field.as_str())] {
+        conn.hset::<_, _, _, ()>(key(kind), field, "not cbor")
+            .await?;
+    }
+    assert_eq!(storage.load_start(chain).await?, Some((Some(0), base)));
+    assert_eq!(storage.find_checkpoint(chain, above.digest()).await?, None);
+
+    storage.store_base(0, &above).await?;
+    let found = storage.find_checkpoint(chain, above.digest()).await?;
+    assert_eq!(found, Some(above));
+
+    conn.set::<_, _, ()>(key("latest"), "not cbor").await?;
+    assert!(storage.load_start(chain).await.is_err());
     Ok(())
 }
 
@@ -389,25 +473,14 @@ async fn test_legacy_checkpoint_keeps_its_digest() -> anyhow::Result<()> {
     };
     assert_ne!(legacy.digest(), current.digest());
 
-    storage.persist_pending(&legacy).await?;
-    assert_eq!(
-        storage.load_pending(Chain::Solana).await?,
-        vec![legacy.clone()]
-    );
-    assert_eq!(
-        storage.find(Chain::Solana, legacy.digest()).await?,
-        Some(legacy.clone())
-    );
+    storage.put_checkpoint(&legacy).await?;
+    let start = storage.load_start(Chain::Solana).await?;
+    assert_eq!(start, Some((None, legacy.clone())));
 
-    assert_eq!(
-        storage
-            .promote_pending(Chain::Solana, legacy.digest())
-            .await?,
-        Some(0)
-    );
-    let latest = storage.load_latest(Chain::Solana).await?.unwrap();
-    assert_eq!(latest, legacy);
-    assert_eq!(latest.digest(), legacy.digest());
+    storage.store_base(0, &legacy).await?;
+    let (_, base) = storage.load_start(Chain::Solana).await?.unwrap();
+    assert_eq!(base, legacy);
+    assert_eq!(base.digest(), legacy.digest());
     Ok(())
 }
 

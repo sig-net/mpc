@@ -21,10 +21,14 @@ pub enum CheckpointStorage {
     InMemory {
         latest: Arc<RwLock<HashMap<Chain, Checkpoint>>>,
         pending: Arc<RwLock<HashMap<Chain, BTreeMap<u64, Checkpoint>>>>,
+        checkpoints: Arc<RwLock<HashMap<Chain, InMemoryCheckpoints>>>,
         local: Arc<InMemoryLocalStorage>,
         /// Upcoming calls to fail, for tests of transient errors.
         #[cfg(test)]
         injected_failures: Arc<InjectedFailures>,
+        /// Upcoming calls to fail, for tests of transient errors.
+        #[cfg(test)]
+        failures: Arc<std::sync::atomic::AtomicUsize>,
     },
     /// A storage configured to fail operations, used to exercise error paths in tests.
     #[cfg(test)]
@@ -42,9 +46,12 @@ impl CheckpointStorage {
         Self::InMemory {
             latest: Arc::new(RwLock::new(HashMap::new())),
             pending: Arc::new(RwLock::new(HashMap::new())),
+            checkpoints: Arc::default(),
             local: Arc::default(),
             #[cfg(test)]
             injected_failures: Arc::default(),
+            #[cfg(test)]
+            failures: Arc::default(),
         }
     }
 
@@ -108,6 +115,25 @@ impl CheckpointStorage {
     fn take_injected_persist_pending_failure(&self) -> bool {
         matches!(self, Self::InMemory { injected_failures, .. }
             if take_injected_failure(&injected_failures.persist_pending))
+    }
+
+    /// Makes the next `times` calls that load or write checkpoints fail; in-memory storage only.
+    /// `put_checkpoint` fails after the write, as if only the reply of Redis was lost.
+    #[cfg(test)]
+    pub fn fail_next(&self, times: usize) {
+        if let Self::InMemory { failures, .. } = self {
+            failures.store(times, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(test)]
+    fn take_injected_failure(&self) -> anyhow::Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if let Self::InMemory { failures, .. } = self {
+            let taken = failures.try_update(SeqCst, SeqCst, |left| left.checked_sub(1));
+            anyhow::ensure!(taken.is_err(), "injected failure");
+        }
+        Ok(())
     }
 
     fn key(&self, kind: &str, chain: Chain) -> String {
@@ -184,6 +210,28 @@ impl CheckpointStorage {
 
     fn pending_digest_key(&self, chain: Chain) -> String {
         self.key("pending_digest", chain)
+    }
+
+    /// Where the base is stored, under the name that earlier versions read.
+    fn base_key(&self, chain: Chain) -> String {
+        self.key("latest", chain)
+    }
+
+    /// Every stored checkpoint by height and digest: those the node built and a copy of the base,
+    /// so that a lookup by digest finds it too.
+    fn stored_key(&self, chain: Chain) -> String {
+        self.key("stored", chain)
+    }
+
+    /// Where earlier versions store the checkpoints they voted for, by height.
+    // TODO: delete these keys and `pending_digest` once every network runs a version with `stored`.
+    fn pending_key(&self, chain: Chain) -> String {
+        self.key("pending", chain)
+    }
+
+    /// The reset count of the base; missing counts as 0.
+    fn resets_key(&self, chain: Chain) -> String {
+        self.key("resets", chain)
     }
 
     fn local_key(&self, chain: Chain) -> String {
@@ -277,6 +325,186 @@ impl CheckpointStorage {
                 if let Some(records) = local.signatures.write().await.get_mut(&chain) {
                     records.retain(|(id, _), _| !ids.contains(id));
                 }
+            }
+            #[cfg(test)]
+            CheckpointStorage::Failing => anyhow::bail!("failing storage"),
+        }
+        Ok(())
+    }
+
+    /// Where to index from: the base and its reset count or, before anything settled, the lowest
+    /// stored checkpoint and no count.
+    pub async fn load_start(
+        &self,
+        chain: Chain,
+    ) -> anyhow::Result<Option<(Option<u64>, Checkpoint)>> {
+        match self {
+            CheckpointStorage::Redis(pool, _) => {
+                let mut conn = pool.get().await.context("failed to get redis connection")?;
+                type Body = Vec<u8>;
+                let (latest, resets, pending): (Option<Body>, Option<u64>, Vec<Body>) =
+                    redis::pipe()
+                        .atomic()
+                        .get(self.base_key(chain))
+                        .get(self.resets_key(chain))
+                        .hvals(self.pending_key(chain))
+                        .query_async(&mut conn)
+                        .await
+                        .context("failed to load checkpoints")?;
+                // Copy what an earlier version stored under `latest` and `pending` to `stored`,
+                // where checkpoints are looked up by digest.
+                let stored = self.stored_key(chain);
+                for body in latest.iter().chain(&pending) {
+                    let Some(checkpoint) = read_checkpoint(chain, body) else {
+                        // Without a base, the node starts from the lowest of these, so skip none.
+                        anyhow::ensure!(latest.is_some(), "cannot read where to start from");
+                        continue;
+                    };
+                    let field = stored_field(&checkpoint);
+                    conn.hset::<_, _, _, ()>(&stored, field, body)
+                        .await
+                        .context("failed to copy a checkpoint")?;
+                }
+                if let Some(base) = latest {
+                    return Ok(Some((resets.or(Some(0)), decode_checkpoint(&base)?)));
+                }
+                let fields: Vec<String> = conn
+                    .hkeys(&stored)
+                    .await
+                    .context("failed to list checkpoints")?;
+                let Some(lowest) = fields.iter().min_by_key(|field| field_height(field)) else {
+                    return Ok(None);
+                };
+                let body: Body = conn
+                    .hget(&stored, lowest)
+                    .await
+                    .context("failed to load the lowest checkpoint")?;
+                Ok(Some((None, decode_checkpoint(&body)?)))
+            }
+            CheckpointStorage::InMemory { checkpoints, .. } => {
+                #[cfg(test)]
+                self.take_injected_failure()?;
+                let checkpoints = checkpoints.read().await;
+                let Some((latest, stored)) = checkpoints.get(&chain) else {
+                    return Ok(None);
+                };
+                if let Some((resets, base)) = latest {
+                    return Ok(Some((Some(*resets), base.clone())));
+                }
+                Ok(stored.values().next().map(|lowest| (None, lowest.clone())))
+            }
+            #[cfg(test)]
+            CheckpointStorage::Failing => anyhow::bail!("failing storage"),
+        }
+    }
+
+    /// The stored checkpoint with this digest.
+    pub async fn find_checkpoint(
+        &self,
+        chain: Chain,
+        digest: [u8; 32],
+    ) -> anyhow::Result<Option<Checkpoint>> {
+        match self {
+            CheckpointStorage::Redis(pool, _) => {
+                let mut conn = pool.get().await.context("failed to get redis connection")?;
+                let key = self.stored_key(chain);
+                let fields: Vec<String> = conn
+                    .hkeys(&key)
+                    .await
+                    .context("failed to list checkpoints")?;
+                let suffix = format!(":{}", hex::encode(digest));
+                let Some(field) = fields.iter().find(|field| field.ends_with(&suffix)) else {
+                    return Ok(None);
+                };
+                let body: Option<Vec<u8>> = conn
+                    .hget(&key, field)
+                    .await
+                    .context("failed to load a checkpoint")?;
+                Ok(body.and_then(|body| read_checkpoint(chain, &body)))
+            }
+            CheckpointStorage::InMemory { checkpoints, .. } => {
+                #[cfg(test)]
+                self.take_injected_failure()?;
+                let checkpoints = checkpoints.read().await;
+                let mut stored = checkpoints
+                    .get(&chain)
+                    .into_iter()
+                    .flat_map(|(_, stored)| stored);
+                let found = stored.find(|((_, stored_digest), _)| *stored_digest == digest);
+                Ok(found.map(|(_, checkpoint)| checkpoint.clone()))
+            }
+            #[cfg(test)]
+            CheckpointStorage::Failing => anyhow::bail!("failing storage"),
+        }
+    }
+
+    /// Stores a checkpoint before the node votes for it.
+    pub async fn put_checkpoint(&self, checkpoint: &Checkpoint) -> anyhow::Result<()> {
+        let chain = checkpoint.chain;
+        match self {
+            CheckpointStorage::Redis(pool, _) => {
+                let body = encode_checkpoint(checkpoint)?;
+                let mut conn = pool.get().await.context("failed to get redis connection")?;
+                conn.hset(self.stored_key(chain), stored_field(checkpoint), body)
+                    .await
+                    .context("failed to store checkpoint")
+            }
+            CheckpointStorage::InMemory { checkpoints, .. } => {
+                let mut checkpoints = checkpoints.write().await;
+                let (_, stored) = checkpoints.entry(chain).or_default();
+                let key = (checkpoint.block_height, checkpoint.digest());
+                stored.insert(key, checkpoint.clone());
+                #[cfg(test)]
+                self.take_injected_failure()?;
+                Ok(())
+            }
+            #[cfg(test)]
+            CheckpointStorage::Failing => anyhow::bail!("failing storage"),
+        }
+    }
+
+    /// Stores a settled checkpoint as the base, with the reset count it settled under, and
+    /// deletes every other one at or below its height and the `pending` keys of earlier versions.
+    pub async fn store_base(&self, resets: u64, base: &Checkpoint) -> anyhow::Result<()> {
+        let chain = base.chain;
+        match self {
+            CheckpointStorage::Redis(pool, _) => {
+                let body = encode_checkpoint(base)?;
+                let base_field = stored_field(base);
+                let mut conn = pool.get().await.context("failed to get redis connection")?;
+                let mut pipe = redis::pipe();
+                pipe.atomic();
+                pipe.set(self.base_key(chain), &body).ignore();
+                pipe.set(self.resets_key(chain), resets).ignore();
+                pipe.hset(self.stored_key(chain), &base_field, body)
+                    .ignore();
+                // After a rollback, an earlier version would resume from these and undo a reset.
+                for kind in ["pending", "pending_digest"] {
+                    pipe.del(self.key(kind, chain)).ignore();
+                }
+                let stored = self.stored_key(chain);
+                let fields: Vec<String> = conn
+                    .hkeys(&stored)
+                    .await
+                    .context("failed to list checkpoints")?;
+                for field in fields {
+                    let above = field_height(&field).is_some_and(|h| h > base.block_height);
+                    if !above && field != base_field {
+                        pipe.hdel(&stored, field).ignore();
+                    }
+                }
+                pipe.query_async::<()>(&mut conn)
+                    .await
+                    .context("failed to store the base checkpoint")?;
+            }
+            CheckpointStorage::InMemory { checkpoints, .. } => {
+                #[cfg(test)]
+                self.take_injected_failure()?;
+                let mut checkpoints = checkpoints.write().await;
+                let (latest, stored) = checkpoints.entry(chain).or_default();
+                *latest = Some((resets, base.clone()));
+                stored.retain(|(height, _), _| *height > base.block_height);
+                stored.insert((base.block_height, base.digest()), base.clone());
             }
             #[cfg(test)]
             CheckpointStorage::Failing => anyhow::bail!("failing storage"),
@@ -742,6 +970,33 @@ impl CheckpointStorage {
         }
     }
 }
+
+/// A body that cannot be read counts as missing, so that a peer's copy replaces it.
+fn read_checkpoint(chain: Chain, body: &[u8]) -> Option<Checkpoint> {
+    decode_checkpoint(body)
+        .inspect_err(|err| tracing::error!(%chain, ?err, "skipping unreadable checkpoint"))
+        .ok()
+}
+
+/// A checkpoint's field in `stored`. It has the height, so a rebase deletes without decoding.
+fn stored_field(checkpoint: &Checkpoint) -> String {
+    format!(
+        "{}:{}",
+        checkpoint.block_height,
+        hex::encode(checkpoint.digest())
+    )
+}
+
+/// The height of a field in `stored`.
+fn field_height(field: &str) -> Option<u64> {
+    field.split(':').next()?.parse().ok()
+}
+
+/// The base with its reset count, and every stored checkpoint by height and digest.
+type InMemoryCheckpoints = (
+    Option<(u64, Checkpoint)>,
+    BTreeMap<(u64, [u8; 32]), Checkpoint>,
+);
 
 /// In-memory records, by request and leg.
 #[derive(Debug, Default)]

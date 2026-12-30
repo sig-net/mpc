@@ -952,6 +952,10 @@ impl SignEntry<SignStatus> {
     }
 
     /// Consume and convert this dynamic entry into a specific typestate.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the in-memory storage holds the old and the new checkpoints until the switch."
+    )]
     pub fn try_into<State: SignState>(self) -> Result<SignEntry<State>, Self> {
         if let Some(state) = State::try_from_status(&self.state) {
             Ok(SignEntry {
