@@ -29,7 +29,7 @@ use super::keys::owner_of;
 use super::sync::{
     RESTORE_STRIKES, RESTORE_STUCK_TIMEOUT, STALL_GRACE, Shared, Synced, clear, follow, now,
 };
-use crate::checkpoint::CheckpointStore;
+use crate::checkpoint::ProgressStore;
 use crate::dust_feed::DustEventSource;
 use crate::submit_error::SubmitError;
 
@@ -121,7 +121,7 @@ impl FundingWallet {
     pub(crate) fn start(
         key: DustSecretKey,
         source: Arc<dyn DustEventSource>,
-        checkpoints: Option<Arc<dyn CheckpointStore>>,
+        checkpoints: Option<Arc<dyn ProgressStore>>,
         telemetry: Arc<dyn PublisherTelemetry>,
     ) -> Self {
         let (progress, _) = watch::channel(());

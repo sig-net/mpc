@@ -8,9 +8,10 @@ pub(crate) const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(300);
 /// How long loading or keeping a checkpoint may take.
 pub(crate) const CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Keeps one opaque checkpoint across restarts. It never holds a secret.
+/// Keeps one opaque checkpoint of this node's own progress across restarts. It never
+/// holds a secret.
 #[async_trait::async_trait]
-pub trait CheckpointStore: Send + Sync {
+pub trait ProgressStore: Send + Sync {
     async fn load(&self) -> anyhow::Result<Option<Vec<u8>>>;
     async fn save(&self, checkpoint: &[u8]) -> anyhow::Result<()>;
     async fn clear(&self) -> anyhow::Result<()>;
