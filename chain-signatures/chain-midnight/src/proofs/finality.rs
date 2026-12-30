@@ -992,19 +992,30 @@ mod tests {
     fn a_change_this_node_cannot_follow_has_its_own_reason() {
         let set = set_of(4, VOTERS);
         let next = || change_to(VOTERS, 0);
-        for (log, reason) in [
+        let scheduled = |delay| ConsensusLog::ScheduledChange(change_to(VOTERS, delay));
+        for (logs, reason) in [
+            (vec![scheduled(1)], "authority-change-delayed"),
+            (vec![scheduled(1), scheduled(0)], "authority-change-delayed"),
             (
-                ConsensusLog::ScheduledChange(change_to(VOTERS, 1)),
-                "authority-change-delayed",
-            ),
-            (
-                ConsensusLog::ForcedChange(3, next()),
+                vec![ConsensusLog::ForcedChange(3, next())],
                 "authority-change-forced",
             ),
-            (ConsensusLog::Pause(0), "authority-set-paused"),
-            (ConsensusLog::Resume(0), "authority-set-paused"),
+            (
+                vec![scheduled(0), ConsensusLog::ForcedChange(3, next())],
+                "authority-change-forced",
+            ),
+            (vec![ConsensusLog::Pause(0)], "authority-set-paused"),
+            (
+                vec![scheduled(0), ConsensusLog::Pause(0)],
+                "authority-set-paused",
+            ),
+            (vec![ConsensusLog::Resume(0)], "authority-set-paused"),
+            (
+                vec![scheduled(0), ConsensusLog::Resume(0)],
+                "authority-set-paused",
+            ),
         ] {
-            let header = header_with(9, vec![grandpa_log(log)]);
+            let header = header_with(9, logs.into_iter().map(grandpa_log).collect());
             refused(
                 set.after(&proof_headers(std::slice::from_ref(&header)))
                     .map(|_| ()),
