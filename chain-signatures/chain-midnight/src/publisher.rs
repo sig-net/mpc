@@ -1385,9 +1385,12 @@ mod tests {
                 "submitting the midnight respond intent built over the chain at \
                  {HEAD_ONE} failed after {elapsed:?}"
             );
-            let error = SubmitError::StateConflict("expired".into())
-                .into_publish_error()
-                .context(wrapped);
+            let error = SubmitError::StateConflict(
+                crate::native::PaidConflict::for_test(),
+                "expired".into(),
+            )
+            .into_publish_error()
+            .context(wrapped);
             assert!(is_retryable(&error), "{error:#}");
         }
     }
