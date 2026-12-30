@@ -97,6 +97,7 @@ async fn a_supervised_restart_publishes_a_stored_signature() {
             request: Arc::clone(&request),
             block_timestamp: None,
         }),
+        Some(ChainEvent::Block(1)),
         Some(ChainEvent::CatchupCompleted),
         None,
     ]);
@@ -167,6 +168,7 @@ async fn test_stream_handles_sign_and_respond() {
             block_timestamp: None,
         }),
         Some(ChainEvent::Respond(sig_responded)),
+        Some(ChainEvent::Block(1)),
         None,
     ]);
 
@@ -287,6 +289,7 @@ async fn test_bidirectional_sign_request_enqueues_command() {
             request: Arc::clone(&request),
             block_timestamp: None,
         }),
+        Some(ChainEvent::Block(1)),
         None,
     ]);
 
@@ -371,6 +374,7 @@ async fn test_respond_event_advances_to_pending_execution() {
     let indexer = SolanaTestIndexer::new(vec![
         Some(ChainEvent::CatchupCompleted),
         Some(ChainEvent::Respond(sig_responded)),
+        Some(ChainEvent::Block(1)),
         None,
     ]);
 
@@ -506,6 +510,26 @@ async fn test_execution_confirmation_advances_to_respond_bidirectional() {
     );
 }
 
+/// The next run reads the unfinished block again, so the backlog must not contain part of it.
+#[tokio::test]
+async fn a_run_ending_within_a_block_leaves_the_backlog_unchanged() {
+    let indexer = EthereumTestIndexer::new(vec![
+        Some(ChainEvent::CatchupCompleted),
+        Some(ChainEvent::SignRequest {
+            request: mock_sign_request(SignId::new([90; 32]), Chain::Ethereum),
+            block_timestamp: None,
+        }),
+        None,
+    ]);
+    let backlog = Backlog::new();
+    let (sign_tx, _sign_rx) = mpsc::channel(8);
+    let root_pk = k256::ProjectivePoint::GENERATOR.to_affine();
+
+    run_stream_with_two_node_mesh(indexer, sign_tx, backlog.clone(), root_pk).await;
+
+    assert_eq!(backlog.len_by_chain(Chain::Ethereum).await, 0);
+}
+
 /// The completed entry leaves the backlog, so nothing requeues its completion
 /// on `CatchupCompleted`; it has to reach the sign loop during catchup.
 #[tokio::test]
@@ -530,6 +554,7 @@ async fn test_stream_sends_pre_catchup_ethereum_completion() {
 
     let indexer = EthereumTestIndexer::new(vec![
         Some(ChainEvent::Respond(respond)),
+        Some(ChainEvent::Block(101)),
         Some(ChainEvent::CatchupCompleted),
         None,
     ]);
@@ -576,6 +601,7 @@ async fn test_stream_keeps_the_recovered_ethereum_entry_over_a_replay() {
             request: Arc::new(replacement),
             block_timestamp: None,
         }),
+        Some(ChainEvent::Block(101)),
         Some(ChainEvent::CatchupCompleted),
         None,
     ]);

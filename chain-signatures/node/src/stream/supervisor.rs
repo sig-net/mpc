@@ -261,6 +261,9 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         let mut last_block_event = Instant::now();
         let mut gate_deferral_used = false;
         let mut run_finished = false;
+        // Requests and responses wait for their block's end: a run that ends earlier drops them,
+        // and the next run reads the block again.
+        let mut block_events = Vec::new();
 
         let mut cap_wait_since = None;
         let exit = loop {
@@ -319,10 +322,23 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                     if cap_wait_since.is_some() {
                         continue;
                     }
-                    if let Err(err) =
-                        handle_chain_event(event, &mut ctx, &telemetry, root_pk, chain).await
-                    {
-                        tracing::error!(error = %format_args!("{err:#}"), %chain, "failed to process chain event");
+                    match event {
+                        ChainEvent::SignRequest { .. }
+                        | ChainEvent::Respond(_)
+                        | ChainEvent::RespondBidirectional(_) => {
+                            block_events.push(event);
+                            continue;
+                        }
+                        ChainEvent::Block(_)
+                        | ChainEvent::ExecutionConfirmed { .. }
+                        | ChainEvent::CatchupCompleted => {}
+                    }
+                    for event in block_events.drain(..).chain([event]) {
+                        if let Err(err) =
+                            handle_chain_event(event, &mut ctx, &telemetry, root_pk, chain).await
+                        {
+                            tracing::error!(error = %format_args!("{err:#}"), %chain, "failed to process chain event");
+                        }
                     }
                 }
                 result = wait_detected_regression(&mut ctx.checkpoints_rx, &ctx.backlog, chain) => {
@@ -1156,6 +1172,7 @@ mod tests {
                         })
                         .await
                         .unwrap();
+                    events_tx.send(ChainEvent::Block(1)).await.unwrap();
                     cancel.cancelled().await;
                     self.cancelled.notify_one();
                 }

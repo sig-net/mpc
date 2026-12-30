@@ -4,6 +4,7 @@ use mpc_chain_integration_core::ChainIndexer;
 use mpc_node::protocol::IndexedSignRequest;
 use mpc_node::rpc::RpcAction;
 use mpc_primitives::{Chain, ChainEvent, SignKind};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, mpsc};
@@ -25,7 +26,7 @@ pub struct InnerMockStream {
     /// Events for blocks >= `block_height`, not ready to be published, yet.
     future_blocks: Vec<Vec<ChainEvent>>,
     /// Events already produced < `block_height` but not yet consumed.
-    pending_events: Vec<ChainEvent>,
+    pending_events: VecDeque<ChainEvent>,
 }
 
 pub struct MockIndexer {
@@ -56,7 +57,7 @@ impl ChainIndexer for MockIndexer {
             .context("mock events_tx closed during catchup")?;
 
         loop {
-            let event = self.inner.lock().await.pending_events.pop();
+            let event = self.inner.lock().await.pending_events.pop_front();
             if let Some(event) = event {
                 tokio::select! {
                     _ = cancel.cancelled() => return Ok(()),
@@ -119,10 +120,10 @@ impl InnerMockStream {
     /// Move events from future blocks to pending blocks.
     pub fn progress_block_height(&mut self, steps: usize) {
         let checked_steps = steps.min(self.future_blocks.len());
-        for mut block in self.future_blocks.drain(0..checked_steps) {
-            self.pending_events.append(&mut block);
+        for block in self.future_blocks.drain(0..checked_steps) {
+            self.pending_events.extend(block);
             self.pending_events
-                .push(ChainEvent::Block(self.block_height));
+                .push_back(ChainEvent::Block(self.block_height));
             self.block_height += 1;
         }
     }
