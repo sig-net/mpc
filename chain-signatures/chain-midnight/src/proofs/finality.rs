@@ -362,8 +362,8 @@ impl AuthoritySet {
     }
 }
 
-/// The authorities `header` hands over to. Like the nodes, only the first change of a
-/// block counts.
+/// The authorities `header` hands over to. Like the nodes, only the first scheduled
+/// change of a block counts.
 fn scheduled_change(header: &ProofHeader) -> Result<Option<Vec<(AuthorityId, u64)>>, ProofError> {
     let mut next = None;
     for payload in &header.grandpa_logs {
@@ -372,12 +372,11 @@ fn scheduled_change(header: &ProofHeader) -> Result<Option<Vec<(AuthorityId, u64
             .with_context(|| format!("the GRANDPA digest of block {}", header.number))
             .map_err(ProofError::FinalityProofMalformed)?;
         match log {
+            ConsensusLog::ScheduledChange(_) if next.is_some() => {}
             ConsensusLog::ScheduledChange(change) if change.delay != 0 => {
                 return Err(ProofError::AuthorityChangeDelayed(header.number));
             }
-            ConsensusLog::ScheduledChange(change) => {
-                next.get_or_insert(change.next_authorities);
-            }
+            ConsensusLog::ScheduledChange(change) => next = Some(change.next_authorities),
             ConsensusLog::ForcedChange(..) => {
                 return Err(ProofError::AuthorityChangeForced(header.number));
             }
@@ -945,14 +944,17 @@ mod tests {
             Some(set_of(5, next))
         );
         // The first change of a block counts, and other engines' messages do not.
-        let later = grandpa_log(ConsensusLog::ScheduledChange(change_to(VOTERS, 0)));
-        let foreign = DigestItem::Consensus(*b"BEEF", vec![1]);
-        let disabled = grandpa_log(ConsensusLog::OnDisabled(0));
-        let several = header_with(9, vec![foreign, disabled, change(0), later]);
-        assert_eq!(
-            set.after(&proof_headers(&[several])).unwrap(),
-            Some(set_of(5, next))
-        );
+        for later_delay in [0, 1] {
+            let later = change_to(VOTERS, later_delay);
+            let later = grandpa_log(ConsensusLog::ScheduledChange(later));
+            let foreign = DigestItem::Consensus(*b"BEEF", vec![1]);
+            let disabled = grandpa_log(ConsensusLog::OnDisabled(0));
+            let several = header_with(9, vec![foreign, disabled, change(0), later]);
+            assert_eq!(
+                set.after(&proof_headers(&[several])).unwrap(),
+                Some(set_of(5, next))
+            );
+        }
 
         let after = |headers: &[Header]| set.after(&proof_headers(headers)).map(|_| ());
         refused(
