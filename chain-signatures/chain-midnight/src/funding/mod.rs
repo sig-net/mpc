@@ -26,7 +26,7 @@ pub(crate) use wallet::{FeePayer, FundingWallet, SealedTx, UnprovenTx, dust_defi
 
 // Re-exported for the unit tests, which glob `super::*`.
 #[cfg(test)]
-pub(crate) use crate::checkpoint::{CHECKPOINT_INTERVAL, CheckpointStore};
+pub(crate) use crate::checkpoint::{CHECKPOINT_INTERVAL, ProgressStore};
 #[cfg(test)]
 pub(crate) use checkpoint::Checkpoint;
 #[cfg(test)]

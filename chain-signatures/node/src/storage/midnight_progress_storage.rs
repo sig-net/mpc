@@ -3,18 +3,18 @@
 
 use anyhow::Context;
 use deadpool_redis::Pool;
-use mpc_chain_midnight::CheckpointStore;
+use mpc_chain_midnight::ProgressStore;
 use near_account_id::AccountId;
 use redis::AsyncCommands;
 
 use super::STORAGE_VERSION;
 
-pub struct MidnightCheckpointStorage {
+pub struct MidnightProgressStorage {
     pool: Pool,
     key: String,
 }
 
-impl MidnightCheckpointStorage {
+impl MidnightProgressStorage {
     /// The funding wallet's DUST replay.
     pub fn dust(pool: Pool, account_id: &AccountId) -> Self {
         Self {
@@ -33,7 +33,7 @@ impl MidnightCheckpointStorage {
 }
 
 #[async_trait::async_trait]
-impl CheckpointStore for MidnightCheckpointStorage {
+impl ProgressStore for MidnightProgressStorage {
     async fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
         let mut conn = self
             .pool
@@ -84,8 +84,8 @@ mod tests {
     fn each_checkpoint_has_its_own_key() {
         // Renaming the DUST key would replay the wallet from the first event.
         let account_id = "node.near".parse().unwrap();
-        let dust = MidnightCheckpointStorage::dust(unreachable_pool(), &account_id);
-        let finality = MidnightCheckpointStorage::finality(unreachable_pool(), &account_id);
+        let dust = MidnightProgressStorage::dust(unreachable_pool(), &account_id);
+        let finality = MidnightProgressStorage::finality(unreachable_pool(), &account_id);
         assert_eq!(
             dust.key,
             format!("midnight_dust_checkpoint:{STORAGE_VERSION}:node.near")
@@ -99,7 +99,7 @@ mod tests {
     #[tokio::test]
     async fn an_unreachable_redis_is_an_error() {
         let storage =
-            MidnightCheckpointStorage::finality(unreachable_pool(), &"node.near".parse().unwrap());
+            MidnightProgressStorage::finality(unreachable_pool(), &"node.near".parse().unwrap());
 
         assert!(storage.load().await.is_err());
         assert!(storage.save(b"checkpoint").await.is_err());
