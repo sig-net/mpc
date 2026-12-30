@@ -1197,6 +1197,13 @@ mod tests {
                 ),
             ),
             (
+                "valid block for another height",
+                5,
+                format!(
+                    r#"{{ "blockID": "{id_6}", "block_header": {{ "raw_data": {{ "number": 6, "timestamp": 1730000000000, "txTrieRoot": "{zero_root}" }} }}, "transactions": [] }}"#
+                ),
+            ),
+            (
                 "duplicate number field in header raw_data",
                 5,
                 format!(

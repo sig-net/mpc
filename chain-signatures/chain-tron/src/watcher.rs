@@ -3,7 +3,7 @@
 //! Target-only, so [`ChainIndexer`](mpc_chain_integration_core::ChainIndexer)
 //! is the supervision vehicle alone: no block scanning, no catchup — restart
 //! rebuilds the map from the backlog.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -49,15 +49,6 @@ async fn send_event(
     }
 }
 
-/// Outcome of polling one flat `tx_id` across its registered members.
-struct PollResolution {
-    events: Vec<ChainEvent>,
-    /// Set when the receipt poll errored or yielded a retryable
-    /// extraction failure, so [`TronWatcher::expiry_scan_excluding`]
-    /// skips this `tx_id` on the same tick.
-    defer_expiry: Option<BidirectionalTxId>,
-}
-
 impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
     // Paces the outer unbounded-until-cancel loop; `TronHttp::get_genesis_block_id`
     // carries its own `TronConfig::retry` backoff.
@@ -100,63 +91,28 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
         }
     }
 
-    /// Streams resolved confirmations as each receipt fetch completes and
-    /// collects ids whose inconclusive poll must defer the expiry scan on
-    /// this tick. Returns `None` when cancelled or `events_tx` closes.
-    async fn forward_polls<St: Stream<Item = PollResolution> + Unpin>(
-        &self,
-        mut polls: St,
-        events_tx: &mpsc::Sender<ChainEvent>,
-        cancel: &CancellationToken,
-    ) -> Option<HashSet<BidirectionalTxId>> {
-        let mut skip_expiry = HashSet::new();
-        loop {
-            let resolution = tokio::select! {
-                _ = cancel.cancelled() => return None,
-                resolution = polls.next() => match resolution {
-                    Some(resolution) => resolution,
-                    None => return Some(skip_expiry),
-                },
-            };
-            if let Some(tx_id) = resolution.defer_expiry {
-                skip_expiry.insert(tx_id);
-            }
-            for event in resolution.events {
-                if send_event(events_tx, event, cancel).await {
-                    return None;
-                }
-            }
-        }
-    }
-
-    /// Yields per flat id in resolution order; pending, failed fetch, and
-    /// unclassifiable receipts retry next tick. Resolution order is
-    /// load-bearing: immediate sends keep a pass that outlasts the stall
-    /// timeout from losing confirmations. One fetch per flat id, one
-    /// classification per member.
-    async fn poll_resolutions(&self) -> impl Stream<Item = PollResolution> + Unpin + '_ {
+    /// Yields per resolved receipt, in resolution order; pending, failed
+    /// fetch, and unclassifiable receipts yield nothing and retry next
+    /// tick. Resolution order is load-bearing: immediate sends keep a
+    /// pass that outlasts the stall timeout from losing confirmations.
+    /// One fetch per flat id, one classification per member.
+    async fn poll_watchers(&self) -> impl Stream<Item = ChainEvent> + Unpin + '_ {
         let watchers = self.state_manager.get_execution_watchers(Chain::Tron).await;
         tracing::debug!(flat_ids = watchers.len(), "polling tron execution watchers");
 
         iter(watchers)
             .map(|(tx_id, members)| self.resolve_watched_id(tx_id, members))
             .buffer_unordered(MAX_CONCURRENT_PROVIDER_REQUESTS)
-    }
-
-    #[cfg(test)]
-    async fn poll_watchers(&self) -> impl Stream<Item = ChainEvent> + Unpin + '_ {
-        self.poll_resolutions()
-            .await
-            .map(|resolution| iter(resolution.events))
+            .map(iter)
             .flatten()
     }
 
-    /// Settles or defers one flat id's members from a single receipt poll.
+    /// An empty vec defers the id to the next tick.
     async fn resolve_watched_id(
         &self,
         tx_id: BidirectionalTxId,
         members: Vec<WatchedExecution>,
-    ) -> PollResolution {
+    ) -> Vec<ChainEvent> {
         let member_count = members.len();
         let receipt = match self
             .client
@@ -173,31 +129,17 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
                     members = member_count,
                     "receipt poll failed: {failure:#}"
                 );
-                return PollResolution {
-                    events: Vec::new(),
-                    defer_expiry: Some(tx_id),
-                };
+                return Vec::new();
             }
         };
         let Some(receipt) = receipt else {
-            return PollResolution {
-                events: Vec::new(),
-                defer_expiry: None,
-            };
+            return Vec::new();
         };
 
-        let mut events = Vec::with_capacity(member_count);
-        let mut any_retryable = false;
-        for member in members {
-            match self.member_event(member, &receipt) {
-                Some(event) => events.push(event),
-                None => any_retryable = true,
-            }
-        }
-        PollResolution {
-            events,
-            defer_expiry: any_retryable.then_some(tx_id),
-        }
+        members
+            .into_iter()
+            .filter_map(|member| self.member_event(member, &receipt))
+            .collect()
     }
 
     /// `None` — unclassifiable under this member's schema; retries next
@@ -237,35 +179,19 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
     }
 
     /// M6 attestations per flat id, each at the boundary every node
-    /// derives identically, excluding `skip_expiry` ids whose receipt
-    /// poll was inconclusive on this tick. One multi-target pass drives
-    /// the scan — each group rejoins its id's streamed verdict — and a
-    /// pass outlasting the stall budget loses only the unsent tail.
-    async fn expiry_scan_excluding(
-        &self,
-        skip_expiry: &HashSet<BidirectionalTxId>,
-    ) -> futures_util::stream::BoxStream<'_, ChainEvent> {
-        let Some((head, groups)) = self.closed_window_groups(skip_expiry).await else {
+    /// derives identically. One multi-target pass drives the scan —
+    /// each group rejoins its id's streamed verdict — and a pass
+    /// outlasting the stall budget loses only the unsent tail.
+    async fn expiry_scan(&self) -> futures_util::stream::BoxStream<'_, ChainEvent> {
+        let Some((head, groups)) = self.closed_window_groups().await else {
             return futures_util::stream::empty().boxed();
         };
-        // Prune against every closed-window id (including `skip_expiry`)
-        // before filtering so a single-tick receipt glitch does not evict
-        // an in-progress walk's cached membership or span.
-        let all_closed_ids: Vec<_> = groups.iter().map(|group| group[0].1.id).collect();
-        self.cache.prune(head.number, &all_closed_ids).await;
-
-        let groups: Vec<_> = groups
-            .into_iter()
-            .filter(|group| !skip_expiry.contains(&group[0].1.id))
-            .collect();
-        if groups.is_empty() {
-            return futures_util::stream::empty().boxed();
-        }
-
         let targets: Vec<(BidirectionalTxId, TxWindow)> = groups
             .iter()
             .map(|group| (group[0].1.id, group[0].2))
             .collect();
+        let ids: Vec<_> = targets.iter().map(|(tx_id, _)| *tx_id).collect();
+        self.cache.prune(head.number, &ids).await;
         let view = SolidityView::new(&self.client, head.number, self.cache.clone());
         let mut by_id: HashMap<_, _> = groups
             .into_iter()
@@ -289,24 +215,12 @@ impl<S: StateManager, T: ChainTelemetry> TronWatcher<S, T> {
             .boxed()
     }
 
-    #[cfg(test)]
-    async fn expiry_scan(&self) -> futures_util::stream::BoxStream<'_, ChainEvent> {
-        self.expiry_scan_excluding(&HashSet::new()).await
-    }
-
     /// The head and its window-closed groups; `None` defers the
-    /// pass: empty or fully poll-deferred backlog (head unread), head
-    /// failure, nothing closed yet.
-    async fn closed_window_groups(
-        &self,
-        skip_expiry: &HashSet<BidirectionalTxId>,
-    ) -> Option<(SolidifiedBlock, Vec<Group>)> {
+    /// pass: empty backlog (head unread), head failure, nothing
+    /// closed yet.
+    async fn closed_window_groups(&self) -> Option<(SolidifiedBlock, Vec<Group>)> {
         let pending = self.state_manager.get_pending_executions(Chain::Tron).await;
-        if pending.is_empty()
-            || pending
-                .iter()
-                .all(|watched| skip_expiry.contains(&watched.tx.id))
-        {
+        if pending.is_empty() {
             return None;
         }
         let head = self
@@ -448,12 +362,12 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for TronWatcher<S, T> {
             // stall timeout (`run_supervised_with_watchdog`) restarts
             // with the map already shrunk. Polls drain first so a
             // receipt found by either arm wins over the closed window.
-            let polls = self.poll_resolutions().await;
-            let Some(skip_expiry) = self.forward_polls(polls, &events_tx, &cancel).await else {
+            let polls = self.poll_watchers().await;
+            if self.forward_pass(polls, &events_tx, &cancel).await {
                 return Ok(());
-            };
+            }
 
-            let scans = self.expiry_scan_excluding(&skip_expiry).await;
+            let scans = self.expiry_scan().await;
             if self.forward_pass(scans, &events_tx, &cancel).await {
                 return Ok(());
             }
@@ -580,7 +494,7 @@ mod tests {
     /// A capacity smaller than the pass's event count leaves a send waiting
     /// mid-pass, which some pins need.
     fn spawn_watcher_with_capacity(
-        watcher: Arc<TronWatcher<MockStateManager, impl ChainTelemetry + 'static>>,
+        watcher: Arc<TronWatcher<impl StateManager + 'static, impl ChainTelemetry + 'static>>,
         capacity: usize,
     ) -> WatcherRun {
         let (events_tx, events_rx) = mpsc::channel(capacity);
@@ -2520,14 +2434,172 @@ mod tests {
         }
     }
 
+    /// Wraps [`MockStateManager`] to count explicit [`StateManager::watch_execution`]
+    /// calls made by the watcher after initial fixture setup.
+    #[derive(Clone)]
+    struct RecordingStateManager {
+        inner: MockStateManager,
+        watch_calls: Arc<AtomicUsize>,
+    }
+
+    impl RecordingStateManager {
+        fn wrap(inner: MockStateManager) -> Self {
+            Self {
+                inner,
+                watch_calls: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn watch_calls(&self) -> usize {
+            self.watch_calls.load(Ordering::Relaxed)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl StateManager for RecordingStateManager {
+        async fn get_processed_block(&self, chain: Chain) -> Option<u64> {
+            self.inner.get_processed_block(chain).await
+        }
+
+        async fn get_execution_watchers(
+            &self,
+            chain: Chain,
+        ) -> HashMap<BidirectionalTxId, Vec<WatchedExecution>> {
+            self.inner.get_execution_watchers(chain).await
+        }
+
+        async fn get_pending_executions(&self, chain: Chain) -> Vec<WatchedExecution> {
+            self.inner.get_pending_executions(chain).await
+        }
+
+        async fn set_processed_block(&self, chain: Chain, height: u64) {
+            self.inner.set_processed_block(chain, height).await;
+        }
+
+        async fn watch_execution(&self, tx: Arc<BidirectionalTx>) {
+            self.watch_calls.fetch_add(1, Ordering::Relaxed);
+            self.inner.watch_execution(tx).await;
+        }
+    }
+
     #[tokio::test]
-    async fn receipt_poll_failure_skips_expiry_scan_and_recovers_on_next_tick() {
+    async fn failed_receipt_poll_with_absent_packable_span_attests_unviable() {
         let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        solid_block_ladder(&mut server, &[]);
         let (id, _, _) =
             watched_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
 
-        // Tick 1: receipt poll fails across its retry budget; with every pending
-        // entry poll-deferred, the watcher must not even query solidity blocks.
+        let failed_poll = server
+            .mock("POST", "/walletsolidity/gettransactioninfobyid")
+            .match_body(Matcher::PartialJson(serde_json::json!({
+                "value": hex::encode(id.0)
+            })))
+            .with_status(500)
+            .expect_at_least(1 + RETRY.max_times)
+            .create();
+
+        let telemetry = CountingTelemetry::default();
+        let mut run = spawn_watcher(config, state, telemetry.clone());
+        first_is_catchup_completed(&mut run).await;
+
+        let (height, source, result) = until_tx_confirmed(&mut run, &id).await;
+        assert_eq!(height, 32);
+        assert_eq!(source, Chain::Midnight);
+        assert!(matches!(result, ExecutionOutcome::Unviable));
+        assert!(telemetry.retryable_failures() >= 1);
+        assert_eq!(
+            telemetry.all_deferrals(),
+            0,
+            "a healthy expiry scan after a failed receipt poll must record zero expiry deferrals"
+        );
+        failed_poll.assert_async().await;
+
+        run.stop().await;
+    }
+
+    #[tokio::test]
+    async fn failed_receipt_poll_with_malformed_required_block_defers_without_caching() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        let (id, _, _) =
+            watched_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+
+        let failed_poll = server
+            .mock("POST", "/walletsolidity/gettransactioninfobyid")
+            .match_body(Matcher::PartialJson(serde_json::json!({
+                "value": hex::encode(id.0)
+            })))
+            .with_status(500)
+            .expect_at_least(1 + RETRY.max_times)
+            .create();
+
+        // Tick 1: required block 19 sits inside the packable span [3, 32] and outside
+        // `search_probes(41, ...)` ([20, 31, 36, 34, 33, 32]), so span derivation
+        // succeeds and the membership walk hits the malformed transaction entry.
+        // Tick 2 falls through to the valid empty ladder below.
+        let malformed_block = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 19 })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                r#"{{ "blockID": "{}",
+                 "block_header": {{ "raw_data": {{ "number": 19, "timestamp": {}, "txTrieRoot": "{}" }} }},
+                 "transactions": [{{ "txID": "not-hex" }}] }}"#,
+                hex::encode(synthetic_block_id(19, 19)),
+                ladder_ts(19),
+                hex::encode([0x11u8; 32])
+            ))
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[]);
+
+        let telemetry = CountingTelemetry::default();
+        let watcher = Arc::new(
+            TronWatcher::new(config, state, telemetry.clone(), SharedBackoff::new()).unwrap(),
+        );
+        let mut run = spawn_watcher_with_capacity(Arc::clone(&watcher), 64);
+        first_is_catchup_completed(&mut run).await;
+
+        let tick1 = until_blocks(&mut run, 1).await;
+        assert!(
+            tick1
+                .iter()
+                .all(|event| matches!(event, ChainEvent::Block(_))),
+            "a malformed required block must withhold any Unviable verdict: {tick1:?}"
+        );
+        let cached = watcher.cache.membership_blocks(id).await;
+        assert!(
+            !cached.is_empty(),
+            "the membership walk must have run and cached earlier blocks before block 19"
+        );
+        assert!(
+            !cached.contains(&19),
+            "malformed block 19 must not be cached as negative membership: {cached:?}"
+        );
+        assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::Provider), 1);
+        failed_poll.assert_async().await;
+        malformed_block.assert_async().await;
+
+        // Tick 2: receipt polling is still failing, and the valid empty block 19 now
+        // completes the packable span to settle Unviable.
+        let (height, _, result) = until_tx_confirmed(&mut run, &id).await;
+        assert_eq!(height, 32);
+        assert!(matches!(result, ExecutionOutcome::Unviable));
+
+        run.stop().await;
+    }
+
+    #[tokio::test]
+    async fn failed_receipt_poll_with_included_block_re_registers_then_confirms() {
+        let (mut server, config, state) = expiry_stack().await;
+        solidity_nowblock_mock(&mut server);
+        let (id, _, _) =
+            watched_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+        solid_block_ladder(&mut server, &[(20, id.0)]);
+
+        // Tick 1: HTTP 500 across the receipt retry budget.
         let failed_poll = server
             .mock("POST", "/walletsolidity/gettransactioninfobyid")
             .match_body(Matcher::PartialJson(serde_json::json!({
@@ -2536,17 +2608,42 @@ mod tests {
             .with_status(500)
             .expect(1 + RETRY.max_times)
             .create();
-        let no_solidity_head = server
-            .mock("POST", "/walletsolidity/getnowblock")
-            .expect(0)
+        // Tick 2: unclassifiable receipt at block 20.
+        let unclassifiable_poll = server
+            .mock("POST", "/walletsolidity/gettransactioninfobyid")
+            .match_body(Matcher::PartialJson(serde_json::json!({
+                "value": hex::encode(id.0)
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                r#"{{ "id": "{}", "blockNumber": 20, "receipt": {{ "result": "WEIRD" }} }}"#,
+                hex::encode(id.0)
+            ))
+            .expect(1)
             .create();
-        let no_solidity_blocks = server
-            .mock("POST", "/walletsolidity/getblockbynum")
-            .expect(0)
-            .create();
+        // Tick 3: recovered SUCCESS receipt at the same inclusion block (20).
+        receipt_for(
+            &mut server,
+            &id,
+            format!(
+                r#"{{ "id": "{}", "blockNumber": 20, "fee": 472800, "receipt": {{ "result": "SUCCESS" }} }}"#,
+                hex::encode(id.0)
+            ),
+        );
 
+        let recording_state = RecordingStateManager::wrap(state);
         let telemetry = CountingTelemetry::default();
-        let mut run = spawn_watcher(config, state, telemetry.clone());
+        let watcher = Arc::new(
+            TronWatcher::new(
+                config,
+                recording_state.clone(),
+                telemetry.clone(),
+                SharedBackoff::new(),
+            )
+            .unwrap(),
+        );
+        let mut run = spawn_watcher_with_capacity(watcher, 64);
         first_is_catchup_completed(&mut run).await;
 
         let tick1 = until_blocks(&mut run, 1).await;
@@ -2554,151 +2651,77 @@ mod tests {
             tick1
                 .iter()
                 .all(|event| matches!(event, ChainEvent::Block(_))),
-            "a failed receipt poll must never fall through to an Unviable attestation: {tick1:?}"
+            "included block must suppress Unviable when receipt polling fails: {tick1:?}"
         );
-        assert_eq!(telemetry.retryable_failures(), 1);
+        assert_eq!(
+            recording_state.watch_calls(),
+            1,
+            "Included verdict must explicitly re-register watch_execution"
+        );
+        assert_eq!(telemetry.all_deferrals(), 0);
         failed_poll.assert_async().await;
-        no_solidity_head.assert_async().await;
-        no_solidity_blocks.assert_async().await;
 
-        // Tick 2: receipt poll recovers and confirms the executed transaction.
-        drop(no_solidity_head);
-        drop(no_solidity_blocks);
-        solidity_nowblock_mock(&mut server);
-        solid_block_ladder(&mut server, &[(20, id.0)]);
-        receipt_for(&mut server, &id, success_receipt(&id));
+        let tick2 = until_blocks(&mut run, 1).await;
+        assert!(
+            tick2
+                .iter()
+                .all(|event| matches!(event, ChainEvent::Block(_))),
+            "included block must suppress Unviable when receipt is unclassifiable: {tick2:?}"
+        );
+        assert_eq!(recording_state.watch_calls(), 2);
+        assert_eq!(telemetry.all_deferrals(), 0);
+        unclassifiable_poll.assert_async().await;
 
         let (height, _, result) = until_tx_confirmed(&mut run, &id).await;
-        assert_eq!(height, 71896097);
-        assert!(matches!(result, ExecutionOutcome::Success { .. }));
+        assert_eq!(height, 20);
+        assert!(matches!(result, ExecutionOutcome::Success { output } if output.is_empty()));
 
         run.stop().await;
     }
 
     #[tokio::test]
-    async fn unclassifiable_receipt_defers_expiry_scan_even_below_walk_span() {
+    async fn solidity_outage_counts_expiry_deferral_when_all_receipt_polls_fail() {
         let (mut server, config, state) = expiry_stack().await;
-        solidity_nowblock_mock(&mut server);
-        // Inclusion sits at block 1, below the TaPoS reference (block 3), so an
-        // expiry walk would attest Unviable if it were allowed to run.
-        let (id, _, tx) =
-            expiry_tx_assembled_at(1_728_000_050_000, 9, Chain::Midnight, SOLIDITY_TS - 40_000);
-        state.add_pending_execution(Arc::clone(&tx)).await;
-        state.watch_execution(Arc::clone(&tx)).await;
-        receipt_for(
-            &mut server,
-            &id,
-            format!(
-                r#"{{ "id": "{}", "blockNumber": 1, "receipt": {{ "result": "WEIRD" }} }}"#,
-                hex::encode(id.0)
-            ),
-        );
-        solid_block_ladder(&mut server, &[(1, id.0)]);
+        let (id, _, _) =
+            watched_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
+
+        let failed_poll = server
+            .mock("POST", "/walletsolidity/gettransactioninfobyid")
+            .match_body(Matcher::PartialJson(serde_json::json!({
+                "value": hex::encode(id.0)
+            })))
+            .with_status(500)
+            .expect(2 * (1 + RETRY.max_times))
+            .create();
+        let failed_solidity_head = server
+            .mock("POST", "/walletsolidity/getnowblock")
+            .with_status(500)
+            .expect(2 * (1 + RETRY.max_times))
+            .create();
 
         let telemetry = CountingTelemetry::default();
         let mut run = spawn_watcher(config, state, telemetry.clone());
         first_is_catchup_completed(&mut run).await;
+
         let ticks = until_blocks(&mut run, 2).await;
+        run.stop().await;
+
         assert!(
             ticks
                 .iter()
                 .all(|event| matches!(event, ChainEvent::Block(_))),
-            "an existing unclassifiable receipt must block expiry attestation: {ticks:?}"
+            "solidity outage must defer without emitting verdicts: {ticks:?}"
         );
-        assert!(telemetry.retryable_failures() >= 2);
-
-        run.stop().await;
-    }
-
-    #[tokio::test]
-    async fn mixed_tick_defers_poll_failed_id_while_sibling_expires_and_preserves_cache() {
-        let (mut server, config, state) = expiry_stack().await;
-        solidity_nowblock_mock(&mut server);
-        solid_block_ladder(&mut server, &[]);
-
-        // Transaction A: executed on chain, prior walk progress cached, but tick 1's
-        // receipt response omits `id` (`ReceiptError::Malformed`).
-        let (id_a, _, _) =
-            watched_expiry_entry(&state, 1, Chain::Midnight, SOLIDITY_TS - 40_000).await;
-        // Transaction B: genuinely unexecuted (`{}`) with a closed window.
-        let (id_b, sign_b, _) =
-            watched_expiry_entry(&state, 2, Chain::Midnight, SOLIDITY_TS - 43_000).await;
-
-        let malformed_once = server
-            .mock("POST", "/walletsolidity/gettransactioninfobyid")
-            .match_body(Matcher::PartialJson(serde_json::json!({
-                "value": hex::encode(id_a.0)
-            })))
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(r#"{ "blockNumber": 71896097, "receipt": { "result": "SUCCESS" } }"#)
-            .expect(1)
-            .create();
-        receipt_for(&mut server, &id_a, success_receipt(&id_a));
-        receipt_for(&mut server, &id_b, "{}".to_string());
-
-        let telemetry = CountingTelemetry::default();
-        let watcher = Arc::new(
-            TronWatcher::new(
-                config,
-                state.clone(),
-                telemetry.clone(),
-                SharedBackoff::new(),
-            )
-            .unwrap(),
-        );
-        watcher
-            .cache
-            .seed_membership(id_a, (3..20).map(|n| (n, false)).collect())
-            .await;
-
-        let mut run = spawn_watcher_with_capacity(Arc::clone(&watcher), 64);
-        first_is_catchup_completed(&mut run).await;
-
-        let tick1 = until_blocks(&mut run, 1).await;
-        assert!(
-            tick1.iter().any(|event| matches!(
-                event,
-                ChainEvent::ExecutionConfirmed {
-                    tx_id,
-                    block_height: 31,
-                    result: ExecutionOutcome::Unviable,
-                    ..
-                } if *tx_id == id_b
-            )),
-            "sibling B must still expire normally on tick 1: {tick1:?}"
-        );
-        assert!(
-            !tick1.iter().any(|event| matches!(
-                event,
-                ChainEvent::ExecutionConfirmed { tx_id, .. } if *tx_id == id_a
-            )),
-            "poll-failed A must not resolve on tick 1: {tick1:?}"
-        );
+        assert_eq!(telemetry.retryable_failures(), 2);
         assert_eq!(
-            watcher.cache.membership_blocks(id_a).await,
-            (3..20).collect::<Vec<_>>(),
-            "B's prune must preserve poll-deferred A's cached walk progress"
+            telemetry.deferred_scans(ExpiryDeferralKind::Provider),
+            2,
+            "each tick with a down solidity node must record one Provider expiry deferral"
         );
-        malformed_once.assert_async().await;
-
-        // Retire B and let tick 2 confirm A from its recovered receipt poll.
-        state
-            .remove_pending_execution(Chain::Midnight, sign_b)
-            .await;
-        state
-            .remove_execution_watch(WatchKey {
-                flat_id: id_b,
-                source: Chain::Midnight,
-                sign_id: sign_b,
-                target: Chain::Tron,
-            })
-            .await;
-
-        let (height, _, result) = until_tx_confirmed(&mut run, &id_a).await;
-        assert_eq!(height, 71896097);
-        assert!(matches!(result, ExecutionOutcome::Success { .. }));
-
-        run.stop().await;
+        assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::History), 0);
+        assert_eq!(telemetry.deferred_scans(ExpiryDeferralKind::Refused), 0);
+        assert_eq!(telemetry.all_deferrals(), 2);
+        failed_poll.assert_async().await;
+        failed_solidity_head.assert_async().await;
     }
 }
