@@ -2,7 +2,7 @@
 
 use anyhow::Context;
 use deadpool_redis::Pool;
-use mpc_chain_midnight::CheckpointStore;
+use mpc_chain_midnight::ProgressStore;
 use near_account_id::AccountId;
 use redis::AsyncCommands;
 
@@ -23,7 +23,7 @@ impl MidnightDustStorage {
 }
 
 #[async_trait::async_trait]
-impl CheckpointStore for MidnightDustStorage {
+impl ProgressStore for MidnightDustStorage {
     async fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
         let mut conn = self
             .pool

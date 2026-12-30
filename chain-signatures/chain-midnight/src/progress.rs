@@ -10,7 +10,7 @@ use std::time::Duration;
 use subxt::utils::H256;
 use tokio::time::Instant;
 
-use crate::checkpoint::{CHECKPOINT_INTERVAL, CHECKPOINT_TIMEOUT, CheckpointStore};
+use crate::checkpoint::{CHECKPOINT_INTERVAL, CHECKPOINT_TIMEOUT, ProgressStore};
 use crate::proofs::chain::{FinalizedPoint, VerifiedChain};
 use crate::proofs::runtime::{Runtime, RuntimeSpec};
 use crate::types::BlockHash;
@@ -23,7 +23,7 @@ const KEPT_BLOCKS: u32 = 1024;
 pub(crate) struct Progress {
     /// The operator's trusted block, which every point below follows from.
     trusted: BlockHash,
-    store: Option<Arc<dyn CheckpointStore>>,
+    store: Option<Arc<dyn ProgressStore>>,
     state: Mutex<State>,
 }
 
@@ -36,7 +36,7 @@ struct State {
 }
 
 impl Progress {
-    pub(crate) fn new(trusted: BlockHash, store: Option<Arc<dyn CheckpointStore>>) -> Self {
+    pub(crate) fn new(trusted: BlockHash, store: Option<Arc<dyn ProgressStore>>) -> Self {
         Self {
             trusted,
             store,
@@ -177,7 +177,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl CheckpointStore for CountingStore {
+    impl ProgressStore for CountingStore {
         async fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
             if self.stalls {
                 std::future::pending::<()>().await;
