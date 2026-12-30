@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_util::task::AbortOnDropHandle;
 
 /// A connection that answers no keepalive within this long is dead.
-const KEEPALIVE: Duration = Duration::from_secs(30);
+pub(crate) const KEEPALIVE: Duration = Duration::from_secs(30);
 /// How long answering the indexer's close may take: well inside the newest-block query's
 /// own timeout, so a close that cannot be answered still reports its code there unless it
 /// comes in that query's last few seconds. The newest-event query waits no longer than
