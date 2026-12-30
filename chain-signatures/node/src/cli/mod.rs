@@ -20,7 +20,7 @@ use crate::rpc::{self, ContractStateWatcher, NearGovernanceClient, RpcChannel, R
 use crate::storage::Initializing;
 use crate::storage::checkpoint_storage::CheckpointStorage;
 use crate::storage::keystore::Keystore;
-use crate::storage::midnight_checkpoint_storage::MidnightCheckpointStorage;
+use crate::storage::midnight_progress_storage::MidnightProgressStorage;
 use crate::storage::presignature_storage::PresignatureStorage;
 use crate::storage::triple_storage::{TriplePair, TripleStorage};
 use crate::stream::{StreamContext, supervisor::run_supervised};
@@ -40,7 +40,7 @@ use mpc_chain_canton::{CantonClient, CantonConfig, CantonIndexer};
 use mpc_chain_ethereum::{EthConfig, EthereumIndexer, publisher};
 use mpc_chain_integration_core::{ChainPublisher, GatedPublisher, utils::retry::SharedBackoff};
 use mpc_chain_midnight::{
-    CheckpointStore, MidnightConfig, MidnightIndexer, RecoveringMidnightPublisher,
+    MidnightConfig, MidnightIndexer, ProgressStore, RecoveringMidnightPublisher,
 };
 use mpc_chain_near::{NearClient, NearRpcGates};
 use mpc_chain_solana::{SolConfig, SolanaClient, SolanaIndexer};
@@ -278,7 +278,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             } = MeshHandles::new(&account_id);
 
             let stack = ChainStack::new(ChainConfigs::from_args(eth, sol, canton, midnight, tron)?)
-                .with_midnight_checkpoints(midnight_dust, midnight_finality);
+                .with_midnight_progress(midnight_dust, midnight_finality);
             let network = NetworkConfig {
                 cipher_sk: cipher_sk.into_inner(),
                 sign_sk: sign_sk.into_inner(),
@@ -527,9 +527,9 @@ struct ChainStack {
     /// publisher (they hit the same RPC endpoint).
     gates: EnumMap<Chain, SharedBackoff>,
     /// Where the Midnight funding wallet keeps its DUST replay across restarts.
-    midnight_dust: Option<Arc<dyn CheckpointStore>>,
+    midnight_dust: Option<Arc<dyn ProgressStore>>,
     /// Where the Midnight indexer keeps how far it verified the chain.
-    midnight_finality: Option<Arc<dyn CheckpointStore>>,
+    midnight_finality: Option<Arc<dyn ProgressStore>>,
 }
 
 impl ChainStack {
@@ -542,10 +542,10 @@ impl ChainStack {
         }
     }
 
-    fn with_midnight_checkpoints(
+    fn with_midnight_progress(
         mut self,
-        dust: Arc<dyn CheckpointStore>,
-        finality: Arc<dyn CheckpointStore>,
+        dust: Arc<dyn ProgressStore>,
+        finality: Arc<dyn ProgressStore>,
     ) -> Self {
         self.midnight_dust = Some(dust);
         self.midnight_finality = Some(finality);
@@ -767,8 +767,8 @@ struct StorageHandles {
     triple_storage: TripleStorage<Initializing>,
     presignature_storage: PresignatureStorage<Initializing>,
     backlog: Backlog,
-    midnight_dust: Arc<dyn CheckpointStore>,
-    midnight_finality: Arc<dyn CheckpointStore>,
+    midnight_dust: Arc<dyn ProgressStore>,
+    midnight_finality: Arc<dyn ProgressStore>,
 }
 
 /// How long a Redis pool wait, connect, recycle or command may take before it
@@ -804,12 +804,11 @@ impl StorageHandles {
             redis_pool.clone(),
             account_id.clone(),
         ));
-        let midnight_dust = Arc::new(MidnightCheckpointStorage::dust(
+        let midnight_dust = Arc::new(MidnightProgressStorage::dust(
             redis_pool.clone(),
             account_id,
         ));
-        let midnight_finality =
-            Arc::new(MidnightCheckpointStorage::finality(redis_pool, account_id));
+        let midnight_finality = Arc::new(MidnightProgressStorage::finality(redis_pool, account_id));
         Ok(Self {
             keystore,
             triple_storage,

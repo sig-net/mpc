@@ -64,7 +64,7 @@ struct MemoryStore {
 }
 
 #[async_trait]
-impl CheckpointStore for MemoryStore {
+impl ProgressStore for MemoryStore {
     async fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
         anyhow::ensure!(!self.fails, "the store is down");
         Ok(self.kept.lock().unwrap().clone())

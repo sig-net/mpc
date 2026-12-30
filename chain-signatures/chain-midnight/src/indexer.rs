@@ -4,7 +4,7 @@
 //! block from the operator's trusted one before it returns anything from it (see
 //! `proofs`). Only the contract state a request is read from is taken as served.
 
-use crate::checkpoint::CheckpointStore;
+use crate::checkpoint::ProgressStore;
 use crate::config::MidnightConfig;
 use crate::convert::generate_sign_request;
 use crate::emissions::{ContractCallEmissions, EmissionKind, TranscriptPhase};
@@ -112,7 +112,7 @@ impl<S: StateManager, T: ChainTelemetry> MidnightIndexer<S, T> {
     }
 
     /// Keeps the verified progress in `store` across process restarts.
-    pub fn with_checkpoints(mut self, store: Arc<dyn CheckpointStore>) -> Self {
+    pub fn with_checkpoints(mut self, store: Arc<dyn ProgressStore>) -> Self {
         self.progress = Arc::new(Progress::new(self.config.trusted_block_hash, Some(store)));
         self
     }

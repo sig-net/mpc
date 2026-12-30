@@ -17,7 +17,7 @@ provide node services: `StateManager` (state the chains read and write)
 and the telemetry traits (metrics), and passes them to the chain
 implementations. Most interactions between the node and a chain go
 through these traits; a chain crate can add its own (Midnight's
-`CheckpointStore` is implemented by the node).
+`ProgressStore` is implemented by the node).
 
 | trait | role |
 |---|---|
