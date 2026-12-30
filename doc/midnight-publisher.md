@@ -103,7 +103,7 @@ From the release that carries the versioned output, every executed Midnight outp
 - The node attests this one format for every Midnight request and every contract, on every Midnight network, Mainnet included.
 - Failed and unviable responses carry no output, so they settle for every contract, whatever compiler built it.
 - An executed request of a contract compiled before compactc 0.38 does not complete: that contract reads its output without the version bytes, so the bytes the node attests do not fit its complete circuit.
-- The output cache stores bytes by request ID once they are attested, and no later signature depends on a stored entry, so no stored data migrates.
+- Deploying the release goes with a reset of the Midnight checkpoint through the contract's `reset_checkpoints` ([checkpoints.md](checkpoints.md)), which settles an empty backlog for the chain, so no output stored in the earlier format is restored.
 
 ### What operators and integrators do
 
