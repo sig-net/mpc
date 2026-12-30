@@ -149,7 +149,7 @@ The exception is answering a request whose replay protection another request use
 Described for one node, one source chain; `backlog` is the node's backlog.
 
 `persist` writes `stored` and `resets` durably in one step and is retried until it succeeds.
-`vote(c)` calls `vote_checkpoint` with the reset count c was built under and c's chain, height and digest, and is retried until the contract has recorded the vote or has settled that height or a later one, or the node reads a higher reset count.
+`vote(c)` calls `vote_checkpoint` with the reset count c was built under and c's chain, height and digest, and is retried until the contract has recorded the vote, has settled that height or a later one, the node reads a higher reset count, or the vote has failed terminally. A failed vote is released and the running node does not send it again: the height settles through the other nodes' votes, a reset moves the node past it, or the node votes again after a restart, which holds as long as no single RPC provider serves a threshold of the nodes.
 
 ### Per-chain node state
 
