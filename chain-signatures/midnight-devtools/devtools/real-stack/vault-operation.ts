@@ -76,6 +76,9 @@ export async function fallibleCallTransaction(
   ttlMs: number,
 ): Promise<UnprovenTransaction> {
   const [guaranteed, fallible] = call.public.partitionedTranscript;
+  if (guaranteed && fallible) {
+    throw new Error(`${circuitId} has both a guaranteed and a fallible transcript`);
+  }
   const raw = await publicDataProvider.queryContractState(vaultAddress);
   // The ledger's ContractCallPrototype takes only its own ContractOperation.
   const operation = raw?.contractState.deserialize({ v9: ContractState }).operation(circuitId);
