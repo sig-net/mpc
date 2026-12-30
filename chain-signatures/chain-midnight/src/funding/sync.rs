@@ -1,6 +1,6 @@
 //! The DUST replay: the synced state the fee-paying wallet plans from.
 //!
-//! Stream and state disagree at their peril: a checkpoint event the indexer no longer
+//! Stream and state disagree at their peril: an applied event the indexer no longer
 //! serves, or an event the replayed state cannot absorb, restarts the replay from the
 //! first event — only the reservations of in-flight submits survive a restart.
 //
@@ -27,7 +27,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::checkpoint::{CHECKPOINT_INTERVAL, CHECKPOINT_TIMEOUT, Checkpoint, DustCheckpointStore};
 use super::wallet::Reservation;
-use crate::dust_feed::{DustEventSource, DustEventUpdate};
+use crate::dust_feed::{DustEventSource, DustEventUpdate, KEEPALIVE};
 
 /// Events applied per replay; a batch only bounds how long the state lock is held.
 const REPLAY_BATCH: usize = 512;
@@ -41,8 +41,10 @@ const MAX_REFUSED_DELAY: Duration = Duration::from_secs(60);
 const MAX_RESTART_DELAY: Duration = Duration::from_secs(600);
 /// How long a subscription opened from an applied event may stay silent before the
 /// replay restarts from the first event: the indexer serves that event first, from
-/// what it has stored.
-pub(crate) const RESUME_TIMEOUT: Duration = Duration::from_secs(60);
+/// what it has stored. Above `2 * KEEPALIVE`, so a frozen connection drops on its
+/// unanswered keepalive and reconnects instead of discarding replayed state.
+pub(crate) const RESUME_TIMEOUT: Duration = Duration::from_secs(120);
+const _: () = assert!(RESUME_TIMEOUT.as_secs() > 2 * KEEPALIVE.as_secs());
 /// Strikes — submits a restored wallet's state was implicated in, with none landing
 /// in between — before its checkpoint is dropped: the intent builder's snapshot
 /// strikes did. Above one, because a healthy wallet is also refused at times, and its
@@ -351,7 +353,7 @@ async fn subscribe_once(shared: Arc<Shared>, source: Arc<dyn DustEventSource>) -
             let mut batches = stream.ready_chunks(REPLAY_BATCH);
             let resume_deadline = Instant::now() + RESUME_TIMEOUT;
             loop {
-                let resuming = shared.state().resume.is_some();
+                let resuming = shared.state().resume.map(|(id, _)| id);
                 let batch = tokio::select! {
                     batch = batches.next() => match batch {
                         Some(batch) => batch,
@@ -367,10 +369,13 @@ async fn subscribe_once(shared: Arc<Shared>, source: Arc<dyn DustEventSource>) -
                         }
                         continue;
                     }
-                    () = tokio::time::sleep_until(resume_deadline), if resuming => {
+                    () = tokio::time::sleep_until(resume_deadline), if resuming.is_some() => {
+                        let event = resuming.expect("armed only while resuming");
                         tracing::warn!(
-                            "midnight funding wallet: the indexer does not serve the DUST \
-                             checkpoint's event; replaying from the first event"
+                            event,
+                            "midnight funding wallet: the indexer did not serve the applied DUST \
+                             event within {}s; replaying from the first event",
+                            RESUME_TIMEOUT.as_secs()
                         );
                         start_over(&shared, "resume_timeout");
                         return Ended::Restarted { caught_up };
@@ -534,8 +539,8 @@ pub(crate) async fn keep_checkpoint(shared: &Shared) {
 
 /// Replays one batch, passing over the events ledger 8 wrote. An event the state
 /// cannot absorb means the stream and the state disagree about history, so the state
-/// restarts from the first event; so does a restored checkpoint whose event the
-/// indexer no longer serves.
+/// restarts from the first event; so does a subscription opened from an applied event
+/// when the indexer serves another event first.
 pub(crate) fn apply(
     shared: &Shared,
     batch: Vec<anyhow::Result<DustEventUpdate>>,
@@ -554,13 +559,17 @@ pub(crate) fn apply(
     let mut state = shared.state();
     if let (Some((id, hash)), Some(first)) = (state.resume, updates.first()) {
         if first.id != id || event_hash(&first.raw) != hash {
+            let reason = if first.id != id {
+                format!(
+                    "expected applied DUST event {id} first, but the indexer served event {}",
+                    first.id
+                )
+            } else {
+                format!("applied DUST event {id} payload differs from what the indexer served")
+            };
             drop(state);
             start_over(shared, "checkpoint_mismatch");
-            return Err(anyhow::Error::new(Restarted).context(format!(
-                "the DUST checkpoint at event {id} does not match the indexer, which served \
-                 event {} first",
-                first.id
-            )));
+            return Err(anyhow::Error::new(Restarted).context(reason));
         }
         state.resume = None;
     }

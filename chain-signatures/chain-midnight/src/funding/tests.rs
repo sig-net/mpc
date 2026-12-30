@@ -3070,14 +3070,14 @@ async fn nothing_is_kept_while_a_forget_is_pending() {
     );
 }
 
-/// The resume timeout leaves an indexer a minute to serve the checkpoint's event.
+/// The resume timeout leaves an indexer two minutes to serve the applied event.
 #[tokio::test(start_paused = true)]
 async fn a_resumed_replay_waits_out_a_slow_first_delivery() {
     let key = funded_key();
     let checkpoint = checkpoint_after(10, &key);
     let resumed_at = checkpoint.applied;
     let source = Arc::new(Batches {
-        batches: vec![(Duration::from_secs(45), fixture_updates())],
+        batches: vec![(Duration::from_secs(90), fixture_updates())],
         froms: Mutex::default(),
     });
     let wallet = FundingWallet::start(
@@ -3087,7 +3087,7 @@ async fn a_resumed_replay_waits_out_a_slow_first_delivery() {
         Arc::new(NoopPublisherTelemetry),
     );
     wallet
-        .ready_by(Instant::now() + Duration::from_secs(120))
+        .ready_by(Instant::now() + RESUME_TIMEOUT + Duration::from_secs(60))
         .await
         .unwrap();
     assert_eq!(*source.froms.lock().unwrap(), vec![Some(resumed_at)]);
@@ -3491,5 +3491,76 @@ async fn a_resubscription_whose_applied_event_changed_replays_from_the_first_eve
         vec![None, Some(reconnected_at), None]
     );
     assert_eq!(*restarts.0.lock().unwrap(), vec!["checkpoint_mismatch"]);
+    assert_fully_replayed(&wallet);
+}
+
+/// Subscription 1 serves the first `upto` events and drops; Subscription 2 freezes for
+/// `2 * KEEPALIVE` (`60s`, when `dust_feed` drops an unanswered connection) and fails;
+/// Subscription 3 serves the rest of the fixture from `from`.
+struct FrozenReconnectSource {
+    upto: usize,
+    froms: Mutex<Vec<Option<u64>>>,
+}
+
+#[async_trait]
+impl DustEventSource for FrozenReconnectSource {
+    async fn subscribe(
+        &self,
+        from: Option<u64>,
+    ) -> anyhow::Result<BoxStream<'static, anyhow::Result<DustEventUpdate>>> {
+        let attempt = {
+            let mut froms = self.froms.lock().unwrap();
+            froms.push(from);
+            froms.len()
+        };
+        let updates = fixture_updates();
+        if attempt == 1 {
+            let mut served = updates[..self.upto].to_vec();
+            let newest = served.last().unwrap().id;
+            for update in &mut served {
+                update.max_id = newest;
+            }
+            return Ok(futures_util::stream::iter(served.into_iter().map(Ok)).boxed());
+        }
+        if attempt == 2 {
+            return Ok(futures_util::stream::once(async {
+                tokio::time::sleep(2 * crate::dust_feed::KEEPALIVE).await;
+                Err(anyhow::anyhow!(
+                    "the indexer subscription answered no keepalive"
+                ))
+            })
+            .boxed());
+        }
+        OnceSource(updates).subscribe(from).await
+    }
+
+    async fn indexed_time(&self) -> anyhow::Result<Timestamp> {
+        Ok(replayed().sync_time)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frozen_resubscription_dropped_at_keepalive_keeps_the_replayed_state() {
+    let updates = fixture_updates();
+    let upto = 10;
+    let reconnected_at = updates[upto - 1].id;
+    let source = Arc::new(FrozenReconnectSource {
+        upto,
+        froms: Mutex::default(),
+    });
+    let restarts = Arc::new(RestartCauses::default());
+    let wallet = FundingWallet::start(funded_key(), source.clone(), None, restarts.clone());
+
+    tokio::time::sleep(2 * crate::dust_feed::KEEPALIVE + RESUBSCRIBE_DELAY * 4).await;
+    ready(&wallet).await;
+
+    assert_eq!(
+        *source.froms.lock().unwrap(),
+        vec![None, Some(reconnected_at), Some(reconnected_at)]
+    );
+    assert!(
+        restarts.0.lock().unwrap().is_empty(),
+        "a frozen reconnect dropped at keepalive must not discard replayed state"
+    );
     assert_fully_replayed(&wallet);
 }
