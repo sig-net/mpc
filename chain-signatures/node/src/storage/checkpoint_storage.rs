@@ -157,6 +157,8 @@ impl CheckpointStorage {
         self.key("latest", chain)
     }
 
+    /// Every stored checkpoint by height and digest: those the node built and a copy of the base,
+    /// so that a lookup by digest finds it too.
     fn voted_key(&self, chain: Chain) -> String {
         self.key("voted", chain)
     }

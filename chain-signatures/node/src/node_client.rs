@@ -182,8 +182,8 @@ impl NodeClient {
         )));
 
         let request = self.http.get(url).timeout(CHECKPOINT_FETCH_TIMEOUT);
-        // Limits the wait for each part of the answer: a silent peer fails early, while a large
-        // transfer that keeps going has until `CHECKPOINT_FETCH_TIMEOUT`.
+        // For each part of the answer: the server's own limit plus time for the network. A transfer
+        // that keeps going has until `CHECKPOINT_FETCH_TIMEOUT`.
         let answer_timeout = MSG_TIMEOUT + CHECKPOINT_TIMEOUT;
         let resp = tokio::time::timeout(answer_timeout, request.send()).await??;
 

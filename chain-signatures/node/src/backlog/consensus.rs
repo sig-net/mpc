@@ -40,7 +40,9 @@ pub async fn fetch_settled(
                 .await
             {
                 Ok(Some(checkpoint)) if checkpoint.digest() == digest => return checkpoint,
-                Ok(Some(_)) => tracing::warn!(url, %chain, "peer sent another checkpoint"),
+                Ok(Some(_)) => {
+                    tracing::warn!(url, %chain, "peer sent a checkpoint with a different digest")
+                }
                 Ok(None) => tracing::debug!(url, %chain, "peer does not have the checkpoint"),
                 Err(err) => {
                     let error = format_args!("{err:#}");

@@ -240,7 +240,7 @@ impl Checkpoints {
     }
 
     /// Reads the base from storage, on process start. Returns the checkpoint to index from: the
-    /// base or, before anything settled, the lowest one the node voted for.
+    /// base or, before anything settled, the lowest one the node stored.
     pub(crate) async fn load(&self, chain: Chain) -> Option<Checkpoint> {
         let (resets, start) = retry_storage(chain, || self.storage.load_start(chain)).await?;
         if let Some(resets) = resets {
@@ -260,8 +260,8 @@ impl Checkpoints {
         observe(chain, &lineage);
     }
 
-    /// Takes the newest settled checkpoint as the base if the node built it. Returns it if the
-    /// node has to rebase onto it instead, and `None` if there is nothing left to do.
+    /// Takes a newer settled checkpoint as the base if the backlog descends from it and no reset
+    /// came in between. Otherwise returns it, for a rebase. `None` means nothing is left to do.
     pub async fn on_settled(
         &self,
         settled: Option<SettledCheckpoint>,
@@ -283,7 +283,7 @@ impl Checkpoints {
             let built = lineage.built.get(&height);
             let built = built.filter(|_| settled.resets == lineage.resets);
             if built.is_some_and(|built| *built != digest) {
-                tracing::error!(%chain, height, "built another checkpoint than the settled one");
+                tracing::error!(%chain, height, "the checkpoint this node built differs from the settled one; rebasing");
             }
             built == Some(&digest)
         };
@@ -477,7 +477,7 @@ mod tests {
         for checkpoint in [&first, &second, &third] {
             checkpoints.record(checkpoint).await;
         }
-        // Before anything settles, a restart begins at the lowest checkpoint the node voted for.
+        // Before anything settles, a restart begins at the lowest checkpoint the node stored.
         assert_eq!(restarted().load(CHAIN).await, Some(first.clone()));
 
         assert_eq!(checkpoints.on_settled(settled(&second)).await, None);

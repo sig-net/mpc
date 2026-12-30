@@ -37,7 +37,8 @@ impl CheckpointDigest {
     }
 }
 
-/// A chain's settled checkpoint and how often the chain was reset.
+/// A checkpoint with its chain's reset count: the settled one as the contract reports it, or one
+/// a node votes for, with the count it was built under.
 #[derive(
     BorshDeserialize, BorshSerialize, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq,
 )]

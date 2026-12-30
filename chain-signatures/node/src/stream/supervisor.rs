@@ -19,8 +19,8 @@ const MAX_RESTART_DELAY: Duration = Duration::from_secs(30);
 /// How long a cancelled `run()` gets to drain before it is aborted.
 const RUN_DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Supervised indexer loop. Each pass rebases if needed, then runs the chain's `run()` and handles
-/// its events until a rebase, the checkpoint cap or a stall starts the next pass.
+/// Supervised indexer loop. Each pass rebases, waits at the checkpoint cap, or runs the chain's
+/// `run()` and handles its events until a settlement, the cap, a stall or an error ends the pass.
 pub async fn run_supervised<I: ChainIndexer, T: ChainTelemetry>(
     indexer: I,
     ctx: StreamContext,
@@ -65,9 +65,8 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
 
     ctx.backlog.hydrate(chain, root_pk).await;
     let mut restart_delay = ERROR_RESTART_DELAY;
-    // Highest block dispatched this supervisor instance. A run that keeps
-    // failing at one height resumes below it on every restart and dispatches
-    // the same blocks again; only a new high-water mark is real progress.
+    // Highest block handled since the last rebase. Only a higher one resets the restart delay: a
+    // run that keeps failing at one height handles the blocks below it again each time.
     let mut highest_block: u64 = 0;
     loop {
         // Cleared before recovery, not after: publish failover and sign-request
@@ -183,7 +182,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                     }
                 }
                 // Watchdog: restarts a run without a `ChainEvent::Block` for `watchdog_timeout`.
-                // An engaged `gate` defers that only once until the next block.
+                // An engaged `gate` defers that by one more timeout, at most once between two blocks.
                 _ = tokio::time::sleep_until(last_block_event + watchdog_timeout) => {
                     let remaining = gate.remaining();
                     if !remaining.is_zero() && !gate_deferral_used {

@@ -686,7 +686,7 @@ async fn run_checkpoint_vote<Fut>(
         // Checks `consensus` first, so that a vote that is already pointless is never sent.
         biased;
         Ok(_) = consensus.wait_for(passed) => {
-            tracing::info!(?checkpoint, "settled up to the checkpoint or reset; dropping vote");
+            tracing::info!(?checkpoint, "dropping vote: the chain was reset, or this or a later height settled");
         }
         _ = vote => {}
     }
