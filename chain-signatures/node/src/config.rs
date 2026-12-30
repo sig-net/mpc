@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use mpc_contract::config::ProtocolConfig;
 use mpc_keys::hpke;
+use near_account_id::AccountId;
 use tokio::sync::watch;
 
 #[derive(Clone, Debug, Default)]
@@ -53,6 +54,7 @@ impl Config {
 
 #[derive(Clone)]
 pub struct NetworkConfig {
+    pub account_id: AccountId,
     pub sign_sk: near_crypto::SecretKey,
     pub cipher_sk: hpke::SecretKey,
 }
@@ -62,6 +64,7 @@ pub struct NetworkConfig {
 impl std::fmt::Debug for NetworkConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NetworkConfig")
+            .field("account_id", &self.account_id)
             .field("sign_sk", &"<hidden>")
             .field("cipher_sk", &"<hidden>")
             .finish()
@@ -71,6 +74,7 @@ impl std::fmt::Debug for NetworkConfig {
 impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
+            account_id: "test.near".parse().unwrap(),
             sign_sk: near_crypto::SecretKey::from_seed(
                 near_crypto::KeyType::ED25519,
                 "test-entropy",

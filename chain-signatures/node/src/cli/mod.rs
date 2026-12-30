@@ -279,6 +279,7 @@ pub async fn run(cmd: Cli) -> anyhow::Result<()> {
             let stack = ChainStack::new(ChainConfigs::from_args(eth, sol, canton, midnight, tron)?)
                 .with_midnight_dust(midnight_dust);
             let network = NetworkConfig {
+                account_id: account_id.clone(),
                 cipher_sk: cipher_sk.into_inner(),
                 sign_sk: sign_sk.into_inner(),
             };
