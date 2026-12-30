@@ -3,14 +3,11 @@ name: Midnight Tests
 on:
   pull_request:
   merge_group:
-  # Cache policy: doc/ci-caching.md
+  # Seeds the non-Rust Midnight caches (real-stack-contracts, compact, npm) on
+  # develop; Rust caches are maintained by seed-caches.yml (doc/ci-caching.md).
   push:
     branches: [develop]
     paths:
-      - Cargo.lock
-      - "**/Cargo.toml"
-      - ".cargo/**"
-      - "rust-toolchain*"
       - .github/workflows/test-chain-midnight.yml
       # Inputs of the compiled real-stack contracts cache.
       - "chain-signatures/midnight-devtools/devtools/real-stack/*.compact"
@@ -154,25 +151,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config
 
-      - name: Detect dependency changes vs develop
-        id: depchange
-        if: github.event_name == 'pull_request'
-        run: |
-          git fetch --quiet --depth=1 origin develop
-          # Two trees, no merge base: the shallow checkout has no common history.
-          files=$(git diff --name-only FETCH_HEAD HEAD)
-          if grep -qE '(^|/)(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?)$|^\.cargo/|^\.github/workflows/' <<< "$files"; then
-            echo changed=true >> "$GITHUB_OUTPUT"
-          fi
-
       # Cache policy: doc/ci-caching.md
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: ./.github/actions/rust-cache
         with:
-          shared-key: workspace-full
-          cache-targets: true
-          cache-on-failure: false
-          # Only save the cache if there are dependency changes or it's not a merge group
-          save-if: ${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || steps.depchange.outputs.changed == 'true') }}
+          profile: workspace-full
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
