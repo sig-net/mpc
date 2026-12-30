@@ -1,0 +1,33 @@
+name: Rust Cache
+description: Restore (and optionally save on develop) the shared workspace Rust cache.
+
+inputs:
+  profile:
+    description: Cache profile (workspace-dev or workspace-full)
+    required: true
+  lookup-only:
+    description: Check whether the exact cache key exists without downloading
+    required: false
+    default: "false"
+  save-if:
+    description: Whether to save the cache in the post step
+    required: false
+    default: "false"
+
+outputs:
+  cache-hit:
+    description: Whether the exact cache key exists
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      with:
+        shared-key: ${{ inputs.profile }}-${{ hashFiles('.github/actions/rust-cache/action.yml', format('.github/actions/rust-cache/seed-{0}.sh', inputs.profile), 'build-contract.sh', 'scripts/install-cargo-near.sh') }}
+        cache-targets: true
+        cache-bin: false
+        cache-on-failure: false
+        lookup-only: ${{ inputs.lookup-only }}
+        save-if: ${{ inputs.save-if }}

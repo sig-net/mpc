@@ -15,16 +15,33 @@ How `Swatinem/rust-cache` is wired across workflows.
 
 ## Entries
 
-| Key | Contents | Compressed size | Used by |
+| Profile | Contents | Compressed size | Used by |
 |---|---|---|---|
 | `workspace-full` | integration test tree + release `mpc-node` | ~1.6 to 2.2 GiB | midnight, cluster-test, fixture-test, canton, prod-compat |
 | `workspace-dev` | workspace check/test tree (Clippy + unit tests) | ~2.3 GiB | unit, anvil, tre, deploy-dev-contract |
 
-Two keys so a dev-only job cannot claim a fresh key first and leave the
-release-building workflows cold. Every `rust-cache` call site sets
-`cache-bin: false` so restoring a cache never overwrites pinned CLI binaries
-(`just`, `cargo-nextest`, `cargo-near`, `near-cli-rs`) installed in
-`~/.cargo/bin`.
+Two profiles so a dev-only job cannot claim a fresh key first and leave the
+release-building workflows cold.
+
+Every `Swatinem/rust-cache` invocation goes through the local composite action
+`.github/actions/rust-cache/action.yml`, which:
+
+- Sets `shared-key` to `<profile>-<recipe_hash>`, where `<recipe_hash>` is
+  `hashFiles()` over `.github/actions/rust-cache/action.yml`,
+  `.github/actions/rust-cache/seed-<profile>.sh`, `build-contract.sh`, and
+  `scripts/install-cargo-near.sh`. Editing one profile's seed script invalidates
+  only that profile; editing `build-contract.sh`, `scripts/install-cargo-near.sh`,
+  or `action.yml` invalidates both.
+- Sets `cache-bin: false` so restoring a cache never overwrites pinned CLI
+  binaries (`just`, `cargo-nextest`, `cargo-near`, `near-cli-rs`) installed in
+  `~/.cargo/bin`, and defaults `save-if` to `false` so consumers are
+  restore-only by default.
+
+Keep `.github/actions/rust-cache/seed-workspace-dev.sh` aligned with
+`just lint` and `just test-unit`, and
+`.github/actions/rust-cache/seed-workspace-full.sh` aligned with
+`just build contract`, `just build test-node`, and `just build tests` in
+`justfile`.
 
 ## Save policy
 
@@ -38,13 +55,12 @@ and `workspace-full`:
   `fail-fast: false`, so rapid merges coalesce without cancelling an active
   compile and a failure in one profile does not block the other.
 - **Fast check**: after checking out the repo and setting up the Rust toolchain
-  (needed to compute the cache key), each job runs `rust-cache` with
-  `lookup-only: true` and `save-if: false`. When an exact match exists on
-  `develop`, the job skips installing build tools (`just`, `pkg-config`,
-  `cargo-near`), downloading caches, and compiling. On a miss
-  (lockfile/toolchain update, eviction, or expiration), it restores any
-  prefix-matching `develop` cache, builds the profile's dependencies, and saves
-  the new entry.
+  (needed to compute the cache key), each job runs `./.github/actions/rust-cache`
+  with `lookup-only: true`. When an exact match exists on `develop`, the job
+  skips installing build tools (`pkg-config`, `cargo-near`), downloading caches,
+  and compiling. On a miss (lockfile/toolchain update, recipe change, eviction,
+  or expiration), it restores any prefix-matching `develop` cache, runs
+  `.github/actions/rust-cache/seed-<profile>.sh`, and saves the new entry.
 
 Every consumer workflow (`test-unit.yml`, `test-integration.yml`,
 `test-chain-midnight.yml`, `test-prod-compatibility.yml`,

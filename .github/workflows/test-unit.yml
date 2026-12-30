@@ -26,13 +26,9 @@ jobs:
           components: clippy, rustfmt
 
       # Cache policy: doc/ci-caching.md
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: ./.github/actions/rust-cache
         with:
-          shared-key: workspace-dev
-          cache-targets: true
-          cache-bin: false
-          cache-on-failure: false
-          save-if: false
+          profile: workspace-dev
 
       - name: Install just and cargo-nextest
         uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5

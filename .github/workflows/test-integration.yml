@@ -59,13 +59,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y pkg-config
 
       # Cache policy: doc/ci-caching.md
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: ./.github/actions/rust-cache
         with:
-          shared-key: workspace-full
-          cache-targets: true
-          cache-bin: false
-          cache-on-failure: false
-          save-if: false
+          profile: workspace-full
 
       - name: Install just and cargo-nextest
         uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
@@ -130,13 +126,9 @@ jobs:
           anchor-version: '0.31.1'
 
       # Cache policy: doc/ci-caching.md
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: ./.github/actions/rust-cache
         with:
-          shared-key: workspace-full
-          cache-targets: true
-          cache-bin: false
-          cache-on-failure: false
-          save-if: false
+          profile: workspace-full
 
       - name: Install just and cargo-nextest
         uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
@@ -181,12 +173,9 @@ jobs:
           components: clippy
 
       # Cache policy: doc/ci-caching.md
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: ./.github/actions/rust-cache
         with:
-          shared-key: workspace-dev
-          cache-targets: true
-          cache-bin: false
-          save-if: false
+          profile: workspace-dev
 
       - name: Install Foundry (anvil)
         uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1
@@ -216,12 +205,9 @@ jobs:
         uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
 
       # Cache policy: doc/ci-caching.md
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: ./.github/actions/rust-cache
         with:
-          shared-key: workspace-dev
-          cache-targets: true
-          cache-bin: false
-          save-if: false
+          profile: workspace-dev
 
       - name: Test
         run: just test-tron-tre

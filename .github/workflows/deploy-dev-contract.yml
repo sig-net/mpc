@@ -39,13 +39,9 @@ jobs:
         run: scripts/install-cargo-near.sh
 
       # Cache policy: doc/ci-caching.md
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: ./.github/actions/rust-cache
         with:
-          shared-key: workspace-dev
-          cache-targets: true
-          cache-bin: false
-          cache-on-failure: false
-          save-if: false
+          profile: workspace-dev
 
       - name: Build & Deploy Dev Contract
         run: |

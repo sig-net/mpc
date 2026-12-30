@@ -46,30 +46,17 @@ jobs:
       # Fast metadata check: warm runs skip tool installs, cache downloads, and compilation.
       - name: Check Rust cache
         id: lookup
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        uses: ./.github/actions/rust-cache
         with:
-          shared-key: ${{ matrix.profile }}
-          cache-targets: true
-          cache-bin: false
-          cache-on-failure: false
+          profile: ${{ matrix.profile }}
           lookup-only: true
-          save-if: false
 
       - name: Restore and save Rust cache
         if: steps.lookup.outputs.cache-hit != 'true'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        uses: ./.github/actions/rust-cache
         with:
-          shared-key: ${{ matrix.profile }}
-          cache-targets: true
-          cache-bin: false
-          cache-on-failure: false
+          profile: ${{ matrix.profile }}
           save-if: ${{ github.ref == 'refs/heads/develop' }}
-
-      - name: Install just
-        if: steps.lookup.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
-        with:
-          tool: just@1.54.0
 
       - name: Install pkg-config
         if: steps.lookup.outputs.cache-hit != 'true'
@@ -79,21 +66,6 @@ jobs:
         if: steps.lookup.outputs.cache-hit != 'true'
         run: scripts/install-cargo-near.sh
 
-      # Warm Clippy's `--all-targets --all-features` check metadata first, then
-      # mirror `just test-unit`'s `--exclude mpc-stack` split so Cargo feature
-      # fingerprints match what unit tests compile.
-      - name: Build workspace-dev dependencies
-        if: steps.lookup.outputs.cache-hit != 'true' && matrix.profile == 'workspace-dev'
-        run: |
-          just build contract
-          cargo check --workspace --all-targets --all-features
-          cargo test --workspace --exclude integration-tests --exclude mpc-stack --no-run
-          cargo test -p mpc-stack --no-run
-          cargo test -p mpc-node --lib --features test-feature --no-run
-
-      - name: Build workspace-full dependencies
-        if: steps.lookup.outputs.cache-hit != 'true' && matrix.profile == 'workspace-full'
-        run: |
-          just build contract
-          just build test-node
-          just build tests
+      - name: Build ${{ matrix.profile }} dependencies
+        if: steps.lookup.outputs.cache-hit != 'true'
+        run: .github/actions/rust-cache/seed-${{ matrix.profile }}.sh
