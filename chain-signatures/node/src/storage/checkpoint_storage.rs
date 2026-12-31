@@ -492,36 +492,50 @@ impl CheckpointStorage {
                 let body = encode_checkpoint(base)?;
                 let base_field = stored_field(base);
                 let mut conn = pool.get().await.context("failed to get redis connection")?;
-                let mut pipe = redis::pipe();
-                pipe.atomic();
-                pipe.set(self.base_key(chain), &body).ignore();
-                pipe.set(self.resets_key(chain), resets).ignore();
-                pipe.hset(self.stored_key(chain), &base_field, body)
-                    .ignore();
-                // After a rollback, an earlier version would resume from these and undo a reset.
-                for kind in ["pending", "pending_digest"] {
-                    pipe.del(self.key(kind, chain)).ignore();
-                }
-                let stored = self.stored_key(chain);
-                let fields: Vec<String> = conn
-                    .hkeys(&stored)
-                    .await
-                    .context("failed to list checkpoints")?;
-                for field in fields {
-                    let above = field_height(&field).is_some_and(|h| h > base.block_height);
-                    if !above && field != base_field {
-                        pipe.hdel(&stored, field).ignore();
-                    }
-                }
-                pipe.query_async::<()>(&mut conn)
+                // A process still on an earlier reset count must not undo a later reset. Nor may an
+                // earlier version after a rollback, so the keys it would resume from are deleted.
+                const STORE_BASE: &str = r#"
+                    if tonumber(redis.call('GET', KEYS[2]) or 0) > tonumber(ARGV[1]) then
+                        return false
+                    end
+                    redis.call('SET', KEYS[1], ARGV[2])
+                    redis.call('SET', KEYS[2], ARGV[1])
+                    for _, field in ipairs(redis.call('HKEYS', KEYS[3])) do
+                        local height = tonumber(string.match(field, '^%d+'))
+                        if not height or height <= tonumber(ARGV[3]) then
+                            redis.call('HDEL', KEYS[3], field)
+                        end
+                    end
+                    redis.call('HSET', KEYS[3], ARGV[4], ARGV[2])
+                    redis.call('DEL', KEYS[4], KEYS[5])
+                    return true
+                "#;
+                let stored: bool = redis::Script::new(STORE_BASE)
+                    .key(self.base_key(chain))
+                    .key(self.resets_key(chain))
+                    .key(self.stored_key(chain))
+                    .key(self.pending_key(chain))
+                    .key(self.key("pending_digest", chain))
+                    .arg(resets)
+                    .arg(body)
+                    .arg(base.block_height)
+                    .arg(base_field)
+                    .invoke_async(&mut conn)
                     .await
                     .context("failed to store the base checkpoint")?;
+                if !stored {
+                    tracing::warn!(%chain, resets, "not storing a base from before a stored reset");
+                }
             }
             CheckpointStorage::InMemory { checkpoints, .. } => {
                 #[cfg(test)]
                 self.take_injected_failure()?;
                 let mut checkpoints = checkpoints.write().await;
                 let (latest, stored) = checkpoints.entry(chain).or_default();
+                if latest.as_ref().is_some_and(|(newest, _)| *newest > resets) {
+                    tracing::warn!(%chain, resets, "not storing a base from before a stored reset");
+                    return Ok(());
+                }
                 *latest = Some((resets, base.clone()));
                 stored.retain(|(height, _), _| *height > base.block_height);
                 stored.insert((base.block_height, base.digest()), base.clone());

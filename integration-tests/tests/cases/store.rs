@@ -472,6 +472,26 @@ async fn test_only_an_unreadable_start_is_an_error() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A process that overlaps its successor cannot undo a reset the successor stored.
+#[test(tokio::test)]
+async fn test_stale_process_cannot_undo_a_reset() -> anyhow::Result<()> {
+    let redis = containers::Redis::start().await?;
+    let [old, new] = [redis.pool(), redis.pool()]
+        .map(|pool| CheckpointStorage::Redis(pool, "party0.near".parse().unwrap()));
+    let chain = Chain::Solana;
+    let [base, voted, stale] = [10, 20, 100].map(|height| Checkpoint::reset(chain, height));
+
+    new.store_base(1, &base).await?;
+    new.put_checkpoint(&voted).await?;
+    old.store_base(0, &stale).await?;
+
+    let found = new.find_checkpoint(chain, voted.digest()).await?;
+    assert_eq!(found, Some(voted));
+    let start = new.load_start(chain).await?;
+    assert_eq!(start, Some((Some(1), base)));
+    Ok(())
+}
+
 /// A body from an earlier version keeps hashing as it did through Redis, so it still confirms
 /// the digest settled before the upgrade.
 #[test(tokio::test)]
