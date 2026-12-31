@@ -342,37 +342,55 @@ impl CheckpointStorage {
             CheckpointStorage::Redis(pool, _) => {
                 let mut conn = pool.get().await.context("failed to get redis connection")?;
                 type Body = Vec<u8>;
-                let (latest, resets, pending): (Option<Body>, Option<u64>, Vec<Body>) =
+                let (latest, resets, pending): (Option<Body>, Option<u64>, HashMap<String, Body>) =
                     redis::pipe()
                         .atomic()
                         .get(self.base_key(chain))
                         .get(self.resets_key(chain))
-                        .hvals(self.pending_key(chain))
+                        .hgetall(self.pending_key(chain))
                         .query_async(&mut conn)
                         .await
                         .context("failed to load checkpoints")?;
                 // Copy what an earlier version stored under `latest` and `pending` to `stored`,
                 // where checkpoints are looked up by digest.
                 let stored = self.stored_key(chain);
-                for body in latest.iter().chain(&pending) {
-                    let Some(checkpoint) = read_checkpoint(chain, body) else {
-                        // Without a base, the node starts from the lowest of these, so skip none.
-                        anyhow::ensure!(latest.is_some(), "cannot read where to start from");
-                        continue;
-                    };
-                    let field = stored_field(&checkpoint);
-                    conn.hset::<_, _, _, ()>(&stored, field, body)
-                        .await
-                        .context("failed to copy a checkpoint")?;
+                let base = latest
+                    .as_deref()
+                    .and_then(|body| read_checkpoint(chain, body));
+                let copy = base.as_ref().map(stored_field).zip(latest.as_ref());
+                let mut copies: Vec<(String, &Body)> = copy.into_iter().collect();
+                let mut unreadable: Option<u64> = None;
+                for (height, body) in &pending {
+                    match read_checkpoint(chain, body) {
+                        Some(checkpoint) => copies.push((stored_field(&checkpoint), body)),
+                        None => {
+                            unreadable = unreadable.into_iter().chain(field_height(height)).min();
+                        }
+                    }
                 }
-                if let Some(base) = latest {
-                    return Ok(Some((resets.or(Some(0)), decode_checkpoint(&base)?)));
+                if !copies.is_empty() {
+                    conn.hset_multiple::<_, _, _, ()>(&stored, &copies)
+                        .await
+                        .context("failed to copy checkpoints")?;
+                }
+                // An unreadable base counts as missing: the node rebases on the settled checkpoint.
+                if latest.is_some() {
+                    return Ok(base.map(|base| (resets.or(Some(0)), base)));
                 }
                 let fields: Vec<String> = conn
                     .hkeys(&stored)
                     .await
                     .context("failed to list checkpoints")?;
-                let Some(lowest) = fields.iter().min_by_key(|field| field_height(field)) else {
+                let lowest = fields
+                    .iter()
+                    .filter_map(|field| Some((field_height(field)?, field)))
+                    .min();
+                // Without a base, the node starts from the lowest, so that one must be readable.
+                anyhow::ensure!(
+                    unreadable.is_none_or(|bad| lowest.is_some_and(|(height, _)| height <= bad)),
+                    "cannot read where to start from"
+                );
+                let Some((_, lowest)) = lowest else {
                     return Ok(None);
                 };
                 let body: Body = conn
@@ -420,7 +438,12 @@ impl CheckpointStorage {
                     .hget(&key, field)
                     .await
                     .context("failed to load a checkpoint")?;
-                Ok(body.and_then(|body| read_checkpoint(chain, &body)))
+                let found = body.and_then(|body| read_checkpoint(chain, &body));
+                if found.as_ref().is_some_and(|found| found.digest() != digest) {
+                    tracing::error!(%chain, %field, "skipping checkpoint with another digest");
+                    return Ok(None);
+                }
+                Ok(found)
             }
             CheckpointStorage::InMemory { checkpoints, .. } => {
                 #[cfg(test)]
@@ -472,36 +495,50 @@ impl CheckpointStorage {
                 let body = encode_checkpoint(base)?;
                 let base_field = stored_field(base);
                 let mut conn = pool.get().await.context("failed to get redis connection")?;
-                let mut pipe = redis::pipe();
-                pipe.atomic();
-                pipe.set(self.base_key(chain), &body).ignore();
-                pipe.set(self.resets_key(chain), resets).ignore();
-                pipe.hset(self.stored_key(chain), &base_field, body)
-                    .ignore();
-                // After a rollback, an earlier version would resume from these and undo a reset.
-                for kind in ["pending", "pending_digest"] {
-                    pipe.del(self.key(kind, chain)).ignore();
-                }
-                let stored = self.stored_key(chain);
-                let fields: Vec<String> = conn
-                    .hkeys(&stored)
-                    .await
-                    .context("failed to list checkpoints")?;
-                for field in fields {
-                    let above = field_height(&field).is_some_and(|h| h > base.block_height);
-                    if !above && field != base_field {
-                        pipe.hdel(&stored, field).ignore();
-                    }
-                }
-                pipe.query_async::<()>(&mut conn)
+                // A process still on an earlier reset count must not undo a later reset. Nor may an
+                // earlier version after a rollback, so the keys it would resume from are deleted.
+                const STORE_BASE: &str = r#"
+                    if tonumber(redis.call('GET', KEYS[2]) or 0) > tonumber(ARGV[1]) then
+                        return false
+                    end
+                    redis.call('SET', KEYS[1], ARGV[2])
+                    redis.call('SET', KEYS[2], ARGV[1])
+                    for _, field in ipairs(redis.call('HKEYS', KEYS[3])) do
+                        local height = tonumber(string.match(field, '^%d+'))
+                        if not height or height <= tonumber(ARGV[3]) then
+                            redis.call('HDEL', KEYS[3], field)
+                        end
+                    end
+                    redis.call('HSET', KEYS[3], ARGV[4], ARGV[2])
+                    redis.call('DEL', KEYS[4], KEYS[5])
+                    return true
+                "#;
+                let stored: bool = redis::Script::new(STORE_BASE)
+                    .key(self.base_key(chain))
+                    .key(self.resets_key(chain))
+                    .key(self.stored_key(chain))
+                    .key(self.pending_key(chain))
+                    .key(self.key("pending_digest", chain))
+                    .arg(resets)
+                    .arg(body)
+                    .arg(base.block_height)
+                    .arg(base_field)
+                    .invoke_async(&mut conn)
                     .await
                     .context("failed to store the base checkpoint")?;
+                if !stored {
+                    tracing::warn!(%chain, resets, "not storing a base from before a stored reset");
+                }
             }
             CheckpointStorage::InMemory { checkpoints, .. } => {
                 #[cfg(test)]
                 self.take_injected_failure()?;
                 let mut checkpoints = checkpoints.write().await;
                 let (latest, stored) = checkpoints.entry(chain).or_default();
+                if latest.as_ref().is_some_and(|(newest, _)| *newest > resets) {
+                    tracing::warn!(%chain, resets, "not storing a base from before a stored reset");
+                    return Ok(());
+                }
                 *latest = Some((resets, base.clone()));
                 stored.retain(|(height, _), _| *height > base.block_height);
                 stored.insert((base.block_height, base.digest()), base.clone());

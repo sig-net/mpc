@@ -3,7 +3,7 @@ use crate::storage::checkpoint_storage::CheckpointStorage;
 
 use enum_map::EnumMap;
 use mpc_primitives::{
-    BidirectionalTxId, Chain, CheckpointDigest, CheckpointWithResets, SignArgs, SignId, SignKind,
+    BidirectionalTxId, Chain, CheckpointDigest, CheckpointRef, SignArgs, SignId, SignKind,
 };
 use sha3::Digest;
 use std::collections::BTreeMap;
@@ -127,6 +127,8 @@ impl Checkpoint {
         }
     }
 
+    /// Stored checkpoints are looked up by this digest and checked against it, so a release that
+    /// changes it must hash older bodies as before, as `legacy_digest` does.
     pub fn digest(&self) -> [u8; 32] {
         mpc_primitives::checkpoint_digest(
             self.chain,
@@ -282,10 +284,7 @@ impl Checkpoints {
 
     /// Takes a newer settled checkpoint as the base if the backlog descends from it and no reset
     /// came in between. Otherwise returns it, for a rebase. `None` means nothing is left to do.
-    pub async fn on_settled(
-        &self,
-        settled: Option<CheckpointWithResets>,
-    ) -> Option<CheckpointWithResets> {
+    pub async fn on_settled(&self, settled: Option<CheckpointRef>) -> Option<CheckpointRef> {
         let settled = settled?;
         let CheckpointDigest {
             chain,
@@ -783,12 +782,12 @@ mod tests {
         checkpoint
     }
 
-    fn settled(checkpoint: &Checkpoint) -> Option<CheckpointWithResets> {
+    fn settled(checkpoint: &Checkpoint) -> Option<CheckpointRef> {
         settled_after(0, checkpoint)
     }
 
-    fn settled_after(resets: u64, checkpoint: &Checkpoint) -> Option<CheckpointWithResets> {
-        Some(CheckpointWithResets::new(resets, checkpoint.into()))
+    fn settled_after(resets: u64, checkpoint: &Checkpoint) -> Option<CheckpointRef> {
+        Some(CheckpointRef::new(resets, checkpoint.into()))
     }
 
     async fn find(checkpoints: &Checkpoints, checkpoint: &Checkpoint) -> Option<Checkpoint> {
