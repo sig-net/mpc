@@ -23,9 +23,7 @@ use mpc_chain_integration_core::{
     utils::retry::{RetryConfig, SharedBackoff, retry_op, retry_rpc},
 };
 pub use mpc_contract::primitives::{Read, View};
-use mpc_primitives::{
-    CheckpointDigest, CheckpointWithResets, RequestKind, SignId, SignKind, Signature,
-};
+use mpc_primitives::{CheckpointDigest, CheckpointRef, RequestKind, SignId, SignKind, Signature};
 
 use near_account_id::AccountId;
 use std::collections::HashMap;
@@ -217,7 +215,7 @@ pub enum RpcAction {
     Publish(PublishAction),
     VoteCheckpoint {
         /// The checkpoint to vote for, with the reset count of the node's base.
-        checkpoint: CheckpointWithResets,
+        checkpoint: CheckpointRef,
         created_at: Instant,
     },
     AbortCheckpoints(Chain),
@@ -240,7 +238,7 @@ pub struct RpcChannel {
 
 impl RpcChannel {
     /// Enqueues a vote for `checkpoint`. Fails only if the dispatcher is gone.
-    pub async fn vote_checkpoint(&self, checkpoint: CheckpointWithResets) -> anyhow::Result<()> {
+    pub async fn vote_checkpoint(&self, checkpoint: CheckpointRef) -> anyhow::Result<()> {
         self.tx
             .send(RpcAction::VoteCheckpoint {
                 checkpoint,
@@ -527,7 +525,7 @@ impl RpcExecutor {
         backlog: Backlog,
         contract: watch::Sender<Option<ProtocolState>>,
         config: watch::Sender<Config>,
-        checkpoints: EnumMap<Chain, watch::Sender<Option<CheckpointWithResets>>>,
+        checkpoints: EnumMap<Chain, watch::Sender<Option<CheckpointRef>>>,
     ) -> anyhow::Result<()> {
         // Checkpoint votes stop once the contract's consensus checkpoint reaches them.
         let consensus = EnumMap::from_fn(|chain| checkpoints[chain].subscribe());
@@ -655,7 +653,7 @@ async fn update_contract_data(
     near: &NearGovernanceClient,
     contract: &watch::Sender<Option<ProtocolState>>,
     config: &watch::Sender<Config>,
-    checkpoints: &EnumMap<Chain, watch::Sender<Option<CheckpointWithResets>>>,
+    checkpoints: &EnumMap<Chain, watch::Sender<Option<CheckpointRef>>>,
 ) {
     let reads = vec![Read::State, Read::Config, Read::Checkpoints];
     let views = match near.read(reads).await {
@@ -707,7 +705,7 @@ async fn update_contract_data(
 
 /// Publishes a settled checkpoint only if it is newer than the last one. An older one comes from a
 /// lagging RPC replica.
-fn raise_settled(tx: &watch::Sender<Option<CheckpointWithResets>>, settled: CheckpointWithResets) {
+fn raise_settled(tx: &watch::Sender<Option<CheckpointRef>>, settled: CheckpointRef) {
     tx.send_if_modified(|last| {
         let newer = last.is_none_or(|last| settled.order() > last.order());
         if newer {
@@ -964,8 +962,8 @@ mod tests {
         EnumMap::from_fn(|_| watch::channel(None).1)
     }
 
-    fn settled(resets: u64, height: u64, digest: u8) -> CheckpointWithResets {
-        CheckpointWithResets::new(resets, checkpoint_digest(Chain::Ethereum, height, digest))
+    fn settled(resets: u64, height: u64, digest: u8) -> CheckpointRef {
+        CheckpointRef::new(resets, checkpoint_digest(Chain::Ethereum, height, digest))
     }
 
     fn checkpoint_digest(chain: Chain, height: u64, digest: u8) -> CheckpointDigest {

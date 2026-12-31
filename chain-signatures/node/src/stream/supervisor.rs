@@ -262,15 +262,15 @@ mod tests {
 
     use k256::ProjectivePoint;
     use mpc_chain_integration_core::{NoopChainTelemetry, StateManager};
-    use mpc_primitives::{CheckpointDigest, CheckpointWithResets};
+    use mpc_primitives::{CheckpointDigest, CheckpointRef};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::{Notify, mpsc, watch};
 
     /// A settled Ethereum checkpoint, as the contract reports it.
-    fn settled(resets: u64, height: u64, digest: [u8; 32]) -> Option<CheckpointWithResets> {
+    fn settled(resets: u64, height: u64, digest: [u8; 32]) -> Option<CheckpointRef> {
         let checkpoint = CheckpointDigest::new(Chain::Ethereum, height, digest);
-        Some(CheckpointWithResets::new(resets, checkpoint))
+        Some(CheckpointRef::new(resets, checkpoint))
     }
 
     /// Creates a test `StreamContext` along with channels for checkpoint and mesh state updates.
@@ -279,7 +279,7 @@ mod tests {
         sign_tx: mpsc::Sender<SignCommand>,
     ) -> (
         StreamContext,
-        watch::Sender<Option<CheckpointWithResets>>,
+        watch::Sender<Option<CheckpointRef>>,
         watch::Sender<MeshState>,
         mpsc::Receiver<RpcAction>,
     ) {
@@ -354,7 +354,7 @@ mod tests {
         }
     }
 
-    async fn next_vote(rpc_rx: &mut mpsc::Receiver<RpcAction>) -> CheckpointWithResets {
+    async fn next_vote(rpc_rx: &mut mpsc::Receiver<RpcAction>) -> CheckpointRef {
         loop {
             let action = tokio::time::timeout(Duration::from_secs(5), rpc_rx.recv()).await;
             if let RpcAction::VoteCheckpoint { checkpoint, .. } = action.unwrap().unwrap() {

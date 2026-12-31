@@ -103,7 +103,7 @@ reset_checkpoints([(chain, height)])   // contract account only; not for mainnet
 
 The contract is the only writer of settled checkpoint digests.
 It settles a height when one digest has votes from t nodes or through a reset; without a reset it settles a height at most once, and its settled height never decreases.
-A vote whose reset count is not the chain's, or that arrives at or below the settled height, is rejected, and votes it holds at or below a newly settled height are dropped in the settlement step.
+A vote whose reset count is not the chain's, or that arrives at or below the settled height, is not counted, and votes it holds at or below a newly settled height are dropped in the settlement step.
 The contract counts each node at most once per digest, so voting again for the same digest adds nothing; a node may still vote for several digests at one height.
 
 Any settlement threshold of at least f+1 votes guarantees that at least one node that voted for a settled digest is correct, since at most f are faulty, and that one correct voter is all S1's induction needs.

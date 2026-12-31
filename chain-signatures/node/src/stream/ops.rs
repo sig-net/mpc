@@ -22,7 +22,7 @@ use crate::types::SignCommand;
 use mpc_chain_integration_core::{ChainTelemetry, WatchKey};
 use mpc_chain_solana::Pubkey;
 use mpc_primitives::{
-    AttestationOutcomeKind, BidirectionalTx, Chain, CheckpointWithResets, ExecutionOutcome,
+    AttestationOutcomeKind, BidirectionalTx, Chain, CheckpointRef, ExecutionOutcome,
     IndexedSignRequest, RequestKind, RespondBidirectionalEvent, SignBidirectionalEvent, SignId,
     SignKind, SignatureRespondedEvent,
 };
@@ -794,7 +794,7 @@ pub(crate) async fn process_block_event<T: ChainTelemetry>(
         "created checkpoint"
     );
     let resets = ctx.backlog.checkpoints().resets(chain);
-    let vote = CheckpointWithResets::new(resets, checkpoint_digest);
+    let vote = CheckpointRef::new(resets, checkpoint_digest);
     ctx.rpc.vote_checkpoint(vote).await?;
 
     Ok(())
