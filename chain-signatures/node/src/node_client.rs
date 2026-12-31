@@ -19,6 +19,9 @@ use std::time::Duration;
 /// The most a node reads of a checkpoint answer: Redis cannot store a larger value by default.
 const MAX_CHECKPOINT_ANSWER_BYTES: usize = 512 * 1024 * 1024;
 
+/// The most a node keeps of an error answer, whose text ends up in the logs.
+const MAX_ERROR_TEXT_BYTES: usize = 1024;
+
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError {
     #[error("http request was unsuccessful: {0} => {1}")]
@@ -189,16 +192,30 @@ impl NodeClient {
 
         let status = resp.status();
         let request_id = Self::extract_request_id(&resp);
-        let body = read_body(resp, answer_timeout, MAX_CHECKPOINT_ANSWER_BYTES).await?;
-
-        if status.is_success() {
-            let response = decode_checkpoint_response(body.as_ref())?;
-            Ok(response.adoptable(chain))
-        } else {
-            let resp = std::str::from_utf8(&body).map_err(RequestError::MalformedResponse)?;
-            Err(RequestError::Unsuccessful(status, resp.into(), request_id))
+        if !status.is_success() {
+            let text = read_error_text(resp, answer_timeout).await;
+            return Err(RequestError::Unsuccessful(status, text, request_id));
         }
+        let body = read_body(resp, answer_timeout, MAX_CHECKPOINT_ANSWER_BYTES).await?;
+        let response = decode_checkpoint_response(body.as_ref())?;
+        Ok(response.adoptable(chain))
     }
+}
+
+/// Reads the start of an error text for up to `timeout`. A failed read only shortens the text, so
+/// the caller can still report the status.
+async fn read_error_text(mut resp: reqwest::Response, timeout: Duration) -> String {
+    let mut text = Vec::new();
+    let read = async {
+        while text.len() < MAX_ERROR_TEXT_BYTES
+            && let Ok(Some(chunk)) = resp.chunk().await
+        {
+            text.extend_from_slice(&chunk);
+        }
+    };
+    let _ = tokio::time::timeout(timeout, read).await;
+    text.truncate(MAX_ERROR_TEXT_BYTES);
+    String::from_utf8_lossy(&text).into_owned()
 }
 
 /// Reads a body of at most `max_bytes`, waiting up to `chunk_timeout` for each part of it.
@@ -239,6 +256,26 @@ mod tests {
             let body = read_body(resp, MSG_TIMEOUT, limit).await;
             assert_eq!(body.is_ok(), accepted, "limit {limit}: {body:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_long_error_text_is_cut_off() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/checkpoint")
+            .match_query(mockito::Matcher::Any)
+            .with_status(500)
+            .with_body("x".repeat(MAX_ERROR_TEXT_BYTES + 1))
+            .create_async()
+            .await;
+        let result = NodeClient::new()
+            .fetch_checkpoint_by_digest(server.url(), Chain::Ethereum, [0u8; 32])
+            .await;
+        let Err(RequestError::Unsuccessful(status, text, _)) = result else {
+            panic!("expected the peer's status, got {result:?}");
+        };
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(text, "x".repeat(MAX_ERROR_TEXT_BYTES));
     }
 
     #[test]
