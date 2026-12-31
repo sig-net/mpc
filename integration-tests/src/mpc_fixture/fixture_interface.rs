@@ -412,10 +412,7 @@ impl MpcFixtureNode {
         triples: Vec<u64>,
         presignatures: Vec<u64>,
     ) -> SyncUpdate {
-        let update = SyncUpdate {
-            triples,
-            presignatures,
-        };
+        let update = SyncUpdate::request(triples, presignatures);
         let network = from.network.clone();
         let reply = self
             .try_sync(from.me, &network.sign_sk, &update)

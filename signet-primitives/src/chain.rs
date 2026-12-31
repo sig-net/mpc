@@ -69,21 +69,6 @@ impl Chain {
         ]
     }
 
-    pub fn deprecated_chain_id(&self) -> &'static str {
-        match self {
-            Chain::NEAR => "0x18d",
-            Chain::Ethereum => "0x1",
-            Chain::Solana => "0x800001f5",
-            Chain::Bitcoin => "bip122:000000000019d6689c085ae165831e93",
-            Chain::Canton => "canton:global",
-            Chain::Midnight => "midnight:mainnet",
-            Chain::Tron => "tron:mainnet",
-            // No key version 0 keys were ever derived for it, so it has no
-            // pre-registration id.
-            Chain::Zcash => self.caip2_chain_id(),
-        }
-    }
-
     pub fn caip2_chain_id(&self) -> &'static str {
         match self {
             Chain::NEAR => "near:mainnet",
@@ -197,9 +182,7 @@ mod tests {
     #[test]
     fn tron_uses_the_registered_caip2_id() {
         assert_eq!(Chain::Tron.caip2_chain_id(), "tron:728126428");
-        // The pre-registration id still names Tron for key version 0, but is
-        // no longer a CAIP-2 id the node resolves.
-        assert_eq!(Chain::Tron.deprecated_chain_id(), "tron:mainnet");
+        // The pre-registration id is no longer a CAIP-2 id the node resolves.
         assert_eq!(
             Chain::from_caip2_chain_id("tron:mainnet"),
             Err(ChainFromError::UnknownCaip2Id("tron:mainnet".to_string()))

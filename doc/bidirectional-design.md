@@ -153,8 +153,7 @@ authentic(rid, req): bool
 processable(req): bool
     req.target parses to a chain this MPC can watch
     key derivation is valid: parameters canonical, key derivable for the
-      source chain, a key version the MPC supports and at least 2, the
-      first whose derivation paths name the purpose (M1)
+      source chain, a key version the MPC supports (M1)
     req.tx is non-empty, parses as an unsigned transaction in target's
       format, commits to the network this MPC watches for target (EVM:
       carries that network's chain id; not required on Tron or Zcash,
@@ -261,7 +260,7 @@ Properties:
 
 * M1 The MPC signs a request only if it provably comes from the contract it
   names, with a key derived from that contract under the bidirectional
-  [purpose](glossary.md#purpose-of-the-key), at key version 2 or later
+  [purpose](glossary.md#purpose-of-the-key)
   (Distinct keys, Section 2). It picks a key's purpose from the signing API
   a request comes on, never from its fields. So no request is signed with an
   attestation key; otherwise a contract could have its attestation key sign
@@ -325,9 +324,8 @@ correct, with a signing threshold t, under the bounds of [system-model.md](syste
   §3.3](bidirectional-calls.md#33-assumptions)), so within it the key still
   names one contract. So an executed transaction's account tells the MPC
   which contract and key parameters asked for it. Assumed here: two signing
-  schemes never share a key. Two key versions differ in their derivation
-  paths or root keys, and `processable` refuses a key version without its
-  root key.
+  schemes never share a key. Every key version after 2 has a root key of its
+  own, and `processable` refuses a key version without its root key.
 
 * G1: an accepted response to req describes a target chain block at height h
   (M5) with h > e.known (C3c). Suppose that block happens-before the making
@@ -457,9 +455,10 @@ a path from B48 through A15; the first at A12 has none.
 * A key version can be retired only once no entry that recorded it is
   outstanding, and an unanswered request is outstanding forever. Until then
   a compromised key can forge responses to the requests made under it (C3b).
-  Key versions 0, 1 and 2 share a root key, so retiring one of them does not
-  take a compromised root key out of the others. A forged response with a
-  large height also raises `last_seen` for its target, so the library then
+  Key version 2 shares its root key with the retired key versions 0 and 1,
+  so retiring those did not take a compromised root key out of key version
+  2. A forged response with a large height also raises `last_seen` for its
+  target, so the library then
   drops genuine responses on that target for requests of every key version
   (C3c, C3d).
 * The MPC's backlog and the library's `outstanding` can grow without bound.

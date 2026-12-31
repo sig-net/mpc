@@ -834,7 +834,7 @@ async fn a_wallet_that_cannot_sync_reports_unsynced_at_its_deadline() {
 }
 
 #[derive(Default)]
-struct MemoryCheckpoints {
+pub(crate) struct MemoryCheckpoints {
     held: Mutex<Option<Vec<u8>>>,
     clears: AtomicUsize,
 }
@@ -877,7 +877,7 @@ impl MemoryCheckpoints {
 
 /// Serves the fixture from any id, inclusive, and records where each
 /// subscription started.
-struct RecordingSource {
+pub(crate) struct RecordingSource {
     updates: Vec<DustEventUpdate>,
     froms: Mutex<Vec<Option<u64>>>,
 }
@@ -890,7 +890,7 @@ impl RecordingSource {
         })
     }
 
-    fn froms(&self) -> Vec<Option<u64>> {
+    pub(crate) fn froms(&self) -> Vec<Option<u64>> {
         self.froms.lock().unwrap().clone()
     }
 }
@@ -1115,7 +1115,7 @@ async fn restored_wallet_reporting(
     (wallet, store, source, resumed_at)
 }
 
-async fn restored_wallet() -> (
+pub(crate) async fn restored_wallet() -> (
     FundingWallet,
     Arc<MemoryCheckpoints>,
     Arc<RecordingSource>,
