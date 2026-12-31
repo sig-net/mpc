@@ -261,6 +261,9 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         let mut last_block_event = Instant::now();
         let mut gate_deferral_used = false;
         let mut run_finished = false;
+        // Requests and responses wait for their block's end: a run that ends earlier drops them,
+        // and the next run reads the block again.
+        let mut block_events = Vec::new();
 
         let mut cap_wait_since = None;
         let exit = loop {
@@ -319,10 +322,27 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                     if cap_wait_since.is_some() {
                         continue;
                     }
-                    if let Err(err) =
-                        handle_chain_event(event, &mut ctx, &telemetry, root_pk, chain).await
-                    {
-                        tracing::error!(error = %format_args!("{err:#}"), %chain, "failed to process chain event");
+                    let events = match event {
+                        ChainEvent::SignRequest { .. }
+                        | ChainEvent::Respond(_)
+                        | ChainEvent::RespondBidirectional(_) => {
+                            block_events.push(event);
+                            continue;
+                        }
+                        ChainEvent::Block(_) => {
+                            block_events.push(event);
+                            std::mem::take(&mut block_events)
+                        }
+                        ChainEvent::ExecutionConfirmed { .. } | ChainEvent::CatchupCompleted => {
+                            vec![event]
+                        }
+                    };
+                    for event in events {
+                        if let Err(err) =
+                            handle_chain_event(event, &mut ctx, &telemetry, root_pk, chain).await
+                        {
+                            tracing::error!(error = %format_args!("{err:#}"), %chain, "failed to process chain event");
+                        }
                     }
                 }
                 result = wait_detected_regression(&mut ctx.checkpoints_rx, &ctx.backlog, chain) => {
@@ -1156,6 +1176,7 @@ mod tests {
                         })
                         .await
                         .unwrap();
+                    events_tx.send(ChainEvent::Block(1)).await.unwrap();
                     cancel.cancelled().await;
                     self.cancelled.notify_one();
                 }
@@ -1753,5 +1774,59 @@ mod tests {
             );
         }
         task.abort();
+    }
+
+    /// The first run fails within block 1; the second reads another request in it.
+    #[tokio::test(start_paused = true)]
+    async fn a_restart_drops_the_unfinished_block() {
+        struct FailWithinBlockIndexer {
+            attempts: AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl ChainIndexer for FailWithinBlockIndexer {
+            const CHAIN: Chain = Chain::Ethereum;
+
+            async fn run(
+                &self,
+                events_tx: mpsc::Sender<ChainEvent>,
+                _cancel: CancellationToken,
+            ) -> anyhow::Result<()> {
+                let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                let request = mock_sign_request(SignId::new([attempt as u8; 32]), Self::CHAIN);
+                events_tx
+                    .send(ChainEvent::SignRequest {
+                        request,
+                        block_timestamp: None,
+                    })
+                    .await?;
+                anyhow::ensure!(attempt > 1, "boom");
+                events_tx.send(ChainEvent::Block(1)).await?;
+                Ok(())
+            }
+        }
+
+        let chain = Chain::Ethereum;
+        let backlog = Backlog::new();
+        let indexer = FailWithinBlockIndexer {
+            attempts: AtomicUsize::new(0),
+        };
+        let (sign_tx, _sign_rx) = mpsc::channel(8);
+        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(backlog.clone(), sign_tx);
+
+        run_supervised_with_watchdog(
+            indexer,
+            ctx,
+            NoopChainTelemetry,
+            Duration::from_secs(60),
+            SharedBackoff::new(),
+        )
+        .await
+        .expect("supervisor should exit cleanly");
+
+        let unfinished = backlog.get(chain, &SignId::new([1; 32])).await;
+        assert!(unfinished.is_none(), "the failed run's request is dropped");
+        let finished = backlog.get(chain, &SignId::new([2; 32])).await;
+        assert!(finished.is_some(), "the finished block is applied");
     }
 }
