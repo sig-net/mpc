@@ -495,6 +495,9 @@ mod tests {
         heads_served: Mutex<usize>,
         /// `false` makes `contract_state` answer "no contract here".
         contract_present: bool,
+        head_one_contract_state: Option<Vec<u8>>,
+        head_one_ledger_parameters: Option<Vec<u8>>,
+        ledger_parameters: Option<Vec<u8>>,
     }
     impl StubReads {
         fn new() -> Arc<Self> {
@@ -506,6 +509,16 @@ mod tests {
 
         fn absent() -> Arc<Self> {
             Arc::new(Self::default())
+        }
+
+        fn corrupt_on_head_one(corrupt_contract_state: bool) -> Arc<Self> {
+            Arc::new(Self {
+                contract_present: true,
+                head_one_contract_state: corrupt_contract_state.then(|| vec![0xff]),
+                head_one_ledger_parameters: (!corrupt_contract_state).then(|| vec![0xff]),
+                ledger_parameters: Some(crate::native::tests::serialized_ledger_parameters()),
+                ..Default::default()
+            })
         }
 
         fn reads(&self) -> Vec<Read> {
@@ -544,12 +557,25 @@ mod tests {
                 .unwrap()
                 .push(address.to_hex());
             self.record("contract_state", at_hash);
+            if *at_hash == BlockHash::from_0x_hex(HEAD_ONE).unwrap()
+                && let Some(bytes) = &self.head_one_contract_state
+            {
+                return Ok(Some(bytes.clone()));
+            }
             Ok(self.contract_present.then(|| CONTRACT_STATE.to_vec()))
         }
 
         async fn ledger_parameters(&self, at_hash: &BlockHash) -> anyhow::Result<Vec<u8>> {
             self.record("ledger_parameters", at_hash);
-            Ok(LEDGER_PARAMETERS.to_vec())
+            if *at_hash == BlockHash::from_0x_hex(HEAD_ONE).unwrap()
+                && let Some(bytes) = &self.head_one_ledger_parameters
+            {
+                return Ok(bytes.clone());
+            }
+            Ok(self
+                .ledger_parameters
+                .clone()
+                .unwrap_or_else(|| LEDGER_PARAMETERS.to_vec()))
         }
     }
 
@@ -1370,6 +1396,58 @@ mod tests {
             vec!["contract_mismatch", "wallet_unfunded", "ambiguous_submit"]
         );
         assert!(telemetry.balances.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn publish_signature_recovers_by_repinning_after_undecodable_pinned_reads() {
+        let action = respond_action();
+        for corrupt_contract_state in [true, false] {
+            let reads = StubReads::corrupt_on_head_one(corrupt_contract_state);
+            let client = crate::native::tests::RealBuildStubSubmit::new();
+            let telemetry = Arc::new(WalletTelemetry::default());
+            let publisher = MidnightPublisher::new(
+                &config(),
+                MidnightAddress::from_hex(RESPONDER).expect("RESPONDER is a 32-byte hex address"),
+                reads.clone(),
+                client.clone(),
+                None,
+                telemetry.clone(),
+                ScriptedAwaiter::new(&[]),
+            );
+
+            let err = publisher
+                .publish_signature(&action)
+                .await
+                .expect_err("corrupted pinned read on HEAD_ONE must fail build");
+            assert_eq!(refusal_code(&err), Some("internal"));
+            assert!(is_retryable(&err), "{err:#}");
+            assert_eq!(client.submissions(), 0);
+            client.assert_wallet_untouched();
+            assert_eq!(*telemetry.refusals.lock().unwrap(), vec!["internal"]);
+
+            publisher
+                .publish_signature(&action)
+                .await
+                .expect("retry on HEAD_TWO with valid pinned reads must publish");
+            assert_eq!(client.submissions(), 1);
+            client.assert_wallet_untouched();
+            let pinned: Vec<(&str, String)> = reads
+                .reads()
+                .into_iter()
+                .filter(|read| read.method != "finalized_head")
+                .map(|read| (read.method, read.at_hash))
+                .collect();
+            assert_eq!(
+                pinned,
+                vec![
+                    ("contract_state", HEAD_ONE.to_string()),
+                    ("ledger_parameters", HEAD_ONE.to_string()),
+                    ("contract_state", HEAD_TWO.to_string()),
+                    ("ledger_parameters", HEAD_TWO.to_string()),
+                ],
+                "attempt 1 pinned HEAD_ONE and attempt 2 re-pinned HEAD_TWO"
+            );
+        }
     }
 
     #[test]

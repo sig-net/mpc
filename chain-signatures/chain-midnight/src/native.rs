@@ -136,16 +136,14 @@ impl<W: FeePayer, C: SubmitChain + 'static> NativeIntentClient<W, C> {
     }
 
     fn build_intent(&self, request: &IntentRequest) -> Result<Vec<u8>, SubmitError> {
-        let state: ContractState<DefaultDB> =
-            midnight_serialize::tagged_deserialize(&mut &request.contract_state[..]).map_err(
-                |error| SubmitError::BadRequest(format!("contractState did not decode: {error}")),
-            )?;
-        let parameters: LedgerParameters = midnight_serialize::tagged_deserialize(
-            &mut &request.ledger_parameters[..],
+        let state: ContractState<DefaultDB> = midnight_serialize::tagged_deserialize(
+            &mut &request.contract_state[..],
         )
-        .map_err(|error| {
-            SubmitError::BadRequest(format!("ledgerParameters did not decode: {error}"))
-        })?;
+        .map_err(|error| SubmitError::Internal(format!("contractState did not decode: {error}")))?;
+        let parameters: LedgerParameters =
+            midnight_serialize::tagged_deserialize(&mut &request.ledger_parameters[..]).map_err(
+                |error| SubmitError::Internal(format!("ledgerParameters did not decode: {error}")),
+            )?;
         let circuit = request.circuit.name();
         let packaged = self
             .provers
@@ -659,11 +657,11 @@ fn throttled_submit(tx_hash: LedgerTxHash, source: anyhow::Error) -> SubmitError
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::MidnightAddress;
     use std::collections::VecDeque;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use http::StatusCode;
     use midnight_ledger_v9::structure::{
@@ -1033,6 +1031,60 @@ mod tests {
         )
     }
 
+    pub(crate) fn serialized_ledger_parameters() -> Vec<u8> {
+        ledger_parameters()
+    }
+
+    /// Runs the real native builder (`ContractState` and `LedgerParameters`
+    /// deserialization) and stubs `submit` after verifying the built preimage decodes.
+    pub(crate) struct RealBuildStubSubmit {
+        native: TestClient,
+        submissions: AtomicUsize,
+    }
+
+    impl RealBuildStubSubmit {
+        pub(crate) fn new() -> Arc<Self> {
+            Arc::new(Self {
+                native: client(),
+                submissions: AtomicUsize::new(0),
+            })
+        }
+
+        pub(crate) fn submissions(&self) -> usize {
+            self.submissions.load(Ordering::SeqCst)
+        }
+
+        pub(crate) fn assert_wallet_untouched(&self) {
+            assert!(
+                self.native.wallet.reports.lock().unwrap().is_empty(),
+                "build must not report to the funding wallet"
+            );
+            assert_eq!(
+                self.native.wallet.landings.load(Ordering::SeqCst),
+                0,
+                "build must not notify a landing on the funding wallet"
+            );
+        }
+    }
+
+    #[async_trait]
+    impl IntentClient for RealBuildStubSubmit {
+        async fn build(&self, request: &IntentRequest) -> anyhow::Result<Vec<u8>> {
+            self.native.build(request).await
+        }
+
+        async fn submit(&self, intent: &[u8]) -> anyhow::Result<Submitted> {
+            let _: PreimageIntent<DefaultDB> =
+                midnight_serialize::tagged_deserialize(&mut &intent[..])
+                    .expect("real builder must produce a valid serialized PreimageIntent");
+            self.submissions.fetch_add(1, Ordering::SeqCst);
+            Ok(Submitted {
+                tx_id: LedgerTxHash::from_bytes(TX_HASH),
+                dust_balance: 0,
+            })
+        }
+    }
+
     fn ledger_parameters() -> Vec<u8> {
         let mut bytes = Vec::new();
         midnight_serialize::tagged_serialize(&INITIAL_PARAMETERS, &mut bytes).unwrap();
@@ -1213,19 +1265,43 @@ mod tests {
             })
             .await
             .unwrap_err();
+        assert_eq!(
+            crate::submit_error::refusal_code(&built),
+            Some("internal"),
+            "{built:#}"
+        );
+        assert!(
+            is_retryable(&built),
+            "an undecodable pinned RPC read must stay retryable: {built:#}"
+        );
+        assert!(
+            built
+                .downcast_ref::<mpc_chain_integration_core::utils::retry::RpcFailure>()
+                .is_some(),
+            "a classified failure carries its verdict: {built:#}"
+        );
+        assert!(
+            client.wallet.reports.lock().unwrap().is_empty(),
+            "a failed build never disturbs the funding wallet"
+        );
+        assert_eq!(client.wallet.landings.load(Ordering::SeqCst), 0);
+
         let submitted = client.submit(&[0xff]).await.unwrap_err();
-        for error in [built, submitted] {
-            assert_eq!(
-                crate::submit_error::refusal_code(&error),
-                Some("bad_request")
-            );
-            assert!(
-                error
-                    .downcast_ref::<mpc_chain_integration_core::utils::retry::RpcFailure>()
-                    .is_some(),
-                "a classified failure carries its verdict: {error:#}"
-            );
-        }
+        assert_eq!(
+            crate::submit_error::refusal_code(&submitted),
+            Some("bad_request"),
+            "{submitted:#}"
+        );
+        assert!(
+            !is_retryable(&submitted),
+            "malformed intent bytes handed to submit must remain terminal: {submitted:#}"
+        );
+        assert!(
+            submitted
+                .downcast_ref::<mpc_chain_integration_core::utils::retry::RpcFailure>()
+                .is_some(),
+            "a classified failure carries its verdict: {submitted:#}"
+        );
         assert_eq!(
             *client.wallet.reports.lock().unwrap(),
             vec![Report::Failed],
@@ -1368,7 +1444,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_requests_are_refused_before_anything_is_built() {
+    async fn undecodable_pinned_state_is_retryable() {
         let cases: Vec<(&str, IntentRequest)> = vec![
             (
                 "undecodable contract state",
@@ -1390,13 +1466,18 @@ mod tests {
             let error = client.build(&request).await.unwrap_err();
             assert_eq!(
                 crate::submit_error::refusal_code(&error),
-                Some("bad_request"),
+                Some("internal"),
                 "{case}: {error:#}"
             );
             assert!(
-                !is_retryable(&error),
-                "{case}: a malformed request must be terminal: {error:#}"
+                is_retryable(&error),
+                "{case}: undecodable pinned RPC payloads must be retryable: {error:#}"
             );
+            assert!(
+                client.wallet.reports.lock().unwrap().is_empty(),
+                "{case}: a build decode failure must not report to the wallet"
+            );
+            assert_eq!(client.wallet.landings.load(Ordering::SeqCst), 0);
         }
     }
 
