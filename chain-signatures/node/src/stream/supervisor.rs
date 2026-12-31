@@ -142,6 +142,8 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                     if ctx.backlog.checkpoints().on_settled(settled).await.is_some() {
                         // Stop now: waiting for `run()` to end can take a while.
                         stop_acting(&ctx, chain).await;
+                        // Otherwise the next pass reports the same divergence again.
+                        ctx.backlog.checkpoints().clear_built(chain);
                         break Exit::Settle;
                     }
                 }
@@ -395,6 +397,36 @@ mod tests {
         for height in &heights[1..] {
             assert_eq!(next_vote(&mut rpc_rx).await.order(), (1, *height));
         }
+        task.abort();
+    }
+
+    /// A node that stops to rebase forgets what it built, so it reports a divergence only once.
+    #[tokio::test]
+    async fn a_stop_for_a_rebase_forgets_what_the_node_built() {
+        let chain = Chain::Ethereum;
+        let interval = crate::backlog::checkpoint_interval(chain).unwrap();
+        let backlog = Backlog::new();
+        let (sign_tx, _sign_rx) = mpsc::channel(8);
+        let (ctx, cp_tx, _mesh_tx, mut rpc_rx) = test_ctx(backlog.clone(), sign_tx);
+        let task = tokio::spawn(run_supervised_with_watchdog(
+            BlocksIndexer(vec![interval]),
+            ctx,
+            NoopChainTelemetry,
+            Duration::from_secs(60),
+            SharedBackoff::new(),
+        ));
+        next_vote(&mut rpc_rx).await;
+        assert_eq!(backlog.checkpoints().count(chain), 1);
+
+        // No peer has this one, so the node keeps fetching and never rebases.
+        cp_tx.send_replace(settled(0, interval, [0xab; 32]));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while backlog.checkpoints().count(chain) > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("it should forget the checkpoint when it stops");
         task.abort();
     }
 
