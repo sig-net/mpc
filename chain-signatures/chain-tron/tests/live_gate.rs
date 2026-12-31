@@ -953,6 +953,8 @@ async fn expiry_leg_runs_against_recorded_nile_responses() -> anyhow::Result<()>
     let clock = |n: u64| expiration + (n as i64 - boundary as i64) * SLOT_MS;
     let recorded = |n: u64| n == reference.number || n == boundary;
     let stub_mid = |server: &mut mockito::ServerGuard, n: u64| {
+        let mut block_id = [0x55u8; 32];
+        block_id[..8].copy_from_slice(&n.to_be_bytes());
         server
             .mock("POST", "/walletsolidity/getblockbynum")
             .match_body(mockito::Matcher::PartialJson(serde_json::json!({
@@ -960,8 +962,10 @@ async fn expiry_leg_runs_against_recorded_nile_responses() -> anyhow::Result<()>
             })))
             .with_header("content-type", "application/json")
             .with_body(format!(
-                r#"{{ "block_header": {{ "raw_data": {{ "number": {n}, "timestamp": {} }} }}, "transactions": [] }}"#,
-                clock(n)
+                r#"{{ "blockID": "{}", "block_header": {{ "raw_data": {{ "number": {n}, "timestamp": {}, "txTrieRoot": "{}" }} }}, "transactions": [] }}"#,
+                hex::encode(block_id),
+                clock(n),
+                hex::encode([0u8; 32]),
             ))
             .create();
     };

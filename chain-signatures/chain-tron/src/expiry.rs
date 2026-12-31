@@ -153,7 +153,7 @@ struct BlockHeader {
 }
 
 /// The inclusive range whose complete reads prove an id's absence.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Span {
     start: u64,
     boundary: u64,
@@ -570,8 +570,8 @@ mod tests {
             .expect(2)
             .with_header("content-type", "application/json")
             .with_body(
-                r#"{ "blockID": "00000000000000000000000000000000000000000000000000000000000000ff",
-                     "block_header": { "raw_data": { "number": 1, "timestamp": 1730000000000 } },
+                r#"{ "blockID": "00000000000000010000000000000000000000000000000000000000000000ff",
+                     "block_header": { "raw_data": { "number": 1, "timestamp": 1730000000000, "txTrieRoot": "0000000000000000000000000000000000000000000000000000000000000000" } },
                      "transactions": [] }"#,
             )
             .create_async()
@@ -1082,18 +1082,27 @@ mod tests {
         let tx = retapos(&tx, [0x00, 0x03], [0xee; 8]);
         // Inclusion at the floor short-circuits the walk on the first
         // batch; the membership minimum pins the start.
-        solid_block_mock_at(
-            &mut server,
-            BOUNDARY - MAX_WALK_SPAN,
-            ladder_ts(BOUNDARY - MAX_WALK_SPAN),
-            &[tx.id.0],
-        )
-        .expect(1)
-        .create();
+        let floor = BOUNDARY - MAX_WALK_SPAN;
+        solid_block_mock_at(&mut server, floor, ladder_ts(floor), &[tx.id.0])
+            .expect(1)
+            .create();
         server
             .mock("POST", "/walletsolidity/getblockbynum")
             .with_header("content-type", "application/json")
-            .with_body(r#"{ "block_header": { "raw_data": {} }, "transactions": [] }"#)
+            .with_body_from_request(|request| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(request.body().expect("request body")).unwrap();
+                let number = body["num"].as_u64().expect("requested block number");
+                format!(
+                    r#"{{ "blockID": "{}",
+                         "block_header": {{ "raw_data": {{ "number": {number}, "timestamp": {}, "txTrieRoot": "{}" }} }},
+                         "transactions": [] }}"#,
+                    hex::encode(synthetic_block_id(number, number as u8)),
+                    ladder_ts(number),
+                    hex::encode([0u8; 32]),
+                )
+                .into_bytes()
+            })
             .create();
 
         let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
@@ -1136,5 +1145,157 @@ mod tests {
         };
         assert_event(&midnight, true);
         assert_event(&canton, false);
+    }
+
+    #[tokio::test]
+    async fn malformed_probe_defers_as_provider_without_caching_header_or_span() {
+        let (mut server, config, _) = expiry_stack().await;
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+        // Probe height 22 serves an omitted transactions list with non-zero txTrieRoot once.
+        let malformed_probe = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 22 })))
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                r#"{{ "blockID": "{}",
+                     "block_header": {{ "raw_data": {{ "number": 22, "timestamp": {}, "txTrieRoot": "{}" }} }} }}"#,
+                hex::encode(synthetic_block_id(22, 22)),
+                ladder_ts(22),
+                hex::encode([0xaa; 32]),
+            ))
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[(20, tx.id.0)]);
+
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
+        let cache = SolidityCache::default();
+
+        let err = single_verdict(SolidityView::new(&client, LADDER_TOP, cache.clone()), &tx)
+            .await
+            .expect_err("malformed probe must defer")
+            .downcast::<Deferral>()
+            .expect("deferral");
+        assert_eq!(err.kind(), ExpiryDeferralKind::Provider);
+        assert!(
+            !cache.headers.lock().await.contains_key(&22),
+            "malformed probe must not cache a header"
+        );
+        assert!(
+            !cache.spans.lock().await.contains_key(&tx.id),
+            "failed probe derivation must not cache a span"
+        );
+        assert!(
+            !cache.membership.lock().await.contains_key(&tx.id),
+            "failed probe derivation must not cache membership"
+        );
+        malformed_probe.assert_async().await;
+
+        let verdict = single_verdict(SolidityView::new(&client, LADDER_TOP, cache), &tx)
+            .await
+            .expect("clean retry resolves");
+        assert!(matches!(verdict, ExpiryVerdict::Included));
+    }
+
+    #[tokio::test]
+    async fn malformed_candidate_header_defers_without_caching_header_or_span() {
+        let (mut server, config, _) = expiry_stack().await;
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+        // TaPoS candidate height 3 serves a malformed blockID once.
+        let malformed_candidate = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 3 })))
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                r#"{{ "blockID": "corrupt",
+                     "block_header": {{ "raw_data": {{ "number": 3, "timestamp": {}, "txTrieRoot": "{}" }} }},
+                     "transactions": [] }}"#,
+                ladder_ts(3),
+                hex::encode([0u8; 32]),
+            ))
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[(20, tx.id.0)]);
+
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
+        let cache = SolidityCache::default();
+
+        let err = single_verdict(SolidityView::new(&client, LADDER_TOP, cache.clone()), &tx)
+            .await
+            .expect_err("malformed TaPoS candidate must defer")
+            .downcast::<Deferral>()
+            .expect("deferral");
+        assert_eq!(err.kind(), ExpiryDeferralKind::Provider);
+        assert!(
+            !cache.headers.lock().await.contains_key(&3),
+            "malformed TaPoS candidate must not cache a header"
+        );
+        assert!(
+            !cache.spans.lock().await.contains_key(&tx.id),
+            "failed TaPoS lookup must not cache a provisional span"
+        );
+        malformed_candidate.assert_async().await;
+
+        let verdict = single_verdict(SolidityView::new(&client, LADDER_TOP, cache.clone()), &tx)
+            .await
+            .expect("clean retry resolves");
+        assert!(matches!(verdict, ExpiryVerdict::Included));
+        assert_eq!(cache.min_membership_block(tx.id).await, Some(3));
+    }
+
+    #[tokio::test]
+    async fn malformed_walk_block_caches_no_membership_and_resolves_included_on_retry() {
+        let (mut server, config, _) = expiry_stack().await;
+        let (_, _, tx) = expiry_tx(1, Chain::Midnight, SOLIDITY_TS - 40_000);
+        // Block 20 holds tx.id on chain, but pass 1 serves a truncated txID alongside a clean entry.
+        let malformed_walk_block = server
+            .mock("POST", "/walletsolidity/getblockbynum")
+            .match_body(Matcher::Json(serde_json::json!({ "num": 20 })))
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                r#"{{ "blockID": "{}",
+                     "block_header": {{ "raw_data": {{ "number": 20, "timestamp": {}, "txTrieRoot": "{}" }} }},
+                     "transactions": [{{ "txID": "{}" }}, {{ "txID": "deadbeef" }}] }}"#,
+                hex::encode(synthetic_block_id(20, 20)),
+                ladder_ts(20),
+                hex::encode([0x11u8; 32]),
+                hex::encode([0x99u8; 32]),
+            ))
+            .expect(1)
+            .create();
+        solid_block_ladder(&mut server, &[(20, tx.id.0)]);
+
+        let client = TronHttp::new(&config, SharedBackoff::new()).unwrap();
+        let cache = SolidityCache::default();
+
+        let err = single_verdict(SolidityView::new(&client, LADDER_TOP, cache.clone()), &tx)
+            .await
+            .expect_err("malformed walk block must defer")
+            .downcast::<Deferral>()
+            .expect("deferral");
+        assert_eq!(err.kind(), ExpiryDeferralKind::Provider);
+        assert_eq!(
+            cache.spans.lock().await.get(&tx.id).copied(),
+            Some(Span {
+                start: 3,
+                boundary: 32,
+            }),
+            "the valid span derived before the walk stays cached"
+        );
+        assert!(
+            cache
+                .membership
+                .lock()
+                .await
+                .get(&tx.id)
+                .and_then(|blocks| blocks.get(&20))
+                .is_none(),
+            "malformed block 20 must never cache a false membership bit"
+        );
+        malformed_walk_block.assert_async().await;
+
+        let verdict = single_verdict(SolidityView::new(&client, LADDER_TOP, cache), &tx)
+            .await
+            .expect("clean retry resolves inclusion");
+        assert!(matches!(verdict, ExpiryVerdict::Included));
     }
 }
