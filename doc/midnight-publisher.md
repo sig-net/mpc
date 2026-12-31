@@ -93,25 +93,3 @@ Final attestations bind `(requestId, blockHeight, outputKind, serializedOutputLe
 As a convenience, MPC nodes may serve the serialized output they attest in a public cache. This helps dApp developers who lack access to a node that supports the required recovery method ([bidirectional-wire.md §3.2.2](bidirectional-wire.md#322-output-recovery)). For example, EVM RPC providers often make `debug_traceTransaction` available only on paid tiers.
 
 A node configured to provide this cache writes the serialized output to `v1/<networkId>/<signetContractAddress>/<requestId>.bin` before posting the attestation to the source chain. Here `networkId` identifies the Midnight network and `signetContractAddress` the singleton, not the responder. Clients can fetch the bytes by request ID from the endpoint advertised for their deployment and retry while they are not yet available. Providing a cache is optional.
-
-## Rollout of the versioned output
-
-From the release that carries the versioned output, every executed Midnight output the node attests is what compactc 0.38 writes for the output schema's values: two version bytes, `0000`, then the Borsh values of the output-schema fields in schema order ([bidirectional-wire.md §3.2.2](bidirectional-wire.md#322-output-recovery)). A plain transfer or a call without return data attests the version bytes alone. Failed and unviable outputs are empty.
-
-### What the release changes
-
-- The node attests this one format for every Midnight request and every contract, on every Midnight network, Mainnet included.
-- Failed and unviable responses carry no output, so they settle for every contract, whatever compiler built it.
-- An executed request of a contract compiled before compactc 0.38 does not complete: that contract reads its output without the version bytes, so the bytes the node attests do not fit its complete circuit.
-- Deploying the release goes with a reset of the Midnight checkpoint through the contract's `reset_checkpoints` ([checkpoints.md](checkpoints.md)), made once every node runs the release and at a height above every Midnight request made before then. Those requests are never answered, and no output stored in the earlier format is restored. At a lower height, a node that indexes such a request again takes back the response it signed for it and can publish that output in the earlier format.
-
-### What operators and integrators do
-
-- Integrators redeploy their application contracts from the `@sig-net/midnight` 0.28 line, compiled with compactc 0.38, to complete executed requests. A contract passes the attested output to `deserialize` unchanged.
-- Operators upgrade the nodes of a network in one window. The [attestation digest](bidirectional-wire.md#321-attestation-digest) covers the serialized output's length and hash, so two nodes that serialize an executed output in different formats sign different digests. While an upgrade is rolling, nodes on the release and nodes before it cannot co-sign an executed Midnight response, and an executed request completes only once enough nodes to sign run the same release. Failed and unviable responses are signed alike by both.
-
-### Why it is built this way
-
-- The node writes the whole output, version bytes included, with `serialize` of the crate `signet-midnight-serde` (`=0.28.0-rc.3` in the workspace `Cargo.toml`), whose source is in sig-net/midnight-integration beside the TypeScript serialiser of `@sig-net/midnight`. The version bytes come from that crate alone, so the node cannot drift from the libraries applications compile against.
-- The node's Midnight dependencies, release candidates included, are the versions sig-net/midnight-integration and sig-net/midnight-examples use, so the node attests exactly what the published libraries and the example contracts read.
-- One format holds everywhere. Mainnet runs but is not launched, so no deployed application there depends on the unversioned format, and an application on a test network keeps completing executed requests by being redeployed from the 0.28 line.
