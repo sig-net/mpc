@@ -458,6 +458,10 @@ async fn test_only_an_unreadable_start_is_an_error() -> anyhow::Result<()> {
     }
     assert_eq!(storage.load_start(chain).await?, Some((Some(0), base)));
     assert_eq!(storage.find_checkpoint(chain, above.digest()).await?, None);
+    // `body` is the checkpoint at 10, so it does not belong under this field.
+    conn.hset::<_, _, _, ()>(key("stored"), &field, body)
+        .await?;
+    assert_eq!(storage.find_checkpoint(chain, above.digest()).await?, None);
 
     storage.store_base(0, &above).await?;
     let found = storage.find_checkpoint(chain, above.digest()).await?;

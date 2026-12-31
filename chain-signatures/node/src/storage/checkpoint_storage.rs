@@ -435,7 +435,12 @@ impl CheckpointStorage {
                     .hget(&key, field)
                     .await
                     .context("failed to load a checkpoint")?;
-                Ok(body.and_then(|body| read_checkpoint(chain, &body)))
+                let found = body.and_then(|body| read_checkpoint(chain, &body));
+                if found.as_ref().is_some_and(|found| found.digest() != digest) {
+                    tracing::error!(%chain, %field, "skipping checkpoint with another digest");
+                    return Ok(None);
+                }
+                Ok(found)
             }
             CheckpointStorage::InMemory { checkpoints, .. } => {
                 #[cfg(test)]
