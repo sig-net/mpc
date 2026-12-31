@@ -5,7 +5,7 @@ use common::{
 
 use mpc_contract::errors;
 use mpc_contract::primitives::{CandidateInfo, Read, SignRequest, View};
-use mpc_primitives::{CheckpointDigest, CheckpointWithResets};
+use mpc_primitives::{CheckpointDigest, CheckpointRef};
 use near_workspaces::types::{AccountId, NearToken};
 use signet_primitives::{Chain, LATEST_MPC_KEY_VERSION, Signature};
 
@@ -395,7 +395,7 @@ async fn test_checkpoint_voting() -> anyhow::Result<()> {
         .args_json(serde_json::json!({ "reads": [Read::Checkpoints] }))
         .await?
         .json()?;
-    let checkpoints: HashMap<Chain, CheckpointWithResets> = views
+    let checkpoints: HashMap<Chain, CheckpointRef> = views
         .into_iter()
         .find_map(|view| match view {
             View::Checkpoints(checkpoints) => Some(checkpoints),
@@ -404,7 +404,7 @@ async fn test_checkpoint_voting() -> anyhow::Result<()> {
         .expect("read should return a Checkpoints view");
     assert_eq!(
         checkpoints.get(&Chain::Solana),
-        Some(&CheckpointWithResets::new(0, checkpoint))
+        Some(&CheckpointRef::new(0, checkpoint))
     );
 
     let latest: Option<CheckpointDigest> = contract
@@ -440,7 +440,7 @@ async fn test_checkpoint_voting() -> anyhow::Result<()> {
         .args_json(serde_json::json!({ "reads": [Read::Checkpoints] }))
         .await?
         .json()?;
-    let checkpoints: HashMap<Chain, CheckpointWithResets> = views
+    let checkpoints: HashMap<Chain, CheckpointRef> = views
         .into_iter()
         .find_map(|view| match view {
             View::Checkpoints(checkpoints) => Some(checkpoints),
@@ -449,11 +449,11 @@ async fn test_checkpoint_voting() -> anyhow::Result<()> {
         .expect("read should return a Checkpoints view");
     assert_eq!(
         checkpoints.get(&Chain::Solana),
-        Some(&CheckpointWithResets::new(0, checkpoint))
+        Some(&CheckpointRef::new(0, checkpoint))
     );
     assert_eq!(
         checkpoints.get(&Chain::Ethereum),
-        Some(&CheckpointWithResets::new(0, eth_checkpoint))
+        Some(&CheckpointRef::new(0, eth_checkpoint))
     );
     for (chain, cp) in &checkpoints {
         assert_eq!(
@@ -548,6 +548,22 @@ async fn test_checkpoint_voting() -> anyhow::Result<()> {
         .transact()
         .await?;
     assert!(unauthorized.is_failure());
+
+    let reset = contract
+        .call("reset_checkpoints")
+        .args_json(serde_json::json!({ "resets": [{ "chain": Chain::Solana, "height": 60 }] }))
+        .max_gas()
+        .transact()
+        .await?;
+    assert!(reset.is_success());
+    let latest: Option<CheckpointRef> = contract
+        .view("latest_checkpoint")
+        .args_json(serde_json::json!({ "chain": Chain::Solana }))
+        .await?
+        .json()?;
+    let digest = mpc_primitives::reset_checkpoint_digest(Chain::Solana, 60);
+    let empty = CheckpointDigest::new(Chain::Solana, 60, digest);
+    assert_eq!(latest, Some(CheckpointRef::new(1, empty)));
 
     Ok(())
 }
