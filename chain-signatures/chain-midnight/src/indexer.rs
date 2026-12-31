@@ -867,6 +867,10 @@ impl<S: StateManager, T: ChainTelemetry> ChainIndexer for MidnightIndexer<S, T> 
 }
 
 #[cfg(test)]
+#[path = "indexer_rpc_tests.rs"]
+mod rpc_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::emissions::{DecodedTransaction, Emission, EmissionKind, emissions_in};

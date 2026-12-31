@@ -40,6 +40,16 @@ fn offline_client(metadata: subxt::Metadata) -> OfflineClient<SubstrateConfig> {
     OfflineClient::new(H256([0x11; 32]), version, metadata)
 }
 
+/// An unsigned `System.remark` of `bytes`, encoded for the runtime of `metadata`.
+pub fn remark_extrinsic(metadata: subxt::Metadata, bytes: &[u8]) -> Vec<u8> {
+    let remark = subxt::dynamic::Value::from_bytes(bytes);
+    offline_client(metadata)
+        .tx()
+        .create_unsigned(&subxt::dynamic::tx("System", "remark", vec![remark]))
+        .unwrap()
+        .into_encoded()
+}
+
 /// A block body with `transaction` in extrinsic 4, encoded for the runtime of `metadata`.
 pub fn fallible_block_body(
     metadata: subxt::Metadata,
