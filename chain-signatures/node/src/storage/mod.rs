@@ -9,7 +9,7 @@ pub mod triple_storage;
 use cait_sith::protocol::Participant;
 pub use checkpoint_storage::CheckpointStorage;
 pub use presignature_storage::PresignatureStorage;
-pub use protocol_storage::{Initializing, Ready, StorageError};
+pub use protocol_storage::{Initializing, OwnedSnapshot, Ready, StorageError};
 use secrecy::SecretString;
 #[cfg(feature = "test-feature")]
 use std::path::PathBuf;
