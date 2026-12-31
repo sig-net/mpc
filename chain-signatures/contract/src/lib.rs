@@ -1223,6 +1223,7 @@ impl MpcContract {
     /// Callable only by the contract account itself.
     #[private]
     pub fn reset_checkpoints(&mut self, resets: Vec<CheckpointReset>) {
+        let mut counts = reset_counts();
         for CheckpointReset { chain, height } in resets {
             self.insert_checkpoint(CheckpointDigest::new(
                 chain,
@@ -1232,8 +1233,8 @@ impl MpcContract {
             self.checkpoint_votes_mut()
                 .votes
                 .retain(|checkpoint, _| checkpoint.chain != chain);
-            let count = reset_count(chain) + 1;
-            reset_counts().insert(chain, count);
+            let count = counts.get(&chain).copied().unwrap_or(0) + 1;
+            counts.insert(chain, count);
             env::log_str(
                 &serde_json::json!({
                     "event": "checkpoint_reset",
@@ -1677,6 +1678,19 @@ mod tests {
                 Some(empty_after_resets(resets, height))
             );
         }
+        // Two entries for one chain in one call both count.
+        contract.reset_checkpoints(
+            [40, 50]
+                .map(|height| CheckpointReset {
+                    chain: Chain::Solana,
+                    height,
+                })
+                .to_vec(),
+        );
+        assert_eq!(
+            contract.latest_checkpoint(Chain::Solana),
+            Some(empty_after_resets(5, 50))
+        );
         let ethereum = CheckpointDigest::new(Chain::Ethereum, 20, [2u8; 32]);
         contract.insert_checkpoint(ethereum);
         assert_eq!(

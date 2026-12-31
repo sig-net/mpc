@@ -549,5 +549,21 @@ async fn test_checkpoint_voting() -> anyhow::Result<()> {
         .await?;
     assert!(unauthorized.is_failure());
 
+    let reset = contract
+        .call("reset_checkpoints")
+        .args_json(serde_json::json!({ "resets": [{ "chain": Chain::Solana, "height": 60 }] }))
+        .max_gas()
+        .transact()
+        .await?;
+    assert!(reset.is_success());
+    let latest: Option<CheckpointWithResets> = contract
+        .view("latest_checkpoint")
+        .args_json(serde_json::json!({ "chain": Chain::Solana }))
+        .await?
+        .json()?;
+    let digest = mpc_primitives::reset_checkpoint_digest(Chain::Solana, 60);
+    let empty = CheckpointDigest::new(Chain::Solana, 60, digest);
+    assert_eq!(latest, Some(CheckpointWithResets::new(1, empty)));
+
     Ok(())
 }
