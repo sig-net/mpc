@@ -514,11 +514,18 @@ async fn test_execution_confirmation_advances_to_respond_bidirectional() {
 #[tokio::test]
 async fn a_run_ending_within_a_block_leaves_the_backlog_unchanged() {
     let indexer = EthereumTestIndexer::new(vec![
-        Some(ChainEvent::CatchupCompleted),
         Some(ChainEvent::SignRequest {
             request: mock_sign_request(SignId::new([90; 32]), Chain::Ethereum),
             block_timestamp: None,
         }),
+        Some(ChainEvent::ExecutionConfirmed {
+            tx_id: mpc_primitives::BidirectionalTxId([1; 32]),
+            sign_id: SignId::new([91; 32]),
+            source_chain: Chain::Solana,
+            block_height: 1,
+            result: mpc_primitives::ExecutionOutcome::Failed,
+        }),
+        Some(ChainEvent::CatchupCompleted),
         None,
     ]);
     let backlog = Backlog::new();
