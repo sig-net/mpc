@@ -262,7 +262,7 @@ ensure_extended() {
             curl -fsSL --retry 4 -o /tmp/compactc.zip "https://github.com/LFDT-Minokawa/compact/releases/download/compactc-v${COMPACTC_VERSION}/compactc_v${COMPACTC_VERSION}_x86_64-unknown-linux-musl.zip"
             unzip -qo /tmp/compactc.zip -d "$COMPACTC_DIR"
             chmod +x "$COMPACTC_DIR"/*
-            "$COMPACT" update "$COMPACTC_VERSION" || ln -sfn "$COMPACTC_DIR"/* "$HOME/.compact/bin/"
+            "$COMPACT" update "$COMPACTC_VERSION" || { mkdir -p "$HOME/.compact/bin" && ln -sfn "$COMPACTC_DIR"/* "$HOME/.compact/bin/"; }
             note_path_dir "$HOME/.compact/bin"
         fi
     fi

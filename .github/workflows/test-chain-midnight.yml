@@ -103,8 +103,8 @@ jobs:
             chmod +x "$COMPACTC_DIR"/*
           fi
           # Adopt the on-disk version. If the launcher refuses, wire its symlinks.
-          compact update 0.38.0 || ln -sfn "$COMPACTC_DIR"/* "$HOME/.compact/bin/"
-          compact compile --version
+          compact update 0.38.0 || { mkdir -p "$HOME/.compact/bin" && ln -sfn "$COMPACTC_DIR"/* "$HOME/.compact/bin/"; }
+          compact compile +0.38.0 --version
 
       # Key generation is nearly all of the fixture build. Its output is a pure function of the
       # contract sources, the @sig-net/midnight sources (pinned by the lockfile), compile.mjs's
