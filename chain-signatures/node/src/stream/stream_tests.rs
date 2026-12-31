@@ -745,7 +745,7 @@ async fn test_stream_does_not_resume_non_proposer_pending_publish_after_catchup(
 async fn test_ethereum_same_block_respond_then_rerequest_keeps_new_request_pending() {
     use alloy::eips::BlockNumberOrTag;
     use alloy::primitives::{Address, FixedBytes, Log as PrimitiveLog, U256};
-    use alloy::rpc::types::{Block, BlockId, Log};
+    use alloy::rpc::types::{BlockId, Log};
     use alloy::sol_types::SolEvent as _;
     use k256::elliptic_curve::sec1::ToEncodedPoint as _;
     use mockito::{Matcher, Server};
@@ -784,8 +784,51 @@ async fn test_ethereum_same_block_respond_then_rerequest_keeps_new_request_pendi
         })
     }
 
-    fn eth_block(number: u64) -> Block {
-        serde_json::from_value(eth_block_json(number)).expect("valid block json")
+    async fn mock_block_and_logs(
+        server: &mut Server,
+        number: u64,
+        logs_json: serde_json::Value,
+    ) -> (mockito::Mock, mockito::Mock) {
+        let block_json = eth_block_json(number);
+        let block_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::PartialJson(json!({
+                "method": "eth_getBlockByNumber",
+                "params": [format!("0x{number:x}"), false]
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(move |req| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(req.body().expect("request body")).unwrap();
+                let id = body["id"].as_u64().unwrap();
+                json!({ "jsonrpc": "2.0", "id": id, "result": block_json })
+                    .to_string()
+                    .into_bytes()
+            })
+            .expect(1)
+            .create_async()
+            .await;
+        let logs_mock = server
+            .mock("POST", "/")
+            .match_body(Matcher::AllOf(vec![
+                Matcher::Regex("eth_getLogs".to_string()),
+                Matcher::Regex(format!(r#""blockHash"\s*:\s*"0x{:064x}""#, number)),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(move |req| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(req.body().expect("request body")).unwrap();
+                let id = body["id"].as_u64().unwrap();
+                json!({ "jsonrpc": "2.0", "id": id, "result": logs_json })
+                    .to_string()
+                    .into_bytes()
+            })
+            .expect(1)
+            .create_async()
+            .await;
+        (block_mock, logs_mock)
     }
 
     let contract_address = Address::with_last_byte(0x42);
@@ -846,16 +889,17 @@ async fn test_ethereum_same_block_respond_then_rerequest_keeps_new_request_pendi
     let (events_tx, mut events_rx) = chain_event_channel();
 
     // 1. Index block 100 containing the initial request `rid`.
+    let (block_100_mock, logs_100_mock) =
+        mock_block_and_logs(&mut server, 100, json!([make_requested_log(100, 0, 0)])).await;
     ethereum_indexer
         .process_catchup_item(
             &events_tx,
-            &CatchupItem::BatchBlock {
-                block: Box::new(eth_block(100)),
-                logs: vec![make_requested_log(100, 0, 0)],
-            },
+            &CatchupItem::Missing(BlockId::Number(BlockNumberOrTag::Number(100))),
         )
         .await
         .expect("block 100 processes");
+    block_100_mock.assert_async().await;
+    logs_100_mock.assert_async().await;
     while let Ok(event) = events_rx.try_recv() {
         super::handle_chain_event(
             event,
@@ -910,45 +954,7 @@ async fn test_ethereum_same_block_respond_then_rerequest_keeps_new_request_pendi
     let rerequest_log_101 = make_requested_log(101, 1, 1);
 
     let unordered_logs = json!([rerequest_log_101, respond_log_101]);
-    let block_101_json = eth_block_json(101);
-    let block_mock = server
-        .mock("POST", "/")
-        .match_body(Matcher::PartialJson(json!({
-            "method": "eth_getBlockByNumber",
-            "params": ["0x65", false]
-        })))
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body_from_request(move |req| {
-            let body: serde_json::Value =
-                serde_json::from_slice(req.body().expect("request body")).unwrap();
-            let id = body["id"].as_u64().unwrap();
-            json!({ "jsonrpc": "2.0", "id": id, "result": block_101_json })
-                .to_string()
-                .into_bytes()
-        })
-        .expect(1)
-        .create_async()
-        .await;
-    let logs_mock = server
-        .mock("POST", "/")
-        .match_body(Matcher::AllOf(vec![
-            Matcher::Regex("eth_getLogs".to_string()),
-            Matcher::Regex(format!(r#""blockHash"\s*:\s*"0x{:064x}""#, 101u64)),
-        ]))
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body_from_request(move |req| {
-            let body: serde_json::Value =
-                serde_json::from_slice(req.body().expect("request body")).unwrap();
-            let id = body["id"].as_u64().unwrap();
-            json!({ "jsonrpc": "2.0", "id": id, "result": unordered_logs })
-                .to_string()
-                .into_bytes()
-        })
-        .expect(1)
-        .create_async()
-        .await;
+    let (block_mock, logs_mock) = mock_block_and_logs(&mut server, 101, unordered_logs).await;
 
     ethereum_indexer
         .process_catchup_item(

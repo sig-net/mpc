@@ -1,14 +1,21 @@
+use std::sync::Arc;
+
 use alloy::eips::BlockNumberOrTag;
 use alloy::primitives::{Address, B256};
-use alloy::rpc::types::{Block, BlockId, Log, TransactionReceipt};
+use alloy::rpc::types::{Block, BlockId, TransactionReceipt};
+use alloy::transports::{
+    HttpError, RpcError as AlloyRpcError, TransportError as AlloyTransportError, TransportErrorKind,
+};
 use futures_util::{Stream, StreamExt, stream};
 
 use crate::EthConfig;
 use crate::config::RpcConfig;
-use crate::rpc::RpcEthereumClient;
+use crate::rpc::{BlockLogs, BlockLogsTarget, RpcEthereumClient};
 #[cfg(test)]
 use mpc_chain_integration_core::utils::retry::RetryConfig;
-use mpc_chain_integration_core::utils::retry::{SharedBackoff, retry_rpc};
+use mpc_chain_integration_core::utils::retry::{
+    RpcFailure, SharedBackoff, is_retryable, retry_rpc,
+};
 
 /// Block number alias shared by the client and indexer.
 pub type BlockNumber = u64;
@@ -25,50 +32,115 @@ pub fn block_may_contain_logs(block: &Block, address: Address) -> bool {
     block.header.logs_bloom.contains_raw_log(address, &[])
 }
 
-/// Identifies a specific fetched block `(hash, number)` for EIP-234
-/// hash-pinned `eth_getLogs` queries and response validation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BlockLogsTarget {
-    pub block_hash: B256,
-    pub block_number: BlockNumber,
-}
-
-impl BlockLogsTarget {
-    #[cfg(test)]
-    pub const fn new(block_hash: B256, block_number: BlockNumber) -> Self {
-        Self {
-            block_hash,
-            block_number,
-        }
-    }
-
-    pub fn from_block(block: &Block) -> Self {
-        Self {
-            block_hash: block.header.hash,
-            block_number: block.header.number,
-        }
-    }
-}
-
-/// Build the EIP-234 `eth_getLogs` filter for a single `address` pinned to
-/// `block_hash`.
-pub(crate) fn logs_filter(address: Address, block_hash: B256) -> alloy::rpc::types::Filter {
-    alloy::rpc::types::Filter::new()
-        .address(address)
-        .at_block_hash(block_hash)
-}
-
 /// Catchup item yielded by `EthereumClient::catchup_batch_stream` and
 /// consumed by [`crate::EthereumIndexer::process_catchup_item`].
 #[derive(Debug, Clone)]
 pub enum CatchupItem {
     /// A block fetched as part of a catchup batch, plus its validated contract
-    /// logs pre-sorted in canonical `(transaction_index, log_index)` order
-    /// (`Vec::new()` when the block has no relevant logs).
-    BatchBlock { block: Box<Block>, logs: Vec<Log> },
+    /// logs sorted in canonical `(transaction_index, log_index)` order
+    /// ([`BlockLogs::default()`] when the block has no relevant logs).
+    BatchBlock { block: Box<Block>, logs: BlockLogs },
     /// A block that was missing (or whose logs batch failed) during catchup.
     /// `process_catchup_item` refetches both the block and its logs individually.
     Missing(BlockId),
+}
+
+#[cfg_attr(test, derive(Debug))]
+struct LogsBatchFailure {
+    attempts: u32,
+    error: anyhow::Error,
+}
+
+struct LogsRpcErrorSummary {
+    kind: &'static str,
+    http_status: Option<u16>,
+    rpc_code: Option<i64>,
+}
+
+/// Extracts sanitized diagnostic fields from an `eth_getLogs` error chain
+/// without formatting raw transport messages, which can carry authenticated
+/// RPC URLs (`reqwest::Error`) or raw response bodies (`HttpError`).
+fn summarize_logs_rpc_error(err: &anyhow::Error) -> LogsRpcErrorSummary {
+    for cause in err.chain() {
+        if let Some(failure) = cause.downcast_ref::<RpcFailure>() {
+            return LogsRpcErrorSummary {
+                kind: "invalid_log_metadata",
+                http_status: failure.status().map(|s| s.as_u16()),
+                rpc_code: failure.code(),
+            };
+        }
+        if let Some(http) = cause.downcast_ref::<HttpError>() {
+            return LogsRpcErrorSummary {
+                kind: "http_status",
+                http_status: Some(http.status),
+                rpc_code: None,
+            };
+        }
+        if let Some(rpc_err) = cause.downcast_ref::<AlloyTransportError>() {
+            return match rpc_err {
+                AlloyRpcError::Transport(TransportErrorKind::HttpError(http)) => {
+                    LogsRpcErrorSummary {
+                        kind: "http_status",
+                        http_status: Some(http.status),
+                        rpc_code: None,
+                    }
+                }
+                AlloyRpcError::Transport(TransportErrorKind::MissingBatchResponse(_)) => {
+                    LogsRpcErrorSummary {
+                        kind: "missing_batch_response",
+                        http_status: None,
+                        rpc_code: None,
+                    }
+                }
+                AlloyRpcError::Transport(TransportErrorKind::BackendGone) => LogsRpcErrorSummary {
+                    kind: "backend_gone",
+                    http_status: None,
+                    rpc_code: None,
+                },
+                AlloyRpcError::Transport(_) => LogsRpcErrorSummary {
+                    kind: "transport",
+                    http_status: None,
+                    rpc_code: None,
+                },
+                AlloyRpcError::ErrorResp(payload) => LogsRpcErrorSummary {
+                    kind: "json_rpc_error",
+                    http_status: None,
+                    rpc_code: Some(payload.code),
+                },
+                AlloyRpcError::NullResp => LogsRpcErrorSummary {
+                    kind: "null_response",
+                    http_status: None,
+                    rpc_code: None,
+                },
+                AlloyRpcError::DeserError { .. } => LogsRpcErrorSummary {
+                    kind: "deserialization",
+                    http_status: None,
+                    rpc_code: None,
+                },
+                AlloyRpcError::SerError(_) => LogsRpcErrorSummary {
+                    kind: "serialization",
+                    http_status: None,
+                    rpc_code: None,
+                },
+                AlloyRpcError::LocalUsageError(_) | AlloyRpcError::UnsupportedFeature(_) => {
+                    LogsRpcErrorSummary {
+                        kind: "client_error",
+                        http_status: None,
+                        rpc_code: None,
+                    }
+                }
+            };
+        }
+    }
+
+    let is_timeout = err
+        .chain()
+        .any(|cause| cause.to_string().starts_with("Operation timed out after"));
+    LogsRpcErrorSummary {
+        kind: if is_timeout { "timeout" } else { "other" },
+        http_status: None,
+        rpc_code: None,
+    }
 }
 
 /// Intermediate state of a block during catchup batch processing.
@@ -128,14 +200,30 @@ async fn fetch_catchup_batch(
     // Fetch logs for bloom-positive blocks. On failure, `logs_iter` is `None`
     // so every `PendingLogs` slot degrades to `CatchupItem::Missing(block_id)`
     // and the caller refetches those blocks individually.
-    let mut logs_iter = if logs_targets.is_empty() {
-        None
-    } else {
-        client
-            .get_logs_batch(contract_address, &logs_targets)
-            .await
-            .ok()
-            .map(IntoIterator::into_iter)
+    let mut logs_iter = match logs_targets.as_slice() {
+        [] => None,
+        [first, ..] => {
+            let last = logs_targets.last().expect("non-empty logs_targets");
+            match client.get_logs_batch(contract_address, &logs_targets).await {
+                Ok(logs) => Some(logs.into_iter()),
+                Err(failure) => {
+                    let diag = summarize_logs_rpc_error(&failure.error);
+                    tracing::warn!(
+                        num_logs_targets = logs_targets.len(),
+                        first_block = first.block_number,
+                        last_block = last.block_number,
+                        attempts = failure.attempts,
+                        retries_exhausted = is_retryable(&failure.error),
+                        rpc_host = %client.rpc_host,
+                        error_kind = diag.kind,
+                        http_status = diag.http_status,
+                        rpc_code = diag.rpc_code,
+                        "get_logs_batch failed; falling back to per-block refetch"
+                    );
+                    None
+                }
+            }
+        }
     };
 
     let items: Vec<CatchupItem> = slots
@@ -144,7 +232,7 @@ async fn fetch_catchup_batch(
             BlockSlot::Missing(block_id) => CatchupItem::Missing(block_id),
             BlockSlot::NoLogs(block) => CatchupItem::BatchBlock {
                 block: Box::new(block),
-                logs: Vec::new(),
+                logs: BlockLogs::default(),
             },
             BlockSlot::PendingLogs(block, block_id) => {
                 let Some(logs) = logs_iter.as_mut().and_then(Iterator::next) else {
@@ -167,6 +255,7 @@ async fn fetch_catchup_batch(
 #[derive(Clone)]
 pub struct EthereumClient {
     rpc_client: RpcEthereumClient,
+    rpc_host: Arc<str>,
     rpc: RpcConfig,
     /// Global 429 cooldown gate shared by all RPC calls through this client
     shared_backoff: SharedBackoff,
@@ -177,8 +266,14 @@ impl EthereumClient {
         eth: EthConfig,
         shared_backoff: SharedBackoff,
     ) -> anyhow::Result<EthereumClient> {
+        let rpc_host: Arc<str> = eth
+            .execution_rpc_http_url
+            .host_str()
+            .unwrap_or("<unknown>")
+            .into();
         Ok(Self {
             rpc_client: RpcEthereumClient::new(eth.execution_rpc_http_url),
+            rpc_host,
             rpc: eth.rpc.clone(),
             shared_backoff,
         })
@@ -269,7 +364,7 @@ impl EthereumClient {
         &self,
         address: Address,
         target: BlockLogsTarget,
-    ) -> anyhow::Result<Vec<Log>> {
+    ) -> anyhow::Result<BlockLogs> {
         retry_rpc!(
             self.rpc.timeout,
             self.rpc.retry,
@@ -280,20 +375,43 @@ impl EthereumClient {
     }
 
     /// Fetch `eth_getLogs` for multiple blocks in a single JSON-RPC batch POST,
-    /// returning one `Vec<Log>` per input `target`, in input order.
+    /// returning one [`BlockLogs`] per input `target`, in input order.
     /// Each request is address-filtered to `address` and hash-pinned.
-    pub(crate) async fn get_logs_batch(
+    async fn get_logs_batch(
         &self,
         address: Address,
         targets: &[BlockLogsTarget],
-    ) -> anyhow::Result<Vec<Vec<Log>>> {
+    ) -> Result<Vec<BlockLogs>, LogsBatchFailure> {
+        let max_retries = self.rpc.retry.max_times;
+        let num_logs_targets = targets.len();
+        let mut attempts = 1u32;
         retry_rpc!(
             self.rpc.batch_timeout,
             self.rpc.retry,
             self.shared_backoff,
             "get_logs_batch",
+            |attempt, err, sleep| {
+                attempts = attempt + 1;
+                if let Some(count) = mpc_utils::throttle::check("ethereum:get-logs-batch-retry") {
+                    let diag = summarize_logs_rpc_error(err);
+                    tracing::warn!(
+                        count,
+                        operation = "get_logs_batch",
+                        num_logs_targets,
+                        attempt,
+                        max_retries,
+                        rpc_host = %self.rpc_host,
+                        error_kind = diag.kind,
+                        http_status = diag.http_status,
+                        rpc_code = diag.rpc_code,
+                        retry_in = ?sleep,
+                        "get_logs_batch attempt failed; retrying"
+                    );
+                }
+            },
             { self.rpc_client.get_logs_batch(address, targets).await }
         )
+        .map_err(|error| LogsBatchFailure { attempts, error })
     }
 
     /// Stream [`CatchupItem`]s for `[start_block, end_block)` in block order.
@@ -1220,5 +1338,179 @@ mod tests {
         );
         assert!(stream.next().await.is_none());
         logs_mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn catchup_batch_logs_warning_with_bounds_when_get_logs_batch_fails() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buf = SharedBuf::default();
+        let writer_buf = buf.clone();
+        // Keep a second scoped dispatch registered so callsites first reached by a
+        // parallel test register against all live dispatches rather than NoSubscriber.
+        let _registration_guard = tracing::subscriber::set_default(tracing_subscriber::registry());
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer_buf.clone())
+            .finish();
+        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+
+        let mut server = mockito::Server::new_async().await;
+        let contract_address = Address::with_last_byte(0x42);
+        let bloom = test_utils::bloom_containing_address(contract_address);
+        let rpc_path = "/v2/secret-path-key-sentinel?api_key=secret-query-key-sentinel";
+
+        // Blocks 10 and 12 are bloom-positive; block 11 is bloom-negative.
+        server
+            .mock("POST", rpc_path)
+            .match_body(Matcher::Regex("eth_getBlockByNumber".to_string()))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                json!([
+                    test_utils::block_response_with_bloom(0, 10, &bloom),
+                    test_utils::block_response(1, 11),
+                    test_utils::block_response_with_bloom(2, 12, &bloom),
+                ])
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let logs_mock = server
+            .mock("POST", rpc_path)
+            .match_body(Matcher::Regex("eth_getLogs".to_string()))
+            .with_status(500)
+            .with_body("upstream failure: secret-body-token-sentinel")
+            .expect(3)
+            .create_async()
+            .await;
+
+        let authenticated_url = format!("{}{rpc_path}", server.url());
+        let client = test_utils::create_test_ethereum_client(&authenticated_url).await;
+        let items: Vec<CatchupItem> = client
+            .catchup_batch_stream(10, 13, contract_address)
+            .collect::<Vec<_>>()
+            .await;
+
+        assert!(matches!(
+            items.as_slice(),
+            [
+                CatchupItem::Missing(BlockId::Number(BlockNumberOrTag::Number(10))),
+                CatchupItem::BatchBlock { block, logs },
+                CatchupItem::Missing(BlockId::Number(BlockNumberOrTag::Number(12))),
+            ] if block.header.number == 11 && logs.is_empty()
+        ));
+        logs_mock.assert_async().await;
+
+        // Also exercise a reqwest connection-refused transport error carrying
+        // credentials, path, and query parameters in the URL through the full
+        // catchup fallback path so host-only logging is asserted even when
+        // intermediate retry logs are rate-limited.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let one_block_body =
+            json!([test_utils::block_response_with_bloom(0, 20, &bloom)]).to_string();
+        let server_task = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let (mut sock, _) = listener.accept().await.unwrap();
+            drop(listener);
+
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let header_end = loop {
+                let n = sock.read(&mut chunk).await.expect("read request headers");
+                assert!(n > 0, "unexpected EOF before HTTP headers completed");
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let headers = std::str::from_utf8(&raw[..header_end]).expect("valid utf8 headers");
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, val) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| val.trim().parse::<usize>().expect("numeric content-length"))
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + content_length {
+                let n = sock.read(&mut chunk).await.expect("read request body");
+                assert!(n > 0, "unexpected EOF before HTTP body completed");
+                raw.extend_from_slice(&chunk[..n]);
+            }
+
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                one_block_body.len(),
+                one_block_body
+            );
+            sock.write_all(resp.as_bytes())
+                .await
+                .expect("write response");
+            sock.shutdown().await.expect("shutdown response socket");
+        });
+
+        let unreachable_logs_client = test_utils::create_test_ethereum_client(&format!(
+            "http://user:secret-auth-sentinel@127.0.0.1:{port}/v2/secret-url-key-sentinel?token=secret-url-query-sentinel"
+        ))
+        .await;
+        let transport_items: Vec<CatchupItem> = unreachable_logs_client
+            .catchup_batch_stream(20, 21, contract_address)
+            .collect::<Vec<_>>()
+            .await;
+        server_task.await.expect("one-shot block server task");
+        assert!(matches!(
+            transport_items.as_slice(),
+            [CatchupItem::Missing(BlockId::Number(
+                BlockNumberOrTag::Number(20)
+            ))]
+        ));
+
+        let captured = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            captured.contains("get_logs_batch failed; falling back to per-block refetch")
+                && captured.contains("num_logs_targets=2")
+                && captured.contains("first_block=10")
+                && captured.contains("last_block=12")
+                && captured.contains("attempts=3")
+                && captured.contains("retries_exhausted=true")
+                && captured.contains("http_status=500")
+                && captured.contains("error_kind=\"http_status\"")
+                && captured.contains("error_kind=\"transport\"")
+                && captured.contains("rpc_host=127.0.0.1"),
+            "expected structured sanitized get_logs_batch warnings, got:\n{captured}"
+        );
+        for secret in [
+            "secret-path-key-sentinel",
+            "secret-query-key-sentinel",
+            "secret-body-token-sentinel",
+            "secret-auth-sentinel",
+            "secret-url-key-sentinel",
+            "secret-url-query-sentinel",
+        ] {
+            assert!(
+                !captured.contains(secret),
+                "captured logs must not leak {secret:?}, got:\n{captured}"
+            );
+        }
     }
 }

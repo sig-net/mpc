@@ -5,16 +5,85 @@ use alloy::rpc::client::{ClientBuilder, RpcClient};
 use alloy::rpc::types::{Block, BlockId, Log, Transaction, TransactionReceipt};
 use serde_json::json;
 
+use std::ops::Deref;
+
 use anyhow::Context as _;
 use mpc_chain_integration_core::utils::retry::RpcFailure;
 
 #[cfg(feature = "bench")]
 use crate::bench;
-use crate::client::{BlockLogsTarget, MaybeBlock, logs_filter};
+use crate::client::{BlockNumber, MaybeBlock};
 
 // This is more than likely limited by the RPC provider, but alchemy
 // supports archive nodes, so we effectively can go as far back as needed.
 pub const MAX_CATCHUP_BLOCKS: u64 = u64::MAX;
+
+/// Identifies a specific fetched block `(hash, number)` for EIP-234
+/// hash-pinned `eth_getLogs` queries and response validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BlockLogsTarget {
+    pub block_hash: B256,
+    pub block_number: BlockNumber,
+}
+
+impl BlockLogsTarget {
+    #[cfg(test)]
+    pub const fn new(block_hash: B256, block_number: BlockNumber) -> Self {
+        Self {
+            block_hash,
+            block_number,
+        }
+    }
+
+    pub fn from_block(block: &Block) -> Self {
+        Self {
+            block_hash: block.header.hash,
+            block_number: block.header.number,
+        }
+    }
+}
+
+/// Contract logs for a single block, validated against the block identity and
+/// contract address and sorted in canonical `(transaction_index, log_index)`
+/// execution order.
+#[derive(Debug, Clone, Default)]
+pub struct BlockLogs(Vec<Log>);
+
+impl BlockLogs {
+    pub(crate) fn validated(
+        target: BlockLogsTarget,
+        address: Address,
+        mut logs: Vec<Log>,
+    ) -> anyhow::Result<Self> {
+        validate_and_sort_block_logs(target, address, &mut logs)?;
+        Ok(Self(logs))
+    }
+}
+
+impl Deref for BlockLogs {
+    type Target = [Log];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a BlockLogs {
+    type Item = &'a Log;
+    type IntoIter = std::slice::Iter<'a, Log>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+/// Build the EIP-234 `eth_getLogs` filter for a single `address` pinned to
+/// `block_hash`.
+fn logs_filter(address: Address, block_hash: B256) -> alloy::rpc::types::Filter {
+    alloy::rpc::types::Filter::new()
+        .address(address)
+        .at_block_hash(block_hash)
+}
 
 /// JSON-RPC read client over a plain alloy HTTP transport. Retry, timeout,
 /// and 429-gating policy live one layer up in [`crate::client::EthereumClient`];
@@ -143,16 +212,16 @@ impl RpcEthereumClient {
     /// Fetch all logs emitted by `address` within `target` via a single
     /// EIP-234 hash-pinned `eth_getLogs` call, server-filtered to `address`.
     ///
-    /// A block with no logs at `address` returns an empty `Vec`.
+    /// A block with no logs at `address` returns an empty [`BlockLogs`].
     pub async fn get_logs(
         &self,
         address: Address,
         target: BlockLogsTarget,
-    ) -> anyhow::Result<Vec<Log>> {
+    ) -> anyhow::Result<BlockLogs> {
         #[cfg(feature = "bench")]
         bench::rpc_inc("eth_getLogs");
 
-        let mut logs = self
+        let logs = self
             .client
             .request::<_, Vec<Log>>("eth_getLogs", (logs_filter(address, target.block_hash),))
             .await
@@ -160,13 +229,12 @@ impl RpcEthereumClient {
                 "failed to get logs for {address:#x} at {:#x}",
                 target.block_hash
             ))?;
-        validate_and_sort_block_logs(target, address, &mut logs)
-            .context("eth_getLogs returned inconsistent log metadata")?;
-        Ok(logs)
+        BlockLogs::validated(target, address, logs)
+            .context("eth_getLogs returned inconsistent log metadata")
     }
 
     /// Fetch `eth_getLogs` for multiple blocks in a single JSON-RPC batch POST,
-    /// returning one `Vec<Log>` per input `target`, in input order.
+    /// returning one [`BlockLogs`] per input `target`, in input order.
     ///
     /// All requests share the same `address` and pin to `target.block_hash`
     /// (EIP-234). Every response must be a JSON array whose logs match `target`
@@ -175,7 +243,7 @@ impl RpcEthereumClient {
         &self,
         address: Address,
         targets: &[BlockLogsTarget],
-    ) -> anyhow::Result<Vec<Vec<Log>>> {
+    ) -> anyhow::Result<Vec<BlockLogs>> {
         if targets.is_empty() {
             return Ok(Vec::new());
         }
@@ -202,12 +270,12 @@ impl RpcEthereumClient {
 
         let mut results = Vec::with_capacity(targets.len());
         for (waiter, &target) in waiters.into_iter().zip(targets) {
-            let mut logs = waiter
+            let logs = waiter
                 .await
                 .context("eth_getLogs batch member failed".to_string())?;
-            validate_and_sort_block_logs(target, address, &mut logs)
+            let validated = BlockLogs::validated(target, address, logs)
                 .context("eth_getLogs batch member returned inconsistent log metadata")?;
-            results.push(logs);
+            results.push(validated);
         }
         Ok(results)
     }
@@ -314,7 +382,7 @@ fn validate_fetched_block(block_id: BlockId, block: &Block) -> anyhow::Result<()
 /// `expected_address`, is not reorg-removed, carries mined position fields,
 /// and has strictly consistent `(transaction_index, log_index)` ordering,
 /// sorting `logs` in place in canonical intra-block execution order.
-pub(crate) fn validate_and_sort_block_logs(
+fn validate_and_sort_block_logs(
     target: BlockLogsTarget,
     expected_address: Address,
     logs: &mut [Log],
@@ -759,6 +827,29 @@ mod tests {
                 bad_num["blockNumber"] = json!("0x400");
                 vec![bad_num]
             }),
+            ("null transactionIndex", {
+                let mut missing_tx_idx = log_value(addr, 0xab, 0);
+                missing_tx_idx["transactionIndex"] = serde_json::Value::Null;
+                vec![missing_tx_idx]
+            }),
+            ("omitted transactionIndex", {
+                let mut missing_tx_idx = log_value(addr, 0xab, 0);
+                missing_tx_idx
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("transactionIndex");
+                vec![missing_tx_idx]
+            }),
+            ("null logIndex", {
+                let mut missing_log_idx = log_value(addr, 0xab, 0);
+                missing_log_idx["logIndex"] = serde_json::Value::Null;
+                vec![missing_log_idx]
+            }),
+            ("omitted logIndex", {
+                let mut missing_log_idx = log_value(addr, 0xab, 0);
+                missing_log_idx.as_object_mut().unwrap().remove("logIndex");
+                vec![missing_log_idx]
+            }),
             (
                 "duplicate (transactionIndex, logIndex)",
                 vec![
@@ -996,6 +1087,33 @@ mod tests {
         let err = trace_output_to_bytes(B256::ZERO, &serde_json::Value::Null)
             .expect_err("null trace result should fail");
         assert!(format!("{err}").contains("is not a call frame"));
+    }
+
+    #[test]
+    fn block_logs_validated_sorts_by_transaction_and_log_index() {
+        let addr = Address::with_last_byte(0x42);
+        let target = target_for(7);
+        let raw: Vec<Log> = vec![
+            serde_json::from_value(log_value_at(addr, 7, 1, 3)).unwrap(),
+            serde_json::from_value(log_value_at(addr, 7, 0, 1)).unwrap(),
+            serde_json::from_value(log_value_at(addr, 7, 1, 2)).unwrap(),
+            serde_json::from_value(log_value_at(addr, 7, 0, 0)).unwrap(),
+        ];
+
+        let logs = BlockLogs::validated(target, addr, raw).expect("valid logs");
+        let positions: Vec<_> = (&logs)
+            .into_iter()
+            .map(|l| (l.transaction_index, l.log_index))
+            .collect();
+        assert_eq!(
+            positions,
+            vec![
+                (Some(0), Some(0)),
+                (Some(0), Some(1)),
+                (Some(1), Some(2)),
+                (Some(1), Some(3)),
+            ]
+        );
     }
 
     #[test]

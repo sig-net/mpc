@@ -1,12 +1,13 @@
 use crate::EthConfig;
 use crate::abi::ChainSignatures;
-use crate::client::{BlockLogsTarget, CatchupItem, EthereumClient, block_may_contain_logs};
+use crate::client::{CatchupItem, EthereumClient, block_may_contain_logs};
 use crate::event_parsing::{parse_respond_log, sign_request_from_filtered_log};
 use crate::execution_watcher::{ExecutionWatcher, WatcherGateState};
 use crate::finalized_head::{FinalizedHeadTracker, FinalizedHeadWatcher};
+use crate::rpc::{BlockLogs, BlockLogsTarget};
 use alloy::eips::BlockNumberOrTag;
 use alloy::primitives::Address;
-use alloy::rpc::types::{Block, BlockId, Log};
+use alloy::rpc::types::{Block, BlockId};
 use alloy::sol_types::SolEvent;
 use anyhow::Context as _;
 use async_trait::async_trait;
@@ -109,9 +110,9 @@ impl<S: StateManager, T: ChainTelemetry> EthereumIndexer<S, T> {
 
     /// Fetch the contract-relevant logs for a single `block`, gated by its
     /// bloom filter and pinned to `block.header.hash` (EIP-234).
-    async fn fetch_block_logs(&self, block: &Block) -> anyhow::Result<Vec<Log>> {
+    async fn fetch_block_logs(&self, block: &Block) -> anyhow::Result<BlockLogs> {
         if !block_may_contain_logs(block, self.contract_address) {
-            return Ok(Vec::new());
+            return Ok(BlockLogs::default());
         }
         self.client
             .get_logs(self.contract_address, BlockLogsTarget::from_block(block))
@@ -123,7 +124,7 @@ impl<S: StateManager, T: ChainTelemetry> EthereumIndexer<S, T> {
         &self,
         events_tx: &mpsc::Sender<ChainEvent>,
         block: &Block,
-        relevant_logs: &[Log],
+        relevant_logs: &BlockLogs,
     ) -> anyhow::Result<()> {
         let block_number = block.header.number;
 
@@ -152,11 +153,12 @@ impl<S: StateManager, T: ChainTelemetry> EthereumIndexer<S, T> {
         Ok(())
     }
 
-    /// Parse the block and its relevant logs into a `ParsedBlock` payload.
+    /// Parse the block and its validated, canonically ordered logs into a
+    /// `ParsedBlock` payload.
     async fn parse_block(
         &self,
         block: &Block,
-        relevant_logs: &[Log],
+        relevant_logs: &BlockLogs,
     ) -> anyhow::Result<ParsedBlock> {
         let block_number = block.header.number;
         let block_hash = block.header.hash;
@@ -168,14 +170,9 @@ impl<S: StateManager, T: ChainTelemetry> EthereumIndexer<S, T> {
             block_hash
         );
 
-        // `RpcEthereumClient` validates and sorts logs in place by
-        // `(transaction_index, log_index)` at the RPC boundary so same-block
-        // `respond(rid)` followed by a re-issued `sign(rid)` settles before
-        // re-admission.
-        debug_assert!(
-            relevant_logs.is_sorted_by_key(|log| (log.transaction_index, log.log_index)),
-            "block logs passed to parse_block must be pre-sorted by (transaction_index, log_index)"
-        );
+        // `BlockLogs` enforces canonical `(transaction_index, log_index)` order
+        // across all builds so same-block `respond(rid)` followed by a
+        // re-issued `sign(rid)` settles before re-admission.
 
         // Derive request-specific entropy from the finalized containing block hash.
         // Unlike PREVRANDAO, which is known before this block is produced, the block
