@@ -467,8 +467,9 @@ async fn test_only_an_unreadable_start_is_an_error() -> anyhow::Result<()> {
     let found = storage.find_checkpoint(chain, above.digest()).await?;
     assert_eq!(found, Some(above));
 
+    // The settlement replaces an unreadable base, so the node must not start from its copy.
     conn.set::<_, _, ()>(key("latest"), "not cbor").await?;
-    assert!(storage.load_start(chain).await.is_err());
+    assert_eq!(storage.load_start(chain).await?, None);
     Ok(())
 }
 

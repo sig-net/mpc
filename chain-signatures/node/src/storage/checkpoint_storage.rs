@@ -354,7 +354,9 @@ impl CheckpointStorage {
                 // Copy what an earlier version stored under `latest` and `pending` to `stored`,
                 // where checkpoints are looked up by digest.
                 let stored = self.stored_key(chain);
-                let base = latest.as_deref().map(decode_checkpoint).transpose()?;
+                let base = latest
+                    .as_deref()
+                    .and_then(|body| read_checkpoint(chain, body));
                 let copy = base.as_ref().map(stored_field).zip(latest.as_ref());
                 let mut copies: Vec<(String, &Body)> = copy.into_iter().collect();
                 let mut unreadable: Option<u64> = None;
@@ -371,8 +373,9 @@ impl CheckpointStorage {
                         .await
                         .context("failed to copy checkpoints")?;
                 }
-                if let Some(base) = base {
-                    return Ok(Some((resets.or(Some(0)), base)));
+                // An unreadable base counts as missing: the node rebases on the settled checkpoint.
+                if latest.is_some() {
+                    return Ok(base.map(|base| (resets.or(Some(0)), base)));
                 }
                 let fields: Vec<String> = conn
                     .hkeys(&stored)
