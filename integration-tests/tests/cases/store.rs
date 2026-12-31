@@ -366,6 +366,15 @@ async fn test_checkpoint_persistence() -> anyhow::Result<()> {
         let found = storage.find_checkpoint(chain, checkpoint.digest()).await?;
         assert_eq!(found, kept.then_some(checkpoint));
     }
+
+    let storage = CheckpointStorage::Redis(pool.clone(), "party1.near".parse()?);
+    let mut tied = [1, 2].map(|request| checkpoint(10, request));
+    tied.sort_by_key(|checkpoint| std::cmp::Reverse(checkpoint.digest()));
+    for checkpoint in &tied {
+        storage.put_checkpoint(checkpoint).await?;
+    }
+    let [_, smallest] = tied;
+    assert_eq!(storage.load_start(chain).await?, Some((None, smallest)));
     Ok(())
 }
 
@@ -429,6 +438,15 @@ async fn test_only_an_unreadable_start_is_an_error() -> anyhow::Result<()> {
     let mut conn = pool.get().await?;
 
     conn.hset::<_, _, _, ()>(key("pending"), "20", "not cbor")
+        .await?;
+    assert!(storage.load_start(chain).await.is_err());
+    let mut body = Vec::new();
+    ciborium::into_writer(&base, &mut body)?;
+    conn.hset::<_, _, _, ()>(key("pending"), "10", &body)
+        .await?;
+    let start = storage.load_start(chain).await?;
+    assert_eq!(start, Some((None, base.clone())));
+    conn.hset::<_, _, _, ()>(key("pending"), "5", "not cbor")
         .await?;
     assert!(storage.load_start(chain).await.is_err());
 

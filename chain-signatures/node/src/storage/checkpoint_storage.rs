@@ -342,37 +342,52 @@ impl CheckpointStorage {
             CheckpointStorage::Redis(pool, _) => {
                 let mut conn = pool.get().await.context("failed to get redis connection")?;
                 type Body = Vec<u8>;
-                let (latest, resets, pending): (Option<Body>, Option<u64>, Vec<Body>) =
+                let (latest, resets, pending): (Option<Body>, Option<u64>, HashMap<String, Body>) =
                     redis::pipe()
                         .atomic()
                         .get(self.base_key(chain))
                         .get(self.resets_key(chain))
-                        .hvals(self.pending_key(chain))
+                        .hgetall(self.pending_key(chain))
                         .query_async(&mut conn)
                         .await
                         .context("failed to load checkpoints")?;
                 // Copy what an earlier version stored under `latest` and `pending` to `stored`,
                 // where checkpoints are looked up by digest.
                 let stored = self.stored_key(chain);
-                for body in latest.iter().chain(&pending) {
-                    let Some(checkpoint) = read_checkpoint(chain, body) else {
-                        // Without a base, the node starts from the lowest of these, so skip none.
-                        anyhow::ensure!(latest.is_some(), "cannot read where to start from");
-                        continue;
-                    };
-                    let field = stored_field(&checkpoint);
-                    conn.hset::<_, _, _, ()>(&stored, field, body)
-                        .await
-                        .context("failed to copy a checkpoint")?;
+                let base = latest.as_deref().map(decode_checkpoint).transpose()?;
+                let copy = base.as_ref().map(stored_field).zip(latest.as_ref());
+                let mut copies: Vec<(String, &Body)> = copy.into_iter().collect();
+                let mut unreadable: Option<u64> = None;
+                for (height, body) in &pending {
+                    match read_checkpoint(chain, body) {
+                        Some(checkpoint) => copies.push((stored_field(&checkpoint), body)),
+                        None => {
+                            unreadable = unreadable.into_iter().chain(field_height(height)).min();
+                        }
+                    }
                 }
-                if let Some(base) = latest {
-                    return Ok(Some((resets.or(Some(0)), decode_checkpoint(&base)?)));
+                if !copies.is_empty() {
+                    conn.hset_multiple::<_, _, _, ()>(&stored, &copies)
+                        .await
+                        .context("failed to copy checkpoints")?;
+                }
+                if let Some(base) = base {
+                    return Ok(Some((resets.or(Some(0)), base)));
                 }
                 let fields: Vec<String> = conn
                     .hkeys(&stored)
                     .await
                     .context("failed to list checkpoints")?;
-                let Some(lowest) = fields.iter().min_by_key(|field| field_height(field)) else {
+                let lowest = fields
+                    .iter()
+                    .filter_map(|field| Some((field_height(field)?, field)))
+                    .min();
+                // Without a base, the node starts from the lowest, so that one must be readable.
+                anyhow::ensure!(
+                    unreadable.is_none_or(|bad| lowest.is_some_and(|(height, _)| height <= bad)),
+                    "cannot read where to start from"
+                );
+                let Some((_, lowest)) = lowest else {
                     return Ok(None);
                 };
                 let body: Body = conn
