@@ -1,23 +1,34 @@
 //! Encryption and wire serialization for peer messages.
 
-use crate::protocol::contract::primitives::ParticipantMap;
+use crate::protocol::contract::primitives::{ParticipantInfo, ParticipantMap};
 
-use crate::protocol::message::types::MessageError;
+use crate::protocol::message::types::{Message, MessageError};
 
 use cait_sith::protocol::Participant;
 use mpc_keys::hpke::{self, Ciphered};
+use near_account_id::AccountId;
 use near_crypto::Signature;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+/// What a [`SignedMessage`] can carry. The signature covers `KIND`, so a
+/// payload of one kind can't pass as another.
+pub trait SignedPayload: Serialize {
+    const KIND: &'static str;
+}
+
+impl SignedPayload for Vec<Message> {
+    const KIND: &'static str = "message";
+}
 
 /// A signed message that can be encrypted. Note that the message's signature is included
 /// in the encrypted message to avoid from it being tampered with without first decrypting.
 #[derive(Serialize, Deserialize)]
 pub struct SignedMessage {
-    /// The message with all it's related info.
+    /// The payload, followed by [`Self::address`]; both in CBOR.
     #[serde(with = "serde_bytes")]
     pub msg: Vec<u8>,
-    /// The signature used to verify the authenticity of the encrypted message.
+    /// Signature by `from` over `msg`.
     pub sig: Signature,
     /// From which particpant the message was sent.
     pub from: Participant,
@@ -26,17 +37,25 @@ pub struct SignedMessage {
 impl SignedMessage {
     pub const ASSOCIATED_DATA: &'static [u8] = b"";
 
-    pub fn encrypt<T: Serialize>(
+    /// What the payload is and for whom. Names the recipient by account, since
+    /// the contract can reuse a participant id.
+    fn address<T: SignedPayload>(to: &AccountId) -> Result<Vec<u8>, MessageError> {
+        cbor_to_bytes(&(T::KIND, to))
+    }
+
+    pub fn encrypt<T: SignedPayload>(
         msg: &T,
         from: Participant,
         sign_sk: &near_crypto::SecretKey,
-        cipher_pk: &hpke::PublicKey,
+        to: &ParticipantInfo,
     ) -> Result<Ciphered, MessageError> {
-        let msg = cbor_to_bytes(msg)?;
+        let mut msg = cbor_to_bytes(msg)?;
+        msg.extend(Self::address::<T>(&to.account_id)?);
         let sig = sign_sk.sign(&msg);
         let msg = Self { msg, sig, from };
         let msg = cbor_to_bytes(&msg)?;
-        let ciphered = cipher_pk
+        let ciphered = to
+            .cipher_pk
             .encrypt(&msg, Self::ASSOCIATED_DATA)
             .inspect_err(|err| {
                 tracing::error!(?err, "failed to encrypt message");
@@ -44,19 +63,23 @@ impl SignedMessage {
         Ok(ciphered)
     }
 
-    pub fn decrypt<T: DeserializeOwned>(
+    pub fn decrypt<T: SignedPayload + DeserializeOwned>(
         encrypted: &Ciphered,
+        me: &AccountId,
         cipher_sk: &hpke::SecretKey,
         participants: &ParticipantMap,
     ) -> Result<T, MessageError> {
-        Self::decrypt_with(encrypted, cipher_sk, participants, |_| Ok(())).map(|(_, msg)| msg)
+        Self::decrypt_with(encrypted, me, cipher_sk, participants, |_| Ok(())).map(|(_, msg)| msg)
     }
 
-    /// Decrypt and verify, returning the authenticated sender (proven by its
-    /// signature) alongside the payload. Sender fields inside the payload
-    /// are unverified claims by the signer.
-    pub fn decrypt_with<T: DeserializeOwned, F: FnMut(&Signature) -> Result<(), MessageError>>(
+    /// Decrypt, verify that the sender signed this for `me`, and return the sender
+    /// with the payload. Sender fields inside the payload are unverified claims.
+    pub fn decrypt_with<
+        T: SignedPayload + DeserializeOwned,
+        F: FnMut(&Signature) -> Result<(), MessageError>,
+    >(
         encrypted: &Ciphered,
+        me: &AccountId,
         cipher_sk: &hpke::SecretKey,
         participants: &ParticipantMap,
         mut check: F,
@@ -78,12 +101,22 @@ impl SignedMessage {
             ));
         }
 
+        // The payload's decoder stops at its end. Older nodes send no address, and
+        // ignore ours.
+        let mut address = msg.as_slice();
+        let payload = cbor_from_reader(&mut address)?;
+        if !address.is_empty() && address != Self::address::<T>(me)? {
+            return Err(MessageError::Verification(
+                "signed message is for another recipient or of another kind",
+            ));
+        }
+
         // Only after verifying: the caller dedups on this signature, so letting
         // an unverified batch through would hand anyone able to reach us a way
         // to fill or evict that cache with signatures of their choosing.
         check(&sig)?;
 
-        Ok((from, cbor_from_bytes(&msg)?))
+        Ok((from, payload))
     }
 }
 
@@ -94,7 +127,12 @@ pub fn cbor_to_bytes<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Messag
     Ok(buf)
 }
 
-pub(crate) fn cbor_from_bytes<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, MessageError> {
+pub(crate) fn cbor_from_bytes<T: DeserializeOwned>(mut bytes: &[u8]) -> Result<T, MessageError> {
+    cbor_from_reader(&mut bytes)
+}
+
+/// Decode one value and leave the rest in `bytes`.
+fn cbor_from_reader<T: DeserializeOwned>(bytes: &mut &[u8]) -> Result<T, MessageError> {
     ciborium::from_reader(bytes).map_err(|err| MessageError::CborConversion(err.to_string()))
 }
 
@@ -118,12 +156,16 @@ mod tests {
     use super::*;
     use crate::protocol::ParticipantInfo;
     use crate::protocol::contract::primitives::{ParticipantMap, Participants};
-    use crate::protocol::message::{GeneratingMessage, Message, SignatureMessage, TripleMessage};
+    use crate::protocol::message::{
+        GeneratingMessage, Message, PositMessage, PositProtocolId, SignatureMessage, TripleMessage,
+    };
+    use crate::protocol::posit::PositAction;
 
     use cait_sith::protocol::Participant;
     use mpc_keys::hpke::{self, Ciphered};
     use mpc_primitives::SignId;
     use serde::{Deserialize, Serialize, de::DeserializeOwned};
+    use std::collections::BTreeMap;
 
     #[test]
     fn test_sending_encrypted_message() {
@@ -151,17 +193,13 @@ mod tests {
         let sign_sk =
             near_crypto::SecretKey::from_seed(near_crypto::KeyType::ED25519, "sign-encrypt0");
         let from = Participant::from(7);
+        let info = ParticipantInfo {
+            sign_pk: sign_sk.public_key(),
+            cipher_pk,
+            ..ParticipantInfo::new(7)
+        };
         let mut participants = Participants::default();
-        participants.insert(
-            &from,
-            ParticipantInfo {
-                sign_pk: sign_sk.public_key(),
-                cipher_pk: cipher_pk.clone(),
-                id: from.into(),
-                url: "http://localhost:3030".to_string(),
-                account_id: "test.near".parse().unwrap(),
-            },
-        );
+        participants.insert(&from, info.clone());
         let participants = ParticipantMap::One(participants);
 
         let batch = vec![Message::Triple(TripleMessage {
@@ -171,13 +209,59 @@ mod tests {
             data: vec![128u8; 1024],
             timestamp: 1234567,
         })];
-        let encrypted = SignedMessage::encrypt(&batch, from, &sign_sk, &cipher_pk).unwrap();
+        let encrypted = SignedMessage::encrypt(&batch, from, &sign_sk, &info).unwrap();
         let decrypted_batch: Vec<Message> =
-            SignedMessage::decrypt(&encrypted, &cipher_sk, &participants).unwrap();
+            SignedMessage::decrypt(&encrypted, &info.account_id, &cipher_sk, &participants)
+                .unwrap();
 
         assert_eq!(
             batch, decrypted_batch,
             "batch messages did not get encrypted and decrypted correctly"
+        );
+
+        // Signed for another recipient, or as another kind of payload.
+        #[derive(Debug, Serialize, Deserialize)]
+        struct OtherKind(Vec<Message>);
+        impl SignedPayload for OtherKind {
+            const KIND: &'static str = "other";
+        }
+        let other = "other.near".parse().unwrap();
+        let result =
+            SignedMessage::decrypt::<Vec<Message>>(&encrypted, &other, &cipher_sk, &participants);
+        assert!(matches!(result, Err(MessageError::Verification(_))));
+        let result = SignedMessage::decrypt::<OtherKind>(
+            &encrypted,
+            &info.account_id,
+            &cipher_sk,
+            &participants,
+        );
+        assert!(matches!(result, Err(MessageError::Verification(_))));
+    }
+
+    /// Nodes must agree on these bytes.
+    #[test]
+    fn test_address_is_stable() {
+        let address = SignedMessage::address::<Vec<Message>>(&"a.near".parse().unwrap());
+        assert_eq!(address.unwrap(), b"\x82\x67message\x66a.near");
+    }
+
+    /// Nodes read a posit without this key as one from an older node.
+    #[test]
+    fn test_posit_epoch_on_the_wire() {
+        let posit = |epoch| PositMessage {
+            id: PositProtocolId::Triple(1),
+            epoch,
+            from: Participant::from(7),
+            action: PositAction::Propose,
+        };
+        let encoded = cbor_to_bytes(&posit(Some(3))).unwrap();
+        let mut fields: BTreeMap<String, ciborium::Value> = cbor_from_bytes(&encoded).unwrap();
+        assert_eq!(fields.remove("epoch"), Some(3.into()));
+
+        let older = cbor_to_bytes(&fields).unwrap();
+        assert_eq!(
+            cbor_from_bytes::<PositMessage>(&older).unwrap(),
+            posit(None)
         );
     }
 
@@ -271,17 +355,13 @@ mod tests {
         let (cipher_sk, cipher_pk) = mpc_keys::hpke::generate();
         let sign_sk =
             near_crypto::SecretKey::from_seed(near_crypto::KeyType::ED25519, "sign-encrypt1");
+        let info = ParticipantInfo {
+            sign_pk: sign_sk.public_key(),
+            cipher_pk,
+            ..ParticipantInfo::new(from.into())
+        };
         let mut participants = Participants::default();
-        participants.insert(
-            &from,
-            ParticipantInfo {
-                sign_pk: sign_sk.public_key(),
-                cipher_pk: cipher_pk.clone(),
-                id: from.into(),
-                url: "http://localhost:3030".to_string(),
-                account_id: "test.near".parse().unwrap(),
-            },
-        );
+        participants.insert(&from, info.clone());
         let participants = ParticipantMap::One(participants);
 
         // Test forward compatibility
@@ -307,7 +387,7 @@ mod tests {
                 timestamp: 1234567,
             }),
         ];
-        let encrypted = SignedMessage::encrypt(&old_batch, from, &sign_sk, &cipher_pk).unwrap();
+        let encrypted = SignedMessage::encrypt(&old_batch, from, &sign_sk, &info).unwrap();
         let new_batch: Vec<NewMessage> = NewSignedMessage::decrypt(&encrypted, &cipher_sk);
         assert_eq!(
             new_batch, old_batch,
@@ -326,9 +406,10 @@ mod tests {
             }),
             NewMessage::NewVariant("hello".to_string()),
         ];
-        let new_ciphered = NewSignedMessage::encrypt(&new_batch, from, &sign_sk, &cipher_pk);
+        let new_ciphered = NewSignedMessage::encrypt(&new_batch, from, &sign_sk, &info.cipher_pk);
         let old_batch: Vec<Message> =
-            SignedMessage::decrypt(&new_ciphered, &cipher_sk, &participants).unwrap();
+            SignedMessage::decrypt(&new_ciphered, &info.account_id, &cipher_sk, &participants)
+                .unwrap();
         assert_eq!(
             new_batch, old_batch,
             "encrypt/decrypt failed backward compatibility"
@@ -368,7 +449,11 @@ mod tests {
         let (_cipher_sk, cipher_pk) = hpke::generate();
         let sign_sk =
             near_crypto::SecretKey::from_seed(near_crypto::KeyType::ED25519, "sign-encrypt0");
-        let ciphered = SignedMessage::encrypt(&batch, from, &sign_sk, &cipher_pk).unwrap();
+        let to = ParticipantInfo {
+            cipher_pk,
+            ..ParticipantInfo::new(1)
+        };
+        let ciphered = SignedMessage::encrypt(&batch, from, &sign_sk, &to).unwrap();
         let ciphered_bytesize = ciphered.text.len();
 
         let margin_percent = 0.05;

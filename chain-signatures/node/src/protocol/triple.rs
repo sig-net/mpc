@@ -493,7 +493,13 @@ impl TripleSpawner {
             PositInternalAction::None | PositInternalAction::Abort => {}
             PositInternalAction::Reply(action) => {
                 self.msg
-                    .send_posit(self.me, from, PositProtocolId::Triple(id), action)
+                    .send_posit(
+                        self.me,
+                        from,
+                        self.epoch,
+                        PositProtocolId::Triple(id),
+                        action,
+                    )
                     .await;
             }
             PositInternalAction::StartProtocol(participants, positor) => {
@@ -511,6 +517,7 @@ impl TripleSpawner {
             .broadcast_posit(
                 self.me,
                 active,
+                self.epoch,
                 PositProtocolId::Triple(pair_id),
                 PositAction::Propose,
             )
@@ -551,6 +558,7 @@ impl TripleSpawner {
             .broadcast_posit(
                 self.me,
                 &participants,
+                self.epoch,
                 PositProtocolId::Triple(id),
                 PositAction::Start(participants.clone()),
             )

@@ -20,6 +20,7 @@ use crate::protocol::message::types::{
 use cait_sith::protocol::Participant;
 use mpc_keys::hpke::{self, Ciphered};
 use mpc_primitives::SignId;
+use near_account_id::AccountId;
 use near_crypto::Signature;
 use tokio::sync::mpsc;
 
@@ -203,16 +204,18 @@ impl MessageInbox {
     fn decrypt(
         &mut self,
         encrypted: &Ciphered,
+        my_account: &AccountId,
         cipher_sk: &hpke::SecretKey,
         participants: &ParticipantMap,
     ) -> Option<(Participant, Vec<Message>)> {
-        let decrypted = SignedMessage::decrypt_with(encrypted, cipher_sk, participants, |sig| {
-            if self.idempotent.put(sig.clone(), ()).is_some() {
-                Err(MessageError::Idempotent)
-            } else {
-                Ok(())
-            }
-        });
+        let decrypted =
+            SignedMessage::decrypt_with(encrypted, my_account, cipher_sk, participants, |sig| {
+                if self.idempotent.put(sig.clone(), ()).is_some() {
+                    Err(MessageError::Idempotent)
+                } else {
+                    Ok(())
+                }
+            });
 
         match decrypted {
             Ok(batch) => return Some(batch),
@@ -263,34 +266,37 @@ impl MessageInbox {
         messages
     }
 
-    /// Drop generation messages from an epoch other than `epoch`, if given, and
-    /// messages for protocol instances that already unsubscribed.
+    /// Drop posit and generation messages from an epoch other than `epoch`, if
+    /// given, and messages for protocol instances that already unsubscribed.
     pub fn filter(&mut self, mut messages: Vec<Message>, epoch: Option<Epoch>) -> Vec<Message> {
         messages.retain(|msg| {
             let (id, msg_epoch) = match msg {
-                Message::Triple(msg) => (FinishedId::Triple(msg.id), msg.epoch),
-                Message::Presignature(msg) => (FinishedId::Presignature(msg.id), msg.epoch),
+                Message::Posit(msg) => (None, msg.epoch),
+                Message::Triple(msg) => (Some(FinishedId::Triple(msg.id)), Some(msg.epoch)),
+                Message::Presignature(msg) => {
+                    (Some(FinishedId::Presignature(msg.id)), Some(msg.epoch))
+                }
                 Message::Signature(msg) => (
-                    FinishedId::Signature(msg.id, msg.presignature_id),
-                    msg.epoch,
+                    Some(FinishedId::Signature(msg.id, msg.presignature_id)),
+                    Some(msg.epoch),
                 ),
                 _ => return true,
             };
-            if epoch.is_some_and(|epoch| epoch != msg_epoch) {
+            if epoch.is_some() && msg_epoch.is_some() && epoch != msg_epoch {
                 if let Some(count) = mpc_utils::throttle::check("inbox:other-epoch") {
                     tracing::warn!(
                         count,
                         from = ?msg.claimed_sender(),
                         typename = msg.typename(),
-                        msg_epoch,
+                        ?msg_epoch,
                         ?epoch,
-                        "inbox: dropping generation messages from another epoch"
+                        "inbox: dropping messages from another epoch"
                     );
                 }
                 return false;
             }
             // `get` also promotes the id to most recently used.
-            self.finished.get(&id).is_none()
+            id.is_none_or(|id| self.finished.get(&id).is_none())
         });
         messages
     }
@@ -444,7 +450,7 @@ impl MessageInbox {
                     let participants = contract.participant_map().await;
                     let me = contract.me().await;
 
-                    let batch = self.decrypt(&encrypted, &cipher_sk, &participants);
+                    let batch = self.decrypt(&encrypted, contract.account_id(), &cipher_sk, &participants);
                     let messages = Self::verify_senders(batch, me);
 
                     // Apply queued (un)subscribes before fanning out, so a
@@ -482,7 +488,8 @@ mod tests {
     use super::*;
     use crate::protocol::ParticipantInfo;
     use crate::protocol::contract::primitives::Participants;
-    use crate::protocol::message::{MessageChannel, SignedMessage};
+    use crate::protocol::message::{MessageChannel, PositMessage, SignedMessage};
+    use crate::protocol::posit::PositAction;
     use crate::rpc::ContractStateWatcher;
     use crate::util::NearPublicKeyExt;
 
@@ -494,10 +501,19 @@ mod tests {
         epoch: u64,
         from: Participant,
         sign_sk: near_crypto::SecretKey,
-        cipher_pk: hpke::PublicKey,
+        /// The inbox's own node.
+        to: ParticipantInfo,
         channel: MessageChannel,
         inbox: tokio::task::JoinHandle<()>,
         _contract_tx: watch::Sender<Option<crate::protocol::ProtocolState>>,
+    }
+
+    fn recipient(cipher_pk: &hpke::PublicKey) -> ParticipantInfo {
+        ParticipantInfo {
+            cipher_pk: cipher_pk.clone(),
+            account_id: "node0".parse().unwrap(),
+            ..ParticipantInfo::new(0)
+        }
     }
 
     fn inbox_setup() -> InboxTestSetup {
@@ -538,7 +554,7 @@ mod tests {
             epoch,
             from,
             sign_sk,
-            cipher_pk,
+            to: recipient(&cipher_pk),
             channel,
             inbox,
             _contract_tx,
@@ -577,7 +593,7 @@ mod tests {
         let setup = inbox_setup();
         let batch = triple_batch(setup.epoch, setup.from);
         let encrypted =
-            SignedMessage::encrypt(&batch, setup.from, &setup.sign_sk, &setup.cipher_pk).unwrap();
+            SignedMessage::encrypt(&batch, setup.from, &setup.sign_sk, &setup.to).unwrap();
         setup.channel.send_inbox(encrypted).await;
 
         let mut recv1 = setup.channel.subscribe_triple(1).await;
@@ -604,7 +620,7 @@ mod tests {
         let finished_id = 2;
         let batch = triple_batch(setup.epoch, setup.from);
         let encrypted =
-            SignedMessage::encrypt(&batch, setup.from, &setup.sign_sk, &setup.cipher_pk).unwrap();
+            SignedMessage::encrypt(&batch, setup.from, &setup.sign_sk, &setup.to).unwrap();
 
         let mut recv1 = setup.channel.subscribe_triple(1).await;
         let mut recv2 = setup.channel.subscribe_triple(finished_id).await;
@@ -662,7 +678,7 @@ mod tests {
         assert!(inbox.triple.contains_key(&3));
     }
 
-    /// Generation messages from another epoch are dropped, and a resharing
+    /// Posit and generation messages from another epoch are dropped, and a resharing
     /// keeps the old epoch.
     #[tokio::test]
     async fn test_inbox_drops_other_epoch_messages() {
@@ -670,13 +686,26 @@ mod tests {
         for epoch in [setup.epoch + 1, setup.epoch] {
             let batch = triple_batch(epoch, setup.from);
             let encrypted =
-                SignedMessage::encrypt(&batch, setup.from, &setup.sign_sk, &setup.cipher_pk)
-                    .unwrap();
+                SignedMessage::encrypt(&batch, setup.from, &setup.sign_sk, &setup.to).unwrap();
             setup.channel.send_inbox(encrypted).await;
         }
         let mut recv = setup.channel.subscribe_triple(1).await;
         assert_eq!(recv.recv().await.unwrap().epoch, setup.epoch);
         setup.inbox.abort();
+
+        let posits = [Some(0), Some(1), None].map(|epoch| {
+            Message::Posit(PositMessage {
+                id: PositProtocolId::Triple(1),
+                epoch,
+                from: setup.from,
+                action: PositAction::Propose,
+            })
+        });
+        let (mut inbox, _outbox, _channel) = MessageChannel::new();
+        let kept = inbox.filter(posits.into(), Some(1));
+        assert!(
+            matches!(&kept[..], [Message::Posit(a), Message::Posit(b)] if a.epoch == Some(1) && b.epoch.is_none())
+        );
 
         let resharing =
             ProtocolState::Resharing(crate::protocol::contract::ResharingContractState {
@@ -701,7 +730,7 @@ mod tests {
         let setup = inbox_setup();
         let batch = triple_batch(setup.epoch, setup.from);
         let encrypted =
-            SignedMessage::encrypt(&batch, setup.from, &setup.sign_sk, &setup.cipher_pk).unwrap();
+            SignedMessage::encrypt(&batch, setup.from, &setup.sign_sk, &setup.to).unwrap();
         setup.channel.send_inbox(encrypted).await;
 
         let mut recv1 = setup.channel.subscribe_triple(1).await;
@@ -720,7 +749,7 @@ mod tests {
         // Encrypting the same batch again produces the same signature, so the
         // inbox should drop it as a duplicate.
         let encrypted =
-            SignedMessage::encrypt(&batch, setup.from, &setup.sign_sk, &setup.cipher_pk).unwrap();
+            SignedMessage::encrypt(&batch, setup.from, &setup.sign_sk, &setup.to).unwrap();
         setup.channel.send_inbox(encrypted).await;
         let mut recv1 = tokio::time::timeout(
             Duration::from_millis(300),
@@ -777,11 +806,12 @@ mod tests {
         }
         let participants = ParticipantMap::One(participants);
         let (mut inbox, _outbox, _channel) = MessageChannel::new();
+        let to = recipient(&cipher_pk);
 
         // Envelope signed by `peer`, inner messages claiming `me`: forged.
         let spoofed = triple_batch(0, me);
-        let encrypted = SignedMessage::encrypt(&spoofed, peer, &peer_sign_sk, &cipher_pk).unwrap();
-        let batches = inbox.decrypt(&encrypted, &cipher_sk, &participants);
+        let encrypted = SignedMessage::encrypt(&spoofed, peer, &peer_sign_sk, &to).unwrap();
+        let batches = inbox.decrypt(&encrypted, &to.account_id, &cipher_sk, &participants);
         assert!(MessageInbox::verify_senders(batches, Some(me)).is_empty());
 
         // Mixed batch: only the forged message is dropped.
@@ -802,8 +832,8 @@ mod tests {
             }),
             Message::Unknown(HashMap::new()),
         ];
-        let encrypted = SignedMessage::encrypt(&mixed, peer, &peer_sign_sk, &cipher_pk).unwrap();
-        let batches = inbox.decrypt(&encrypted, &cipher_sk, &participants);
+        let encrypted = SignedMessage::encrypt(&mixed, peer, &peer_sign_sk, &to).unwrap();
+        let batches = inbox.decrypt(&encrypted, &to.account_id, &cipher_sk, &participants);
         let survivors = MessageInbox::verify_senders(batches, Some(me));
         assert_eq!(survivors.len(), 2);
         assert!(matches!(&survivors[0], Message::Triple(msg) if msg.id == 5));
@@ -811,8 +841,8 @@ mod tests {
 
         // Self-signed batch: dropped whole.
         let self_sent = triple_batch(1, me);
-        let encrypted = SignedMessage::encrypt(&self_sent, me, &my_sign_sk, &cipher_pk).unwrap();
-        let batches = inbox.decrypt(&encrypted, &cipher_sk, &participants);
+        let encrypted = SignedMessage::encrypt(&self_sent, me, &my_sign_sk, &to).unwrap();
+        let batches = inbox.decrypt(&encrypted, &to.account_id, &cipher_sk, &participants);
         assert!(MessageInbox::verify_senders(batches, Some(me)).is_empty());
 
         // Wrong signing key: rejected at signature verification already, and it
@@ -821,12 +851,11 @@ mod tests {
         // the node could otherwise flood it with signatures of their choosing
         // and evict the entries that make real duplicates detectable.
         let forged_envelope = triple_batch(3, peer);
-        let encrypted =
-            SignedMessage::encrypt(&forged_envelope, peer, &my_sign_sk, &cipher_pk).unwrap();
+        let encrypted = SignedMessage::encrypt(&forged_envelope, peer, &my_sign_sk, &to).unwrap();
         let cached = inbox.idempotent.len();
         assert!(
             inbox
-                .decrypt(&encrypted, &cipher_sk, &participants)
+                .decrypt(&encrypted, &to.account_id, &cipher_sk, &participants)
                 .is_none()
         );
         assert_eq!(
@@ -837,17 +866,22 @@ mod tests {
 
         // Control: consistent sender passes through.
         let valid = triple_batch(2, peer);
-        let encrypted = SignedMessage::encrypt(&valid, peer, &peer_sign_sk, &cipher_pk).unwrap();
-        let batches = inbox.decrypt(&encrypted, &cipher_sk, &participants);
+        let encrypted = SignedMessage::encrypt(&valid, peer, &peer_sign_sk, &to).unwrap();
+        let batches = inbox.decrypt(&encrypted, &to.account_id, &cipher_sk, &participants);
         assert_eq!(MessageInbox::verify_senders(batches, Some(me)).len(), 3);
 
         // Unknown sender: dropped at once, leaving nothing behind.
         let unknown = triple_batch(4, peer);
-        let encrypted = SignedMessage::encrypt(&unknown, peer, &peer_sign_sk, &cipher_pk).unwrap();
+        let encrypted = SignedMessage::encrypt(&unknown, peer, &peer_sign_sk, &to).unwrap();
         let cached = inbox.idempotent.len();
         assert!(
             inbox
-                .decrypt(&encrypted, &cipher_sk, &ParticipantMap::Zero)
+                .decrypt(
+                    &encrypted,
+                    &to.account_id,
+                    &cipher_sk,
+                    &ParticipantMap::Zero
+                )
                 .is_none()
         );
         assert_eq!(inbox.idempotent.len(), cached);
@@ -879,7 +913,8 @@ mod tests {
         let inbox = tokio::spawn(inbox.run(cipher_sk, contract_watcher));
 
         let batch = triple_batch(0, peer);
-        let encrypted = SignedMessage::encrypt(&batch, peer, &sign_sk, &cipher_pk).unwrap();
+        let to = recipient(&cipher_pk);
+        let encrypted = SignedMessage::encrypt(&batch, peer, &sign_sk, &to).unwrap();
         channel.send_inbox(encrypted).await;
         // Subscriptions are served while messages wait.
         let mut recv = channel.subscribe_triple(1).await;
@@ -904,10 +939,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_signature_posit_backpressure_does_not_block_ready_messages() {
-        use crate::protocol::message::{
-            MessageInbox, PositMessage, PositProtocolId, ReadyMessage, sub,
-        };
-        use crate::protocol::posit::PositAction;
+        use crate::protocol::message::{MessageInbox, PositProtocolId, ReadyMessage, sub};
         use tokio::sync::mpsc;
 
         let (inbox_tx, inbox_rx) = mpsc::channel(1);
@@ -944,6 +976,7 @@ mod tests {
                     77,
                     round,
                 ),
+                epoch: Some(1),
                 from,
                 action: PositAction::Accept,
             }));

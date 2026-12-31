@@ -34,6 +34,8 @@ impl PositProtocolId {
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct PositMessage {
     pub id: PositProtocolId,
+    /// Absent from older nodes' messages.
+    pub epoch: Option<Epoch>,
     pub from: Participant,
     pub action: PositAction,
 }

@@ -211,7 +211,6 @@ impl GeneratingPhase {
         if !matches!(action, PositAction::Propose) {
             return;
         }
-        let me = ctx.governance.me;
         let reason = if state.round() > round {
             PositRejectReason::StaleRound(state.round())
         } else {
@@ -226,17 +225,13 @@ impl GeneratingPhase {
             ?reason,
             "received Propose while already generating, rejecting"
         );
-        ctx.msg
-            .send(
-                me,
-                from,
-                PositMessage {
-                    id: PositProtocolId::signature(ctx.sign_id, ctx.kind, presignature_id, round),
-                    from: me,
-                    action: PositAction::RejectWithReason(reason),
-                },
-            )
-            .await;
+        ctx.send_posit(
+            from,
+            presignature_id,
+            round,
+            PositAction::RejectWithReason(reason),
+        )
+        .await;
     }
 }
 
@@ -272,6 +267,7 @@ impl SignTask {
             .send_posit(
                 self.governance.me,
                 to,
+                self.governance.epoch,
                 PositProtocolId::signature(self.sign_id, self.kind, presignature_id, round),
                 action,
             )

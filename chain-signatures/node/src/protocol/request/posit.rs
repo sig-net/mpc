@@ -418,6 +418,7 @@ impl PositPhase {
             .broadcast_posit(
                 ctx.governance.me,
                 &participants,
+                ctx.governance.epoch,
                 PositProtocolId::signature(sign_id, ctx.kind, presignature_id, state.round()),
                 PositAction::Start(participants.clone()),
             )

@@ -198,21 +198,7 @@ impl OrganizingPhase {
                 if p == ctx.governance.me {
                     continue;
                 }
-                ctx.msg
-                    .send(
-                        ctx.governance.me,
-                        p,
-                        PositMessage {
-                            id: PositProtocolId::signature(
-                                sign_id,
-                                ctx.kind,
-                                presignature_id,
-                                state.round(),
-                            ),
-                            from: ctx.governance.me,
-                            action: PositAction::Propose,
-                        },
-                    )
+                ctx.send_posit(p, presignature_id, state.round(), PositAction::Propose)
                     .await;
             }
 

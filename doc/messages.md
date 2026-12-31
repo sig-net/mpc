@@ -46,9 +46,9 @@ flowchart LR
 - **`/msg`.** The handler answers before it looks at the batch and passes each
   ciphertext to the inbox.
 - **Inbox.** It waits for the node's first contract state, then decrypts each
-  batch and checks it (`decrypt_with`, `verify_senders`), drops generation
-  messages from another epoch and messages for recently finished instances
-  (`filter`), and routes the rest.
+  batch and checks it (`decrypt_with`, `verify_senders`), drops posit and
+  generation messages from another epoch and messages for recently finished
+  instances (`filter`), and routes the rest.
 - **Delivery.** Posit messages go to one channel per protocol, which the posit
   layer splits by id. Triple, presignature and signature messages go to a
   stream per instance, created by the first message or the first subscribe,
@@ -65,15 +65,16 @@ node.
 - **M2. Sender authenticity.** A node delivers a message only if a member of
   its committee view signed the batch holding it for this node, as a peer
   message, and the message names that member as its sender. *Holds partly:*
-  the signature covers the payload, not the recipient or the kind of
+  an older node's signature does not cover the recipient or the kind of
   message.
 - **M3. Routing.** A message reaches only the instance it names, from that
   instance's participants, in the current epoch. The instance is the protocol
   for a posit message, the `TripleId`, the `PresignatureId`, or the sign id
-  and presignature id for a generation message. *Holds partly:* posit
-  messages carry no epoch, so a node with a stale contract view can accept a
-  run from another epoch. Key generation messages carry no instance id, so
-  after `refresh` a message of the earlier run can reach the new one
+  and presignature id for a generation message. *Holds partly:* an
+  older node's posits carry no epoch, so a node with a stale contract view can
+  accept a run from another epoch. A posit queued during a resharing can reach
+  the next epoch, where it expires. Key generation messages carry no instance
+  id, so after `refresh` a message of the earlier run can reach the new one
   (section 4).
 - **M4. No repeated batch.** A node delivers each batch at most once while it
   runs, and not at all once the batch is older than a bounded age. *Holds
@@ -107,12 +108,11 @@ node.
 - **M2.** `decrypt_with` drops a batch whose signer is not in the participant
   map built from the contract state (during a resharing, the old and the new
   participants), or whose signature does not verify against that
-  participant's key. `verify_senders` then drops every message that names
-  another sender and, once the node knows its participant id, a batch this
-  node signed. Tests: `test_inbox_drops_spoofed_and_self_sent_messages`,
-  `test_encrypt_then_decrypt`.
-- **M3.** The inbox drops a triple, presignature or signature message whose
-  epoch is not the contract's: the running epoch, or the old one during a
+  participant's key, or that names another recipient or kind of message.
+  `verify_senders` then drops every message that names another sender and, once
+  the node knows its participant id, a batch this node signed.
+- **M3.** The inbox drops a posit, triple, presignature or signature message
+  whose epoch is not the contract's: the running epoch, or the old one during a
   resharing. While the contract is initializing it skips this check. It
   routes the rest by message type and id. A message for an instance that
   unsubscribed recently is dropped: unsubscribing puts the id on a finished

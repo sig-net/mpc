@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cait_sith::protocol::Participant;
-use mpc_keys::hpke::{self, Ciphered};
+use mpc_keys::hpke::Ciphered;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -16,7 +16,7 @@ use crate::rpc::ContractStateWatcher;
 use crate::storage::{Initializing, PresignatureStorage, StorageError, TripleStorage};
 
 use super::contract::primitives::{ParticipantInfo, ParticipantMap, Participants};
-use super::message::{MessageError, SignedMessage};
+use super::message::{MessageError, SignedMessage, SignedPayload};
 use super::presignature::PresignatureId;
 use super::triple::TripleId;
 
@@ -93,6 +93,10 @@ pub struct SyncUpdate {
     pub reply: bool,
 }
 
+impl SignedPayload for SyncUpdate {
+    const KIND: &'static str = "sync";
+}
+
 impl SyncUpdate {
     pub fn request(triples: Vec<TripleId>, presignatures: Vec<PresignatureId>) -> Self {
         Self {
@@ -135,6 +139,7 @@ pub async fn process_sync_update<P1, P2>(
     // The signer is the owner whose shares we drop.
     let (from, update) = SignedMessage::decrypt_with::<SyncUpdate, _>(
         update,
+        &network.account_id,
         &network.cipher_sk,
         participants,
         |_| Ok(()),
@@ -167,8 +172,7 @@ pub async fn process_sync_update<P1, P2>(
         .ok_or(SyncError::Rejected(MessageError::Verification(
             "sync sender is not a participant",
         )))?;
-    SignedMessage::encrypt(&response, me, &network.sign_sk, &info.cipher_pk)
-        .map_err(SyncError::Encrypt)
+    SignedMessage::encrypt(&response, me, &network.sign_sk, info).map_err(SyncError::Encrypt)
 }
 
 pub struct SyncTask {
@@ -465,20 +469,20 @@ async fn sync_peer(
     peer: Participant,
     info: &ParticipantInfo,
 ) -> Result<SyncUpdate, String> {
-    let encrypted = SignedMessage::encrypt(update, me, &network.sign_sk, &info.cipher_pk)
+    let encrypted = SignedMessage::encrypt(update, me, &network.sign_sk, info)
         .map_err(|err| err.to_string())?;
     let reply = client
         .sync(&info.url, &encrypted)
         .await
         .map_err(|err| err.to_string())?;
-    open_reply(&reply, &network.cipher_sk, peer, info).map_err(|err| err.to_string())
+    open_reply(&reply, network, peer, info).map_err(|err| err.to_string())
 }
 
 /// Decrypt a sync reply and check it was signed by `peer`, the node we asked.
 /// `info` must be `peer`'s entry from the contract.
 fn open_reply(
     reply: &Ciphered,
-    cipher_sk: &hpke::SecretKey,
+    network: &NetworkConfig,
     peer: Participant,
     info: &ParticipantInfo,
 ) -> Result<SyncUpdate, MessageError> {
@@ -486,7 +490,8 @@ fn open_reply(
     only_peer.insert(&peer, info.clone());
     let (from, reply) = SignedMessage::decrypt_with::<SyncUpdate, _>(
         reply,
-        cipher_sk,
+        &network.account_id,
+        &network.cipher_sk,
         &ParticipantMap::One(only_peer),
         |_| Ok(()),
     )?;
@@ -501,11 +506,11 @@ fn open_reply(
 #[cfg(any(test, feature = "test-feature"))]
 pub fn open_reply_for_test(
     reply: &Ciphered,
-    cipher_sk: &hpke::SecretKey,
+    network: &NetworkConfig,
     peer: Participant,
     info: &ParticipantInfo,
 ) -> Result<SyncUpdate, MessageError> {
-    open_reply(reply, cipher_sk, peer, info)
+    open_reply(reply, network, peer, info)
 }
 
 #[cfg(test)]
@@ -518,6 +523,7 @@ mod tests {
     use crate::rpc::ContractStateWatcher;
     use crate::storage::presignature_storage::Presignature;
     use crate::storage::triple_storage::TriplePair;
+    use mpc_keys::hpke;
     use near_account_id::AccountId;
 
     struct TestContext {
@@ -599,6 +605,7 @@ mod tests {
         let other = Participant::from(2);
 
         let my_network = NetworkConfig {
+            account_id: my_account.clone(),
             sign_sk: near_crypto::SecretKey::from_seed(
                 near_crypto::KeyType::ED25519,
                 "my-test-seed",
@@ -606,6 +613,7 @@ mod tests {
             cipher_sk: hpke::SecretKey::from_bytes(&[1; 32]),
         };
         let peer_network = NetworkConfig {
+            account_id: peer_account.clone(),
             sign_sk: near_crypto::SecretKey::from_seed(
                 near_crypto::KeyType::ED25519,
                 "peer-test-seed",

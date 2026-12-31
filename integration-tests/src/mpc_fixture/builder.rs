@@ -455,7 +455,11 @@ impl MpcFixtureNodeBuilder {
         let participant_info = ParticipantInfo::from(candidate_info.clone());
 
         let config = Config::default();
-        let network = NetworkConfig { sign_sk, cipher_sk };
+        let network = NetworkConfig {
+            account_id: participant_info.account_id.clone(),
+            sign_sk,
+            cipher_sk,
+        };
 
         // Needs to be built ahead of time to create routing table
         let (inbox, outbox, channel) = MessageChannel::new();

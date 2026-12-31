@@ -58,19 +58,19 @@ pub(super) fn test_mock_network(
                     // directly send out single message, no batching
                     // (might want to add MessageOutbox, too, but for now this is easier)
                     let participants = mesh.borrow().active().clone();
-                    let SendMessage { message: msg, from, to, .. } = &send_message;
+                    let SendMessage { message: msg, from, to, .. } = send_message;
                     let receiver_info = participants
-                        .get(to)
-                        .or_else(|| initial_participants.get(to))
+                        .get(&to)
+                        .or_else(|| initial_participants.get(&to))
                         .unwrap_or_else(|| panic!("no participant info for recipient {to:?}"));
                     match SignedMessage::encrypt(
-                        &[msg],
-                        *from,
+                        &vec![msg],
+                        from,
                         &sign_sk,
-                        &receiver_info.cipher_pk,
+                        receiver_info,
                     ) {
                         Ok(ciphered) => {
-                            if let Some(tx) = routing_table.get(to) {
+                            if let Some(tx) = routing_table.get(&to) {
                                 if let Err(e) = tx.send(ciphered).await {
                                     tracing::warn!(target: "mock_network", ?e, "Failed to forward encrypted message to {to:?}");
                                 }

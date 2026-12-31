@@ -96,12 +96,8 @@ impl MessageOutbox {
             };
 
             for partition in partitions {
-                let message = match SignedMessage::encrypt(
-                    &partition.messages,
-                    from,
-                    sign_sk,
-                    &info.cipher_pk,
-                ) {
+                let message = match SignedMessage::encrypt(&partition.messages, from, sign_sk, info)
+                {
                     Ok(encrypted) => encrypted,
                     Err(err) => {
                         // Encryption failure is deterministic, so a retry would fail

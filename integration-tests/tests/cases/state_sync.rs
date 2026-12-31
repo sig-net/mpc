@@ -836,13 +836,13 @@ async fn test_sync_reply_rejects_forged_responder() {
         .await
         .expect("node0's update should be accepted");
     node1
-        .open_reply(&reply, &node0_network.cipher_sk)
+        .open_reply(&reply, &node0_network)
         .expect("genuine reply should open");
 
     // A reply from a node other than the one asked: node0 asked node2 but
     // got node1's reply.
     assert!(
-        node2.open_reply(&reply, &node0_network.cipher_sk).is_err(),
+        node2.open_reply(&reply, &node0_network).is_err(),
         "reply signed by node1 should not pass as node2's"
     );
 
@@ -850,15 +850,10 @@ async fn test_sync_reply_rejects_forged_responder() {
     // node1 and listing all of node0's artifacts as missing.
     let outsider_sk = near_crypto::SecretKey::from_random(near_crypto::KeyType::ED25519);
     let forged = SyncUpdate::reply(node0_triples, node0_presigs);
-    let forged = SignedMessage::encrypt(
-        &forged,
-        node1.me,
-        &outsider_sk,
-        &node0_network.cipher_sk.public_key(),
-    )
-    .expect("encrypt forged reply");
+    let forged = SignedMessage::encrypt(&forged, node1.me, &outsider_sk, &node0.info())
+        .expect("encrypt forged reply");
     assert!(
-        node1.open_reply(&forged, &node0_network.cipher_sk).is_err(),
+        node1.open_reply(&forged, &node0_network).is_err(),
         "forged reply should be rejected"
     );
 }

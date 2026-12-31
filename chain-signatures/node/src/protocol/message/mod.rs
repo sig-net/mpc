@@ -15,8 +15,8 @@ pub use crate::protocol::message::types::{
     GeneratingMessage, Message, MessageError, PositMessage, PositProtocolId, PresignatureMessage,
     ReadyMessage, ResharingMessage, SignatureMessage, TripleMessage,
 };
-pub use crypto::SignedMessage;
 pub(crate) use crypto::cbor_to_bytes;
+pub use crypto::{SignedMessage, SignedPayload};
 pub use inbox::MessageInbox;
 pub use outbox::{MessageOutbox, SendMessage};
 pub use sub::{PresignaturePosit, SignaturePosit, Subscriber, TriplePosit};
@@ -44,6 +44,7 @@ use crate::protocol::posit::PositAction;
 use crate::protocol::presignature::PresignatureId;
 use crate::protocol::triple::TripleId;
 use crate::rpc::ContractStateWatcher;
+use crate::types::Epoch;
 use cait_sith::protocol::Participant;
 use mpc_keys::hpke::Ciphered;
 use mpc_primitives::SignId;
@@ -124,6 +125,7 @@ impl MessageChannel {
         &self,
         me: Participant,
         to: Participant,
+        epoch: Epoch,
         id: PositProtocolId,
         action: PositAction,
     ) {
@@ -132,6 +134,7 @@ impl MessageChannel {
             to,
             PositMessage {
                 id,
+                epoch: Some(epoch),
                 from: me,
                 action,
             },
@@ -144,6 +147,7 @@ impl MessageChannel {
         &self,
         me: Participant,
         to: &[Participant],
+        epoch: Epoch,
         id: PositProtocolId,
         action: PositAction,
     ) {
@@ -151,7 +155,7 @@ impl MessageChannel {
             if p == me {
                 continue;
             }
-            self.send_posit(me, p, id, action.clone()).await;
+            self.send_posit(me, p, epoch, id, action.clone()).await;
         }
     }
 

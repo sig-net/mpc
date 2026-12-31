@@ -513,7 +513,13 @@ impl PresignatureSpawner {
             PositInternalAction::None | PositInternalAction::Abort => {}
             PositInternalAction::Reply(action) => {
                 self.msg
-                    .send_posit(self.me, from, PositProtocolId::Presignature(id), action)
+                    .send_posit(
+                        self.me,
+                        from,
+                        self.epoch,
+                        PositProtocolId::Presignature(id),
+                        action,
+                    )
                     .await;
             }
             PositInternalAction::StartProtocol(participants, positor) => {
@@ -568,6 +574,7 @@ impl PresignatureSpawner {
             .broadcast_posit(
                 self.me,
                 &participants,
+                self.epoch,
                 PositProtocolId::Presignature(id),
                 PositAction::Propose,
             )
@@ -733,6 +740,7 @@ impl PresignatureSpawner {
             .broadcast_posit(
                 self.me,
                 &participants,
+                self.epoch,
                 PositProtocolId::Presignature(id),
                 PositAction::Start(participants.clone()),
             )

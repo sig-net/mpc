@@ -7,7 +7,7 @@ use crate::mpc_fixture::mock_chain::MockChain;
 use crate::mpc_fixture::mock_governance::MockGovernance;
 use crate::mpc_fixture::mock_stream::MockStream;
 use cait_sith::protocol::Participant;
-use mpc_keys::hpke::{self, Ciphered};
+use mpc_keys::hpke::Ciphered;
 use mpc_node::backlog::Backlog;
 use mpc_node::config::{Config, NetworkConfig};
 use mpc_node::mesh::MeshState;
@@ -418,22 +418,27 @@ impl MpcFixtureNode {
             .try_sync(from.me, &network.sign_sk, &update)
             .await
             .expect("sync request failed");
-        self.open_reply(&reply, &network.cipher_sk)
+        self.open_reply(&reply, &network)
             .expect("failed to open sync reply")
     }
 
-    /// Open a sync reply from this node, as the caller holding `cipher_sk`.
+    /// Open a sync reply from this node, as the caller with `network`.
     pub fn open_reply(
         &self,
         reply: &Ciphered,
-        cipher_sk: &hpke::SecretKey,
+        network: &NetworkConfig,
     ) -> Result<SyncUpdate, MessageError> {
-        // Only the signing key is checked.
-        let info = ParticipantInfo {
+        open_reply_for_test(reply, network, self.me, &self.info())
+    }
+
+    /// What peers need to encrypt to this node and check its signatures.
+    pub fn info(&self) -> ParticipantInfo {
+        ParticipantInfo {
+            account_id: self.network.account_id.clone(),
             sign_pk: self.network.sign_sk.public_key(),
+            cipher_pk: self.network.cipher_sk.public_key(),
             ..ParticipantInfo::new(self.me.into())
-        };
-        open_reply_for_test(reply, cipher_sk, self.me, &info)
+        }
     }
 
     /// Deliver `update` to this node as a sync request that claims to come
@@ -444,8 +449,7 @@ impl MpcFixtureNode {
         sign_sk: &near_crypto::SecretKey,
         update: &SyncUpdate,
     ) -> Result<Ciphered, SyncError> {
-        let cipher_pk = self.network.cipher_sk.public_key();
-        let encrypted = SignedMessage::encrypt(update, claimed, sign_sk, &cipher_pk)
+        let encrypted = SignedMessage::encrypt(update, claimed, sign_sk, &self.info())
             .expect("failed to encrypt sync update");
         let participants = self.contract.participant_map().await;
         process_sync_update(
