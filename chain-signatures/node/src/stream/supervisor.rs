@@ -72,9 +72,6 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         // Cleared before recovery, not after: publish failover and sign-request
         // enqueue must not act on a backlog being recovered or replayed into.
         ctx.caught_up = false;
-        // What this node already signed. Without these records it would sign again.
-        let storage = ctx.backlog.checkpoints().storage();
-        ctx.local_records = retry_storage(chain, || storage.load_local(chain)).await;
 
         let settled = *ctx.checkpoints_rx.borrow_and_update();
         if let Some(wanted) = ctx.backlog.checkpoints().on_settled(settled).await {
@@ -113,6 +110,10 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
             continue;
         }
 
+        // What this node already signed. Without these records it would sign again.
+        let storage = ctx.backlog.checkpoints().storage();
+        ctx.local_records = retry_storage(chain, || storage.load_local(chain)).await;
+
         let (events_tx, mut events_rx) = chain_event_channel();
         let cancel = CancellationToken::new();
         let mut run_handle = tokio::spawn({
@@ -141,6 +142,8 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                     if ctx.backlog.checkpoints().on_settled(settled).await.is_some() {
                         // Stop now: waiting for `run()` to end can take a while.
                         stop_acting(&ctx, chain).await;
+                        // Otherwise the next pass reports the same divergence again.
+                        ctx.backlog.checkpoints().clear_built(chain);
                         break Exit::Settle;
                     }
                 }
@@ -262,15 +265,15 @@ mod tests {
 
     use k256::ProjectivePoint;
     use mpc_chain_integration_core::{NoopChainTelemetry, StateManager};
-    use mpc_primitives::{CheckpointDigest, CheckpointWithResets};
+    use mpc_primitives::{CheckpointDigest, CheckpointRef};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::{Notify, mpsc, watch};
 
     /// A settled Ethereum checkpoint, as the contract reports it.
-    fn settled(resets: u64, height: u64, digest: [u8; 32]) -> Option<CheckpointWithResets> {
+    fn settled(resets: u64, height: u64, digest: [u8; 32]) -> Option<CheckpointRef> {
         let checkpoint = CheckpointDigest::new(Chain::Ethereum, height, digest);
-        Some(CheckpointWithResets::new(resets, checkpoint))
+        Some(CheckpointRef::new(resets, checkpoint))
     }
 
     /// Creates a test `StreamContext` along with channels for checkpoint and mesh state updates.
@@ -279,7 +282,7 @@ mod tests {
         sign_tx: mpsc::Sender<SignCommand>,
     ) -> (
         StreamContext,
-        watch::Sender<Option<CheckpointWithResets>>,
+        watch::Sender<Option<CheckpointRef>>,
         watch::Sender<MeshState>,
         mpsc::Receiver<RpcAction>,
     ) {
@@ -354,7 +357,7 @@ mod tests {
         }
     }
 
-    async fn next_vote(rpc_rx: &mut mpsc::Receiver<RpcAction>) -> CheckpointWithResets {
+    async fn next_vote(rpc_rx: &mut mpsc::Receiver<RpcAction>) -> CheckpointRef {
         loop {
             let action = tokio::time::timeout(Duration::from_secs(5), rpc_rx.recv()).await;
             if let RpcAction::VoteCheckpoint { checkpoint, .. } = action.unwrap().unwrap() {
@@ -394,6 +397,36 @@ mod tests {
         for height in &heights[1..] {
             assert_eq!(next_vote(&mut rpc_rx).await.order(), (1, *height));
         }
+        task.abort();
+    }
+
+    /// A node that stops to rebase forgets what it built, so it reports a divergence only once.
+    #[tokio::test]
+    async fn a_stop_for_a_rebase_forgets_what_the_node_built() {
+        let chain = Chain::Ethereum;
+        let interval = crate::backlog::checkpoint_interval(chain).unwrap();
+        let backlog = Backlog::new();
+        let (sign_tx, _sign_rx) = mpsc::channel(8);
+        let (ctx, cp_tx, _mesh_tx, mut rpc_rx) = test_ctx(backlog.clone(), sign_tx);
+        let task = tokio::spawn(run_supervised_with_watchdog(
+            BlocksIndexer(vec![interval]),
+            ctx,
+            NoopChainTelemetry,
+            Duration::from_secs(60),
+            SharedBackoff::new(),
+        ));
+        next_vote(&mut rpc_rx).await;
+        assert_eq!(backlog.checkpoints().count(chain), 1);
+
+        // No peer has this one, so the node keeps fetching and never rebases.
+        cp_tx.send_replace(settled(0, interval, [0xab; 32]));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while backlog.checkpoints().count(chain) > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("it should forget the checkpoint when it stops");
         task.abort();
     }
 

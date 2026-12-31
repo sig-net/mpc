@@ -366,6 +366,15 @@ async fn test_checkpoint_persistence() -> anyhow::Result<()> {
         let found = storage.find_checkpoint(chain, checkpoint.digest()).await?;
         assert_eq!(found, kept.then_some(checkpoint));
     }
+
+    let storage = CheckpointStorage::Redis(pool.clone(), "party1.near".parse()?);
+    let mut tied = [1, 2].map(|request| checkpoint(10, request));
+    tied.sort_by_key(|checkpoint| std::cmp::Reverse(checkpoint.digest()));
+    for checkpoint in &tied {
+        storage.put_checkpoint(checkpoint).await?;
+    }
+    let [_, smallest] = tied;
+    assert_eq!(storage.load_start(chain).await?, Some((None, smallest)));
     Ok(())
 }
 
@@ -431,6 +440,15 @@ async fn test_only_an_unreadable_start_is_an_error() -> anyhow::Result<()> {
     conn.hset::<_, _, _, ()>(key("pending"), "20", "not cbor")
         .await?;
     assert!(storage.load_start(chain).await.is_err());
+    let mut body = Vec::new();
+    ciborium::into_writer(&base, &mut body)?;
+    conn.hset::<_, _, _, ()>(key("pending"), "10", &body)
+        .await?;
+    let start = storage.load_start(chain).await?;
+    assert_eq!(start, Some((None, base.clone())));
+    conn.hset::<_, _, _, ()>(key("pending"), "5", "not cbor")
+        .await?;
+    assert!(storage.load_start(chain).await.is_err());
 
     storage.store_base(0, &base).await?;
     let field = format!("20:{}", hex::encode(above.digest()));
@@ -440,13 +458,38 @@ async fn test_only_an_unreadable_start_is_an_error() -> anyhow::Result<()> {
     }
     assert_eq!(storage.load_start(chain).await?, Some((Some(0), base)));
     assert_eq!(storage.find_checkpoint(chain, above.digest()).await?, None);
+    // `body` is the checkpoint at 10, so it does not belong under this field.
+    conn.hset::<_, _, _, ()>(key("stored"), &field, body)
+        .await?;
+    assert_eq!(storage.find_checkpoint(chain, above.digest()).await?, None);
 
     storage.store_base(0, &above).await?;
     let found = storage.find_checkpoint(chain, above.digest()).await?;
     assert_eq!(found, Some(above));
 
+    // The settlement replaces an unreadable base, so the node must not start from its copy.
     conn.set::<_, _, ()>(key("latest"), "not cbor").await?;
-    assert!(storage.load_start(chain).await.is_err());
+    assert_eq!(storage.load_start(chain).await?, None);
+    Ok(())
+}
+
+/// A process that overlaps its successor cannot undo a reset the successor stored.
+#[test(tokio::test)]
+async fn test_stale_process_cannot_undo_a_reset() -> anyhow::Result<()> {
+    let redis = containers::Redis::start().await?;
+    let [old, new] = [redis.pool(), redis.pool()]
+        .map(|pool| CheckpointStorage::Redis(pool, "party0.near".parse().unwrap()));
+    let chain = Chain::Solana;
+    let [base, voted, stale] = [10, 20, 100].map(|height| Checkpoint::reset(chain, height));
+
+    new.store_base(1, &base).await?;
+    new.put_checkpoint(&voted).await?;
+    old.store_base(0, &stale).await?;
+
+    let found = new.find_checkpoint(chain, voted.digest()).await?;
+    assert_eq!(found, Some(voted));
+    let start = new.load_start(chain).await?;
+    assert_eq!(start, Some((Some(1), base)));
     Ok(())
 }
 

@@ -1,4 +1,4 @@
-pub use mpc_primitives::{CheckpointDigest, CheckpointWithResets};
+pub use mpc_primitives::{CheckpointDigest, CheckpointRef};
 pub use signet_primitives::{Chain, SignRequest};
 
 use crate::config::ProtocolConfig;
@@ -60,7 +60,7 @@ pub enum Read {
 pub enum View {
     State(Box<ProtocolContractStateView>),
     Config(ProtocolConfig),
-    Checkpoints(HashMap<Chain, CheckpointWithResets>),
+    Checkpoints(HashMap<Chain, CheckpointRef>),
 }
 
 /// The index into calling the YieldResume feature of NEAR. This will allow to resume
