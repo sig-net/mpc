@@ -19,3 +19,4 @@ pub use client::{CatchupItem, MaybeBlock};
 pub use config::{EthConfig, EthNetwork, GasConfig, IndexerConfig, PublisherConfig, RpcConfig};
 pub use event_parsing::generate_request_id;
 pub use indexer::EthereumIndexer;
+pub use rpc::BlockLogs;
