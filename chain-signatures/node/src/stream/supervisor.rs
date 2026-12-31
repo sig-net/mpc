@@ -9,7 +9,7 @@ use crate::types::CheckpointWatcher;
 use crate::types::SignCommand;
 use mpc_chain_integration_core::utils::retry::SharedBackoff;
 use mpc_chain_integration_core::utils::stream::chain_event_channel;
-use mpc_chain_integration_core::{ChainIndexer, ChainTelemetry};
+use mpc_chain_integration_core::{ChainIndexer, ChainTelemetry, RestartCause};
 use mpc_primitives::{Chain, ChainConfig as _, ChainEvent, CheckpointDigest};
 use std::mem::DropGuard;
 use std::sync::Arc;
@@ -185,7 +185,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
     let indexer = Arc::new(indexer);
 
     enum Exit {
-        Restart,
+        Restart(RestartCause),
         Shutdown,
     }
 
@@ -199,6 +199,9 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
     // failing at one height resumes below it on every restart and dispatches
     // the same blocks again; only a new high-water mark is real progress.
     let mut highest_block: u64 = 0;
+    // When the highest block came, and the failed and stalled runs since.
+    let mut progressed_at = Instant::now();
+    let mut stuck_restarts: u32 = 0;
     loop {
         // Cleared before recovery, not after: publish failover and sign-request
         // enqueue must not act on a backlog being recovered or replayed into.
@@ -280,7 +283,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                     // One restart reads the blocks published during the wait, as a catch-up.
                     tracing::info!(%chain, waited = ?since.elapsed(), "a settlement ended the wait at the checkpoint cap; catching up");
                     restart_delay = ERROR_RESTART_DELAY;
-                    break Exit::Restart;
+                    break Exit::Restart(RestartCause::CheckpointCap);
                 }
                 _ => {}
             }
@@ -301,9 +304,10 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                                 tracing::warn!(
                                     error = %format_args!("{e:#}"),
                                     %chain,
+                                    highest_block = (highest_block > 0).then_some(highest_block),
                                     "chain run() failed; restarting"
                                 );
-                                Exit::Restart
+                                Exit::Restart(RestartCause::Failed)
                             }
                         };
                     };
@@ -312,6 +316,17 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                         if number > highest_block {
                             highest_block = number;
                             restart_delay = ERROR_RESTART_DELAY;
+                            if stuck_restarts > 0 {
+                                tracing::info!(
+                                    %chain,
+                                    height = number,
+                                    restarts = stuck_restarts,
+                                    stuck_for = ?progressed_at.elapsed(),
+                                    "chain indexer recovered"
+                                );
+                                stuck_restarts = 0;
+                            }
+                            progressed_at = Instant::now();
                         }
                         last_block_event = Instant::now();
                         gate_deferral_used = false;
@@ -339,7 +354,7 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                             {
                                 tracing::error!(?err, %chain, "failed to abort sign tasks on regression");
                             }
-                            break Exit::Restart;
+                            break Exit::Restart(RestartCause::Regressed);
                         }
                         RegressionOutcome::Aligned => {}
                         RegressionOutcome::Shutdown => break Exit::Shutdown,
@@ -362,15 +377,22 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
                     }
                     tracing::warn!(
                         %chain, ?watchdog_timeout,
+                        highest_block = (highest_block > 0).then_some(highest_block),
                         "no block event within watchdog timeout; restarting chain indexer"
                     );
-                    break Exit::Restart;
+                    break Exit::Restart(RestartCause::Stalled);
                 }
             }
         };
         // Other streams and publishes read it: clear it before draining and backoff,
         // which can take minutes, and before a shutdown.
         ctx.backlog.set_caught_up(chain, false);
+        if let Exit::Restart(cause) = exit {
+            telemetry.indexer_restarted(cause);
+            if matches!(cause, RestartCause::Failed | RestartCause::Stalled) {
+                stuck_restarts += 1;
+            }
+        }
 
         if !run_finished {
             cancel.cancel();
@@ -383,9 +405,12 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
             }
         }
 
-        if matches!(exit, Exit::Restart) {
+        if let Exit::Restart(cause) = exit {
             tracing::info!(
                 %chain,
+                cause = cause.as_str(),
+                restarts = stuck_restarts,
+                since_progress = ?progressed_at.elapsed(),
                 ?restart_delay,
                 "backing off before restarting chain indexer"
             );
@@ -419,6 +444,71 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::{Notify, mpsc, watch};
+
+    /// The log lines of this thread.
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lines").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Lines {
+        /// Captures until the guards are dropped, which an array does in order.
+        fn capture() -> (Self, [tracing::subscriber::DefaultGuard; 2]) {
+            let lines = Self::default();
+            // Keep a second scoped dispatch registered so callsites first reached by a
+            // parallel test register against the live dispatches, not that thread's default.
+            let registration = tracing::subscriber::set_default(tracing_subscriber::registry());
+            let writer = lines.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish();
+            let capture = tracing::subscriber::set_default(subscriber);
+            (lines, [capture, registration])
+        }
+
+        fn with(&self, message: &str) -> Vec<String> {
+            String::from_utf8_lossy(&self.0.lock().expect("lines"))
+                .lines()
+                .filter(|line| line.contains(message))
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    /// Keeps the causes of the restarts it is told of.
+    #[derive(Clone, Default)]
+    struct RecordedRestarts(Arc<Mutex<Vec<RestartCause>>>);
+
+    impl RecordedRestarts {
+        fn causes(&self) -> Vec<RestartCause> {
+            self.0.lock().expect("restart causes").clone()
+        }
+    }
+
+    impl ChainTelemetry for RecordedRestarts {
+        fn block_indexed(&self, _: u64) {}
+        fn block_finalized(&self, _: u64) {}
+        fn checkpoint_created(&self, _: u64) {}
+        fn request_indexed_at(&self, _: u64, _: mpc_primitives::RequestKind) {}
+        fn request_indexed(&self, _: mpc_primitives::RequestKind) {}
+        fn bidirectional_extraction_failed(
+            &self,
+            _: mpc_chain_integration_core::ExtractionFailureKind,
+        ) {
+        }
+        fn indexer_restarted(&self, cause: RestartCause) {
+            self.0.lock().expect("restart causes").push(cause);
+        }
+    }
 
     /// Creates a test `StreamContext` along with channels for checkpoint and mesh state updates.
     fn test_ctx(
@@ -1278,10 +1368,11 @@ mod tests {
         monitor.watch(&request);
         assert_eq!(monitor.watched_legs(chain), 1);
 
+        let restarts = RecordedRestarts::default();
         let task = tokio::spawn(run_supervised_with_watchdog(
             indexer,
             ctx,
-            NoopChainTelemetry,
+            restarts.clone(),
             Duration::from_secs(60),
             SharedBackoff::new(),
         ));
@@ -1330,6 +1421,7 @@ mod tests {
             .expect("supervisor task should not panic")
             .expect("supervisor should exit cleanly");
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(restarts.causes(), [RestartCause::Regressed]);
     }
 
     /// End to end: a reset settled while the indexer is running must abort
@@ -1530,10 +1622,12 @@ mod tests {
             let _channels_stay_open = (sign_rx, cp_tx, mesh_tx);
             while rpc_rx.recv().await.is_some() {}
         });
+        let restarts = RecordedRestarts::default();
+        let (lines, _capture) = Lines::capture();
         let task = tokio::spawn(run_supervised_with_watchdog(
             indexer,
             ctx,
-            NoopChainTelemetry,
+            restarts.clone(),
             TEST_WATCHDOG,
             SharedBackoff::new(),
         ));
@@ -1572,6 +1666,12 @@ mod tests {
             attempts.load(Ordering::SeqCst),
             2,
             "one restart ends the wait"
+        );
+        assert_eq!(restarts.causes(), [RestartCause::CheckpointCap]);
+        assert_eq!(lines.with("backing off before restarting").len(), 1);
+        assert!(
+            lines.with("chain indexer recovered").is_empty(),
+            "a wait at the cap is not a stuck indexer"
         );
         assert_eq!(
             backlog.get_processed_block(chain).await,
@@ -1753,5 +1853,92 @@ mod tests {
             );
         }
         task.abort();
+    }
+
+    /// A run that fails or stalls starts a streak, which only a new block ends: then one
+    /// line says how many restarts it took and for how long nothing new came.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_block_ends_a_streak_of_failed_and_stalled_runs() {
+        enum End {
+            Fail,
+            Stall,
+            Shutdown,
+        }
+
+        struct ScriptedIndexer(Mutex<std::collections::VecDeque<(Vec<u64>, End)>>);
+
+        #[async_trait::async_trait]
+        impl ChainIndexer for ScriptedIndexer {
+            const CHAIN: Chain = Chain::Ethereum;
+
+            async fn run(
+                &self,
+                events_tx: mpsc::Sender<ChainEvent>,
+                cancel: CancellationToken,
+            ) -> anyhow::Result<()> {
+                let run = self.0.lock().expect("runs").pop_front();
+                let (blocks, end) = run.expect("a run more than scripted");
+                for block in blocks {
+                    events_tx.send(ChainEvent::Block(block)).await.unwrap();
+                }
+                match end {
+                    End::Fail => anyhow::bail!("boom"),
+                    End::Stall => cancel.cancelled().await,
+                    End::Shutdown => {}
+                }
+                Ok(())
+            }
+        }
+
+        let (lines, _capture) = Lines::capture();
+
+        let indexer = ScriptedIndexer(Mutex::new(
+            [
+                (vec![1, 2], End::Fail),
+                (vec![], End::Stall),
+                // Block 2 again is no recovery, block 3 is.
+                (vec![2], End::Fail),
+                (vec![2, 3], End::Fail),
+                (vec![4], End::Shutdown),
+            ]
+            .into(),
+        ));
+        let (sign_tx, _sign_rx) = mpsc::channel(8);
+        let (ctx, _cp_tx, _mesh_tx, _rpc_rx) = test_ctx(Backlog::new(), sign_tx);
+        let restarts = RecordedRestarts::default();
+        // Engaged throughout, so the stalled run gets a second minute.
+        let gate = SharedBackoff::with_cooldowns(TEST_WATCHDOG * 60, TEST_WATCHDOG * 60);
+        gate.extend_cooldown();
+        run_supervised_with_watchdog(indexer, ctx, restarts.clone(), TEST_WATCHDOG, gate)
+            .await
+            .expect("supervisor should exit cleanly");
+
+        assert_eq!(
+            restarts.causes(),
+            [
+                RestartCause::Failed,
+                RestartCause::Stalled,
+                RestartCause::Failed,
+                RestartCause::Failed
+            ]
+        );
+        let recovered = lines.with("chain indexer recovered");
+        let [first, second] = &recovered[..] else {
+            panic!("expected two recoveries: {recovered:#?}");
+        };
+        // Backoffs of 1, 2 and 4 seconds, and the stalled run's two minutes.
+        for field in ["height=3", "restarts=3", "stuck_for=127"] {
+            assert!(first.contains(field), "{field}: {first}");
+        }
+        for field in ["height=4", "restarts=1", "stuck_for=1"] {
+            assert!(second.contains(field), "{field}: {second}");
+        }
+        let stalled = lines.with("no block event within watchdog timeout");
+        assert!(stalled[0].contains("highest_block=2"), "{stalled:?}");
+        let backoffs = lines.with("backing off before restarting");
+        assert_eq!(backoffs.len(), 4);
+        for (line, tries) in backoffs.iter().zip([1, 2, 3, 1]) {
+            assert!(line.contains(&format!("restarts={tries} ")), "{line}");
+        }
     }
 }

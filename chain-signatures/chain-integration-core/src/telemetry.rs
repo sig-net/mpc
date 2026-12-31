@@ -32,8 +32,35 @@ pub trait ChainTelemetry: Send + Sync + Clone + 'static {
     /// that does not verify or that this node cannot read.
     fn block_held(&self, _reason: &'static str) {}
 
+    /// Counts a restart of the chain's indexer, by what ended the run.
+    fn indexer_restarted(&self, _cause: RestartCause) {}
+
     /// Counts a deferred Tron expiry scan, by the deferral's class.
     fn expiry_scan_deferred(&self, _kind: ExpiryDeferralKind) {}
+}
+
+/// What made the supervisor restart a chain's indexer, used as a metric label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartCause {
+    /// The run ended with an error, a held block included.
+    Failed,
+    /// No block was finished within the chain's stall timeout.
+    Stalled,
+    /// The backlog went back to the consensus checkpoint.
+    Regressed,
+    /// A settlement ended the wait at the checkpoint cap.
+    CheckpointCap,
+}
+
+impl RestartCause {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::Stalled => "stalled",
+            Self::Regressed => "regressed",
+            Self::CheckpointCap => "checkpoint_cap",
+        }
+    }
 }
 
 /// Consensus-safety classification of a bidirectional output extraction
