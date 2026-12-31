@@ -8,23 +8,8 @@
 use anyhow::Context as _;
 use midnight_ledger_v9::dust::DustLocalState;
 use midnight_storage::DefaultDB;
-use std::time::Duration;
 
-/// The least time between two checkpoints a caught-up replay keeps; the first after a
-/// start, a forget or a replay from the first event is kept at once.
-pub(crate) const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(300);
-/// How long loading or keeping a checkpoint may take.
-pub(super) const CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(30);
 const CHECKPOINT_MAGIC: &[u8; 16] = b"mpc-dust-ckpt-v1";
-
-/// Where the funding wallet keeps a checkpoint of its replay across restarts. The
-/// checkpoint holds the replayed DUST state, never the secret key.
-#[async_trait::async_trait]
-pub trait DustCheckpointStore: Send + Sync {
-    async fn load(&self) -> anyhow::Result<Option<Vec<u8>>>;
-    async fn save(&self, checkpoint: &[u8]) -> anyhow::Result<()>;
-    async fn clear(&self) -> anyhow::Result<()>;
-}
 
 /// The replayed state after event `applied`, for the key whose public key hashes to
 /// `owner`. A restart resumes from it only when the indexer still serves the same
