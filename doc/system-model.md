@@ -20,7 +20,7 @@ The properties the design guarantees, and the design invariants that keep them, 
   * Safety must hold against f arbitrarily corrupted nodes, with n ≥ 3f \+ 1.
     Three conditions bound f.
     * f \< t keeps the adversary from assembling a signing quorum out of its own key shares; with f ≥ t it holds one and all bets are off. 
-    * f \< 2t − n makes any two participant lists share at least one honest member, which is what stops one artifact being consumed by two otherwise disjoint lists.
+    * f \< 2t − n keeps two instances on one artifact from both reaching t shares, which is what stops one artifact being consumed twice.
     * t ≤ n − f lets the correct nodes sign on their own; liveness needs it, safety does not.
 * Cryptography: a correct node's private keys stay with it, and the signature scheme, HPKE and the threshold signing protocol are secure. A node whose key leaks counts as faulty, one of the f.
 * Network  
