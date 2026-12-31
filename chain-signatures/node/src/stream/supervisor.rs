@@ -72,9 +72,6 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
         // Cleared before recovery, not after: publish failover and sign-request
         // enqueue must not act on a backlog being recovered or replayed into.
         ctx.caught_up = false;
-        // What this node already signed. Without these records it would sign again.
-        let storage = ctx.backlog.checkpoints().storage();
-        ctx.local_records = retry_storage(chain, || storage.load_local(chain)).await;
 
         let settled = *ctx.checkpoints_rx.borrow_and_update();
         if let Some(wanted) = ctx.backlog.checkpoints().on_settled(settled).await {
@@ -112,6 +109,10 @@ async fn run_supervised_with_watchdog<I: ChainIndexer, T: ChainTelemetry>(
             }
             continue;
         }
+
+        // What this node already signed. Without these records it would sign again.
+        let storage = ctx.backlog.checkpoints().storage();
+        ctx.local_records = retry_storage(chain, || storage.load_local(chain)).await;
 
         let (events_tx, mut events_rx) = chain_event_channel();
         let cancel = CancellationToken::new();
