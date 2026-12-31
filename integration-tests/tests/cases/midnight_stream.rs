@@ -28,6 +28,7 @@ use test_log::test;
 
 const EVENT_TIMEOUT: Duration = Duration::from_secs(8 * 60);
 const RETURN_TRUE_RUNTIME_BYTECODE: &str = "600160005260206000f3";
+const STOP_RUNTIME_BYTECODE: &str = "00";
 
 struct OutputCase {
     name: String,
@@ -50,19 +51,25 @@ struct OutputVector {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OutputTrace {
-    return_data_hex: Option<String>,
+#[serde(tag = "kind")]
+enum OutputTrace {
+    Output {
+        #[serde(rename = "returnDataHex")]
+        return_data_hex: String,
+    },
+    NoReturnData,
+    NotTraced,
 }
 
 fn output_cases() -> anyhow::Result<Vec<OutputCase>> {
     let mut cases = Vec::new();
-    // The target returns the ABI word 1. A uint256 is attested little-endian, a bytes32 in
-    // wire order, and a reverted call attests an empty output.
+    // The target returns the ABI word 1. An executed output is the two version bytes, then
+    // the values: a uint256 little-endian, a bytes32 in wire order. A reverted call attests
+    // an empty output.
     for (output_type, expected_output, failed) in [
-        ("bool", "01".to_string(), false),
-        ("uint256", format!("01{}", "00".repeat(31)), false),
-        ("bytes32", format!("{}01", "00".repeat(31)), false),
+        ("bool", "000001".to_string(), false),
+        ("uint256", format!("000001{}", "00".repeat(31)), false),
+        ("bytes32", format!("0000{}01", "00".repeat(31)), false),
         ("uint256", String::new(), true),
     ] {
         cases.push(OutputCase {
@@ -90,25 +97,30 @@ fn output_cases() -> anyhow::Result<Vec<OutputCase>> {
     let oracle: Oracle = serde_json::from_str(include_str!(
         "../../../chain-signatures/midnight-respond-codec/tests/fixtures/midnight_respond_vectors.json"
     ))?;
-    for (name, contract, cache_outage) in [
+    for (name, runtime, cache_outage) in [
         (
             "uint256 340282366920938463463374607431768211456 is little-endian",
-            "MidnightUint256Output",
+            solidity_runtime("MidnightUint256Output")?,
             false,
         ),
         (
             "address keeps wire byte order",
-            "MidnightAddressOutput",
+            solidity_runtime("MidnightAddressOutput")?,
             false,
         ),
         (
             "bytes12 then address keep schema order in a 64-byte schema",
-            "MidnightTagThenAddressOutput",
+            solidity_runtime("MidnightTagThenAddressOutput")?,
+            false,
+        ),
+        (
+            "void call without return data attests the version bytes alone",
+            hex::decode(STOP_RUNTIME_BYTECODE)?,
             false,
         ),
         (
             "trailing words past the last field are ignored",
-            "MidnightTrailingWordOutput",
+            solidity_runtime("MidnightTrailingWordOutput")?,
             true,
         ),
     ] {
@@ -118,17 +130,14 @@ fn output_cases() -> anyhow::Result<Vec<OutputCase>> {
             .find(|vector| vector.name == name)
             .with_context(|| format!("missing SDK oracle case: {name}"))?;
         anyhow::ensure!(vector.is_contract_call, "{name}: not a contract call");
-        let artifact = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("fixtures/evm/{contract}.json"));
-        let artifact: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(&artifact).with_context(|| format!("reading {}", artifact.display()))?,
-        )?;
-        let runtime = artifact["deployedBytecode"]
-            .as_str()
-            .context("Solidity fixture has no deployed bytecode")?;
+        let expected_call_result = match &vector.trace {
+            OutputTrace::Output { return_data_hex } => hex::decode(return_data_hex)?,
+            OutputTrace::NoReturnData => Vec::new(),
+            OutputTrace::NotTraced => anyhow::bail!("{name}: live output case must be traced"),
+        };
         cases.push(OutputCase {
             name: name.into(),
-            runtime: hex::decode(runtime.trim_start_matches("0x"))?.into(),
+            runtime: runtime.into(),
             output_schema: hex::decode(&vector.output_schema_hex)?,
             expected_output: hex::decode(
                 vector
@@ -136,21 +145,24 @@ fn output_cases() -> anyhow::Result<Vec<OutputCase>> {
                     .as_ref()
                     .context("live output case must be accepted by the SDK")?,
             )?,
-            expected_call_result: Some(
-                hex::decode(
-                    vector
-                        .trace
-                        .return_data_hex
-                        .as_ref()
-                        .context("live output case must have return data")?,
-                )?
-                .into(),
-            ),
+            expected_call_result: Some(expected_call_result.into()),
             failed: false,
             cache_outage,
         });
     }
     Ok(cases)
+}
+
+fn solidity_runtime(contract: &str) -> anyhow::Result<Vec<u8>> {
+    let artifact = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("fixtures/evm/{contract}.json"));
+    let artifact: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&artifact).with_context(|| format!("reading {}", artifact.display()))?,
+    )?;
+    let runtime = artifact["deployedBytecode"]
+        .as_str()
+        .context("Solidity fixture has no deployed bytecode")?;
+    Ok(hex::decode(runtime.trim_start_matches("0x"))?)
 }
 
 async fn wait_for_completed_checkpoint(
@@ -553,7 +565,7 @@ async fn midnight_to_ethereum_to_midnight_consumes_caller_response() -> anyhow::
             replacement_attested = true;
             (
                 &after_impersonation,
-                &[1][..],
+                &[0, 0, 1][..],
                 mpc_primitives::AttestationOutcomeKind::Executed,
             )
         };
@@ -583,7 +595,7 @@ async fn midnight_to_ethereum_to_midnight_consumes_caller_response() -> anyhow::
     // responses using the same signature checks as a finalized EVM revert.
     midnight.settle_response(victim_id, &[], true).await?;
     midnight
-        .settle_response(replacement_id, &[1], false)
+        .settle_response(replacement_id, &[0, 0, 1], false)
         .await?;
     let ChainEvent::Block(final_block) = events
         .wait_for(|event| matches!(event, ChainEvent::Block(_)), EVENT_TIMEOUT)
@@ -933,7 +945,7 @@ async fn midnight_indexes_notifications_by_transcript_placement() -> anyhow::Res
         })
         .await?;
     for id in &expected {
-        expect_executed_attestation(id, &observed.attested[id], heights[id], &[1])?;
+        expect_executed_attestation(id, &observed.attested[id], heights[id], &[0, 0, 1])?;
     }
     let final_block = observed.next_block(&mut events).await?;
     for id in expected.iter().chain(&skipped) {
@@ -950,6 +962,9 @@ async fn midnight_indexes_notifications_by_transcript_placement() -> anyhow::Res
     Ok(())
 }
 
+/// The ERC20 vault's seven operations with the real MPC and Anvil: each request is sent (by
+/// its start for the deposit, by its send circuit otherwise), executed, recorded on the vault
+/// with its attestation and settled by its complete over the output the MPC attested.
 #[ignore = "starts a real Midnight node, indexer, proof server, Anvil, and MPC cluster"]
 #[serial]
 #[test(tokio::test)]
@@ -1283,8 +1298,8 @@ async fn midnight_partial_success_review_shapes() -> anyhow::Result<()> {
     );
     heights.insert("sameTxReplay".into(), same_tx.block_height);
 
-    // SNA-07 against the real vault: the user sends their flushed deposit in an intent that
-    // commits, beside a stale flush that fails.
+    // SNA-07 against the real vault: the user starts a deposit in an intent that commits,
+    // beside a stale `startApproveRouter` that fails and notifies nobody.
     let mpc_public_key = format!(
         "0x{}",
         hex::encode(root_public_key.to_encoded_point(false).as_bytes())

@@ -6,18 +6,19 @@
 // EVM chain and shielded tokens on Midnight, with the Signet Distributed MPC network
 // executing the EVM side. See ../../README.md for the full integration walkthrough.
 //
-// Contention: apart from initialise setting globalLastSeen once, flushQueue is the ONLY
-// circuit that reads or writes globalLastSeen and vaultAccountNonce. Every user circuit
-// writes only entries keyed by its own request and reads configuration only the deployer
-// changes, so user calls never conflict with each other or with a flush.
+// Contention: the two shared counters, the vault EVM account's next nonce and the highest
+// attested EVM height, are NumberedSet counters that every circuit changes without reading,
+// and every other read is of an entry keyed by the caller's own request or of configuration
+// only the deployer changes, so no call reads a counter another changes. The second of two
+// transactions built against one state can still be refused for its declared gas.
 // See ../../docs/contention-handling.md.
 //
 // Layout: configuration, the admin circuits that send no EVM transaction (initialisation,
-// gas settings, allowed tokens and fees), the request queue every action shares, the admin
-// actions that do (nonce replacement and approvals), then the application's actions.
+// gas settings, allowed tokens and fees), the request machinery every action shares, the
+// admin actions that do (nonce replacement and approvals), then the application's actions.
 // Each action's section holds its request types, its ledger fields and its circuits.
 
-pragma language_version >= 0.25;
+pragma language_version >= 0.30;
 
 import CompactStandardLibrary;
 
@@ -26,7 +27,7 @@ import "@sig-net/midnight/src/Signet";
 
 // ==== Configuration ==================================================================
 
-// The Signet signer the send circuits cross-contract call to notify the MPC.
+// The Signet signer invoked via cross-contract call to notify the MPC.
 sealed ledger signetSigner: SignetSigner;
 
 // Verifies every attestation (the signet responder emits MPC posts unverified).
@@ -92,7 +93,7 @@ circuit requireInitialised(): [] {
 }
 
 circuit requireDeployer(): [] {
-  assert(userCommitment(callerSecretKey()) == deployer, "Not the deployer");
+  assert(deployerCommitment(callerSecretKey()) == deployer, "Not the deployer");
 }
 
 circuit requireTokenAllowed(erc20Address: Bytes<20>): [] {
@@ -134,7 +135,7 @@ circuit takeFee(erc20Address: Bytes<20>, coin: ShieldedCoinInfo, fee: Uint<64>):
 // circuit, never a TS re-declaration.
 
 // The ABI output schema of an ERC20 transfer or approve, its bool return. The MPC
-// attests the decoded bool Borsh-serialised: one byte, which VaultResponse mirrors.
+// attests the decoded bool serialised as VaultResponse: two version bytes, then one byte.
 export pure circuit vaultOutputSchema(): Bytes<34> {
   return "[{\"name\":\"success\",\"type\":\"bool\"}]" as Bytes<34>;
 }
@@ -155,22 +156,33 @@ export pure circuit vaultTokenDomainSeparator(erc20Address: Bytes<20>): Bytes<32
 
 witness callerSecretKey(): Bytes<32>;
 
-// Identity commitment, doubling as the MPC key-derivation path of deposit requests. A
-// transientHash change at a fork re-indexes derived accounts and orphans pinned commitments.
-export pure circuit userCommitment(sk: Bytes<32>): Bytes<32> {
+// The deployer's identity, sealed at deploy, when the vault has no address yet. A
+// transientHash change at a fork orphans the sealed commitment.
+export pure circuit deployerCommitment(sk: Bytes<32>): Bytes<32> {
   return upgradeFromTransient(transientHash<Vector<2, Bytes<32>>>([
     sk,
-    pad(32, "vault:user:")
+    pad(32, "erc20-vault:deployer:")
+  ]));
+}
+
+// A depositor's identity in the vault at `vault`, and the MPC key-derivation path of its
+// deposit requests: one secret key gives a different commitment in every vault. A
+// transientHash change at a fork re-indexes derived accounts.
+export pure circuit userCommitment(sk: Bytes<32>, vault: ContractAddress): Bytes<32> {
+  return upgradeFromTransient(transientHash<Vector<3, Bytes<32>>>([
+    sk,
+    vault.bytes,
+    pad(32, "erc20-vault:user:")
   ]));
 }
 
 // Pins WHO may configure. Everything needing the contract's own address waits for
 // initialise().
 constructor(
-  deployerCommitment: Bytes<32>,
+  sealedDeployer: Bytes<32>,
   initialSignetSigner: SignetSigner,
 ) {
-  deployer = disclose(deployerCommitment);
+  deployer = disclose(sealedDeployer);
   signetSigner = disclose(initialSignetSigner);
 }
 
@@ -219,7 +231,7 @@ export circuit initialise(
   evmChainId = disclose(chainId);
   mpcResponseKey = disclose(responseKey);
   mpcKeyVersion = disclose(responseKeyVersion);
-  globalLastSeen = disclose(evmHeight);
+  lastSeen.raiseTo(disclose(evmHeight));
 
   vaultMaxFeePerGas = 150000000000 as Uint<128>;
   vaultMaxPriorityFeePerGas = 1000000000 as Uint<128>;
@@ -297,10 +309,10 @@ export circuit setFeeRecipient(coinPublicKey: ZswapCoinPublicKey, encryptionPubl
   feeRecipientEncryptionPublicKey = disclose(encryptionPublicKey);
 }
 
-// ==== Request queue ==================================================================
-// Every action runs the same six steps: start, flush the request, send, queue the
-// attestation, flush the attestation, complete. This section holds the machinery the
-// steps share. Each action's own section holds its start, send and complete circuits.
+// ==== Requests =======================================================================
+// A deposit and a nonce replacement run start (which sends), recordAttestation and
+// complete, and every other action runs start, send, recordAttestation and complete.
+// Each action's own section holds its start, send and complete circuits.
 
 // Keep at least two variants: a one-variant enum in a hashed struct compiles to a
 // field element the ledger parses as zero bytes, and proofs then fail the proof
@@ -314,35 +326,24 @@ export struct GasParams {
   maxPriorityFeePerGas: Uint<128>;
 }
 
-// Everything the flush needs of a request, at one size for every action: the action's
-// own arguments live in its args map under inIndex, and argsHash commits to them.
-export struct RequestBufferEntry {
+// A vault-signed request between its start and its send.
+export struct StartedRequest {
   action: Action;
-  // false: evmNonce is set at start and taken verbatim (a deposit's caller-named nonce,
-  // or the vault nonce a nonce replacement reads from the request it replaces). true: the
-  // vault's account signs, and the flush overwrites evmNonce with the vault's next nonce.
-  useNextVaultAccountNonce: Boolean;
-  evmNonce: Uint<64>;
-  // The index of the entry in inputRequestBuffer and of its args in the action's args
-  // map, public already.
-  inIndex: Uint<64>;
-  // ownershipCommitment(inIndex, callerSecretKey()), proven at complete.
+  // indexOwnershipCommitment(inIndex, callerSecretKey()), proven at complete.
   commitment: Bytes<32>;
-  argsHash: Bytes<32>;
 }
 
-export struct OutputRequestEntry {
-  entry: RequestBufferEntry;
-  // globalLastSeen when the flush moved the entry: every attestation settling it
-  // must come from a strictly higher block.
-  lastSeen: Uint<64>;
+export struct SentRequest {
+  action: Action;
+  // indexOwnershipCommitment when inIndex is some, requestOwnershipCommitment when none.
+  commitment: Bytes<32>;
+  // Set for a request whose send is separate from its start, and then the key of its
+  // vaultNonces entry and of its args.
+  inIndex: Maybe<Uint<64>>;
 }
 
-// A verified attestation, stored under its request id. The signature covers the output's
-// width and hash, so the record keeps those and no output: one queue circuit serves every
-// output width, and on an executed verdict the complete circuit re-supplies the serialised
-// output and checks it against them with verifyAttestedOutputV1 (a nonce replacement checks
-// the empty output on every verdict).
+// A verified attestation keeps the output's width and hash, which the signature covers,
+// and the complete circuit re-supplies the output and checks it against them.
 export struct AttestationRecord {
   blockHeight: Uint<64>;
   outputKind: OutputKind;
@@ -350,35 +351,24 @@ export struct AttestationRecord {
   outputHash: Bytes<32>;
 }
 
-export enum FlushChannel { empty, request, attestation }
+// The inIndex of every open vault-signed request, numbered with the vault EVM account
+// nonce it signs at, and the counter is that account's next nonce, from 0 for the account
+// each deployment derives from its own contract address.
+export ledger vaultNonces: NumberedSet<Uint<64>>;
 
-export struct FlushSlot {
-  channel: FlushChannel;
-  inIndex: Uint<64>;       // read when channel == request
-  requestId: RequestId;    // read when channel == attestation
-}
+// The id of every sent request, numbered with the highest attested EVM height when it was
+// sent, and the counter is that height.
+export ledger lastSeen: NumberedSet<RequestId>;
 
-// The EVM height initialise() set, raised to the highest block height of any
-// attestation the flush has folded.
-export ledger globalLastSeen: Uint<64>;
+// Holds a request between its start and its send.
+export ledger startedRequests: Map<Uint<64>, StartedRequest>;
+export ledger sentRequests: Map<RequestId, SentRequest>;
+export ledger attestations: Map<RequestId, AttestationRecord>;
 
-// The vault EVM account's next nonce. Starts at 0: each deployment derives a fresh
-// account from its own contract address.
-export ledger vaultAccountNonce: Uint<64>;
-
-export ledger inputRequestBuffer: Map<Uint<64>, RequestBufferEntry>;
-export ledger outputRequestBuffer: Map<Bytes<32>, OutputRequestEntry>;
-export ledger inputAttestationBuffer: Map<RequestId, AttestationRecord>;
-export ledger outputAttestationBuffer: Map<RequestId, AttestationRecord>;
-
-// Request id -> the outputRequestBuffer index it was sent from. The send circuits write
-// here, never to an output buffer.
-export ledger evictionMap: Map<RequestId, Bytes<32>>;
-
-// Pinned into every buffered request and proven at complete. Deliberately NOT
-// userCommitment: reuse would link a request's ownership to its depositor identity.
+// The ownership a vault-signed request pins at start, before its request id exists, kept
+// apart from userCommitment so a request's ownership never links to its depositor identity.
 // Before a fork that changes transientHash, every open request must be settled.
-export pure circuit ownershipCommitment(inIndex: Uint<64>, sk: Bytes<32>): Bytes<32> {
+export pure circuit indexOwnershipCommitment(inIndex: Uint<64>, sk: Bytes<32>): Bytes<32> {
   return upgradeFromTransient(transientHash<[Bytes<32>, Uint<64>, Bytes<32>]>([
     sk,
     inIndex,
@@ -386,74 +376,50 @@ export pure circuit ownershipCommitment(inIndex: Uint<64>, sk: Bytes<32>): Bytes
   ]));
 }
 
-// The outputRequestBuffer index: the nonce and the args hash, which together fix the EVM
-// transaction, and NOT the commitment. The args hash's domain tag stands in for the
-// action, which fixes useNextVaultAccountNonce, so every args hash circuit must keep a
-// tag no other action uses. Identical requests therefore share an index, so the second
-// cannot be flushed until the first is settled, by which point the first one's
-// attestation height is folded into globalLastSeen and bounds the second one's lastSeen.
-// A fork that changes transientHash re-indexes twins across it: drain open requests first.
-export pure circuit requestIndex(entry: RequestBufferEntry): Bytes<32> {
-  return upgradeFromTransient(transientHash<[Bytes<32>, Uint<64>, Bytes<32>]>([
-    pad(32, "vault:request:index"),
-    entry.evmNonce,
-    entry.argsHash
+// The ownership a deposit or a nonce replacement pins, bound to its request id.
+// Before a fork that changes transientHash, every open request must be settled.
+export pure circuit requestOwnershipCommitment(requestId: RequestId, sk: Bytes<32>): Bytes<32> {
+  return upgradeFromTransient(transientHash<[Bytes<32>, RequestId, Bytes<32>]>([
+    sk,
+    requestId,
+    pad(32, "vault:request:id")
   ]));
 }
 
-// Permissionless. Slots run in order: a request slot sees the heights of the
-// attestation slots before it.
-export circuit flushQueue(slots: Vector<10, FlushSlot>): [] {
-  requireInitialised();
-  for (const slot of slots) {
-    const disclosedSlot = disclose(slot);
-    if (disclosedSlot.channel == FlushChannel.request) {
-      flushRequest(disclosedSlot.inIndex);
-    } else if (disclosedSlot.channel == FlushChannel.attestation) {
-      flushAttestation(disclosedSlot.requestId);
-    }
-  }
-}
-
-// A slot naming an index that is not queued fails the flush, and so does one whose
-// twin (same requestIndex) is still open: the twin stays queued until the open request
-// settles. A vault-signed entry takes vaultAccountNonce as its nonce and advances it, so
-// its index is unique and the first vault request gets nonce 0. A failed flush commits
-// nothing, so no nonce is lost.
-circuit flushRequest(inIndex: Uint<64>): [] {
-  assert(inputRequestBuffer.member(inIndex), "Request not queued");
-  const queued = inputRequestBuffer.lookup(inIndex);
-  const entry = queued.useNextVaultAccountNonce
-    ? RequestBufferEntry { ...queued, evmNonce: vaultAccountNonce }
-    : queued;
-  if (queued.useNextVaultAccountNonce) {
-    vaultAccountNonce = (vaultAccountNonce + 1) as Uint<64>;
-  }
-  const outIndex = requestIndex(entry);
-  assert(!outputRequestBuffer.member(outIndex), "Identical request open");
-  inputRequestBuffer.remove(inIndex);
-  outputRequestBuffer.insert(outIndex, OutputRequestEntry {
-    entry: entry,
-    lastSeen: globalLastSeen,
+// A free vaultNonce's key is also a free key of the action's args map, which shares it.
+circuit startVaultSignedRequest(inIndex: Uint<64>, action: Action): [] {
+  assert(!vaultNonces.member(inIndex), "Index already in use");
+  vaultNonces.insert(inIndex);
+  startedRequests.insert(inIndex, StartedRequest {
+    action: action,
+    commitment: disclose(indexOwnershipCommitment(inIndex, callerSecretKey())),
   });
 }
 
-// A slot naming a request id with no queued attestation fails the flush.
-circuit flushAttestation(requestId: RequestId): [] {
-  assert(inputAttestationBuffer.member(requestId), "Attestation not queued");
-  const record = inputAttestationBuffer.lookup(requestId);
-  inputAttestationBuffer.remove(requestId);
-  globalLastSeen = record.blockHeight > globalLastSeen
-    ? record.blockHeight
-    : globalLastSeen;
-  outputAttestationBuffer.insert(requestId, record);
+// Returns the nonce the send signs at and the entry it records under the request id.
+circuit takeStartedRequest(inIndex: Uint<64>, action: Action): [Uint<64>, SentRequest] {
+  assert(startedRequests.member(inIndex), "Request not started");
+  const started = startedRequests.lookup(inIndex);
+  assert(started.action == action, "Wrong action");
+  startedRequests.remove(inIndex);
+  return [
+    vaultNonces.lookup(inIndex),
+    SentRequest { action: action, commitment: started.commitment, inIndex: some<Uint<64>>(inIndex) }
+  ];
 }
 
-// Queues an attestation for the flush once its signature verifies against the MPC
-// response key. The signed digest covers the request id, the height the flush folds, the
-// output kind and the output's width and hash, so the output itself is not needed here
-// and one circuit serves every output width. Anyone may submit one.
-export circuit queueAttestation(respondBidirectionalEvent: RespondBidirectionalEventV1): [] {
+// The stamp leaves the counter where it is: an attestation that settles the request must
+// come from a block strictly above the stamp, and a request id is open at most once, so an
+// identical second request is stamped no lower than the first one's attestation.
+circuit recordSentRequest(requestId: RequestId, sent: SentRequest): [] {
+  assert(!lastSeen.member(requestId), "Request already sent");
+  lastSeen.insertWithoutAdvancing(requestId);
+  sentRequests.insert(requestId, sent);
+}
+
+// Permissionless. An attestation from a block at or below the request's stamp is stale and
+// is recorded as unviable with the empty output, which every complete accepts.
+export circuit recordAttestation(respondBidirectionalEvent: RespondBidirectionalEventV1): [] {
   requireInitialised();
   const attestation = disclose(respondBidirectionalEvent);
   assert(
@@ -461,49 +427,51 @@ export circuit queueAttestation(respondBidirectionalEvent: RespondBidirectionalE
     "Invalid attestation signature"
   );
   const requestId = attestation.requestId;
-  assert(evictionMap.member(requestId), "Request not sent");
-  const outIndex = evictionMap.lookup(requestId);
-  assert(outputRequestBuffer.member(outIndex), "Request not open");
-  const out = outputRequestBuffer.lookup(outIndex);
-  // TODO for audit v2, make this trigger a refund arm, even though this should be unreachable
-  assert(attestation.blockHeight > out.lastSeen, "Stale attestation");
-  assert(!inputAttestationBuffer.member(requestId), "Attestation already queued");
-  assert(!outputAttestationBuffer.member(requestId), "Attestation already flushed");
-  inputAttestationBuffer.insert(requestId, AttestationRecord {
-    blockHeight: attestation.blockHeight,
-    outputKind: attestation.outputKind,
-    serializedOutputLength: attestation.serializedOutputLength,
-    outputHash: attestation.outputHash,
-  });
+  assert(lastSeen.member(requestId), "Request not sent");
+  assert(!attestations.member(requestId), "Attestation already recorded");
+  const stale = attestation.blockHeight <= lastSeen.lookup(requestId);
+  attestations.insert(requestId, stale
+    ? AttestationRecord {
+        blockHeight: attestation.blockHeight,
+        outputKind: OutputKind.unviable,
+        serializedOutputLength: 0,
+        outputHash: calculateAttestedOutputHashV1<0>(default<Bytes<0>>),
+      }
+    : AttestationRecord {
+        blockHeight: attestation.blockHeight,
+        outputKind: attestation.outputKind,
+        serializedOutputLength: attestation.serializedOutputLength,
+        outputHash: attestation.outputHash,
+      });
+  lastSeen.raiseTo(attestation.blockHeight);
 }
 
-// Consumes the open request and the flushed attestation that settles it, for the
-// action's complete circuit, which removes the action's own event and args. The height
-// check is the absolute safety bound: the attestation's block must be strictly above
-// every height the vault had folded when it flushed the request.
+// Removes every key the request holds outside its action's own event and args maps,
+// which the action's complete removes.
 circuit settleRequest(
   requestId: RequestId,
   action: Action
-): [RequestBufferEntry, AttestationRecord] {
-  assert(evictionMap.member(requestId), "Request not sent");
-  const outIndex = evictionMap.lookup(requestId);
-  assert(outputRequestBuffer.member(outIndex), "Request not open");
-  const out = outputRequestBuffer.lookup(outIndex);
-  assert(out.entry.action == action, "Wrong action");
+): [SentRequest, AttestationRecord] {
+  assert(sentRequests.member(requestId), "Request not sent");
+  const sent = sentRequests.lookup(requestId);
+  assert(sent.action == action, "Wrong action");
+  assert(attestations.member(requestId), "Attestation not recorded");
+  const record = attestations.lookup(requestId);
+  const sk = callerSecretKey();
+  const owner = sent.inIndex.is_some
+    ? indexOwnershipCommitment(sent.inIndex.value, sk)
+    : requestOwnershipCommitment(requestId, sk);
+  assert(sent.commitment == owner, "Not the requester");
 
-  assert(outputAttestationBuffer.member(requestId), "Attestation not flushed");
-  const record = outputAttestationBuffer.lookup(requestId);
-  assert(record.blockHeight > out.lastSeen, "Stale attestation");
-
-  assert(
-    out.entry.commitment == ownershipCommitment(out.entry.inIndex, callerSecretKey()),
-    "Not the requester"
-  );
-
-  evictionMap.remove(requestId);
-  outputAttestationBuffer.remove(requestId);
-  outputRequestBuffer.remove(outIndex);
-  return [out.entry, record];
+  sentRequests.remove(requestId);
+  attestations.remove(requestId);
+  lastSeen.remove(requestId);
+  // A request with a send holds its vaultNonces entry under its inIndex until it settles,
+  // which keeps the index taken while its args are held.
+  if (sent.inIndex.is_some) {
+    vaultNonces.remove(sent.inIndex.value);
+  }
+  return [sent, record];
 }
 
 // The outcomes after which the requested transaction moved nothing: it reverted
@@ -522,30 +490,16 @@ pure circuit outcomeRefunds(outputKind: OutputKind): Boolean {
 // the vault's own account at the nonce of a sent request the deployer names, under the
 // vault's fee settings and the 21000 gas a plain transfer costs.
 
-export struct ReplaceNonceArgs {
-  gas: GasParams;
-}
-
 // A plain transfer returns nothing, so its output schema is empty and the MPC attests an
-// executed replacement over an EMPTY output, exactly as it attests a failed or unviable
-// one: every verdict on a replacement verifies at width 0.
+// executed replacement over the two version bytes alone, and a failed or unviable one over
+// an empty output.
 export pure circuit replaceNonceOutputSchema(): Bytes<2> {
   return "[]" as Bytes<2>;
 }
 
 // Nonce replacement requests (no calldata, 2-byte output schema).
-// Compiled path for MPC notification: [2, 1] (read from managed/erc20-vault/compiler/contract-info.json).
+// Compiled path for MPC notification: [2, 2] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalReplaceNonceMap: SignBidirectionalEventMapV1<EvmType2TxParams<2, 0, 0>, 2>;
-
-// inIndex -> the arguments of the replacement queued under it, from start to complete.
-export ledger replaceNonceArgsMap: Map<Uint<64>, ReplaceNonceArgs>;
-
-circuit replaceNonceArgsHash(args: ReplaceNonceArgs): Bytes<32> {
-  return upgradeFromTransient(transientHash<[Bytes<32>, ReplaceNonceArgs]>([
-    pad(32, "vault:replaceNonce:args"),
-    args
-  ]));
-}
 
 // The vault account nonce a sent request holds, read from its event in the action's
 // map. A deposit signs with the caller's account, so it holds no vault nonce.
@@ -575,58 +529,24 @@ circuit sentVaultNonce(requestId: RequestId, action: Action): Uint<64> {
 // ⚠️ EMERGENCY USE ONLY. THIS CAN LOSE USER FUNDS. ⚠️
 // Replaces the vault account's transaction of the sent request `requestId` of `action`
 // with a zero-value self-transfer at the same nonce, to unstick the account when that
-// transaction can never be mined. The nonce comes from the request's own event, so only
-// a nonce the flush assigned and the MPC was asked to sign can be replaced. The
-// replaced request's own transaction can then never execute: the MPC attests it
-// unviable, and its complete takes the failure branch. Before calling this make sure
-// the MPC has signed the transaction being replaced: a replacement racing an unsigned
-// one may leave that request without an attestation, and if anything was surrendered
-// at the start may stay burned.
-export circuit startReplaceNonce(inIndex: Uint<64>, requestId: RequestId, action: Action): [] {
+// transaction can never be mined, and returns the replacement's request id. The nonce
+// comes from the request's own event, so only a nonce the vault handed out and the MPC
+// was asked to sign can be replaced. The replaced request's own transaction can then
+// never execute: the MPC attests it unviable, and its complete takes the failure branch.
+// Before calling this make sure the MPC has signed the transaction being replaced: a
+// replacement racing an unsigned one may leave that request without an attestation, and
+// if anything was surrendered at the start may stay burned.
+export circuit startReplaceNonce(requestId: RequestId, action: Action): RequestId {
   requireInitialised();
   requireDeployer();
 
   const evmNonce = sentVaultNonce(disclose(requestId), disclose(action));
-  const disclosedIndex = disclose(inIndex);
-  assert(
-    !inputRequestBuffer.member(disclosedIndex) && !replaceNonceArgsMap.member(disclosedIndex),
-    "Index already in use"
-  );
-
-  const args = ReplaceNonceArgs {
-    gas: GasParams {
-      gasLimit: 21000 as Uint<64>,
-      maxFeePerGas: vaultMaxFeePerGas,
-      maxPriorityFeePerGas: vaultMaxPriorityFeePerGas,
-    },
-  };
-  replaceNonceArgsMap.insert(disclosedIndex, args);
-  inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
-    action: Action.replaceNonce,
-    useNextVaultAccountNonce: false,
-    evmNonce: evmNonce,
-    inIndex: inIndex,
-    commitment: ownershipCommitment(inIndex, callerSecretKey()),
-    argsHash: replaceNonceArgsHash(args),
-  }));
-}
-
-// Records the flushed replacement's SignBidirectionalEvent and notifies the MPC.
-// Permissionless: the entry and its args fix every byte of the EVM transaction, so a
-// second send of the same entry names the same request id and is refused.
-export circuit sendReplaceNonce(outIndex: Bytes<32>): [] {
-  requireInitialised();
-  const disclosedIndex = disclose(outIndex);
-  assert(outputRequestBuffer.member(disclosedIndex), "Request not flushed");
-  const entry = outputRequestBuffer.lookup(disclosedIndex).entry;
-  assert(entry.action == Action.replaceNonce, "Wrong action");
-  const args = replaceNonceArgsMap.lookup(entry.inIndex);
   const txParams = EvmType2TxParams<2, 0, 0> {
     chainId: evmChainId,
-    nonce: entry.evmNonce,
-    maxPriorityFeePerGas: args.gas.maxPriorityFeePerGas,
-    maxFeePerGas: args.gas.maxFeePerGas,
-    gasLimit: args.gas.gasLimit,
+    nonce: evmNonce,
+    maxPriorityFeePerGas: vaultMaxPriorityFeePerGas,
+    maxFeePerGas: vaultMaxFeePerGas,
+    gasLimit: 21000 as Uint<64>,
     to: vaultEvmAddress,
     value: 0 as Uint<128>,
     calldata: none<EvmCalldata<2>>(),
@@ -638,42 +558,50 @@ export circuit sendReplaceNonce(outIndex: Bytes<32>): [] {
     MPCSignatureAlgorithm.ecdsa, TxParamType.evmType2, txParams, ethereumCaip2Id(),
     MPCDestination.unused, pad(64, ""), replaceNonceOutputSchema()
   );
-  const requestId = calculateEvmType2RequestIdV1<2, 0, 0, 2>(request);
-  assert(!bidirectionalReplaceNonceMap.member(requestId), "Request already sent");
-  bidirectionalReplaceNonceMap.insert(requestId, request);
-  evictionMap.insert(requestId, disclosedIndex);
+  const replacementRequestId = calculateEvmType2RequestIdV1<2, 0, 0, 2>(request);
+  recordSentRequest(replacementRequestId, SentRequest {
+    action: Action.replaceNonce,
+    commitment: disclose(requestOwnershipCommitment(replacementRequestId, callerSecretKey())),
+    inIndex: none<Uint<64>>(),
+  });
+  bidirectionalReplaceNonceMap.insert(replacementRequestId, request);
 
-  // Notify the MPC (bidirectionalReplaceNonceMap's compiled ledger path, [2, 1]).
+  // Notify the MPC (bidirectionalReplaceNonceMap's compiled ledger path, [2, 2]).
   signetSigner.signBidirectional(
-    requestId,
+    replacementRequestId,
     constructSignBidirectionalEventNotificationV1(
-      kernel.self(), 2 as Uint<8>, [2, 1, 0, 0] as Vector<4, Uint<8>>,
+      kernel.self(), 2 as Uint<8>, [2, 2, 0, 0] as Vector<4, Uint<8>>,
     ),
   );
+  return replacementRequestId;
 }
 
-// Settles a replacement on every verdict by closing it: it surrendered nothing. Every
-// verdict's attestation commits to the empty output, which is checked against the record's
-// width and hash. Deployer-gated through the ownership commitment, one settle per request.
+// Settles a replacement on every verdict by closing it: it surrendered nothing. An executed
+// verdict's attestation commits to the two version bytes of the empty output schema, and
+// every other verdict's to the empty output, each checked against the record's width and
+// hash. Deployer-gated through the ownership commitment, one settle per request.
 export circuit completeReplaceNonce(requestId: RequestId): [] {
   requireInitialised();
   const disclosedId = disclose(requestId);
-  const settled = settleRequest(disclosedId, Action.replaceNonce);
-  const entry = settled[0];
-  const record = settled[1];
-  replaceNonceArgsMap.remove(entry.inIndex);
-  assert(bidirectionalReplaceNonceMap.member(disclosedId), "Request event missing");
+  const record = settleRequest(disclosedId, Action.replaceNonce)[1];
   bidirectionalReplaceNonceMap.remove(disclosedId);
 
-  assert(
-    verifyAttestedOutputV1<0>(default<Bytes<0>>, record.serializedOutputLength, record.outputHash),
-    "Output does not match the attestation"
-  );
+  if (record.outputKind == OutputKind.executed) {
+    assert(
+      verifyAttestedOutputV1<2>(default<Bytes<2>>, record.serializedOutputLength, record.outputHash),
+      "Output does not match the attestation"
+    );
+  } else {
+    assert(
+      verifyAttestedOutputV1<0>(default<Bytes<0>>, record.serializedOutputLength, record.outputHash),
+      "Output does not match the attestation"
+    );
+  }
 }
 
 // ==== Approve ========================================================================
 // approve(spender, unlimitedAllowance()) on the ERC20, signed by the MPC with the vault's
-// own account at a nonce the flush assigns, under the vault's gas settings. The router
+// own account at the nonce its start takes, under the vault's gas settings. The router
 // approval names the ERC20 and grants uniswapRouter. The stata approval grants
 // stataToken on stataUnderlying.
 
@@ -691,15 +619,8 @@ export struct ApproveArgs {
 // Compiled path for MPC notification: [2, 3] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalApproveMap: SignBidirectionalEventMapV1<EvmType2TxParams<2, 0, 0>, 34>;
 
-// inIndex -> the arguments of the approval queued under it, from start to complete.
+// inIndex -> the arguments of the approval started under it, from start to complete.
 export ledger approveArgsMap: Map<Uint<64>, ApproveArgs>;
-
-circuit approveArgsHash(args: ApproveArgs): Bytes<32> {
-  return upgradeFromTransient(transientHash<[Bytes<32>, ApproveArgs]>([
-    pad(32, "vault:approve:args"),
-    args
-  ]));
-}
 
 // The allowance every approval grants: 2^128-1, so one approval per token and spender
 // lasts until 2^128-1 base units have moved through it.
@@ -707,17 +628,14 @@ export pure circuit unlimitedAllowance(): Uint<128> {
   return 340282366920938463463374607431768211455;
 }
 
-// The deployer gate and the queueing both approval starts share, run after each start's
+// The deployer gate and the start both approvals share, run after each start's
 // own validation. The vault's account signs and pays, so the gas is the vault's own
 // setting at start.
-circuit queueApprove(inIndex: Uint<64>, approveRequest: ApproveRequest): [] {
+circuit startApprove(inIndex: Uint<64>, approveRequest: ApproveRequest): [] {
   requireDeployer();
 
   const disclosedIndex = disclose(inIndex);
-  assert(
-    !inputRequestBuffer.member(disclosedIndex) && !approveArgsMap.member(disclosedIndex),
-    "Index already in use"
-  );
+  startVaultSignedRequest(disclosedIndex, Action.approve);
 
   const args = disclose(ApproveArgs {
     request: approveRequest,
@@ -728,49 +646,38 @@ circuit queueApprove(inIndex: Uint<64>, approveRequest: ApproveRequest): [] {
     },
   });
   approveArgsMap.insert(disclosedIndex, args);
-  inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
-    action: Action.approve,
-    useNextVaultAccountNonce: true,
-    evmNonce: 0 as Uint<64>,
-    inIndex: inIndex,
-    commitment: ownershipCommitment(inIndex, callerSecretKey()),
-    argsHash: approveArgsHash(args),
-  }));
 }
 
-// Queues the vault's approval of the pinned Uniswap router to spend erc20Address, which
+// Starts the vault's approval of the pinned Uniswap router to spend erc20Address, which
 // a swap of that token needs, under inIndex, a caller-chosen random index.
 // Deployer-gated.
 export circuit startApproveRouter(inIndex: Uint<64>, erc20Address: Bytes<20>): [] {
   requireInitialised();
   assert(erc20Address as Field != 0 as Field, "ERC20 address cannot be zero");
-  queueApprove(inIndex, ApproveRequest {
+  startApprove(inIndex, ApproveRequest {
     erc20Address: erc20Address,
     spender: uniswapRouter,
   });
 }
 
-// Queues the vault's approval of the pinned stataToken wrapper to spend
+// Starts the vault's approval of the pinned stataToken wrapper to spend
 // stataUnderlying, which a supply needs, under inIndex, a caller-chosen random index.
 // Deployer-gated.
 export circuit startApproveStata(inIndex: Uint<64>): [] {
   requireInitialised();
-  queueApprove(inIndex, ApproveRequest {
+  startApprove(inIndex, ApproveRequest {
     erc20Address: stataUnderlying,
     spender: stataToken,
   });
 }
 
-// Records the flushed approval's SignBidirectionalEvent and notifies the MPC.
-// Permissionless: the entry and its args fix every byte of the EVM transaction, so a
-// second send of the same entry names the same request id and is refused.
-export circuit sendApprove(outIndex: Bytes<32>): [] {
+// Records the started approval's SignBidirectionalEvent at the nonce its start took and
+// notifies the MPC. Permissionless: the start fixed every byte of the EVM transaction.
+export circuit sendApprove(inIndex: Uint<64>): [] {
   requireInitialised();
-  const disclosedIndex = disclose(outIndex);
-  assert(outputRequestBuffer.member(disclosedIndex), "Request not flushed");
-  const entry = outputRequestBuffer.lookup(disclosedIndex).entry;
-  assert(entry.action == Action.approve, "Wrong action");
-  const args = approveArgsMap.lookup(entry.inIndex);
+  const disclosedIndex = disclose(inIndex);
+  const started = takeStartedRequest(disclosedIndex, Action.approve);
+  const args = approveArgsMap.lookup(disclosedIndex);
   const calldata = EvmCalldata<2> {
     selector: Bytes [0x09, 0x5e, 0xa7, 0xb3], // approve(address,uint256)
     noWords: 2 as Uint<16>,
@@ -781,7 +688,7 @@ export circuit sendApprove(outIndex: Bytes<32>): [] {
   };
   const txParams = EvmType2TxParams<2, 0, 0> {
     chainId: evmChainId,
-    nonce: entry.evmNonce,
+    nonce: started[0],
     maxPriorityFeePerGas: args.gas.maxPriorityFeePerGas,
     maxFeePerGas: args.gas.maxFeePerGas,
     gasLimit: args.gas.gasLimit,
@@ -797,9 +704,8 @@ export circuit sendApprove(outIndex: Bytes<32>): [] {
     MPCDestination.unused, pad(64, ""), vaultOutputSchema()
   );
   const requestId = calculateEvmType2RequestIdV1<2, 0, 0, 34>(request);
-  assert(!bidirectionalApproveMap.member(requestId), "Request already sent");
+  recordSentRequest(requestId, started[1]);
   bidirectionalApproveMap.insert(requestId, request);
-  evictionMap.insert(requestId, disclosedIndex);
 
   // Notify the MPC (bidirectionalApproveMap's compiled ledger path, [2, 3]).
   signetSigner.signBidirectional(
@@ -814,19 +720,18 @@ export circuit sendApprove(outIndex: Bytes<32>): [] {
 // attestation. An approval surrendered nothing, so every verdict only closes the
 // request, and on a failure serializedOutput is ignored. Requester-gated (the deployer
 // who started it), one settle per request.
-export circuit completeApprove(requestId: RequestId, serializedOutput: Bytes<1>): [] {
+export circuit completeApprove(requestId: RequestId, serializedOutput: Bytes<3>): [] {
   requireInitialised();
   const disclosedId = disclose(requestId);
   const settled = settleRequest(disclosedId, Action.approve);
-  const entry = settled[0];
+  const inIndex = settled[0].inIndex.value;
   const record = settled[1];
-  approveArgsMap.remove(entry.inIndex);
-  assert(bidirectionalApproveMap.member(disclosedId), "Request event missing");
+  approveArgsMap.remove(inIndex);
   bidirectionalApproveMap.remove(disclosedId);
 
   if (record.outputKind == OutputKind.executed) {
     assert(
-      verifyAttestedOutputV1<1>(
+      verifyAttestedOutputV1<3>(
         disclose(serializedOutput), record.serializedOutputLength, record.outputHash
       ),
       "Output does not match the attestation"
@@ -859,24 +764,16 @@ export struct DepositArgs {
 // Compiled path for MPC notification: [2, 5] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalDepositMap: SignBidirectionalEventMapV1<EvmType2TxParams<2, 0, 0>, 34>;
 
-// inIndex -> the arguments of the deposit queued under it, from start to complete.
-export ledger depositArgsMap: Map<Uint<64>, DepositArgs>;
+// Request id -> the arguments of the deposit sent under it, from start to complete.
+export ledger depositArgsMap: Map<RequestId, DepositArgs>;
 
-circuit depositArgsHash(args: DepositArgs): Bytes<32> {
-  return upgradeFromTransient(transientHash<[Bytes<32>, DepositArgs]>([
-    pad(32, "vault:deposit:args"),
-    args
-  ]));
-}
-
-// Queues the deposit under inIndex, a caller-chosen random index. The caller chooses
-// their account's nonce and gas: that account signs and pays.
+// Records the deposit's SignBidirectionalEvent, notifies the MPC and returns the request
+// id. The caller chooses their account's nonce and gas: that account signs and pays.
 export circuit startDeposit(
-  inIndex: Uint<64>,
   evmNonce: Uint<64>,
   gas: GasParams,
   depositRequest: DepositRequest
-): [] {
+): RequestId {
   requireInitialised();
   requireTokenAllowed(depositRequest.erc20Address);
   assert(depositRequest.amount > 0 as Uint<128>, "Amount must be positive");
@@ -884,38 +781,11 @@ export circuit startDeposit(
   assert(depositRequest.amount <= 18446744073709551615 as Uint<128>, "Amount exceeds Uint<64> max");
   assert(gas.gasLimit > 0 as Uint<64>, "Gas limit must be positive");
 
-  const disclosedIndex = disclose(inIndex);
-  assert(
-    !inputRequestBuffer.member(disclosedIndex) && !depositArgsMap.member(disclosedIndex),
-    "Index already in use"
-  );
-
   const args = disclose(DepositArgs {
     request: depositRequest,
-    path: userCommitment(callerSecretKey()),
+    path: userCommitment(callerSecretKey(), kernel.self()),
     gas: gas,
   });
-  depositArgsMap.insert(disclosedIndex, args);
-  inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
-    action: Action.deposit,
-    useNextVaultAccountNonce: false,
-    evmNonce: evmNonce,
-    inIndex: inIndex,
-    commitment: ownershipCommitment(inIndex, callerSecretKey()),
-    argsHash: depositArgsHash(args),
-  }));
-}
-
-// Records the flushed deposit's SignBidirectionalEvent and notifies the MPC.
-// Permissionless: the entry and its args fix every byte of the EVM transaction, so a
-// second send of the same entry names the same request id and is refused.
-export circuit sendDeposit(outIndex: Bytes<32>): [] {
-  requireInitialised();
-  const disclosedIndex = disclose(outIndex);
-  assert(outputRequestBuffer.member(disclosedIndex), "Request not flushed");
-  const entry = outputRequestBuffer.lookup(disclosedIndex).entry;
-  assert(entry.action == Action.deposit, "Wrong action");
-  const args = depositArgsMap.lookup(entry.inIndex);
   // The pinned recipient stops a client having the MPC sign a transfer to themselves.
   const calldata = EvmCalldata<2> {
     selector: Bytes [0xa9, 0x05, 0x9c, 0xbb], // transfer(address,uint256)
@@ -927,7 +797,7 @@ export circuit sendDeposit(outIndex: Bytes<32>): [] {
   };
   const txParams = EvmType2TxParams<2, 0, 0> {
     chainId: evmChainId,
-    nonce: entry.evmNonce,
+    nonce: disclose(evmNonce),
     maxPriorityFeePerGas: args.gas.maxPriorityFeePerGas,
     maxFeePerGas: args.gas.maxFeePerGas,
     gasLimit: args.gas.gasLimit,
@@ -943,9 +813,13 @@ export circuit sendDeposit(outIndex: Bytes<32>): [] {
     MPCDestination.unused, pad(64, ""), vaultOutputSchema()
   );
   const requestId = calculateEvmType2RequestIdV1<2, 0, 0, 34>(request);
-  assert(!bidirectionalDepositMap.member(requestId), "Request already sent");
+  recordSentRequest(requestId, SentRequest {
+    action: Action.deposit,
+    commitment: disclose(requestOwnershipCommitment(requestId, callerSecretKey())),
+    inIndex: none<Uint<64>>(),
+  });
+  depositArgsMap.insert(requestId, args);
   bidirectionalDepositMap.insert(requestId, request);
-  evictionMap.insert(requestId, disclosedIndex);
 
   // Notify the MPC (bidirectionalDepositMap's compiled ledger path, [2, 5]).
   signetSigner.signBidirectional(
@@ -954,6 +828,7 @@ export circuit sendDeposit(outIndex: Bytes<32>): [] {
       kernel.self(), 2 as Uint<8>, [2, 5, 0, 0] as Vector<4, Uint<8>>,
     ),
   );
+  return requestId;
 }
 
 // Settles a deposit on any verdict. Executed: checks the output against the
@@ -963,31 +838,24 @@ export circuit sendDeposit(outIndex: Bytes<32>): [] {
 // caller-chosen and must be random, else no hiding property is guaranteed.
 export circuit completeDeposit(
   requestId: RequestId,
-  serializedOutput: Bytes<1>,
+  serializedOutput: Bytes<3>,
   mintNonce: Bytes<32>,
   recipient: Maybe<Either<ZswapCoinPublicKey, ContractAddress>>,
 ): [] {
   requireInitialised();
   const disclosedId = disclose(requestId);
-  const settled = settleRequest(disclosedId, Action.deposit);
-  const entry = settled[0];
-  const record = settled[1];
-  const args = depositArgsMap.lookup(entry.inIndex);
-  depositArgsMap.remove(entry.inIndex);
-  assert(bidirectionalDepositMap.member(disclosedId), "Request event missing");
+  const record = settleRequest(disclosedId, Action.deposit)[1];
+  const args = depositArgsMap.lookup(disclosedId);
+  depositArgsMap.remove(disclosedId);
   bidirectionalDepositMap.remove(disclosedId);
 
-  const executed = record.outputKind == OutputKind.executed;
-  const output = disclose(serializedOutput);
-  // compactc 0.36 fails with an internal error on a deserialize under a branch, so it runs
-  // unguarded, over a zero byte unless the request executed.
-  const transferred = deserialize<VaultResponse, 1>(executed ? output : default<Bytes<1>>).success;
-  if (executed) {
+  if (record.outputKind == OutputKind.executed) {
+    const output = disclose(serializedOutput);
     assert(
-      verifyAttestedOutputV1<1>(output, record.serializedOutputLength, record.outputHash),
+      verifyAttestedOutputV1<3>(output, record.serializedOutputLength, record.outputHash),
       "Output does not match the attestation"
     );
-    if (transferred) {
+    if (deserialize<VaultResponse, 3>(output).success) {
       const claimRecipient = disclose(recipient).is_some
         ? disclose(recipient).value
         : left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey());
@@ -1003,7 +871,7 @@ export circuit completeDeposit(
 
 // ==== Withdraw =======================================================================
 // transfer(destEvmAddress, amount) on the ERC20, signed by the MPC with the vault's own
-// account at a nonce the flush assigns, under the vault's gas settings.
+// account at the nonce its start takes, under the vault's gas settings.
 
 export struct WithdrawRequest {
   erc20Address: Bytes<20>;
@@ -1021,17 +889,10 @@ export struct WithdrawArgs {
 // Compiled path for MPC notification: [2, 7] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalWithdrawMap: SignBidirectionalEventMapV1<EvmType2TxParams<2, 0, 0>, 34>;
 
-// inIndex -> the arguments of the withdrawal queued under it, from start to complete.
+// inIndex -> the arguments of the withdrawal started under it, from start to complete.
 export ledger withdrawArgsMap: Map<Uint<64>, WithdrawArgs>;
 
-circuit withdrawArgsHash(args: WithdrawArgs): Bytes<32> {
-  return upgradeFromTransient(transientHash<[Bytes<32>, WithdrawArgs]>([
-    pad(32, "vault:withdraw:args"),
-    args
-  ]));
-}
-
-// Queues the withdrawal under inIndex, a caller-chosen random index (must be fresh, else no
+// Starts the withdrawal under inIndex, a caller-chosen random index (must be fresh, else no
 // unlinkability is guaranteed), burns the surrendered vault coin and takes the withdraw
 // fee: the coin spend is the authorisation. The vault's account signs and pays, so the
 // gas is the vault's own setting at start.
@@ -1048,10 +909,7 @@ export circuit startWithdraw(
   assert(withdrawRequest.amount <= 18446744073709551615 as Uint<128>, "Amount exceeds Uint<64> max");
 
   const disclosedIndex = disclose(inIndex);
-  assert(
-    !inputRequestBuffer.member(disclosedIndex) && !withdrawArgsMap.member(disclosedIndex),
-    "Index already in use"
-  );
+  startVaultSignedRequest(disclosedIndex, Action.withdraw);
 
   assert(
     coin.color == tokenType(vaultTokenDomainSeparator(withdrawRequest.erc20Address), kernel.self()),
@@ -1074,26 +932,15 @@ export circuit startWithdraw(
     fee: fee,
   });
   withdrawArgsMap.insert(disclosedIndex, args);
-  inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
-    action: Action.withdraw,
-    useNextVaultAccountNonce: true,
-    evmNonce: 0 as Uint<64>,
-    inIndex: inIndex,
-    commitment: ownershipCommitment(inIndex, callerSecretKey()),
-    argsHash: withdrawArgsHash(args),
-  }));
 }
 
-// Records the flushed withdrawal's SignBidirectionalEvent and notifies the MPC.
-// Permissionless: the entry and its args fix every byte of the EVM transaction, so a
-// second send of the same entry names the same request id and is refused.
-export circuit sendWithdraw(outIndex: Bytes<32>): [] {
+// Records the started withdrawal's SignBidirectionalEvent at the nonce its start took and
+// notifies the MPC. Permissionless: the start fixed every byte of the EVM transaction.
+export circuit sendWithdraw(inIndex: Uint<64>): [] {
   requireInitialised();
-  const disclosedIndex = disclose(outIndex);
-  assert(outputRequestBuffer.member(disclosedIndex), "Request not flushed");
-  const entry = outputRequestBuffer.lookup(disclosedIndex).entry;
-  assert(entry.action == Action.withdraw, "Wrong action");
-  const args = withdrawArgsMap.lookup(entry.inIndex);
+  const disclosedIndex = disclose(inIndex);
+  const started = takeStartedRequest(disclosedIndex, Action.withdraw);
+  const args = withdrawArgsMap.lookup(disclosedIndex);
   const calldata = EvmCalldata<2> {
     selector: Bytes [0xa9, 0x05, 0x9c, 0xbb], // transfer(address,uint256)
     noWords: 2 as Uint<16>,
@@ -1104,7 +951,7 @@ export circuit sendWithdraw(outIndex: Bytes<32>): [] {
   };
   const txParams = EvmType2TxParams<2, 0, 0> {
     chainId: evmChainId,
-    nonce: entry.evmNonce,
+    nonce: started[0],
     maxPriorityFeePerGas: args.gas.maxPriorityFeePerGas,
     maxFeePerGas: args.gas.maxFeePerGas,
     gasLimit: args.gas.gasLimit,
@@ -1120,9 +967,8 @@ export circuit sendWithdraw(outIndex: Bytes<32>): [] {
     MPCDestination.unused, pad(64, ""), vaultOutputSchema()
   );
   const requestId = calculateEvmType2RequestIdV1<2, 0, 0, 34>(request);
-  assert(!bidirectionalWithdrawMap.member(requestId), "Request already sent");
+  recordSentRequest(requestId, started[1]);
   bidirectionalWithdrawMap.insert(requestId, request);
-  evictionMap.insert(requestId, disclosedIndex);
 
   // Notify the MPC (bidirectionalWithdrawMap's compiled ledger path, [2, 7]).
   signetSigner.signBidirectional(
@@ -1141,30 +987,29 @@ export circuit sendWithdraw(outIndex: Bytes<32>): [] {
 // random, else no hiding property is guaranteed.
 export circuit completeWithdraw(
   requestId: RequestId,
-  serializedOutput: Bytes<1>,
+  serializedOutput: Bytes<3>,
   mintNonce: Bytes<32>,
 ): [] {
   requireInitialised();
   const disclosedId = disclose(requestId);
   const settled = settleRequest(disclosedId, Action.withdraw);
-  const entry = settled[0];
+  const inIndex = settled[0].inIndex.value;
   const record = settled[1];
-  const args = withdrawArgsMap.lookup(entry.inIndex);
-  withdrawArgsMap.remove(entry.inIndex);
-  assert(bidirectionalWithdrawMap.member(disclosedId), "Request event missing");
+  const args = withdrawArgsMap.lookup(inIndex);
+  withdrawArgsMap.remove(inIndex);
   bidirectionalWithdrawMap.remove(disclosedId);
 
   const executed = record.outputKind == OutputKind.executed;
   const output = disclose(serializedOutput);
   if (executed) {
     assert(
-      verifyAttestedOutputV1<1>(output, record.serializedOutputLength, record.outputHash),
+      verifyAttestedOutputV1<3>(output, record.serializedOutputLength, record.outputHash),
       "Output does not match the attestation"
     );
   }
-  // compactc 0.36 fails with an internal error on a deserialize under a branch, so it runs
-  // unguarded, over a zero byte unless the request executed.
-  const transferred = deserialize<VaultResponse, 1>(executed ? output : default<Bytes<1>>).success;
+  const transferred = executed && deserialize<VaultResponse, 3>(
+    executed ? output : default<Bytes<3>>
+  ).success;
   // A refund of the fee on an unviable verdict is perhaps wanted but not yet implemented.
   if (outcomeRefunds(record.outputKind) || !transferred) {
     mintShieldedToken(
@@ -1179,7 +1024,7 @@ export circuit completeWithdraw(
 // ==== Swap ===========================================================================
 // exactOutputSingle on uniswapRouter, buying exactly amountOut of erc20AddressOut for at
 // most amountInMaximum of erc20AddressIn and delivering it to vaultEvmAddress, signed by
-// the MPC with the vault's own account at a nonce the flush assigns, under the vault's
+// the MPC with the vault's own account at the nonce its start takes, under the vault's
 // gas settings. The router spends from the vault account's allowance (Approve section).
 
 export struct SwapRequest {
@@ -1197,7 +1042,7 @@ export struct SwapArgs {
 }
 
 // The MPC decodes exactOutputSingle's uint256 return with the output schema and attests
-// it whole, as 32 little-endian bytes.
+// it whole: two version bytes, then 32 little-endian bytes.
 export pure circuit swapOutputSchema(): Bytes<38> {
   return "[{\"name\":\"amountIn\",\"type\":\"uint256\"}]" as Bytes<38>;
 }
@@ -1206,17 +1051,10 @@ export pure circuit swapOutputSchema(): Bytes<38> {
 // Compiled path for MPC notification: [2, 9] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalSwapMap: SignBidirectionalEventMapV1<EvmType2TxParams<7, 0, 0>, 38>;
 
-// inIndex -> the arguments of the swap queued under it, from start to complete.
+// inIndex -> the arguments of the swap started under it, from start to complete.
 export ledger swapArgsMap: Map<Uint<64>, SwapArgs>;
 
-circuit swapArgsHash(args: SwapArgs): Bytes<32> {
-  return upgradeFromTransient(transientHash<[Bytes<32>, SwapArgs]>([
-    pad(32, "vault:swap:args"),
-    args
-  ]));
-}
-
-// Queues the swap under inIndex, a caller-chosen random index (must be fresh, else no
+// Starts the swap under inIndex, a caller-chosen random index (must be fresh, else no
 // unlinkability is guaranteed), burns the surrendered amountInMaximum of erc20AddressIn
 // and takes the swap fee: the coin spend is the authorisation. exactOutput fixes the
 // amount completeSwap mints here, where it is checked to fit a Uint<64> mint, so no
@@ -1240,10 +1078,7 @@ export circuit startSwap(
   );
 
   const disclosedIndex = disclose(inIndex);
-  assert(
-    !inputRequestBuffer.member(disclosedIndex) && !swapArgsMap.member(disclosedIndex),
-    "Index already in use"
-  );
+  startVaultSignedRequest(disclosedIndex, Action.swap);
 
   assert(
     coin.color == tokenType(vaultTokenDomainSeparator(swapRequest.erc20AddressIn), kernel.self()),
@@ -1266,26 +1101,15 @@ export circuit startSwap(
     fee: fee,
   });
   swapArgsMap.insert(disclosedIndex, args);
-  inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
-    action: Action.swap,
-    useNextVaultAccountNonce: true,
-    evmNonce: 0 as Uint<64>,
-    inIndex: inIndex,
-    commitment: ownershipCommitment(inIndex, callerSecretKey()),
-    argsHash: swapArgsHash(args),
-  }));
 }
 
-// Records the flushed swap's SignBidirectionalEvent and notifies the MPC.
-// Permissionless: the entry and its args fix every byte of the EVM transaction, so a
-// second send of the same entry names the same request id and is refused.
-export circuit sendSwap(outIndex: Bytes<32>): [] {
+// Records the started swap's SignBidirectionalEvent at the nonce its start took and
+// notifies the MPC. Permissionless: the start fixed every byte of the EVM transaction.
+export circuit sendSwap(inIndex: Uint<64>): [] {
   requireInitialised();
-  const disclosedIndex = disclose(outIndex);
-  assert(outputRequestBuffer.member(disclosedIndex), "Request not flushed");
-  const entry = outputRequestBuffer.lookup(disclosedIndex).entry;
-  assert(entry.action == Action.swap, "Wrong action");
-  const args = swapArgsMap.lookup(entry.inIndex);
+  const disclosedIndex = disclose(inIndex);
+  const started = takeStartedRequest(disclosedIndex, Action.swap);
+  const args = swapArgsMap.lookup(disclosedIndex);
   // The pinned recipient stops a client having the MPC deliver the bought tokens
   // anywhere but the vault's own account.
   const calldata = EvmCalldata<7> {
@@ -1304,7 +1128,7 @@ export circuit sendSwap(outIndex: Bytes<32>): [] {
   };
   const txParams = EvmType2TxParams<7, 0, 0> {
     chainId: evmChainId,
-    nonce: entry.evmNonce,
+    nonce: started[0],
     maxPriorityFeePerGas: args.gas.maxPriorityFeePerGas,
     maxFeePerGas: args.gas.maxFeePerGas,
     gasLimit: args.gas.gasLimit,
@@ -1320,9 +1144,8 @@ export circuit sendSwap(outIndex: Bytes<32>): [] {
     MPCDestination.unused, pad(64, ""), swapOutputSchema()
   );
   const requestId = calculateEvmType2RequestIdV1<7, 0, 0, 38>(request);
-  assert(!bidirectionalSwapMap.member(requestId), "Request already sent");
+  recordSentRequest(requestId, started[1]);
   bidirectionalSwapMap.insert(requestId, request);
-  evictionMap.insert(requestId, disclosedIndex);
 
   // Notify the MPC (bidirectionalSwapMap's compiled ledger path, [2, 9]).
   signetSigner.signBidirectional(
@@ -1333,9 +1156,9 @@ export circuit sendSwap(outIndex: Bytes<32>): [] {
   );
 }
 
-// The attested amountIn, narrowed in-circuit: aborts at or above 2^64.
-export pure circuit swapAmountIn(output: Bytes<32>): Uint<64> {
-  return checkedTruncationU128(output) as Uint<64>;
+// The amountIn the attested bytes carry, narrowed in-circuit: aborts at or above 2^64.
+export pure circuit swapAmountIn(output: Bytes<34>): Uint<64> {
+  return checkedTruncationU128(deserialize<Bytes<32>, 34>(output)) as Uint<64>;
 }
 
 // Settles a swap on any verdict. Executed: checks the output against the
@@ -1348,25 +1171,24 @@ export pure circuit swapAmountIn(output: Bytes<32>): Uint<64> {
 // A failure mints under mintNonce alone.
 export circuit completeSwap(
   requestId: RequestId,
-  serializedOutput: Bytes<32>,
+  serializedOutput: Bytes<34>,
   mintNonce: Bytes<32>,
   changeNonce: Bytes<32>,
 ): [] {
   requireInitialised();
   const disclosedId = disclose(requestId);
   const settled = settleRequest(disclosedId, Action.swap);
-  const entry = settled[0];
+  const inIndex = settled[0].inIndex.value;
   const record = settled[1];
-  const args = swapArgsMap.lookup(entry.inIndex);
-  swapArgsMap.remove(entry.inIndex);
-  assert(bidirectionalSwapMap.member(disclosedId), "Request event missing");
+  const args = swapArgsMap.lookup(inIndex);
+  swapArgsMap.remove(inIndex);
   bidirectionalSwapMap.remove(disclosedId);
 
   const recipient = left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey());
   if (record.outputKind == OutputKind.executed) {
     const output = disclose(serializedOutput);
     assert(
-      verifyAttestedOutputV1<32>(output, record.serializedOutputLength, record.outputHash),
+      verifyAttestedOutputV1<34>(output, record.serializedOutputLength, record.outputHash),
       "Output does not match the attestation"
     );
     // changeNonce and mintNonce must be sampled independently and uniformly at random. No check
@@ -1402,12 +1224,12 @@ export circuit completeSwap(
 
 // ==== Supply =========================================================================
 // deposit(amount, vaultEvmAddress) on stataToken, signed by the MPC with the vault's own
-// account at a nonce the flush assigns, under the vault's gas settings. The wrapper pulls
+// account at the nonce its start takes, under the vault's gas settings. The wrapper pulls
 // amount of stataUnderlying from the vault account under the allowance startApproveStata
 // grants, and mints the vault account shares. Exact-input, so there is no change.
 
 // The wrapper's deposit returns the shares it minted as a uint256, which the MPC attests
-// whole, as 32 little-endian bytes.
+// whole: two version bytes, then 32 little-endian bytes.
 export pure circuit supplyOutputSchema(): Bytes<36> {
   return "[{\"name\":\"shares\",\"type\":\"uint256\"}]" as Bytes<36>;
 }
@@ -1427,17 +1249,10 @@ export struct SupplyArgs {
 // Compiled path for MPC notification: [2, 11] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalSupplyMap: SignBidirectionalEventMapV1<EvmType2TxParams<2, 0, 0>, 36>;
 
-// inIndex -> the arguments of the supply queued under it, from start to complete.
+// inIndex -> the arguments of the supply started under it, from start to complete.
 export ledger supplyArgsMap: Map<Uint<64>, SupplyArgs>;
 
-circuit supplyArgsHash(args: SupplyArgs): Bytes<32> {
-  return upgradeFromTransient(transientHash<[Bytes<32>, SupplyArgs]>([
-    pad(32, "vault:supply:args"),
-    args
-  ]));
-}
-
-// Queues the supply under inIndex, a caller-chosen random index (must be fresh, else no
+// Starts the supply under inIndex, a caller-chosen random index (must be fresh, else no
 // unlinkability is guaranteed), burns the surrendered stataUnderlying vault coin and
 // takes the supply fee: the coin spend is the authorisation. The vault's account signs
 // and pays, so the gas is the vault's own setting at start.
@@ -1452,10 +1267,7 @@ export circuit startSupply(
   assert(supplyRequest.amount <= 18446744073709551615 as Uint<128>, "Amount exceeds Uint<64> max");
 
   const disclosedIndex = disclose(inIndex);
-  assert(
-    !inputRequestBuffer.member(disclosedIndex) && !supplyArgsMap.member(disclosedIndex),
-    "Index already in use"
-  );
+  startVaultSignedRequest(disclosedIndex, Action.supply);
 
   assert(
     coin.color == tokenType(vaultTokenDomainSeparator(stataUnderlying), kernel.self()),
@@ -1478,26 +1290,15 @@ export circuit startSupply(
     fee: fee,
   });
   supplyArgsMap.insert(disclosedIndex, args);
-  inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
-    action: Action.supply,
-    useNextVaultAccountNonce: true,
-    evmNonce: 0 as Uint<64>,
-    inIndex: inIndex,
-    commitment: ownershipCommitment(inIndex, callerSecretKey()),
-    argsHash: supplyArgsHash(args),
-  }));
 }
 
-// Records the flushed supply's SignBidirectionalEvent and notifies the MPC.
-// Permissionless: the entry and its args fix every byte of the EVM transaction, so a
-// second send of the same entry names the same request id and is refused.
-export circuit sendSupply(outIndex: Bytes<32>): [] {
+// Records the started supply's SignBidirectionalEvent at the nonce its start took and
+// notifies the MPC. Permissionless: the start fixed every byte of the EVM transaction.
+export circuit sendSupply(inIndex: Uint<64>): [] {
   requireInitialised();
-  const disclosedIndex = disclose(outIndex);
-  assert(outputRequestBuffer.member(disclosedIndex), "Request not flushed");
-  const entry = outputRequestBuffer.lookup(disclosedIndex).entry;
-  assert(entry.action == Action.supply, "Wrong action");
-  const args = supplyArgsMap.lookup(entry.inIndex);
+  const disclosedIndex = disclose(inIndex);
+  const started = takeStartedRequest(disclosedIndex, Action.supply);
+  const args = supplyArgsMap.lookup(disclosedIndex);
   // The pinned receiver keeps the shares in the vault account, which backs the minted coins.
   const calldata = EvmCalldata<2> {
     selector: Bytes [0x6e, 0x55, 0x3f, 0x65], // deposit(uint256,address)
@@ -1509,7 +1310,7 @@ export circuit sendSupply(outIndex: Bytes<32>): [] {
   };
   const txParams = EvmType2TxParams<2, 0, 0> {
     chainId: evmChainId,
-    nonce: entry.evmNonce,
+    nonce: started[0],
     maxPriorityFeePerGas: args.gas.maxPriorityFeePerGas,
     maxFeePerGas: args.gas.maxFeePerGas,
     gasLimit: args.gas.gasLimit,
@@ -1525,9 +1326,8 @@ export circuit sendSupply(outIndex: Bytes<32>): [] {
     MPCDestination.unused, pad(64, ""), supplyOutputSchema()
   );
   const requestId = calculateEvmType2RequestIdV1<2, 0, 0, 36>(request);
-  assert(!bidirectionalSupplyMap.member(requestId), "Request already sent");
+  recordSentRequest(requestId, started[1]);
   bidirectionalSupplyMap.insert(requestId, request);
-  evictionMap.insert(requestId, disclosedIndex);
 
   // Notify the MPC (bidirectionalSupplyMap's compiled ledger path, [2, 11]).
   signetSigner.signBidirectional(
@@ -1538,9 +1338,9 @@ export circuit sendSupply(outIndex: Bytes<32>): [] {
   );
 }
 
-// The attested shares, narrowed in-circuit: aborts at or above 2^64.
-export pure circuit supplyShares(output: Bytes<32>): Uint<64> {
-  return checkedTruncationU128(output) as Uint<64>;
+// The shares the attested bytes carry, narrowed in-circuit: aborts at or above 2^64.
+export pure circuit supplyShares(output: Bytes<34>): Uint<64> {
+  return checkedTruncationU128(deserialize<Bytes<32>, 34>(output)) as Uint<64>;
 }
 
 // Settles a supply on any verdict. Executed: checks the output against the
@@ -1551,24 +1351,23 @@ export pure circuit supplyShares(output: Bytes<32>): Uint<64> {
 // no hiding property is guaranteed.
 export circuit completeSupply(
   requestId: RequestId,
-  serializedOutput: Bytes<32>,
+  serializedOutput: Bytes<34>,
   mintNonce: Bytes<32>,
 ): [] {
   requireInitialised();
   const disclosedId = disclose(requestId);
   const settled = settleRequest(disclosedId, Action.supply);
-  const entry = settled[0];
+  const inIndex = settled[0].inIndex.value;
   const record = settled[1];
-  const args = supplyArgsMap.lookup(entry.inIndex);
-  supplyArgsMap.remove(entry.inIndex);
-  assert(bidirectionalSupplyMap.member(disclosedId), "Request event missing");
+  const args = supplyArgsMap.lookup(inIndex);
+  supplyArgsMap.remove(inIndex);
   bidirectionalSupplyMap.remove(disclosedId);
 
   const caller = left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey());
   if (record.outputKind == OutputKind.executed) {
     const output = disclose(serializedOutput);
     assert(
-      verifyAttestedOutputV1<32>(output, record.serializedOutputLength, record.outputHash),
+      verifyAttestedOutputV1<34>(output, record.serializedOutputLength, record.outputHash),
       "Output does not match the attestation"
     );
     mintShieldedToken(
@@ -1591,12 +1390,12 @@ export circuit completeSupply(
 
 // ==== Redeem =========================================================================
 // redeem(shares, vaultEvmAddress, vaultEvmAddress) on stataToken, signed by the MPC with
-// the vault's own account at a nonce the flush assigns, under the vault's gas settings.
+// the vault's own account at the nonce its start takes, under the vault's gas settings.
 // The wrapper burns shares the vault account owns, so no allowance is involved, and pays
 // the vault account the underlying they are worth. Exact-input, so there is no change.
 
 // The wrapper's redeem returns the underlying assets it paid out as a uint256, which the
-// MPC attests whole, as 32 little-endian bytes.
+// MPC attests whole: two version bytes, then 32 little-endian bytes.
 export pure circuit redeemOutputSchema(): Bytes<36> {
   return "[{\"name\":\"assets\",\"type\":\"uint256\"}]" as Bytes<36>;
 }
@@ -1616,17 +1415,10 @@ export struct RedeemArgs {
 // Compiled path for MPC notification: [2, 13] (read from managed/erc20-vault/compiler/contract-info.json).
 export ledger bidirectionalRedeemMap: SignBidirectionalEventMapV1<EvmType2TxParams<3, 0, 0>, 36>;
 
-// inIndex -> the arguments of the redeem queued under it, from start to complete.
+// inIndex -> the arguments of the redeem started under it, from start to complete.
 export ledger redeemArgsMap: Map<Uint<64>, RedeemArgs>;
 
-circuit redeemArgsHash(args: RedeemArgs): Bytes<32> {
-  return upgradeFromTransient(transientHash<[Bytes<32>, RedeemArgs]>([
-    pad(32, "vault:redeem:args"),
-    args
-  ]));
-}
-
-// Queues the redeem under inIndex, a caller-chosen random index (must be fresh, else no
+// Starts the redeem under inIndex, a caller-chosen random index (must be fresh, else no
 // unlinkability is guaranteed), burns the surrendered stataToken vault coin and takes
 // the redeem fee: the coin spend is the authorisation. The vault's account signs and
 // pays, so the gas is the vault's own setting at start.
@@ -1641,10 +1433,7 @@ export circuit startRedeem(
   assert(redeemRequest.shares <= 18446744073709551615 as Uint<128>, "shares exceeds Uint<64> max");
 
   const disclosedIndex = disclose(inIndex);
-  assert(
-    !inputRequestBuffer.member(disclosedIndex) && !redeemArgsMap.member(disclosedIndex),
-    "Index already in use"
-  );
+  startVaultSignedRequest(disclosedIndex, Action.redeem);
 
   assert(
     coin.color == tokenType(vaultTokenDomainSeparator(stataToken), kernel.self()),
@@ -1667,26 +1456,15 @@ export circuit startRedeem(
     fee: fee,
   });
   redeemArgsMap.insert(disclosedIndex, args);
-  inputRequestBuffer.insert(disclosedIndex, disclose(RequestBufferEntry {
-    action: Action.redeem,
-    useNextVaultAccountNonce: true,
-    evmNonce: 0 as Uint<64>,
-    inIndex: inIndex,
-    commitment: ownershipCommitment(inIndex, callerSecretKey()),
-    argsHash: redeemArgsHash(args),
-  }));
 }
 
-// Records the flushed redeem's SignBidirectionalEvent and notifies the MPC.
-// Permissionless: the entry and its args fix every byte of the EVM transaction, so a
-// second send of the same entry names the same request id and is refused.
-export circuit sendRedeem(outIndex: Bytes<32>): [] {
+// Records the started redeem's SignBidirectionalEvent at the nonce its start took and
+// notifies the MPC. Permissionless: the start fixed every byte of the EVM transaction.
+export circuit sendRedeem(inIndex: Uint<64>): [] {
   requireInitialised();
-  const disclosedIndex = disclose(outIndex);
-  assert(outputRequestBuffer.member(disclosedIndex), "Request not flushed");
-  const entry = outputRequestBuffer.lookup(disclosedIndex).entry;
-  assert(entry.action == Action.redeem, "Wrong action");
-  const args = redeemArgsMap.lookup(entry.inIndex);
+  const disclosedIndex = disclose(inIndex);
+  const started = takeStartedRequest(disclosedIndex, Action.redeem);
+  const args = redeemArgsMap.lookup(disclosedIndex);
   // The pinned receiver and owner keep the assets in, and burn the shares from, the
   // vault account, which backs the minted coins.
   const calldata = EvmCalldata<3> {
@@ -1700,7 +1478,7 @@ export circuit sendRedeem(outIndex: Bytes<32>): [] {
   };
   const txParams = EvmType2TxParams<3, 0, 0> {
     chainId: evmChainId,
-    nonce: entry.evmNonce,
+    nonce: started[0],
     maxPriorityFeePerGas: args.gas.maxPriorityFeePerGas,
     maxFeePerGas: args.gas.maxFeePerGas,
     gasLimit: args.gas.gasLimit,
@@ -1716,9 +1494,8 @@ export circuit sendRedeem(outIndex: Bytes<32>): [] {
     MPCDestination.unused, pad(64, ""), redeemOutputSchema()
   );
   const requestId = calculateEvmType2RequestIdV1<3, 0, 0, 36>(request);
-  assert(!bidirectionalRedeemMap.member(requestId), "Request already sent");
+  recordSentRequest(requestId, started[1]);
   bidirectionalRedeemMap.insert(requestId, request);
-  evictionMap.insert(requestId, disclosedIndex);
 
   // Notify the MPC (bidirectionalRedeemMap's compiled ledger path, [2, 13]).
   signetSigner.signBidirectional(
@@ -1729,9 +1506,9 @@ export circuit sendRedeem(outIndex: Bytes<32>): [] {
   );
 }
 
-// The attested assets, narrowed in-circuit: aborts at or above 2^64.
-export pure circuit redeemAssets(output: Bytes<32>): Uint<64> {
-  return checkedTruncationU128(output) as Uint<64>;
+// The assets the attested bytes carry, narrowed in-circuit: aborts at or above 2^64.
+export pure circuit redeemAssets(output: Bytes<34>): Uint<64> {
+  return checkedTruncationU128(deserialize<Bytes<32>, 34>(output)) as Uint<64>;
 }
 
 // Settles a redeem on any verdict. Executed: checks the output against the
@@ -1742,24 +1519,23 @@ export pure circuit redeemAssets(output: Bytes<32>): Uint<64> {
 // no hiding property is guaranteed.
 export circuit completeRedeem(
   requestId: RequestId,
-  serializedOutput: Bytes<32>,
+  serializedOutput: Bytes<34>,
   mintNonce: Bytes<32>,
 ): [] {
   requireInitialised();
   const disclosedId = disclose(requestId);
   const settled = settleRequest(disclosedId, Action.redeem);
-  const entry = settled[0];
+  const inIndex = settled[0].inIndex.value;
   const record = settled[1];
-  const args = redeemArgsMap.lookup(entry.inIndex);
-  redeemArgsMap.remove(entry.inIndex);
-  assert(bidirectionalRedeemMap.member(disclosedId), "Request event missing");
+  const args = redeemArgsMap.lookup(inIndex);
+  redeemArgsMap.remove(inIndex);
   bidirectionalRedeemMap.remove(disclosedId);
 
   const caller = left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey());
   if (record.outputKind == OutputKind.executed) {
     const output = disclose(serializedOutput);
     assert(
-      verifyAttestedOutputV1<32>(output, record.serializedOutputLength, record.outputHash),
+      verifyAttestedOutputV1<34>(output, record.serializedOutputLength, record.outputHash),
       "Output does not match the attestation"
     );
     mintShieldedToken(

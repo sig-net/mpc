@@ -3,19 +3,14 @@ import { join } from "node:path";
 import {
   ContractState as RuntimeContractState,
   rawTokenType,
-} from "@midnight-ntwrk/compact-runtime";
+} from "@midnightntwrk/compact-runtime-v1";
 import {
-  createCallTxOptions,
   createUnprovenCallTx,
   findDeployedContract,
-  submitTx,
+  type CallTxOptionsWithPrivateStateId,
   type FoundContract,
-} from "@midnight-ntwrk/midnight-js/contracts";
-import {
-  LedgerTransaction,
-  SucceedEntirely,
-  type UnprovenTx,
-} from "@midnight-ntwrk/midnight-js/types";
+} from "@midnightntwrk/midnight-js/contracts";
+import { LedgerTransaction } from "@midnightntwrk/midnight-js/types";
 import { Transaction, type UnprovenTransaction } from "@midnightntwrk/ledger-v9";
 import type { WalletFacade } from "@midnightntwrk/wallet-sdk-facade";
 import {
@@ -47,10 +42,8 @@ import {
 import { JsonRpcProvider } from "ethers";
 import {
   Action,
-  FlushChannel,
   ledger,
   pureCircuits,
-  type FlushSlot,
   type GasParams,
   type TokenFees,
 } from "./managed/erc20-vault/contract/index.js";
@@ -67,46 +60,34 @@ import { deployVault } from "./vault-deploy.js";
 import { VaultEvm, type VaultTargets } from "./vault-evm.js";
 import {
   diagnostics,
-  flushTransaction,
+  fallibleCallTransaction,
   poll,
   TargetChain,
   type VaultOperation,
 } from "./vault-operation.js";
 import { walletCacheEnv } from "./wallet-cache.js";
 
-type VaultHandle = FoundContract<VaultContract>;
-type VaultLedger = ReturnType<typeof ledger>;
+/** Deploys the vault against local EVM targets and runs every request kind it sends. */
+export async function runVault(input: VaultRunInput): Promise<VaultRunResult> {
+  const run = new VaultRun(input);
+  try {
+    await run.deployAndInitialise();
+    return await run.run();
+  } finally {
+    run.close();
+  }
+}
 
-/** Each action's request map: its ledger field and compiled ledger path. */
-const REQUEST_MAPS = {
-  [Action.approve]: { field: "bidirectionalApproveMap", path: [2, 3] },
-  [Action.deposit]: { field: "bidirectionalDepositMap", path: [2, 5] },
-  [Action.withdraw]: { field: "bidirectionalWithdrawMap", path: [2, 7] },
-  [Action.swap]: { field: "bidirectionalSwapMap", path: [2, 9] },
-  [Action.supply]: { field: "bidirectionalSupplyMap", path: [2, 11] },
-  [Action.redeem]: { field: "bidirectionalRedeemMap", path: [2, 13] },
-} as const;
-type VaultAction = keyof typeof REQUEST_MAPS;
-
-const FLUSH_WIDTH = 10;
-const FLUSH_TTL_MS = 5 * 60_000;
-// A stale flush waits for the real flush and the send it rides with to be proven.
-const STALE_FLUSH_TTL_MS = 30 * 60_000;
-const CHAIN_ID = 31337n;
-const DEPOSIT_GAS: GasParams = {
-  gasLimit: 100_000n,
-  maxFeePerGas: 30_000_000_000n,
-  maxPriorityFeePerGas: 1_000_000_000n,
-};
-const SWAP_FEE = 500n;
-const WITHDRAW_AMOUNT = 100_000n;
-const SWAP_AMOUNT_OUT = 1_000_000n;
-const SWAP_AMOUNT_IN_MAXIMUM = 1_650_000n;
-const SUPPLY_AMOUNT = 1_000_000n;
-const DEPOSIT_AMOUNT = WITHDRAW_AMOUNT + SWAP_AMOUNT_IN_MAXIMUM + SUPPLY_AMOUNT;
-// Donated to the wrapper before the redeem, so the redeemed assets exceed the shares.
-const REDEEM_YIELD = 50_000n;
-const NO_FEES: TokenFees = { withdraw: 0n, swap: 0n, supply: 0n, redeem: 0n };
+/** Deploys the vault, then runs CertiK SNA-07's shape on it, a partially successful deposit. */
+export async function runVaultPartialSend(input: VaultRunInput): Promise<VaultPartialSendResult> {
+  const run = new VaultRun(input);
+  try {
+    await run.deployAndInitialise();
+    return await run.partialSend();
+  } finally {
+    run.close();
+  }
+}
 
 export interface VaultRunInput {
   config: MidnightNodeConfig;
@@ -133,7 +114,7 @@ export interface VaultPartialSendResult {
   placement: CallPlacement[];
   /** Whether the vault's deposit map holds the request after the transaction. */
   committed: boolean;
-  /** Whether a second send of the same entry fails with "Request already sent". */
+  /** Whether the same `startDeposit` again fails with "Request already sent". */
   retryRejected: boolean;
   retryError?: string;
 }
@@ -144,20 +125,62 @@ export interface VaultRunResult {
   operations: VaultOperation[];
 }
 
-/** A request its start circuit queued under `inIndex`. */
-interface StartedRequest {
+type VaultHandle = FoundContract<VaultContract>;
+type VaultCircuitId = keyof VaultContract["provableCircuits"] & string;
+type VaultCircuitArgs<K extends VaultCircuitId> =
+  Parameters<VaultContract["provableCircuits"][K]> extends [unknown, ...infer Args] ? Args : never;
+type VaultLedger = ReturnType<typeof ledger>;
+
+/** Each action's request map: its ledger field and compiled ledger path. */
+const REQUEST_MAPS = {
+  [Action.approve]: { field: "bidirectionalApproveMap", path: [2, 3] },
+  [Action.deposit]: { field: "bidirectionalDepositMap", path: [2, 5] },
+  [Action.withdraw]: { field: "bidirectionalWithdrawMap", path: [2, 7] },
+  [Action.swap]: { field: "bidirectionalSwapMap", path: [2, 9] },
+  [Action.supply]: { field: "bidirectionalSupplyMap", path: [2, 11] },
+  [Action.redeem]: { field: "bidirectionalRedeemMap", path: [2, 13] },
+} as const;
+type VaultAction = keyof typeof REQUEST_MAPS;
+/** The actions whose request is started under an input index and sent by a separate circuit. */
+type IndexedAction = Exclude<VaultAction, Action.deposit>;
+
+// The stale call's intent must outlive the proving of the transaction it rides in.
+const STALE_CALL_TTL_MS = 30 * 60_000;
+const CHAIN_ID = 31337n;
+const DEPOSIT_GAS: GasParams = {
+  gasLimit: 100_000n,
+  maxFeePerGas: 30_000_000_000n,
+  maxPriorityFeePerGas: 1_000_000_000n,
+};
+const SWAP_FEE = 500n;
+const WITHDRAW_AMOUNT = 100_000n;
+const SWAP_AMOUNT_OUT = 1_000_000n;
+const SWAP_AMOUNT_IN_MAXIMUM = 1_650_000n;
+const SUPPLY_AMOUNT = 1_000_000n;
+const DEPOSIT_AMOUNT = WITHDRAW_AMOUNT + SWAP_AMOUNT_IN_MAXIMUM + SUPPLY_AMOUNT;
+// Donated to the wrapper before the redeem, so the redeemed assets exceed the shares.
+const REDEEM_YIELD = 50_000n;
+const NO_FEES: TokenFees = { withdraw: 0n, swap: 0n, supply: 0n, redeem: 0n };
+
+/** A request the run starts, before the MPC knows of it. */
+interface PlannedRequest {
   operation: string;
   action: VaultAction;
-  inIndex: bigint;
   /** The EVM account the MPC signs the request's transaction with. */
   signer: string;
   outputSchema: Uint8Array;
 }
 
-interface SentRequest extends StartedRequest {
+/** A request started under `inIndex` for its send circuit. */
+interface IndexedRequest extends PlannedRequest {
+  action: IndexedAction;
+  inIndex: bigint;
+}
+
+interface SentRequest extends PlannedRequest {
   requestId: RequestIdHex;
   placement: CallPlacement[];
-  /** When the send that notified the request finalised. */
+  /** When the transaction that notified the request finalised. */
   sentAt: number;
 }
 
@@ -181,31 +204,9 @@ function attestedOf(attested: Map<string, AttestedRequest>, operation: string): 
   return request;
 }
 
-/** A fresh input buffer index for a start circuit: 64 random bits. */
+/** A fresh input index for a start circuit: 64 random bits. */
 function newInputIndex(): bigint {
   return randomBytes(8).readBigUInt64BE();
-}
-
-// Attestation slots first, so the request slots behind them record those heights as
-// their lastSeen, then empty slots to the width.
-function flushSlots(inIndexes: readonly bigint[], requestIds: readonly Uint8Array[]): FlushSlot[] {
-  if (inIndexes.length + requestIds.length > FLUSH_WIDTH) {
-    throw new Error(`a flush takes at most ${String(FLUSH_WIDTH)} items`);
-  }
-  const empty = new Uint8Array(32);
-  return [
-    ...requestIds.map((requestId) => ({
-      channel: FlushChannel.attestation,
-      inIndex: 0n,
-      requestId,
-    })),
-    ...inIndexes.map((inIndex) => ({ channel: FlushChannel.request, inIndex, requestId: empty })),
-    ...Array.from({ length: FLUSH_WIDTH - inIndexes.length - requestIds.length }, () => ({
-      channel: FlushChannel.empty,
-      inIndex: 0n,
-      requestId: empty,
-    })),
-  ];
 }
 
 class VaultRun {
@@ -269,7 +270,7 @@ class VaultRun {
   }
 
   // The user's secret is also the vault's deployer identity, which gates the
-  // configuration and approval circuits; the deployer wallet only pays for the deploy.
+  // configuration and approval circuits, and the deployer wallet only pays for the deploy.
   async deployAndInitialise(): Promise<void> {
     const { config } = this.input;
     this.targets = await this.evm.deployTargets();
@@ -285,7 +286,7 @@ class VaultRun {
         providers.publicDataProvider,
         config.networkId,
         { secretKey: this.userSecret },
-        pureCircuits.userCommitment(this.userSecret),
+        pureCircuits.deployerCommitment(this.userSecret),
         contractAddressFromHex(this.input.centralAddress),
       );
     });
@@ -307,7 +308,7 @@ class VaultRun {
       initialPrivateState: { secretKey: this.userSecret },
     });
     diagnostics("initialising the vault");
-    // The run charges no fees; the deployer wallet is the fee recipient the vault requires.
+    // The run charges no fees, and the deployer wallet is the fee recipient the vault requires.
     const feeRecipient = deployerKeys.shieldedSecretKeys;
     await this.vault.callTx.initialise(
       hexToBytes(this.vaultEvm),
@@ -323,7 +324,7 @@ class VaultRun {
       { bytes: hexToBytes(feeRecipient.coinPublicKey) },
       hexToBytes(feeRecipient.encryptionPublicKey),
     );
-    // initialise allows the stata underlying; the swap buys the output token.
+    // initialise allows the stata underlying, and the swap buys the output token.
     await this.vault.callTx.addAllowedToken(hexToBytes(this.targets.output), NO_FEES);
     const configured = await this.readLedger();
     if (
@@ -336,7 +337,9 @@ class VaultRun {
     this.userEvm = deriveEvmAddress(
       this.input.mpcPublicKey,
       this.vaultAddress,
-      bytesToHex(pureCircuits.userCommitment(this.userSecret)),
+      bytesToHex(
+        pureCircuits.userCommitment(this.userSecret, contractAddressFromHex(this.vaultAddress)),
+      ),
     );
     await this.evm.fundGas(this.vaultEvm);
     await this.evm.fundGas(this.userEvm);
@@ -356,49 +359,24 @@ class VaultRun {
     );
   }
 
-  private async flush(inIndexes: readonly bigint[], requestIds: readonly Uint8Array[]) {
-    const unprovenTx = await this.buildFlush(inIndexes, requestIds, FLUSH_TTL_MS);
-    const finalized = await submitTx(this.providers, {
-      unprovenTx: LedgerTransaction.seal("v9", "Unproven", unprovenTx),
-      circuitId: "flushQueue",
-    });
-    if (finalized.status !== SucceedEntirely) {
-      throw new Error(`the flush finalized as ${finalized.status}`);
-    }
+  // Reads the placement of the transaction just proven, which must be the one that notified
+  // the request.
+  private notified(request: PlannedRequest, requestId: RequestIdHex, sentAt: number): SentRequest {
+    const placement = this.lastPlacement;
+    const phase = placement.some((call) => call.fallibleNotifications.includes(requestId))
+      ? "fallible"
+      : placement.some((call) => call.guaranteedNotifications.includes(requestId))
+        ? "guaranteed"
+        : "missing";
+    diagnostics(`${request.operation} notified ${requestId} in the ${phase} transcript`);
+    return { ...request, requestId, placement, sentAt };
   }
 
-  private async buildFlush(
-    inIndexes: readonly bigint[],
-    requestIds: readonly Uint8Array[],
-    ttlMs: number,
-  ): Promise<UnprovenTransaction> {
-    const call = await createUnprovenCallTx(this.providers, {
-      ...createCallTxOptions(
-        vaultCompiledContract,
-        "flushQueue",
-        this.vaultAddress,
-        VAULT_PRIVATE_STATE_ID,
-        undefined,
-        [flushSlots(inIndexes, requestIds)],
-      ),
-      privateStateId: VAULT_PRIVATE_STATE_ID,
-    });
-    return flushTransaction(
-      this.providers.publicDataProvider,
-      this.input.config.networkId,
-      this.vaultAddress,
-      call,
-      ttlMs,
-    );
-  }
-
-  private sendCircuit(action: VaultAction) {
+  private sendCircuit(action: IndexedAction) {
     const calls = this.vault.callTx;
     switch (action) {
       case Action.approve:
         return calls.sendApprove;
-      case Action.deposit:
-        return calls.sendDeposit;
       case Action.withdraw:
         return calls.sendWithdraw;
       case Action.swap:
@@ -410,39 +388,25 @@ class VaultRun {
     }
   }
 
-  // Flushes the started requests into the output buffer, then sends each, reading its
-  // request id from the eviction map entry its send wrote.
-  private async flushAndSend(started: readonly StartedRequest[]): Promise<SentRequest[]> {
-    await this.flush(
-      started.map((request) => request.inIndex),
-      [],
-    );
-    const flushed = await this.readLedger();
+  // Sends each started request, reading its request id from the sentRequests entry its send
+  // recorded under its input index.
+  private async send(started: readonly IndexedRequest[]): Promise<SentRequest[]> {
     const sent: SentRequest[] = [];
     for (const request of started) {
-      const outIndex = [...flushed.outputRequestBuffer].find(
-        ([, { entry }]) => entry.action === request.action && entry.inIndex === request.inIndex,
-      )?.[0];
-      if (outIndex === undefined) throw new Error(`the flush did not move ${request.operation}`);
-      await this.sendCircuit(request.action)(outIndex);
+      await this.sendCircuit(request.action)(request.inIndex);
       const sentAt = Date.now();
-      const outHex = bytesToHex(outIndex);
-      const ids = [...(await this.readLedger()).evictionMap]
-        .filter(([, index]) => bytesToHex(index) === outHex)
+      const state = await this.readLedger();
+      const ids = [...state.sentRequests]
+        .filter(([, entry]) => entry.inIndex.is_some && entry.inIndex.value === request.inIndex)
         .map(([id]) => id);
       const [requestId] = ids;
       if (requestId === undefined || ids.length !== 1) {
         throw new Error(`${request.operation} recorded ${String(ids.length)} request ids`);
       }
-      const id = requestIdHex(requestId);
-      const placement = this.lastPlacement;
-      const phase = placement.some((call) => call.fallibleNotifications.includes(id))
-        ? "fallible"
-        : placement.some((call) => call.guaranteedNotifications.includes(id))
-          ? "guaranteed"
-          : "missing";
-      diagnostics(`${request.operation} notified ${id} in the ${phase} transcript`);
-      sent.push({ ...request, requestId: id, placement, sentAt });
+      if (!state[REQUEST_MAPS[request.action].field].member(requestId)) {
+        throw new Error(`${request.operation} recorded no request event`);
+      }
+      sent.push(this.notified(request, requestIdHex(requestId), sentAt));
     }
     return sent;
   }
@@ -522,23 +486,22 @@ class VaultRun {
     return { ...request, event };
   }
 
-  // Queues each attestation, then flushes them in one flush, ready for the complete circuits.
-  private async queueAndFlush(attested: readonly AttestedRequest[]): Promise<void> {
-    for (const request of attested) {
-      await this.vault.callTx.queueAttestation(
-        respondBidirectionalEventToCircuitInput(request.event),
-      );
-    }
-    const requestIds = attested.map((request) => hexToBytes(request.requestId));
-    await this.flush([], requestIds);
-    const flushed = await this.readLedger();
-    if (requestIds.some((id) => !flushed.outputAttestationBuffer.member(id))) {
-      throw new Error("the flush left an attestation queued");
+  // A stale attestation is recorded as unviable, which this run must never meet.
+  private async record(request: AttestedRequest): Promise<void> {
+    await this.vault.callTx.recordAttestation(
+      respondBidirectionalEventToCircuitInput(request.event),
+    );
+    const attestations = (await this.readLedger()).attestations;
+    const id = hexToBytes(request.requestId);
+    if (!attestations.member(id)) throw new Error(`${request.operation} recorded no attestation`);
+    const kind = attestations.lookup(id).outputKind;
+    if (kind !== OutputKind.executed) {
+      throw new Error(`the vault recorded ${request.operation} as ${OutputKind[kind]}`);
     }
   }
 
   // Executes every request on the EVM, waits for the attestations that verify against the
-  // response key, then queues and flushes them.
+  // response key, then records each on the vault, ready for the complete circuits.
   private async executeAll(
     requests: readonly SentRequest[],
     beforeExecution?: () => Promise<void>,
@@ -547,13 +510,20 @@ class VaultRun {
     for (const request of await this.executeEvm(requests, beforeExecution)) {
       attested.push(await this.attest(request));
     }
-    await this.queueAndFlush(attested);
+    for (const request of attested) await this.record(request);
     return new Map(attested.map((request) => [request.operation, request]));
   }
 
+  // A complete removes the request from its event map, sentRequests, attestations and lastSeen.
   private async removed(request: SentRequest): Promise<void> {
-    const map = (await this.readLedger())[REQUEST_MAPS[request.action].field];
-    if (map.member(hexToBytes(request.requestId))) {
+    const state = await this.readLedger();
+    const id = hexToBytes(request.requestId);
+    if (
+      state[REQUEST_MAPS[request.action].field].member(id) ||
+      state.sentRequests.member(id) ||
+      state.attestations.member(id) ||
+      state.lastSeen.member(id)
+    ) {
       throw new Error(`${request.operation} still holds the settled request ${request.requestId}`);
     }
   }
@@ -563,16 +533,26 @@ class VaultRun {
     const { usdc, output, stata } = this.targets;
     const wallet = this.input.userFacade;
 
-    // One deposit funds every later leg; both approvals ride the same flush.
-    diagnostics("queueing the deposit and approvals");
-    const opening: StartedRequest[] = [
-      {
-        operation: "deposit",
-        action: Action.deposit,
-        inIndex: newInputIndex(),
-        signer: this.userEvm,
-        outputSchema: transferSchema,
-      },
+    // One deposit funds every later leg, and both approvals execute beside it.
+    diagnostics("starting the deposit and approvals");
+    const depositPlan: PlannedRequest = {
+      operation: "deposit",
+      action: Action.deposit,
+      signer: this.userEvm,
+      outputSchema: transferSchema,
+    };
+    const started = await this.vault.callTx.startDeposit(
+      BigInt(await this.evm.provider.getTransactionCount(this.userEvm)),
+      DEPOSIT_GAS,
+      { erc20Address: hexToBytes(usdc), amount: DEPOSIT_AMOUNT },
+    );
+    const depositSentAt = Date.now();
+    const depositSent = this.notified(
+      depositPlan,
+      requestIdHex(started.private.result),
+      depositSentAt,
+    );
+    const approvals: IndexedRequest[] = [
       {
         operation: "approveRouter",
         action: Action.approve,
@@ -588,20 +568,10 @@ class VaultRun {
         outputSchema: transferSchema,
       },
     ];
-    const [depositStart, routerStart, stataStart] = opening as [
-      StartedRequest,
-      StartedRequest,
-      StartedRequest,
-    ];
-    await this.vault.callTx.startDeposit(
-      depositStart.inIndex,
-      BigInt(await this.evm.provider.getTransactionCount(this.userEvm)),
-      DEPOSIT_GAS,
-      { erc20Address: hexToBytes(usdc), amount: DEPOSIT_AMOUNT },
-    );
+    const [routerStart, stataStart] = approvals as [IndexedRequest, IndexedRequest];
     await this.vault.callTx.startApproveRouter(routerStart.inIndex, hexToBytes(usdc));
     await this.vault.callTx.startApproveStata(stataStart.inIndex);
-    const openingSent = await this.flushAndSend(opening);
+    const openingSent = [depositSent, ...(await this.send(approvals))];
     const vaultBefore = await this.evm.balanceOf(usdc, this.vaultEvm);
     const openingSettled = await this.executeAll(openingSent);
     if ((await this.evm.balanceOf(usdc, this.vaultEvm)) - vaultBefore !== DEPOSIT_AMOUNT) {
@@ -629,8 +599,8 @@ class VaultRun {
     await this.removed(deposit);
     await this.expectBalance(usdc, DEPOSIT_AMOUNT);
 
-    diagnostics("queueing the withdraw, swap and supply");
-    const legs: StartedRequest[] = [
+    diagnostics("starting the withdraw, swap and supply");
+    const legs: IndexedRequest[] = [
       {
         operation: "withdraw",
         action: Action.withdraw,
@@ -654,9 +624,9 @@ class VaultRun {
       },
     ];
     const [withdrawStart, swapStart, supplyStart] = legs as [
-      StartedRequest,
-      StartedRequest,
-      StartedRequest,
+      IndexedRequest,
+      IndexedRequest,
+      IndexedRequest,
     ];
     await this.vault.callTx.startWithdraw(
       withdrawStart.inIndex,
@@ -686,7 +656,7 @@ class VaultRun {
       { amount: SUPPLY_AMOUNT },
       this.coin(usdc, SUPPLY_AMOUNT),
     );
-    const legsSent = await this.flushAndSend(legs);
+    const legsSent = await this.send(legs);
     const userBefore = await this.evm.balanceOf(usdc, this.userEvm);
     const settled = await this.executeAll(legsSent);
     const withdraw = attestedOf(settled, "withdraw");
@@ -723,8 +693,8 @@ class VaultRun {
     await this.expectBalance(output, SWAP_AMOUNT_OUT);
     await this.expectBalance(stata, SUPPLY_AMOUNT);
 
-    diagnostics("queueing the redeem");
-    const redeemStart: StartedRequest = {
+    diagnostics("starting the redeem");
+    const redeemStart: IndexedRequest = {
       operation: "redeem",
       action: Action.redeem,
       inIndex: newInputIndex(),
@@ -736,7 +706,7 @@ class VaultRun {
       { shares: SUPPLY_AMOUNT },
       this.coin(stata, SUPPLY_AMOUNT),
     );
-    const redeemSent = await this.flushAndSend([redeemStart]);
+    const redeemSent = await this.send([redeemStart]);
     let assets = 0n;
     const redeem = attestedOf(
       await this.executeAll(redeemSent, async () => {
@@ -760,48 +730,70 @@ class VaultRun {
     return { vaultAddress: this.vaultAddress, targets: this.targets, operations: this.operations };
   }
 
+  // Builds one call of the user's wallet, unproven, against the vault's current state.
+  private async buildCall<K extends VaultCircuitId>(circuitId: K, args: VaultCircuitArgs<K>) {
+    // The options type's conditional argument member cannot be resolved for a generic circuit id.
+    const options = {
+      compiledContract: vaultCompiledContract,
+      contractAddress: this.vaultAddress,
+      circuitId,
+      privateStateId: VAULT_PRIVATE_STATE_ID,
+      args,
+    } as unknown as CallTxOptionsWithPrivateStateId<VaultContract, K>;
+    const built = await createUnprovenCallTx(this.providers, options);
+    const unproven = built.private.unprovenTx;
+    if (unproven.era !== "v9") throw new Error(`${circuitId} built a ${unproven.era} transaction`);
+    return { built, tx: unproven.deserialize({ v9: Transaction }) };
+  }
+
   /**
-   * CertiK SNA-07's shape on the real vault: the user's own wallet sends their flushed deposit
-   * in one intent, beside a flush proven before the deposit was flushed, which fails when
-   * applied. `sendDeposit` lets anyone send a flushed entry, and the reader's check does not
-   * depend on the sender.
-   * The send commits, so the transaction partially succeeds, and a second send of the same
-   * entry is refused.
+   * CertiK SNA-07's shape on the real vault: the user's own wallet starts a deposit in one
+   * intent, beside a `startApproveRouter` proven before its index was started, which fails
+   * when applied and notifies nobody.
+   * The deposit commits, so the transaction partially succeeds, and the same `startDeposit`
+   * again is refused.
    */
   async partialSend(): Promise<VaultPartialSendResult> {
+    const usdc = hexToBytes(this.targets.usdc);
     const inIndex = newInputIndex();
-    await this.vault.callTx.startDeposit(
-      inIndex,
+    diagnostics("building the stale startApproveRouter");
+    const staleCall = await this.buildCall("startApproveRouter", [inIndex, usdc]);
+    await this.vault.callTx.startApproveRouter(inIndex, usdc);
+    const depositArgs = [
       BigInt(await this.evm.provider.getTransactionCount(this.userEvm)),
       DEPOSIT_GAS,
-      { erc20Address: hexToBytes(this.targets.usdc), amount: DEPOSIT_AMOUNT },
-    );
-    const stale = await this.buildFlush([inIndex], [], STALE_FLUSH_TTL_MS);
-    await this.flush([inIndex], []);
-    const flushed = await this.readLedger();
-    const outIndex = [...flushed.outputRequestBuffer].find(
-      ([, { entry }]) => entry.action === Action.deposit && entry.inIndex === inIndex,
-    )?.[0];
-    if (outIndex === undefined) throw new Error("the flush did not move the deposit");
-    const staleSegments = [...(stale.intents?.keys() ?? [])];
-    let send: UnprovenTransaction | undefined;
-    for (let attempt = 0; attempt < 32 && send === undefined; attempt += 1) {
-      const built = await createUnprovenCallTx(this.providers, {
-        compiledContract: vaultCompiledContract,
-        contractAddress: this.vaultAddress,
-        circuitId: "sendDeposit",
-        privateStateId: VAULT_PRIVATE_STATE_ID,
-        args: [outIndex],
-      } as never);
-      const tx = (built as { private: { unprovenTx: UnprovenTx } }).private.unprovenTx.deserialize({
-        v9: Transaction,
-      });
-      if ([...(tx.intents?.keys() ?? [])].every((segment) => !staleSegments.includes(segment))) {
-        send = tx;
+      { erc20Address: usdc, amount: DEPOSIT_AMOUNT },
+    ] as const;
+    // The ledger orders two intents' calls to one contract by segment, and refuses a fallible
+    // call ahead of a guaranteed one, so the deposit's segment must be the lower.
+    const intentSegmentsOf = (tx: UnprovenTransaction) => {
+      const segments = [...(tx.intents?.keys() ?? [])];
+      if (segments.length === 0) throw new Error("the transaction has no intents");
+      return segments;
+    };
+    let parts: { deposit: UnprovenTransaction; stale: UnprovenTransaction } | undefined;
+    let requestId: Uint8Array | undefined;
+    for (let attempt = 0; attempt < 32 && parts === undefined; attempt += 1) {
+      const { built, tx: deposit } = await this.buildCall("startDeposit", [...depositArgs]);
+      requestId = built.private.result;
+      const highest = Math.max(...intentSegmentsOf(deposit));
+      for (let restamp = 0; restamp < 8 && parts === undefined; restamp += 1) {
+        const stale = await fallibleCallTransaction(
+          this.providers.publicDataProvider,
+          this.input.config.networkId,
+          this.vaultAddress,
+          "startApproveRouter",
+          staleCall.built,
+          STALE_CALL_TTL_MS,
+        );
+        if (Math.min(...intentSegmentsOf(stale)) > highest) parts = { deposit, stale };
       }
     }
-    if (send === undefined) throw new Error("could not keep the send and stale flush apart");
-    const tx = send.merge(stale);
+    if (parts === undefined || requestId === undefined) {
+      throw new Error("could not order the deposit's segment below the stale call's");
+    }
+    diagnostics(`submitting the deposit ${bytesToHex(requestId)} beside the stale call`);
+    const tx = parts.deposit.merge(parts.stale);
     const placement = placementOf(tx);
     const proven = await this.providers.proofProvider.proveTx(
       LedgerTransaction.seal("v9", "Unproven", tx),
@@ -810,17 +802,9 @@ class VaultRun {
     const txId = await this.providers.midnightProvider.submitTx(balanced);
     const finalized = await this.providers.publicDataProvider.watchForTxData(txId);
     const after = await this.readLedger();
-    const outHex = bytesToHex(outIndex);
-    const ids = [...after.evictionMap]
-      .filter(([, index]) => bytesToHex(index) === outHex)
-      .map(([id]) => id);
-    const [requestId] = ids;
-    if (requestId === undefined || ids.length !== 1) {
-      throw new Error(`the send recorded ${String(ids.length)} request ids`);
-    }
     let retryError: string | undefined;
     try {
-      await this.vault.callTx.sendDeposit(outIndex);
+      await this.vault.callTx.startDeposit(...depositArgs);
     } catch (error) {
       retryError = error instanceof Error ? error.message : String(error);
     }
@@ -828,7 +812,9 @@ class VaultRun {
       vaultAddress: this.vaultAddress,
       requestId: requestIdHex(requestId),
       status: String(finalized.status),
-      segments: [...(finalized.segmentStatusMap ?? new Map())].map(
+      // A copy of fallible.ts's `segmentsOf`, whose module imports the caller's managed contract:
+      // delete it once `segmentsOf` lives in a module of its own.
+      segments: [...(finalized.segmentStatusMap ?? new Map<number, unknown>())].map(
         ([segment, status]) => [segment, String(status)] as [number, string],
       ),
       blockHeight: finalized.blockHeight,
@@ -842,30 +828,5 @@ class VaultRun {
 
   close(): void {
     this.evm.provider.destroy();
-  }
-}
-
-/** Deploys the vault against local EVM targets and runs every request kind it sends. */
-export async function runVault(input: VaultRunInput): Promise<VaultRunResult> {
-  const run = new VaultRun(input);
-  try {
-    await run.deployAndInitialise();
-    return await run.run();
-  } finally {
-    run.close();
-  }
-}
-
-/**
- * Deploys the vault, queues and flushes a deposit, then sends it in a partially successful
- * transaction: CertiK SNA-07's shape.
- */
-export async function runVaultPartialSend(input: VaultRunInput): Promise<VaultPartialSendResult> {
-  const run = new VaultRun(input);
-  try {
-    await run.deployAndInitialise();
-    return await run.partialSend();
-  } finally {
-    run.close();
   }
 }

@@ -26,15 +26,15 @@ use crate::containers::{Container, start_container_with_network_retry};
 
 const NODE_IMAGE: (&str, &str) = (
     "midnightntwrk/midnight-node",
-    "2.1.101@sha256:0c1ad548d523c1109aa1f16daab1bf72dcb78c7e17b8a8c6d97424ad0eba7b8a",
+    "2.1.300@sha256:7d9c59e647034e7ccca254327d06275a0ec587ab6e74d27f9e4a0e8d56803aad",
 );
 const INDEXER_IMAGE: (&str, &str) = (
     "midnightntwrk/indexer-standalone",
-    "4.4.101@sha256:119f35db548ba1c390845f215bb1e928e73038bef7c315825aee0461bd54499d",
+    "4.4.200@sha256:430aaa0b5533b85862ebe89f68afdeec561a7d10b05320bab714905cf2e316df",
 );
 const PROOF_IMAGE: (&str, &str) = (
     "midnightntwrk/proof-server",
-    "9.0.1@sha256:90e36a14f92c2004127f0ed1cfd6ee89d770cf1f6e9cd7f02026ffd4ecb42f37",
+    "9.0.2@sha256:787ef99db4b4706eb14d94ad389ca45f1c09bcdf740afecb01899bfbda63dc64",
 );
 
 /// Set to a deployed network's node RPC URL to run the cases there instead of on a local node

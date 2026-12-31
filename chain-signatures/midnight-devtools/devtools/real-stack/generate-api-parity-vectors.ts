@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import assert from "node:assert/strict";
-import { createCircuitContext, createConstructorContext } from "@midnight-ntwrk/compact-runtime";
+import { createCircuitContext, createConstructorContext } from "@midnightntwrk/compact-runtime-v1";
 import { SigningKey, decodeRlp, encodeRlp, getBytes, toBeArray } from "ethers";
 import {
   buildTronRawTransaction,
@@ -512,14 +512,21 @@ const midnightPkg = JSON.parse(
   readFileSync(join(dirname(resolve("@sig-net/midnight")), "..", "package.json"), "utf8"),
 ) as { version: string };
 
+const oracleInfo = JSON.parse(
+  readFileSync(
+    new URL("./managed/api-parity-oracle/compiler/contract-info.json", import.meta.url),
+    "utf8",
+  ),
+) as { "compiler-version": string; "runtime-version": string };
+
 const fixture = {
   responseEvent,
-  compiler: "0.36.0",
-  runtime: "0.21.0",
+  compiler: oracleInfo["compiler-version"],
+  runtime: oracleInfo["runtime-version"],
   reference: `@sig-net/midnight@${midnightPkg.version}/src/Signet.compact`,
   // Pinned by hand: the package.json has no gitHead/commit field and the lockfile
   // resolves a registry tarball, which records no commit.
-  referenceCommit: "1a6f3a7a6c46fe901b342583ebe0bcd5c5a003ef",
+  referenceCommit: "0391e62cdc391c92dce9be6f2bbe0edcc9e3c7c2",
   request: requestVectors[0],
   requestVectors,
   tronRequestVectors: tronVectors,

@@ -1,15 +1,15 @@
-import { ChargedState, ContractState, type StateValue } from "@midnight-ntwrk/compact-runtime";
+import { ChargedState, ContractState, type StateValue } from "@midnightntwrk/compact-runtime-v1";
 import {
   createUnprovenCallTx,
   type CallTxOptionsWithPrivateStateId,
-} from "@midnight-ntwrk/midnight-js/contracts";
+} from "@midnightntwrk/midnight-js/contracts";
 import {
   FailFallible,
   SucceedEntirely,
   LedgerTransaction,
   SerializedContractState,
   type FinalizedTxRead,
-} from "@midnight-ntwrk/midnight-js/types";
+} from "@midnightntwrk/midnight-js/types";
 import { Transaction, type UnprovenTransaction } from "@midnightntwrk/ledger-v9";
 import { bytesToHex, hexToBytes } from "@sig-net/midnight";
 import { ledger, type ProvableCircuits } from "./managed/caller/contract/index.js";
@@ -111,7 +111,9 @@ export async function buildCall<K extends CallerCircuitId>(
     args,
   } as unknown as CallTxOptionsWithPrivateStateId<CallerContract, K>;
   const built = await createUnprovenCallTx(context.providers, options);
-  const tx = built.private.unprovenTx.deserialize({ v9: Transaction });
+  const unproven = built.private.unprovenTx;
+  if (unproven.era !== "v9") throw new Error(`${circuitId} built a ${unproven.era} transaction`);
+  const tx = unproven.deserialize({ v9: Transaction });
   const segments = [...(tx.intents?.keys() ?? [])];
   const [segment] = segments;
   if (segments.length !== 1 || segment === undefined) {

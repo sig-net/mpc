@@ -1,10 +1,12 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import {
   executedEvmRespondOutput,
   type EvmTraceOutput,
   EvmTraceOutputKind,
   respondOutputWidth,
-} from "@sig-net/midnight-respond-oracle";
+} from "@sig-net/midnight";
 import { AbiCoder } from "ethers";
 
 type OracleTrace =
@@ -44,15 +46,22 @@ interface Case {
 
 const coder = AbiCoder.defaultAbiCoder();
 
-/**
- * `name@version` of an installed package. The oracle alias has no nested dependencies, so
- * it resolves the top-level serializer and ethers.
- */
-const installedPackage = (directory: string): string => {
-  const manifest = JSON.parse(
-    readFileSync(new URL(`../node_modules/${directory}/package.json`, import.meta.url), "utf8"),
-  ) as { name: string; version: string };
-  return `${manifest.name}@${manifest.version}`;
+/** `name@version` of the package that `name` resolves to from the module at `from`. */
+const installedPackage = (name: string, from: string = import.meta.url): string => {
+  let directory = dirname(createRequire(from).resolve(name));
+  for (;;) {
+    const manifestPath = join(directory, "package.json");
+    if (existsSync(manifestPath)) {
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+        name?: string;
+        version: string;
+      };
+      if (manifest.name === name) return `${name}@${manifest.version}`;
+    }
+    const parent = dirname(directory);
+    if (parent === directory) throw new Error(`no package.json of ${name} above its entry`);
+    directory = parent;
+  }
 };
 
 const textEncoder = new TextEncoder();
@@ -351,17 +360,19 @@ const handwritten: Case[] = [
     output(word(1)),
   ),
 
-  // Empty outputs and schema/return-data mismatches.
-  transfer("plain transfer with an empty schema attests an empty output", "[]"),
-  transfer("plain transfer with no schema bytes attests an empty output", ""),
+  // Outputs of the version bytes alone, and schema/return-data mismatches.
+  transfer("plain transfer with an empty schema attests the version bytes alone", "[]"),
+  transfer("plain transfer with no schema bytes attests the version bytes alone", ""),
   transfer("plain transfer with a non-empty schema is refused", fieldsJson(BOOL)),
   transfer(
     "plain transfer with an unsupported type is refused",
     fieldsJson([{ name: "x", type: "uint8" }]),
   ),
   transfer("plain transfer with a non-canonical schema is refused", " []"),
-  call("void call without return data attests an empty output", "[]", { kind: "NoReturnData" }),
-  call("void call with empty return data attests an empty output", "[]", output("")),
+  call("void call without return data attests the version bytes alone", "[]", {
+    kind: "NoReturnData",
+  }),
+  call("void call with empty return data attests the version bytes alone", "[]", output("")),
   call("contract call without a trace is refused", "[]", { kind: "NotTraced" }),
   call("contract call with a schema but no return data is refused", fieldsJson(BOOL), {
     kind: "NoReturnData",
@@ -482,8 +493,11 @@ if (accepted === 0 || accepted === vectors.length) {
 
 const fixture: OracleFixture = {
   oracle: {
-    midnightPackage: installedPackage("@sig-net/midnight-respond-oracle"),
-    serializerPackage: installedPackage("@sig-net/midnight-serde"),
+    midnightPackage: installedPackage("@sig-net/midnight"),
+    serializerPackage: installedPackage(
+      "@sig-net/midnight-serde",
+      createRequire(import.meta.url).resolve("@sig-net/midnight"),
+    ),
     ethers: installedPackage("ethers"),
     sweepSeed: SWEEP_SEED,
   },

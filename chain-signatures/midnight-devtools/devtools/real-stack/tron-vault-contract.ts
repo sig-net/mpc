@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import type { MidnightProviders } from "@midnight-ntwrk/midnight-js/types";
+import type { MidnightProviders } from "@midnightntwrk/midnight-js/types";
 import { makeCompiledContract } from "@sig-net/midnight-contract-deploy";
 import { Contract, type Witnesses } from "./managed/tron-vault/contract/index.js";
 import type { VaultPrivateState } from "./vault-contract.js";

@@ -1,4 +1,4 @@
-import { ContractState } from "@midnight-ntwrk/compact-runtime";
+import { ContractState } from "@midnightntwrk/compact-runtime-v1";
 import type { UnprovenTransaction } from "@midnightntwrk/ledger-v9";
 import { hexToBytes } from "@sig-net/midnight";
 import {

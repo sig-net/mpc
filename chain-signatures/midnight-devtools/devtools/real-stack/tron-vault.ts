@@ -1,18 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import {
-  ContractState as RuntimeContractState,
-  rawTokenType,
-} from "@midnight-ntwrk/compact-runtime";
+import { ContractState, rawTokenType } from "@midnightntwrk/compact-runtime-v1";
 import {
   createCallTxOptions,
-  createUnprovenCallTx,
   findDeployedContract,
   submitCallTx,
-  submitTx,
   type FoundContract,
-} from "@midnight-ntwrk/midnight-js/contracts";
-import { LedgerTransaction, SucceedEntirely } from "@midnight-ntwrk/midnight-js/types";
+} from "@midnightntwrk/midnight-js/contracts";
 import type { WalletFacade } from "@midnightntwrk/wallet-sdk-facade";
 import {
   deriveAccountKeys,
@@ -53,10 +47,8 @@ import {
 } from "@sig-net/midnight";
 import { recoverAddress, Signature } from "ethers";
 import {
-  FlushChannel,
   ledger,
   pureCircuits,
-  type FlushSlot,
   type TokenFees,
   type TxWindow,
 } from "./managed/tron-vault/contract/index.js";
@@ -71,37 +63,18 @@ import {
 } from "./tron-vault-contract.js";
 import { buildVaultProviders } from "./vault-contract.js";
 import { deployVault } from "./vault-deploy.js";
-import {
-  diagnostics,
-  flushTransaction,
-  poll,
-  TargetChain,
-  type VaultOperation,
-} from "./vault-operation.js";
+import { diagnostics, poll, TargetChain, type VaultOperation } from "./vault-operation.js";
 import { walletCacheEnv } from "./wallet-cache.js";
 
-type VaultLedger = ReturnType<typeof ledger>;
-
-/** Each action's request map: its ledger field and compiled ledger path. */
-const REQUEST_MAPS = {
-  deposit: { field: "bidirectionalDepositMap", path: [2, 0] },
-  withdraw: { field: "bidirectionalWithdrawMap", path: [2, 2] },
-} as const;
-type VaultAction = keyof typeof REQUEST_MAPS;
-
-const FLUSH_WIDTH = 10;
-const FLUSH_TTL_MS = 5 * 60_000;
-const DEPOSIT_AMOUNT = 300_000n;
-const WITHDRAW_AMOUNT = 100_000n;
-const WITHDRAW_FEE = 1_000n;
-// One coin unit is one base unit of the run's TRC-20.
-const TOKEN_FACTOR = 1n;
-const NO_FEES: TokenFees = { withdraw: 0n, swap: 0n, supply: 0n, redeem: 0n };
-// What the user's Tron account may burn for its deposit transfer. The vault's account burns
-// up to the vault's own withdraw fee limit. TRE prices energy, so both accounts hold TRX.
-const DEPOSIT_FEE_LIMIT = 100_000_000n;
-const ACCOUNT_TRX = 2_000_000_000n;
-const WINDOW_MS = 3_600_000n;
+/**
+ * Deploys the Tron vault and a TRC-20 on a TRE chain, then runs a deposit and a withdraw
+ * through the MPC and settles each.
+ */
+export async function runVaultTron(input: TronVaultRunInput): Promise<VaultTronRunResult> {
+  const run = new TronVaultRun(input);
+  await run.deployAndInitialise();
+  return run.run();
+}
 
 export interface TronVaultRunInput {
   config: MidnightNodeConfig;
@@ -128,18 +101,36 @@ export interface VaultTronRunResult {
   recipient: { address: string; before: number; after: number };
 }
 
-/** A request its start circuit queued. */
-interface StartedRequest {
+type VaultLedger = ReturnType<typeof ledger>;
+
+/** Each action's request map: its ledger field and compiled ledger path. */
+const REQUEST_MAPS = {
+  deposit: { field: "bidirectionalDepositMap", path: [2, 0] },
+  withdraw: { field: "bidirectionalWithdrawMap", path: [2, 2] },
+} as const;
+type VaultAction = keyof typeof REQUEST_MAPS;
+
+const DEPOSIT_AMOUNT = 300_000n;
+const WITHDRAW_AMOUNT = 100_000n;
+const WITHDRAW_FEE = 1_000n;
+// One coin unit is one base unit of the run's TRC-20.
+const TOKEN_FACTOR = 1n;
+const NO_FEES: TokenFees = { withdraw: 0n, swap: 0n, supply: 0n, redeem: 0n };
+// What the user's Tron account may burn for its deposit transfer. The vault's account burns
+// up to the vault's own withdraw fee limit. TRE prices energy, so both accounts hold TRX.
+const DEPOSIT_FEE_LIMIT = 100_000_000n;
+const ACCOUNT_TRX = 2_000_000_000n;
+const WINDOW_MS = 3_600_000n;
+
+/** A request its start circuit sent to the MPC. */
+interface SentRequest {
   operation: VaultAction;
   requestId: Uint8Array;
+  id: RequestIdHex;
   /** The Tron account the MPC signs the request's transaction with, 21-byte hex. */
   signer: string;
-}
-
-interface SentRequest extends StartedRequest {
-  id: RequestIdHex;
   placement: CallPlacement[];
-  /** When the send that notified the request finalised. */
+  /** When the start that notified the request finalised. */
   sentAt: number;
 }
 
@@ -154,24 +145,6 @@ interface ExecutedRequest extends SentRequest {
 
 interface AttestedRequest extends ExecutedRequest {
   event: RespondBidirectionalEvent;
-}
-
-// Attestation slots first, so the request slots behind them record those heights as
-// their lastSeen, then empty slots to the width.
-function flushSlots(
-  requestIds: readonly Uint8Array[],
-  attestationIds: readonly Uint8Array[],
-): FlushSlot[] {
-  const count = requestIds.length + attestationIds.length;
-  if (count > FLUSH_WIDTH) throw new Error(`a flush takes at most ${String(FLUSH_WIDTH)} items`);
-  return [
-    ...attestationIds.map((requestId) => ({ channel: FlushChannel.attestation, requestId })),
-    ...requestIds.map((requestId) => ({ channel: FlushChannel.request, requestId })),
-    ...Array.from({ length: FLUSH_WIDTH - count }, () => ({
-      channel: FlushChannel.empty,
-      requestId: new Uint8Array(32),
-    })),
-  ];
 }
 
 class TronVaultRun {
@@ -194,7 +167,7 @@ class TronVaultRun {
   private async readLedger(): Promise<VaultLedger> {
     const state = await this.providers.publicDataProvider.queryContractState(this.vaultAddress);
     if (!state) throw new Error(`no vault state at ${this.vaultAddress}`);
-    return ledger(state.contractState.deserialize({ v9: RuntimeContractState }).data);
+    return ledger(state.contractState.deserialize({ v9: ContractState }).data);
   }
 
   // The colour of the vault coins of the 21-byte `token`, as its listing stores it.
@@ -240,7 +213,7 @@ class TronVaultRun {
   }
 
   // The user's secret is also the vault's deployer identity, which gates the configuration
-  // circuits; the deployer wallet only pays for the deploy and receives the fee coins.
+  // circuits. The deployer wallet only pays for the deploy and receives the fee coins.
   async deployAndInitialise(): Promise<void> {
     const { config, mpcPublicKey } = this.input;
     const deployerKeys = deriveAccountKeys(this.input.deployerSeed, config.networkId);
@@ -306,59 +279,24 @@ class TronVaultRun {
     }
   }
 
-  // The flush's ledger work goes wholly in the fallible section (see flushTransaction).
-  private async flush(
-    requestIds: readonly Uint8Array[],
-    attestationIds: readonly Uint8Array[],
-  ): Promise<void> {
-    const call = await createUnprovenCallTx(this.providers, {
-      ...createCallTxOptions(
-        tronVaultCompiledContract,
-        "flushQueue",
-        this.vaultAddress,
-        TRON_VAULT_PRIVATE_STATE_ID,
-        undefined,
-        [flushSlots(requestIds, attestationIds)],
-      ),
-      privateStateId: TRON_VAULT_PRIVATE_STATE_ID,
-    });
-    const unprovenTx = await flushTransaction(
-      this.providers.publicDataProvider,
-      this.input.config.networkId,
-      this.vaultAddress,
-      call,
-      FLUSH_TTL_MS,
-    );
-    const finalized = await submitTx(this.providers, {
-      unprovenTx: LedgerTransaction.seal("v9", "Unproven", unprovenTx),
-      circuitId: "flushQueue",
-    });
-    if (finalized.status !== SucceedEntirely) {
-      throw new Error(`the flush finalized as ${finalized.status}`);
-    }
-  }
-
-  // Flushes the started request into the output buffer, then sends it.
-  private async flushAndSend(request: StartedRequest): Promise<SentRequest> {
-    await this.flush([request.requestId], []);
-    if (!(await this.readLedger()).outputRequestBuffer.member(request.requestId)) {
-      throw new Error(`the flush did not move the ${request.operation}`);
-    }
-    if (request.operation === "deposit") {
-      await this.vault.callTx.sendDeposit(request.requestId);
-    } else {
-      await this.vault.callTx.sendWithdraw(request.requestId);
-    }
+  // Runs a start circuit, which sends its request to the MPC, and reads where the send's
+  // transaction notified it.
+  private async start(
+    operation: VaultAction,
+    signer: Uint8Array,
+    submit: () => Promise<Uint8Array>,
+  ): Promise<SentRequest> {
+    const requestId = await submit();
     const sentAt = Date.now();
-    const id = requestIdHex(request.requestId);
+    const id = requestIdHex(requestId);
     const placement = this.lastPlacement;
     const phase = placement.some((call) => call.fallibleNotifications.includes(id))
       ? "fallible"
       : placement.some((call) => call.guaranteedNotifications.includes(id))
         ? "guaranteed"
         : "missing";
-    diagnostics(`${request.operation} notified ${id} in the ${phase} transcript`);
-    return { ...request, id, placement, sentAt };
+    diagnostics(`${operation} notified ${id} in the ${phase} transcript`);
+    return { operation, requestId, id, signer: bytesToHex(signer), placement, sentAt };
   }
 
   // Waits for the MPC signature of the request, checks it recovers to the request's derived
@@ -453,21 +391,26 @@ class TronVaultRun {
     return { ...request, event };
   }
 
-  // Sends the started request, executes its transaction on Tron while a pusher keeps TRE
-  // packing blocks, and waits for the MPC's attestation.
-  private async settleOnTron(request: StartedRequest): Promise<AttestedRequest> {
-    const sent = await this.flushAndSend(request);
-    return this.tron.withBlocks(async () => this.attest(await this.execute(sent)));
+  // Executes the sent request's transaction on Tron while a pusher keeps TRE packing blocks,
+  // and waits for the MPC's attestation.
+  private async settleOnTron(request: SentRequest): Promise<AttestedRequest> {
+    return this.tron.withBlocks(async () => this.attest(await this.execute(request)));
   }
 
-  // Queues the attestation and flushes it, ready for the complete circuit.
-  private async queueAndFlush(request: AttestedRequest): Promise<void> {
-    await this.vault.callTx.queueAttestation(
+  // The run's completes need the attestation recorded as executed, which a stale one never is.
+  private async recordAttestation(request: AttestedRequest): Promise<void> {
+    await this.vault.callTx.recordAttestation(
       respondBidirectionalEventToCircuitInput(request.event),
     );
-    await this.flush([], [request.requestId]);
-    if (!(await this.readLedger()).outputAttestationBuffer.member(request.requestId)) {
-      throw new Error(`the flush left the ${request.operation}'s attestation queued`);
+    const { attestations } = await this.readLedger();
+    if (!attestations.member(request.requestId)) {
+      throw new Error(`the vault holds no attestation of the ${request.operation}`);
+    }
+    const recorded = attestations.lookup(request.requestId).outputKind;
+    if (recorded !== OutputKind.executed) {
+      throw new Error(
+        `the vault recorded the ${request.operation} ${OutputKind[recorded] ?? String(recorded)}`,
+      );
     }
   }
 
@@ -502,20 +445,20 @@ class TronVaultRun {
     await tron.sendToken(token, userTron, DEPOSIT_AMOUNT);
 
     diagnostics("starting the deposit");
-    const depositStarted = await this.vault.callTx.startDeposit(
-      { ...(await this.window()), feeLimit: DEPOSIT_FEE_LIMIT },
-      { tokenAddress: token.subarray(1), amount: DEPOSIT_AMOUNT },
-    );
-    const vaultTokenBefore = await tron.balanceOf(token, vaultTron);
-    const deposit = await this.settleOnTron({
-      operation: "deposit",
-      requestId: depositStarted.private.result,
-      signer: bytesToHex(userTron),
+    const depositTx = { ...(await this.window()), feeLimit: DEPOSIT_FEE_LIMIT };
+    const depositSent = await this.start("deposit", userTron, async () => {
+      const started = await this.vault.callTx.startDeposit(depositTx, {
+        tokenAddress: token.subarray(1),
+        amount: DEPOSIT_AMOUNT,
+      });
+      return started.private.result;
     });
+    const vaultTokenBefore = await tron.balanceOf(token, vaultTron);
+    const deposit = await this.settleOnTron(depositSent);
     if ((await tron.balanceOf(token, vaultTron)) - vaultTokenBefore !== DEPOSIT_AMOUNT) {
       throw new Error("the deposit did not move the TRC-20 into the vault's Tron account");
     }
-    await this.queueAndFlush(deposit);
+    await this.recordAttestation(deposit);
     const noRecipient = {
       is_some: false,
       value: {
@@ -537,41 +480,41 @@ class TronVaultRun {
     const recipientBefore = await tron.balanceOf(token, recipient);
     await this.input.userFacade.waitForSyncedState();
     const configured = await this.readLedger();
-    // The fee coin goes to the fee recipient, so its output needs that recipient's key.
-    const withdrawStarted = await submitCallTx(this.providers, {
-      ...createCallTxOptions(
-        tronVaultCompiledContract,
-        "startWithdraw",
-        this.vaultAddress,
-        TRON_VAULT_PRIVATE_STATE_ID,
-        new Map([
-          [
-            bytesToHex(configured.feeRecipientCoinPublicKey.bytes),
-            bytesToHex(configured.feeRecipientEncryptionPublicKey),
-          ],
-        ]),
-        [
-          {
-            tokenAddress: token.subarray(1),
-            amount: WITHDRAW_AMOUNT,
-            destAddress: recipient.subarray(1),
-          },
-          await this.window(),
-          {
-            nonce: randomBytes(32),
-            color: hexToBytes(await this.tokenType(token)),
-            value: WITHDRAW_AMOUNT + WITHDRAW_FEE,
-          },
-        ],
-      ),
-      privateStateId: TRON_VAULT_PRIVATE_STATE_ID,
+    const withdrawArgs = [
+      {
+        tokenAddress: token.subarray(1),
+        amount: WITHDRAW_AMOUNT,
+        destAddress: recipient.subarray(1),
+      },
+      await this.window(),
+      {
+        nonce: randomBytes(32),
+        color: hexToBytes(await this.tokenType(token)),
+        value: WITHDRAW_AMOUNT + WITHDRAW_FEE,
+      },
+    ] as const;
+    const withdrawSent = await this.start("withdraw", vaultTron, async () => {
+      // The fee coin goes to the fee recipient, so its output needs that recipient's key.
+      const started = await submitCallTx(this.providers, {
+        ...createCallTxOptions(
+          tronVaultCompiledContract,
+          "startWithdraw",
+          this.vaultAddress,
+          TRON_VAULT_PRIVATE_STATE_ID,
+          new Map([
+            [
+              bytesToHex(configured.feeRecipientCoinPublicKey.bytes),
+              bytesToHex(configured.feeRecipientEncryptionPublicKey),
+            ],
+          ]),
+          [...withdrawArgs],
+        ),
+        privateStateId: TRON_VAULT_PRIVATE_STATE_ID,
+      });
+      return started.private.result;
     });
     const vaultTokenBeforeWithdraw = await tron.balanceOf(token, vaultTron);
-    const withdraw = await this.settleOnTron({
-      operation: "withdraw",
-      requestId: withdrawStarted.private.result,
-      signer: bytesToHex(vaultTron),
-    });
+    const withdraw = await this.settleOnTron(withdrawSent);
     const recipientAfter = await tron.balanceOf(token, recipient);
     if (recipientAfter - recipientBefore !== WITHDRAW_AMOUNT * TOKEN_FACTOR) {
       throw new Error(`the withdraw paid ${recipientAfter - recipientBefore}`);
@@ -580,16 +523,15 @@ class TronVaultRun {
       throw new Error("the withdraw did not leave the vault's Tron account");
     }
 
-    await this.queueAndFlush(withdraw);
+    await this.recordAttestation(withdraw);
     await this.vault.callTx.completeWithdraw(withdraw.requestId, withdraw.output, randomBytes(32));
     // The burn stands: no refund coin is minted back.
     await this.expectBalance(token, DEPOSIT_AMOUNT - WITHDRAW_AMOUNT - WITHDRAW_FEE);
     const settled = await this.readLedger();
     const leftovers = Object.entries({
-      inputRequestBuffer: settled.inputRequestBuffer.size(),
-      outputRequestBuffer: settled.outputRequestBuffer.size(),
-      inputAttestationBuffer: settled.inputAttestationBuffer.size(),
-      outputAttestationBuffer: settled.outputAttestationBuffer.size(),
+      requests: settled.requests.size(),
+      lastSeen: settled.lastSeen.size(),
+      attestations: settled.attestations.size(),
       depositSettleViews: settled.depositSettleViews.size(),
       withdrawSettleViews: settled.withdrawSettleViews.size(),
       ...Object.fromEntries(
@@ -613,14 +555,4 @@ class TronVaultRun {
       },
     };
   }
-}
-
-/**
- * Deploys the Tron vault and a TRC-20 on a TRE chain, then runs a deposit and a withdraw
- * through the MPC and settles each.
- */
-export async function runVaultTron(input: TronVaultRunInput): Promise<VaultTronRunResult> {
-  const run = new TronVaultRun(input);
-  await run.deployAndInitialise();
-  return run.run();
 }

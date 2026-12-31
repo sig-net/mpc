@@ -6,17 +6,17 @@ pub enum SerDeserFormat {
     Abi,
 }
 
-/// How a source chain encodes a bidirectional execution output.
+/// How a source chain encodes a bidirectional execution output, chosen per chain by
+/// [`ChainConfig::respond_encoding`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RespondEncoding {
-    /// Legacy mode: encode against the request's `respond_serialization_schema`
-    /// (synthesizing defaults for plain transfers and void calls).
+    /// The return data encoded in the given format against the request's
+    /// `respond_serialization_schema`, by `build_serialized_output` of `mpc-evm-common`.
     RespondSchema(SerDeserFormat),
-    /// V1 mode (`doc/bidirectional-wire.md` §1, §3.2.2): Borsh derived from
-    /// `output_deserialization_schema` alone (empty output for plain transfers,
-    /// void calls, and failures), enforcing Compact's canonical single-word ABI
-    /// type subset (`bool`, `uint256`, `address`, `bytes1` to `bytes32`).
-    OutputSchemaBorsh,
+    /// Compact's `serialize` (the version bytes, then the members) of a struct derived from
+    /// `output_deserialization_schema` alone, by `executed_output` of
+    /// `mpc-midnight-respond-codec`.
+    OutputSchemaMidnight,
 }
 
 /// Node-side per-chain configuration (intervals, finality expectations,
@@ -120,10 +120,9 @@ impl ChainConfig for Chain {
 
     fn respond_encoding(&self) -> RespondEncoding {
         match self {
-            Chain::Midnight => RespondEncoding::OutputSchemaBorsh,
+            Chain::Midnight => RespondEncoding::OutputSchemaMidnight,
             Chain::Canton => RespondEncoding::RespondSchema(SerDeserFormat::Abi),
-            // Solana uses Borsh for bidirectional responses; non-bidirectional
-            // variants keep the legacy Borsh default.
+            // Solana's bidirectional responses are Borsh, and the other chains share that default.
             Chain::Solana
             | Chain::NEAR
             | Chain::Ethereum
