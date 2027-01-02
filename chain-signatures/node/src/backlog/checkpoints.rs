@@ -123,6 +123,8 @@ impl Checkpoint {
         }
     }
 
+    /// Stored checkpoints are looked up by this digest and checked against it, so a release that
+    /// changes it must hash older bodies as before, as `legacy_digest` does.
     pub fn digest(&self) -> [u8; 32] {
         mpc_primitives::checkpoint_digest(
             self.chain,
