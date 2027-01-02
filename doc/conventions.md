@@ -12,7 +12,7 @@ Related policies:
 ## Crate layout and visibility
 
 - **Private modules, flat crate root (library and chain crates).** Declare internal modules privately (`mod x;`) in `lib.rs` and expose the crate's public API with explicit `pub use` lists (see `chain-signatures/primitives/src/lib.rs` and `chain-signatures/chain-integration-core/src/lib.rs`). Binary and utility crates such as `mpc-node` and `mpc-utils` group submodules under `pub mod` instead (`mpc_utils::task`, `mpc_utils::throttle`).
-- **Smallest visibility that works.** Keep items private by default, use `pub(crate)` for cross-module helpers inside a crate (`handle_chain_event`, `RegressionOutcome`), and use `pub` only at crate boundaries.
+- **Smallest visibility that works.** Keep items private by default, use `pub(crate)` for cross-module helpers inside a crate (`handle_chain_event`), and use `pub` only at crate boundaries.
 - **Respect crate boundaries.**
   - Wire and public cryptographic types belong in `signet-primitives` and `signet-crypto`; node-internal extensions live in `chain-signatures/primitives` (`mpc_primitives`) and `chain-signatures/crypto` (`mpc_crypto`), which re-export the public crates.
   - Shared chain traits, retry utilities, and telemetry abstractions live in `chain-signatures/chain-integration-core` (`ChainIndexer`, `ChainPublisher`, `ChainTelemetry`, `PublisherTelemetry`). Chain crates stay decoupled from `mpc-node` and follow `node-configuration B3` ([node-configuration.md](node-configuration.md)).

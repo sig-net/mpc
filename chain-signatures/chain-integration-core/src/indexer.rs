@@ -50,7 +50,7 @@ impl ExtractionFailure {
 /// Implementations emit the ordered event sequence (catchup events →
 /// [`ChainEvent::CatchupCompleted`] → live events) on `events_tx`, resuming from
 /// the chain's persisted progress and its own current tip. `cancel` is honoured
-/// for supervisor-driven kill+restart on regression/watchdog.
+/// for supervisor-driven kill+restart on a rebase or a stall.
 #[async_trait::async_trait]
 pub trait ChainIndexer: Send + Sync + 'static {
     const CHAIN: Chain;

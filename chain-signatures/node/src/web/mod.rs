@@ -384,17 +384,15 @@ async fn checkpoint(
     let selections = query.parse()?;
 
     for (chain, digest) in selections {
-        let checkpoint = if let Some(digest) = digest {
-            state.backlog.checkpoints().find(chain, digest).await
-        } else {
-            state
-                .backlog
-                .checkpoints()
-                .latest(chain)
-                .await
-                .ok()
-                .flatten()
+        let checkpoints = state.backlog.checkpoints();
+        let found = match digest {
+            Some(digest) => checkpoints.storage().find_checkpoint(chain, digest).await,
+            None => checkpoints.highest(chain).await,
         };
+        let checkpoint = found.unwrap_or_else(|err| {
+            tracing::warn!(%chain, error = %format_args!("{err:#}"), "failed to read a checkpoint for a peer");
+            None
+        });
 
         let Some(checkpoint) = checkpoint else {
             tracing::debug!(?chain, ?digest, "unable to find checkpoint");

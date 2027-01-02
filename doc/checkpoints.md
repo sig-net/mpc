@@ -372,23 +372,18 @@ Each closes one of the limits above, at a price.
 
 The code differs from the design as listed below, grouped by component.
 
-Code under `chain-signatures/`: the contract in `contract/src/lib.rs`; the node in `node/src/`, mainly `backlog/checkpoints.rs`, `backlog/consensus.rs`, `storage/checkpoint_storage.rs`, `stream/supervisor.rs` and `stream/recovery.rs`.
+Code under `chain-signatures/`: the contract in `contract/src/lib.rs`; the node in `node/src/`, mainly `backlog/checkpoints.rs`, `backlog/consensus.rs`, `storage/checkpoint_storage.rs`, `rpc/mod.rs` and `stream/supervisor.rs`.
 `MAX_PENDING` is `MAX_PENDING_CHECKPOINTS` there and the poll period is `UPDATE_INTERVAL`.
 
 ### Contract
 
 1. Start height (§1 Genesis checkpoint).
    Now: the contract holds no start height, and a node with nothing stored starts indexing at the first block it reads (Canton at the start of the ledger).
+   Until something settles, a process start indexes from the lowest checkpoint the node stored, without voting for that one again, even if a faulty release built it.
    Design: the contract holds each chain's start height, and a node with nothing stored builds the genesis checkpoint there and indexes from it.
 2. Resetting checkpoints (§2).
    Now: the contract account can call `reset_checkpoints`.
    Design: no reset option on mainnet.
-
-### Node: checkpoint store
-
-9. Store (§4).
-   Now: `latest` holds the base and `pending` one checkpoint per height. The cap counts `pending`; process starts resume from it and only re-vote for those checkpoints. Rebasing onto a checkpoint the node did not build clears `pending`. A failed store of a built checkpoint is retried in place, and a different digest at a stored height is refused and not voted for.
-   Design: the store, cap and handlers of §4.
 
 ### Node: votes
 

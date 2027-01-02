@@ -23,7 +23,7 @@ use mpc_chain_integration_core::{
     utils::retry::{RetryConfig, SharedBackoff, retry_op, retry_rpc},
 };
 pub use mpc_contract::primitives::{Read, View};
-use mpc_primitives::{CheckpointDigest, RequestKind, SignId, SignKind, Signature};
+use mpc_primitives::{CheckpointDigest, CheckpointRef, RequestKind, SignId, SignKind, Signature};
 
 use near_account_id::AccountId;
 use std::collections::HashMap;
@@ -214,7 +214,8 @@ impl CheckpointVoteScope {
 pub enum RpcAction {
     Publish(PublishAction),
     VoteCheckpoint {
-        checkpoint: CheckpointDigest,
+        /// The checkpoint to vote for, with the reset count of the node's base.
+        checkpoint: CheckpointRef,
         created_at: Instant,
     },
     AbortCheckpoints(Chain),
@@ -237,7 +238,7 @@ pub struct RpcChannel {
 
 impl RpcChannel {
     /// Enqueues a vote for `checkpoint`. Fails only if the dispatcher is gone.
-    pub async fn vote_checkpoint(&self, checkpoint: CheckpointDigest) -> anyhow::Result<()> {
+    pub async fn vote_checkpoint(&self, checkpoint: CheckpointRef) -> anyhow::Result<()> {
         self.tx
             .send(RpcAction::VoteCheckpoint {
                 checkpoint,
@@ -524,7 +525,7 @@ impl RpcExecutor {
         backlog: Backlog,
         contract: watch::Sender<Option<ProtocolState>>,
         config: watch::Sender<Config>,
-        checkpoints: EnumMap<Chain, watch::Sender<Option<CheckpointDigest>>>,
+        checkpoints: EnumMap<Chain, watch::Sender<Option<CheckpointRef>>>,
     ) -> anyhow::Result<()> {
         // Checkpoint votes stop once the contract's consensus checkpoint reaches them.
         let consensus = EnumMap::from_fn(|chain| checkpoints[chain].subscribe());
@@ -605,6 +606,7 @@ impl RpcExecutor {
                     checkpoint,
                     created_at,
                 } => {
+                    let checkpoint = checkpoint.checkpoint;
                     let chain = checkpoint.chain;
                     if vote_scopes[chain].is_stale(created_at) {
                         tracing::info!(?chain, ?checkpoint, "discarding stale checkpoint vote");
@@ -616,7 +618,9 @@ impl RpcExecutor {
                         continue;
                     };
 
-                    let settled_height = consensus[chain].borrow().map(|latest| latest.height);
+                    let settled_height = consensus[chain]
+                        .borrow()
+                        .map(|latest| latest.checkpoint.height);
                     let Some(ticket) = checkpoint_votes.admit(checkpoint, settled_height) else {
                         tracing::debug!(
                             ?checkpoint,
@@ -649,7 +653,7 @@ async fn update_contract_data(
     near: &NearGovernanceClient,
     contract: &watch::Sender<Option<ProtocolState>>,
     config: &watch::Sender<Config>,
-    checkpoints: &EnumMap<Chain, watch::Sender<Option<CheckpointDigest>>>,
+    checkpoints: &EnumMap<Chain, watch::Sender<Option<CheckpointRef>>>,
 ) {
     let reads = vec![Read::State, Read::Config, Read::Checkpoints];
     let views = match near.read(reads).await {
@@ -672,6 +676,14 @@ async fn update_contract_data(
         }
     }
 
+    // Publish these before the protocol state: a stream starts once it sees the state, and must
+    // then find the settled checkpoints of the same read (doc/checkpoints.md, Section 4).
+    for (chain, tx) in checkpoints {
+        if let Some(settled) = checkpoints_view.as_ref().and_then(|view| view.get(&chain)) {
+            raise_settled(tx, *settled);
+        }
+    }
+
     if let Some(state) = state_view
         && let Ok(protocol_state) = ProtocolState::try_from(state)
     {
@@ -689,21 +701,18 @@ async fn update_contract_data(
     if let Some(contract_config) = config_view {
         config.send_if_modified(|c| c.update(contract_config));
     }
+}
 
-    if let Some(signed_checkpoints) = checkpoints_view {
-        for (chain, tx) in checkpoints {
-            let new_digest = signed_checkpoints
-                .get(&chain)
-                .map(|settled| settled.checkpoint);
-            tx.send_if_modified(|old| {
-                if *old == new_digest {
-                    return false;
-                }
-                *old = new_digest;
-                true
-            });
+/// Publishes a settled checkpoint only if it is newer than the last one. An older one comes from a
+/// lagging RPC replica.
+fn raise_settled(tx: &watch::Sender<Option<CheckpointRef>>, settled: CheckpointRef) {
+    tx.send_if_modified(|last| {
+        let newer = last.is_none_or(|last| settled.order() > last.order());
+        if newer {
+            *last = Some(settled);
         }
-    }
+        newer
+    });
 }
 
 /// Publish the signature and retry if it fails, logging the error and retry attempt. Shared by all chain publishers.
@@ -819,7 +828,7 @@ async fn run_checkpoint_vote<Fut>(
 /// resolves if the consensus feed closes, which is not evidence of progress.
 async fn consensus_reaches(mut consensus: CheckpointWatcher, height: u64) {
     if consensus
-        .wait_for(|latest| latest.is_some_and(|latest| latest.height >= height))
+        .wait_for(|latest| latest.is_some_and(|latest| latest.checkpoint.height >= height))
         .await
         .is_err()
     {
@@ -951,6 +960,10 @@ mod tests {
     /// Consensus feeds whose senders are gone: nothing is ever settled.
     fn no_consensus() -> EnumMap<Chain, CheckpointWatcher> {
         EnumMap::from_fn(|_| watch::channel(None).1)
+    }
+
+    fn settled(resets: u64, height: u64, digest: u8) -> CheckpointRef {
+        CheckpointRef::new(resets, checkpoint_digest(Chain::Ethereum, height, digest))
     }
 
     fn checkpoint_digest(chain: Chain, height: u64, digest: u8) -> CheckpointDigest {
@@ -1175,10 +1188,10 @@ mod tests {
         let mut reached = Box::pin(consensus_reaches(consensus_rx, 10));
         assert!((&mut reached).now_or_never().is_none());
 
-        consensus_tx.send_replace(Some(checkpoint_digest(Chain::Ethereum, 9, 9)));
+        consensus_tx.send_replace(Some(settled(0, 9, 9)));
         assert!((&mut reached).now_or_never().is_none());
 
-        consensus_tx.send_replace(Some(checkpoint_digest(Chain::Ethereum, 10, 9)));
+        consensus_tx.send_replace(Some(settled(0, 10, 9)));
         assert!((&mut reached).now_or_never().is_some());
     }
 
@@ -1197,8 +1210,7 @@ mod tests {
         let votes = CheckpointVotes::default();
         let checkpoint = checkpoint_digest(Chain::Ethereum, 10, 1);
         let ticket = votes.admit(checkpoint, None).unwrap();
-        let (_consensus_tx, consensus_rx) =
-            watch::channel(Some(checkpoint_digest(Chain::Ethereum, 10, 9)));
+        let (_consensus_tx, consensus_rx) = watch::channel(Some(settled(0, 10, 9)));
 
         run_checkpoint_vote(
             votes.clone(),
@@ -1238,6 +1250,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_newer_read_replaces_the_settled_checkpoint() {
+        let (tx, mut rx) = watch::channel(None);
+        for newer in [
+            settled(1, 10, 1),
+            settled(1, 11, 4),
+            settled(2, 5, 1),
+            settled(3, 5, 1),
+        ] {
+            raise_settled(&tx, newer);
+            assert_eq!(*rx.borrow_and_update(), Some(newer));
+            let (resets, height) = newer.order();
+            for older in [
+                newer,
+                settled(resets, height, 2),
+                settled(resets, height - 1, 3),
+                settled(resets - 1, height + 10, 3),
+            ] {
+                raise_settled(&tx, older);
+                assert!(!rx.has_changed().unwrap());
+            }
+        }
+    }
+
     #[tokio::test]
     async fn dispatcher_skips_votes_consensus_already_settled() {
         let mut server = mockito::Server::new_async().await;
@@ -1248,8 +1284,7 @@ mod tests {
             .create_async()
             .await;
 
-        let (_consensus_tx, consensus_rx) =
-            watch::channel(Some(checkpoint_digest(Chain::Ethereum, 20, 9)));
+        let (_consensus_tx, consensus_rx) = watch::channel(Some(settled(0, 20, 9)));
         let mut consensus = no_consensus();
         consensus[Chain::Ethereum] = consensus_rx;
 
@@ -1257,7 +1292,7 @@ mod tests {
         let near = test_governance_client(&server.url());
         for height in [10, 20] {
             tx.send(RpcAction::VoteCheckpoint {
-                checkpoint: checkpoint_digest(Chain::Ethereum, height, 1),
+                checkpoint: settled(0, height, 1),
                 created_at: Instant::now(),
             })
             .await
@@ -1764,11 +1799,7 @@ mod tests {
         });
 
         tx.send(RpcAction::VoteCheckpoint {
-            checkpoint: CheckpointDigest {
-                chain: Chain::Ethereum,
-                height: 10,
-                digest: [7; 32],
-            },
+            checkpoint: settled(0, 10, 7),
             created_at: Instant::now(),
         })
         .await
