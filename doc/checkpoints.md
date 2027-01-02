@@ -103,7 +103,7 @@ reset_checkpoints([(chain, height)])   // contract account only; not for mainnet
 
 The contract is the only writer of settled checkpoint digests.
 It settles a height when one digest has votes from t nodes or through a reset; without a reset it settles a height at most once, and its settled height never decreases.
-A vote whose reset count is not the chain's, or that arrives at or below the settled height, is rejected, and votes it holds at or below a newly settled height are dropped in the settlement step.
+A vote whose reset count is not the chain's, or that arrives at or below the settled height, is not counted, and votes it holds at or below a newly settled height are dropped in the settlement step.
 The contract counts each node at most once per digest, so voting again for the same digest adds nothing; a node may still vote for several digests at one height.
 
 Any settlement threshold of at least f+1 votes guarantees that at least one node that voted for a settled digest is correct, since at most f are faulty, and that one correct voter is all S1's induction needs.
@@ -381,8 +381,8 @@ Code under `chain-signatures/`: the contract in `contract/src/lib.rs`; the node 
    Now: the contract holds no start height, and a node with nothing stored starts indexing at the first block it reads (Canton at the start of the ledger).
    Design: the contract holds each chain's start height, and a node with nothing stored builds the genesis checkpoint there and indexes from it.
 2. Resetting checkpoints (§2).
-   Now: the contract account can call `reset_checkpoints`, which settles an empty checkpoint at the height before the given one, and counts no resets.
-   Design: resets as in §2, and no reset option on mainnet.
+   Now: the contract account can call `reset_checkpoints`.
+   Design: no reset option on mainnet.
 
 ### Node: checkpoint store
 
@@ -393,5 +393,5 @@ Code under `chain-signatures/`: the contract in `contract/src/lib.rs`; the node 
 ### Node: votes
 
 10. Vote retry (§4).
-    Now: a vote is retried without limit, but an RPC error classed as terminal ends it, and only a process start or a rebase below its height votes for that checkpoint again.
+    Now: a vote is retried without limit, but an RPC error classed as terminal ends it, and only a process start or a rebase below its height votes for that checkpoint again. Votes carry no reset count, so after a chain's first reset they are rejected.
     Design: a vote is retried until the contract has recorded it or has settled that height or a later one, or the node reads a higher reset count.

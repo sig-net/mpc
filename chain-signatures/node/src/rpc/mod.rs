@@ -692,7 +692,9 @@ async fn update_contract_data(
 
     if let Some(signed_checkpoints) = checkpoints_view {
         for (chain, tx) in checkpoints {
-            let new_digest = signed_checkpoints.get(&chain).copied();
+            let new_digest = signed_checkpoints
+                .get(&chain)
+                .map(|settled| settled.checkpoint);
             tx.send_if_modified(|old| {
                 if *old == new_digest {
                     return false;
