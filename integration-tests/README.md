@@ -88,9 +88,9 @@ just test-midnight                   # all five tests
 just test-midnight <test>            # one test from cases::midnight_stream
 ```
 
-The tests require the host `mpc-node` binary. Midnight node, indexer, proof-server, and fixture-driver logs are written under `target/tmp_*/midnight`.
+The local Midnight node starts from its dev genesis with ten-slot epochs, so its authority set changes every minute, and the MPC nodes verify the chain from its genesis block. The tests require the host `mpc-node` binary. Midnight node, indexer, proof-server, and fixture-driver logs are written under `target/tmp_*/midnight`.
 
-To run them against a deployed network such as Preview instead of a local node and indexer, set `MPC_MIDNIGHT_E2E_NODE_URL`, `MPC_MIDNIGHT_E2E_INDEXER_URL` and `MPC_MIDNIGHT_E2E_INDEXER_WS_URL` to its node RPC and indexer GraphQL endpoints, and `MPC_MIDNIGHT_E2E_DEPLOYER_SEED`, `MPC_MIDNIGHT_E2E_INVOKER_SEED` and `MPC_MIDNIGHT_E2E_PUBLISHER_SEEDS` (comma-separated, one per MPC node) to wallets there that already hold NIGHT registered for DUST. The proof server stays local, and every run deploys fresh contracts.
+To run them against a deployed network such as Preview instead of a local node and indexer, set `MPC_MIDNIGHT_E2E_NODE_URL`, `MPC_MIDNIGHT_E2E_INDEXER_URL` and `MPC_MIDNIGHT_E2E_INDEXER_WS_URL` to its node RPC and indexer GraphQL endpoints, `MPC_MIDNIGHT_E2E_TRUSTED_BLOCK_HASH` to a recent finalized block of it ([how to pick one](../doc/node-configuration.md#the-trusted-midnight-block)), and `MPC_MIDNIGHT_E2E_DEPLOYER_SEED`, `MPC_MIDNIGHT_E2E_INVOKER_SEED` and `MPC_MIDNIGHT_E2E_PUBLISHER_SEEDS` (comma-separated, one per MPC node) to wallets there that already hold NIGHT registered for DUST. The proof server stays local, and every run deploys fresh contracts.
 
 ## Logging and Tracing
 

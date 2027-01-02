@@ -14,7 +14,9 @@ use mpc_chain_integration_core::utils::retry::{
 };
 use subxt::SubstrateConfig;
 use subxt::backend::legacy::LegacyRpcMethods;
-use subxt::backend::legacy::rpc_methods::{BlockDetails, NumberOrHex};
+#[cfg(feature = "sandbox")]
+use subxt::backend::legacy::rpc_methods::NumberOrHex;
+use subxt::backend::legacy::rpc_methods::{BlockDetails, Bytes};
 use subxt::backend::rpc::RpcClient;
 use subxt::ext::codec::DecodeAll as _;
 use subxt::ext::subxt_rpcs::{Error as RawRpcError, UserError, rpc_params};
@@ -25,6 +27,7 @@ use super::transport::connect_http_endpoint;
 use super::transport::{MAX_CALLER_STATE_BYTES, MAX_RESPONSE_SIZE, MIN_PROVING_RESPONSE_CAP};
 #[cfg(feature = "sandbox")]
 use crate::config::RpcConfig;
+use crate::proofs::finality::MAX_PROOF_BYTES;
 use crate::types::{BlockHash, MidnightAddress, NetworkId};
 
 const STATE_TOO_LARGE: &str = "midnight contract state exceeds the protocol limit";
@@ -257,6 +260,11 @@ fn admit_caller_state(state: Option<Vec<u8>>) -> anyhow::Result<Option<Vec<u8>>>
     }
 }
 
+/// Whether the RPC node refused to send its answer for its size.
+fn is_refused_for_size(error: &RawRpcError) -> bool {
+    matches!(error, RawRpcError::User(reply) if reply.code == OVERSIZED_RESPONSE_CODE)
+}
+
 /// Whether the jsonrpsee HTTP transport refused the response body for its size:
 /// up front on a `Content-Length` over the cap, or while streaming a body without
 /// one.
@@ -295,6 +303,14 @@ pub(super) fn unwrap_runtime_api_result(answer: &[u8]) -> anyhow::Result<Option<
         1 => Ok(None),
         other => anyhow::bail!("runtime api returned Result variant {other}"),
     }
+}
+
+/// What the node answers to `grandpa_proveFinality`.
+pub(super) enum FinalityAnswer {
+    Proof(Vec<u8>),
+    Missing,
+    /// Over the node's response cap, the client's, or [`MAX_PROOF_BYTES`].
+    TooLarge,
 }
 
 /// The one-shot reads over an explicit transport, so offline tests can drive them.
@@ -411,8 +427,7 @@ impl Reads {
     }
 
     // TODO: make the read layer own cancellation and park
-    // accounting, then remove reattempt_throttle and through_throttle for reads.
-    // Keep a separate cancellation-aware connect retry.
+    // accounting, then remove reattempt_throttle and through_throttle.
     async fn retry_read_with<T, F, Fut>(
         &self,
         retry: RetryConfig,
@@ -528,13 +543,43 @@ impl Reads {
         .await
     }
 
-    pub(super) async fn block_hash_at(&self, number: u64) -> anyhow::Result<Option<H256>> {
-        self.retry_read("midnight_block_hash_at", || async {
-            self.legacy
-                .chain_get_block_hash(Some(NumberOrHex::Number(number)))
+    /// `grandpa_proveFinality`: a justification for `number` or a later block of the same
+    /// authority set, with the headers in between.
+    pub(super) async fn finality_proof(&self, number: u32) -> anyhow::Result<FinalityAnswer> {
+        self.retry_read("midnight_finality_proof", || async {
+            let answer: Result<Option<Bytes>, _> = self
+                .rpc
+                .request("grandpa_proveFinality", rpc_params![number])
+                .await;
+            match answer {
+                Ok(Some(proof)) if proof.0.len() > MAX_PROOF_BYTES => Ok(FinalityAnswer::TooLarge),
+                Ok(Some(proof)) => Ok(FinalityAnswer::Proof(proof.0)),
+                Ok(None) => Ok(FinalityAnswer::Missing),
+                Err(err) if is_response_too_large(&err) || is_refused_for_size(&err) => {
+                    Ok(FinalityAnswer::TooLarge)
+                }
+                Err(err) => Err(anyhow::Error::new(err).context(format!(
+                    "failed to fetch a finality proof for block {number}"
+                ))),
+            }
+        })
+        .await
+    }
+
+    /// `state_getReadProof`: the trie nodes that prove `keys` in the state of block `at`.
+    pub(super) async fn read_proof(
+        &self,
+        keys: &[&[u8]],
+        at: H256,
+    ) -> anyhow::Result<Vec<Vec<u8>>> {
+        self.retry_read("midnight_read_proof", || async {
+            let proof = self
+                .legacy
+                .state_get_read_proof(keys.iter().copied(), Some(at))
                 .await
                 .map_err(anyhow::Error::new)
-                .context("failed to fetch a block hash by number")
+                .context("failed to fetch a midnight state proof")?;
+            Ok(proof.proof.into_iter().map(|node| node.0).collect())
         })
         .await
     }

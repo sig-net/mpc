@@ -8,8 +8,8 @@ use std::time::Duration;
 use anyhow::Context as _;
 use k256::elliptic_curve::sec1::ToEncodedPoint as _;
 use mpc_chain_midnight::{
-    MidnightAddress, MidnightConfig, NetworkId, OUTPUT_OBJECT_PREFIX, OutputStorageConfig,
-    PublisherConfig, probe_network_id,
+    BlockHash, MidnightAddress, MidnightConfig, NetworkId, OUTPUT_OBJECT_PREFIX,
+    OutputStorageConfig, PublisherConfig, probe_network_id,
 };
 use reqwest::Client;
 use serde::de::DeserializeOwned;
@@ -44,17 +44,27 @@ const DEPLOYED_INDEXER_URL_ENV: &str = "MPC_MIDNIGHT_E2E_INDEXER_URL";
 const DEPLOYED_INDEXER_WS_URL_ENV: &str = "MPC_MIDNIGHT_E2E_INDEXER_WS_URL";
 const DEPLOYED_DEPLOYER_SEED_ENV: &str = "MPC_MIDNIGHT_E2E_DEPLOYER_SEED";
 const DEPLOYED_INVOKER_SEED_ENV: &str = "MPC_MIDNIGHT_E2E_INVOKER_SEED";
+/// A block of the deployed network known to be finalized: `0x` and 64 hex characters.
+const DEPLOYED_TRUSTED_BLOCK_HASH_ENV: &str = "MPC_MIDNIGHT_E2E_TRUSTED_BLOCK_HASH";
 /// Comma-separated, one per MPC node.
 const DEPLOYED_PUBLISHER_SEEDS_ENV: &str = "MPC_MIDNIGHT_E2E_PUBLISHER_SEEDS";
 
 const NODE_PORT: u16 = 9944;
 const INDEXER_PORT: u16 = 8088;
 const PROOF_PORT: u16 = 6300;
+/// Starts the dev node with ten-slot epochs in place of 300. A node proves finality only
+/// once its authority set has changed, which happens at each epoch's start, and the tests
+/// cannot wait half an hour for it. `0x2c010000` is the genesis value of
+/// `Sidechain.SlotsPerEpoch`, the only entry of the dev genesis with it.
+const NODE_START: &str = r#"/midnight-node build-spec --raw --disable-default-bootnode \
+  | sed 's/"0x2c010000"/"0x0a000000"/' > /tmp/chain-spec.json && exec /entrypoint.sh"#;
 const INDEXER_SECRET: &str = "303132333435363738393031323334353637383930313233343536373839303132";
 const SIDECHAIN_BLOCK_BENEFICIARY: &str =
     "04bcf7ad3be7a5c790460be82a713af570f22e0f801f6659ab8e84a52be6969e";
 
 struct MidnightEndpoints {
+    /// What the MPC nodes verify the chain from: the genesis block of the local chain.
+    trusted_block_hash: BlockHash,
     node_http_url: String,
     indexer_url: String,
     indexer_ws_url: String,
@@ -75,6 +85,7 @@ struct MidnightStack {
 /// A deployed network the cases run against in place of a local node and indexer.
 struct DeployedNetwork {
     node_http_url: String,
+    trusted_block_hash: BlockHash,
     indexer_url: String,
     indexer_ws_url: String,
     role_seeds: RoleSeeds,
@@ -104,6 +115,8 @@ impl DeployedNetwork {
         };
         Ok(Some(Self {
             node_http_url,
+            trusted_block_hash: BlockHash::from_0x_hex(&required(DEPLOYED_TRUSTED_BLOCK_HASH_ENV)?)
+                .with_context(|| format!("parsing {DEPLOYED_TRUSTED_BLOCK_HASH_ENV}"))?,
             indexer_url: required(DEPLOYED_INDEXER_URL_ENV)?,
             indexer_ws_url: required(DEPLOYED_INDEXER_WS_URL_ENV)?,
             role_seeds: RoleSeeds {
@@ -687,6 +700,7 @@ fn responder_config(
             .node_http_url
             .parse()
             .context("parsing the Midnight node URL")?,
+        trusted_block_hash: endpoints.trusted_block_hash,
         central_address: MidnightAddress::from_hex(&bootstrap.central_address)
             .context("decoding Midnight central address")?,
         responder_address: MidnightAddress::from_hex(&bootstrap.responder_address)
@@ -812,33 +826,43 @@ impl MidnightStack {
             )
         })?;
 
-        let (chain, node_http_url, indexer_url, indexer_ws_url, network_id, role_seeds) =
-            match DeployedNetwork::from_env()? {
-                Some(network) => {
-                    let network_id = wait_for_node(&network.node_http_url).await?.to_string();
-                    tracing::info!(%network_id, "running the Midnight cases on a deployed network");
-                    (
-                        None,
-                        network.node_http_url,
-                        network.indexer_url,
-                        network.indexer_ws_url,
-                        network_id,
-                        Some(network.role_seeds),
-                    )
-                }
-                None => {
-                    let (chain, node_http_url, indexer_host_port, network_id) =
-                        Self::start_local_chain(spawner, &artifact_dir).await?;
-                    (
-                        Some(chain),
-                        node_http_url,
-                        format!("http://127.0.0.1:{indexer_host_port}/api/v3/graphql"),
-                        format!("ws://127.0.0.1:{indexer_host_port}/api/v3/graphql/ws"),
-                        network_id,
-                        None,
-                    )
-                }
-            };
+        let (
+            chain,
+            node_http_url,
+            trusted_block_hash,
+            indexer_url,
+            indexer_ws_url,
+            network_id,
+            role_seeds,
+        ) = match DeployedNetwork::from_env()? {
+            Some(network) => {
+                let network_id = wait_for_node(&network.node_http_url).await?.to_string();
+                tracing::info!(%network_id, "running the Midnight cases on a deployed network");
+                (
+                    None,
+                    network.node_http_url,
+                    network.trusted_block_hash,
+                    network.indexer_url,
+                    network.indexer_ws_url,
+                    network_id,
+                    Some(network.role_seeds),
+                )
+            }
+            None => {
+                let (chain, node_http_url, indexer_host_port, network_id) =
+                    Self::start_local_chain(spawner, &artifact_dir).await?;
+                let genesis_hash = genesis_hash(&node_http_url).await?;
+                (
+                    Some(chain),
+                    node_http_url,
+                    genesis_hash,
+                    format!("http://127.0.0.1:{indexer_host_port}/api/v3/graphql"),
+                    format!("ws://127.0.0.1:{indexer_host_port}/api/v3/graphql/ws"),
+                    network_id,
+                    None,
+                )
+            }
+        };
 
         let proof_log = log_consumer(&artifact_dir.join("proof-server.log"));
         let proof_server = start_container_with_network_retry(
@@ -859,6 +883,7 @@ impl MidnightStack {
             .context("resolving Midnight proof-server host port")?;
 
         let endpoints = MidnightEndpoints {
+            trusted_block_hash,
             node_http_url,
             indexer_url,
             indexer_ws_url,
@@ -889,11 +914,14 @@ impl MidnightStack {
                 GenericImage::new(NODE_IMAGE.0, NODE_IMAGE.1)
                     .with_exposed_port(NODE_PORT.tcp())
                     .with_wait_for(WaitFor::Nothing)
+                    .with_entrypoint("sh")
                     .with_env_var("CFG_PRESET", "dev")
+                    .with_env_var("APPEND_ARGS", "--chain /tmp/chain-spec.json")
                     .with_env_var("THRESHOLD", "0")
                     .with_env_var("SHOW_CONFIG", "false")
                     .with_env_var("RUST_BACKTRACE", "1")
                     .with_env_var("SIDECHAIN_BLOCK_BENEFICIARY", SIDECHAIN_BLOCK_BENEFICIARY)
+                    .with_cmd(["-c", NODE_START])
                     .with_network(&spawner.network)
                     .with_log_consumer(node_log.clone())
             },
@@ -997,6 +1025,24 @@ async fn wait_for_node(node_http_url: &str) -> anyhow::Result<NetworkId> {
             .context("block 1 is not imported yet")
     })
     .await
+}
+
+async fn genesis_hash(node_http_url: &str) -> anyhow::Result<BlockHash> {
+    let response: serde_json::Value = Client::new()
+        .post(node_http_url)
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "chain_getBlockHash", "params": [0]
+        }))
+        .send()
+        .await
+        .context("failed to ask the Midnight node for its genesis hash")?
+        .json()
+        .await
+        .context("failed to read the Midnight node's genesis hash")?;
+    let hash = response["result"]
+        .as_str()
+        .context("the Midnight node returned no genesis hash")?;
+    BlockHash::from_0x_hex(hash).context("parsing the Midnight genesis hash")
 }
 
 async fn wait_for_indexer(indexer_url: &str) -> anyhow::Result<()> {

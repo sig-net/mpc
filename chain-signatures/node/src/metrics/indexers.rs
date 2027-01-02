@@ -38,6 +38,18 @@ pub static BIDIRECTIONAL_EXTRACTION_FAILURES: LazyLock<CounterVec> = LazyLock::n
     .unwrap()
 });
 
+/// Blocks a chain's indexer refused to pass, by `reason`: its RPC served something that
+/// does not verify, or that this node cannot read. The indexer restarts and asks again,
+/// so one bad block counts once per attempt.
+pub static BLOCKS_HELD: LazyLock<CounterVec> = LazyLock::new(|| {
+    try_create_counter_vec_with_node_account_id(
+        "multichain_indexer_blocks_held",
+        "Attempts to index a block that the indexer refused, by reason",
+        &["chain", "reason"],
+    )
+    .unwrap()
+});
+
 /// Records which [`ExpiryDeferralKind`] deferred the Tron expiry scan:
 /// "nothing expires" versus a down oracle while `/wallet` still succeeds.
 pub static TRON_EXPIRY_SCAN_DEFERRED: LazyLock<CounterVec> = LazyLock::new(|| {

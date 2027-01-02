@@ -111,24 +111,18 @@ impl TryFrom<&str> for NetworkId {
 }
 
 /// A 32-byte Midnight block hash. Canonical text is the `0x`-prefixed lowercase
-/// hex every pinned read is addressed by; wire parse and format happen only at
-/// the RPC edge.
+/// hex every pinned read is addressed by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct BlockHash([u8; 32]);
+pub struct BlockHash([u8; 32]);
 
 /// Why a `0x`-prefixed block-hash string did not parse.
-///
-/// Only tests parse hash text: every production boundary receives hashes typed
-/// from the node's own replies, so this stays out of non-test builds.
-#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BlockHashError {
+pub enum BlockHashError {
     Not0xPrefixed,
     NotHex,
     Not32Bytes(usize),
 }
 
-#[cfg(test)]
 impl fmt::Display for BlockHashError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -139,11 +133,10 @@ impl fmt::Display for BlockHashError {
     }
 }
 
-#[cfg(test)]
 impl std::error::Error for BlockHashError {}
 
 impl BlockHash {
-    pub(crate) const fn from_bytes(bytes: [u8; 32]) -> Self {
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
@@ -151,9 +144,8 @@ impl BlockHash {
         &self.0
     }
 
-    /// Parses the `0x`-prefixed 32-byte hex form; test fixtures and stubs only.
-    #[cfg(test)]
-    pub(crate) fn from_0x_hex(value: &str) -> Result<Self, BlockHashError> {
+    /// Parses the `0x`-prefixed 32-byte hex form.
+    pub fn from_0x_hex(value: &str) -> Result<Self, BlockHashError> {
         let bare = value
             .strip_prefix("0x")
             .ok_or(BlockHashError::Not0xPrefixed)?;

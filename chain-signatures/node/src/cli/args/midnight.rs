@@ -1,11 +1,11 @@
 use mpc_chain_midnight::{
-    MidnightAddress, MidnightConfig, OutputStorageConfig, PublisherConfig, RpcConfig,
+    BlockHash, MidnightAddress, MidnightConfig, OutputStorageConfig, PublisherConfig, RpcConfig,
 };
 use secrecy::SecretString;
 use url::Url;
 
-/// CLI arguments for the Midnight integration. The node url requires the whole
-/// required publisher group. GCS output storage is optional.
+/// CLI arguments for the Midnight integration. The node url requires the trusted block,
+/// both contract addresses and the publisher's settings. GCS output storage is optional.
 #[derive(Debug, Clone, clap::Parser)]
 #[group(id = "indexer_midnight_options")]
 pub struct MidnightArgs {
@@ -15,6 +15,7 @@ pub struct MidnightArgs {
         env("MPC_MIDNIGHT_NODE_URL"),
         hide_env_values = true,
         requires_all = [
+            "midnight_trusted_block_hash",
             "midnight_central_address",
             "midnight_responder_address",
             "midnight_funding_seed",
@@ -22,6 +23,15 @@ pub struct MidnightArgs {
         ]
     )]
     pub midnight_node_url: Option<Url>,
+    /// Hash of a finalized Midnight block, `0x` and 64 hex characters, from which the
+    /// indexer verifies every block the node url serves.
+    #[arg(
+        long,
+        env("MPC_MIDNIGHT_TRUSTED_BLOCK_HASH"),
+        value_parser = BlockHash::from_0x_hex,
+        requires = "midnight_node_url"
+    )]
+    pub midnight_trusted_block_hash: Option<BlockHash>,
     /// Address of the central singleton contract, where clients notify their
     /// requests: 64 hex characters, no `0x` prefix.
     #[arg(
@@ -97,12 +107,14 @@ impl MidnightArgs {
     pub fn into_config(self) -> anyhow::Result<Option<MidnightConfig>> {
         let (
             Some(node_url),
+            Some(trusted_block_hash),
             Some(central_address),
             Some(responder_address),
             Some(funding_seed),
             Some(indexer_ws_url),
         ) = (
             self.midnight_node_url,
+            self.midnight_trusted_block_hash,
             self.midnight_central_address,
             self.midnight_responder_address,
             self.midnight_funding_seed,
@@ -145,6 +157,7 @@ impl MidnightArgs {
         };
         let config = MidnightConfig {
             node_url,
+            trusted_block_hash,
             central_address,
             responder_address,
             publisher,
@@ -169,6 +182,8 @@ mod tests {
             "test",
             "--midnight-node-url",
             "http://127.0.0.1:9944",
+            "--midnight-trusted-block-hash",
+            &format!("0x{}", "ef".repeat(32)),
             "--midnight-central-address",
             &"ab".repeat(32),
             "--midnight-responder-address",
@@ -194,6 +209,7 @@ mod tests {
     fn configured() -> MidnightConfig {
         MidnightConfig {
             node_url: "http://127.0.0.1:9944/".parse().unwrap(),
+            trusted_block_hash: BlockHash::from_bytes([0xef; 32]),
             central_address: MidnightAddress::from_bytes([0xab; 32]),
             responder_address: MidnightAddress::from_bytes([0xcd; 32]),
             publisher: PublisherConfig {
@@ -236,6 +252,7 @@ mod tests {
         let config = config.expect("configured args produce a MidnightConfig");
         let expected = configured();
         assert_eq!(config.node_url, expected.node_url);
+        assert_eq!(config.trusted_block_hash, expected.trusted_block_hash);
         assert_eq!(config.central_address, expected.central_address);
         assert_eq!(config.responder_address, expected.responder_address);
         assert_rpc_eq(&config.rpc, &expected.rpc);
@@ -343,6 +360,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn midnight_does_not_start_without_a_well_formed_trusted_block_hash() {
+        crate::cli::tests::assert_midnight_env_unset();
+        let flag = "--midnight-trusted-block-hash";
+        let index = configured_argv()
+            .iter()
+            .position(|arg| arg == flag)
+            .unwrap();
+
+        let mut missing = configured_argv();
+        missing.drain(index..=index + 1);
+        let error = MidnightArgs::try_parse_from(missing).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        assert!(error.to_string().contains(flag), "{error}");
+
+        for invalid in ["ef".repeat(32), format!("0x{}", "ef".repeat(31))] {
+            let mut argv = configured_argv();
+            argv[index + 1] = invalid;
+            let error = MidnightArgs::try_parse_from(argv).unwrap_err().to_string();
+            assert!(error.contains(flag), "{error}");
+        }
+    }
+
     #[cfg(feature = "test-feature")]
     #[test]
     fn storage_emulator_endpoint_survives_the_cli_round_trip() {
@@ -384,7 +427,9 @@ mod tests {
         // Well-formed values, so the rejection is the missing node url and
         // not the value itself.
         let responder_address = "cd".repeat(32);
+        let trusted_block_hash = format!("0x{}", "ef".repeat(32));
         for (flag, value) in [
+            ("--midnight-trusted-block-hash", trusted_block_hash.as_str()),
             ("--midnight-responder-address", responder_address.as_str()),
             ("--midnight-funding-seed", "1"),
             ("--midnight-indexer-ws-url", "ws://127.0.0.1:1"),
@@ -407,8 +452,9 @@ mod tests {
             "--midnight-central-address",
             &central_address,
         ])
-        .expect_err("clap must demand the publisher group with the node url");
+        .expect_err("clap must demand the rest of the group with the node url");
         for flag in [
+            "--midnight-trusted-block-hash",
             "--midnight-responder-address",
             "--midnight-funding-seed",
             "--midnight-indexer-ws-url",
@@ -483,6 +529,7 @@ mod tests {
             .unwrap()
             .expect("test-feature args produce a MidnightConfig");
         assert_eq!(reparsed.node_url, cfg.node_url);
+        assert_eq!(reparsed.trusted_block_hash, cfg.trusted_block_hash);
         assert_eq!(reparsed.central_address, cfg.central_address);
         assert_eq!(reparsed.responder_address, cfg.responder_address);
         assert_rpc_eq(&reparsed.rpc, &cfg.rpc);

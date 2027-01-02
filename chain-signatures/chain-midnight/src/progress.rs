@@ -86,8 +86,8 @@ impl Progress {
         self.state().runtime = Some((number..=number, runtime));
     }
 
-    /// The stored point, if it was reached from this trusted block. A store that fails or
-    /// holds something else costs a longer walk, never a wrong point.
+    /// The stored point, if it was reached from this trusted block. Without one, the walk
+    /// starts at the trusted block. A point that decodes is taken as it is.
     pub(crate) async fn load(&self) -> Option<FinalizedPoint> {
         let store = self.store.as_ref()?;
         let bytes = match timed(CHECKPOINT_TIMEOUT, store.load()).await {

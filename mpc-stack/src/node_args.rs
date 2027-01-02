@@ -94,6 +94,7 @@ impl Args {
     fn midnight(&mut self, midnight: &MidnightConfig) {
         let publisher = &midnight.publisher;
         self.flag("--midnight-node-url", &midnight.node_url);
+        self.flag("--midnight-trusted-block-hash", midnight.trusted_block_hash);
         self.flag(
             "--midnight-central-address",
             midnight.central_address.to_hex(),

@@ -14,7 +14,7 @@ Except where a section says otherwise, the fixtures come from one local `midnigh
 | `respond-tx-161.mn` | `4fcf501af455ebbde39bb70e6d06245a3c581239c47185cefad0f034ce4adc25` at 161 | 4 | `TxApplied`, `9444aa6304257d0ae278531a3c70ee0baa508c197369024fb14463f987b06745` | `midnight:contract-address[v2]:b116cd0482b84922e761278a25d1ee2305fd6d630f0d48954d2af6537f8e214e` | call 0, emission 0, `SignatureRespondedEvent` |
 | `respond-bidirectional-tx-181.mn` | `b375f617cf94b19c0f75703dfa943da5dd9c64f97aaa5568517df57d4c8e675f` at 181 | 4 | `TxApplied`, `5291b70cbdfe7a095828a2c6c94cf5b89f7eb2a94e22c2c4953d7706067ef17a` | `midnight:contract-address[v2]:b116cd0482b84922e761278a25d1ee2305fd6d630f0d48954d2af6537f8e214e` | call 0, emission 0, `RespondBidirectionalEvent` |
 
-These files are not inclusion proofs. They pin the transcript and payload half of a future audit. The live reader's proof seed additionally carries the node-reported genesis hash, block number and hash, SCALE header, complete ordered block body, and complete `System::Events` bytes. A later auditor can corroborate those objects against another node, verify the body against the header's extrinsics root, and rerun the transcript decoder without changing the V1 locator. Proving `System::Events` against the header's state root additionally requires a storage read proof, which the V1 seed does not carry.
+These files are not inclusion proofs. They pin the transcript and payload that the reader decodes from a block it has verified.
 
 The indexer was used only as a capture aid to locate the three transaction heights. The production Rust read path does not query or trust the indexer.
 

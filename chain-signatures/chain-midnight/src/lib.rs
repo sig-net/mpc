@@ -27,9 +27,7 @@ mod intent;
 mod landing_watch;
 mod native;
 mod output_storage;
-#[expect(dead_code, reason = "the indexer does not read through it yet")]
 mod progress;
-#[expect(dead_code, reason = "the indexer does not read through it yet")]
 mod proofs;
 mod publisher;
 mod reader;
@@ -51,4 +49,4 @@ pub use output_storage::OUTPUT_OBJECT_PREFIX;
 pub use publisher::RecoveringMidnightPublisher;
 #[cfg(feature = "sandbox")]
 pub use rpc::reads::probe_network_id;
-pub use types::{MidnightAddress, NetworkId, UnsupportedNetwork};
+pub use types::{BlockHash, BlockHashError, MidnightAddress, NetworkId, UnsupportedNetwork};

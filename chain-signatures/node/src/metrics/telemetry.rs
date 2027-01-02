@@ -4,7 +4,10 @@ use mpc_chain_integration_core::{
 use mpc_primitives::{Chain, RequestKind};
 
 use super::{
-    indexers::{BIDIRECTIONAL_EXTRACTION_FAILURES, LATEST_BLOCK_NUMBER, TRON_EXPIRY_SCAN_DEFERRED},
+    indexers::{
+        BIDIRECTIONAL_EXTRACTION_FAILURES, BLOCKS_HELD, LATEST_BLOCK_NUMBER,
+        TRON_EXPIRY_SCAN_DEFERRED,
+    },
     publishers::{FUNDING_WALLET_BALANCE, FUNDING_WALLET_REPLAY_RESTARTS, PUBLISH_REFUSALS},
     requests::{SignRequestStep, record_indexing_step_reached, record_request_latency_since},
 };
@@ -93,6 +96,12 @@ impl ChainTelemetry for NodeTelemetry {
             .inc();
     }
 
+    fn block_held(&self, reason: &'static str) {
+        BLOCKS_HELD
+            .with_label_values(&[self.chain.as_str(), reason])
+            .inc();
+    }
+
     fn expiry_scan_deferred(&self, kind: ExpiryDeferralKind) {
         TRON_EXPIRY_SCAN_DEFERRED
             .with_label_values(&[kind.as_str()])
@@ -120,6 +129,21 @@ mod tests {
         assert_eq!(
             PUBLISH_REFUSALS
                 .with_label_values(&[chain, "wallet_unfunded"])
+                .get(),
+            2.0
+        );
+    }
+
+    #[test]
+    fn held_blocks_are_labelled_by_chain_and_reason() {
+        let telemetry = NodeTelemetry::new(Chain::Midnight);
+
+        telemetry.block_held("body-mismatch");
+        telemetry.block_held("body-mismatch");
+
+        assert_eq!(
+            BLOCKS_HELD
+                .with_label_values(&[Chain::Midnight.as_str(), "body-mismatch"])
                 .get(),
             2.0
         );
