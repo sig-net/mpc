@@ -4,9 +4,7 @@ Terms used across the docs.
 Each entry names the code that implements the term, if any: the symbol and
 its file. Paths are relative to `chain-signatures/node/src/`,
 except those starting with `chain-signatures/` or `signet-`, which are
-relative to the repository root.  
-Some entries note under *Code today* where the code does not match yet, with
-the tracking issue where there is one.
+relative to the repository root.
 
 ## Active set
 
@@ -43,24 +41,15 @@ key of the [request](#request)'s contract at the request's key version, over
 its [digest](#digest). See [bidirectional-calls.md
 §2](bidirectional-calls.md#2-vocabulary).
 
-*Code today:* only for requests from Midnight
-([#1429](https://github.com/sig-net/mpc/issues/1429)).
-
 ## Backlog
 
 Each node keeps one backlog per [source chain](#source-chain), with one entry
 per [admitted](#admitted-request) [request](#request) that is not finished. An
-entry holds the [request id](#request-id), the request and, for a
-[bidirectional request](#bidirectional-request), the signatures
-for it [published](#publish) in final source chain blocks. Only final source
+entry holds the [request id](#request-id), the request and what the source
+chain says about it. Only final source
 chain events change it; anything else a node keeps about a request stays out of
 it (`Backlog`, `backlog/`). See [checkpoints.md
 §1](checkpoints.md#1-background).
-
-*Code today:* `BacklogEntry` holds the request and the node's progress,
-including phases set from what the node read on the [target
-chain](#target-chain), and the whole entry goes into the
-[checkpoint](#checkpoint); there is no `signatures` list.
 
 ## Bidirectional request
 
@@ -229,9 +218,6 @@ transaction, one of three kinds:
 
 See [bidirectional-calls.md §2](bidirectional-calls.md#2-vocabulary).
 
-*Code today:* Unviable is attested only for requests from Midnight
-([#1429](https://github.com/sig-net/mpc/issues/1429)).
-
 ## Owner
 
 The node that coordinated an [artifact](#artifact)'s
@@ -347,8 +333,8 @@ timeout](posit-state-machine.md#6-the-round-timeout). See
 ## Settled
 
 A [digest](#digest) the [governance contract](#governance-contract) has fixed
-for a height, once [threshold](#threshold) t nodes voted for it. A settled
-digest never changes. See [checkpoints.md §1](checkpoints.md#1-background).
+for a height, once [threshold](#threshold) t nodes voted for it.
+See [checkpoints.md §1](checkpoints.md#1-background).
 
 ## Signet contract
 

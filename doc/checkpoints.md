@@ -276,7 +276,7 @@ The argument is an induction over heights.
 Nodes that hold the same backlog at one height and apply the same block hold the same backlog at the next, and nothing node-local enters along the way.
 The induction starts from a base the nodes share: genesis, or a settled checkpoint, which a correct node built the same way from a settled checkpoint below it (S2).
 What it rests on is the blocks being the same, and a node whose provider gave it something else is faulty ([system-model.md](system-model.md)).
-It also needs every node to reach the same verdict on an event from the event alone, which a `Response` does not yet allow (Section 6).
+It also needs every node to reach the same verdict on an event from the block and the backlog alone.
 
 Acting ahead of agreement can at worst publish or send twice, which [bidirectional-design.md](bidirectional-design.md) makes harmless (C3a, replay protection).
 
